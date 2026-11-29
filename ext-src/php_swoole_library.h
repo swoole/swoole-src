@@ -14,7 +14,7 @@
   +----------------------------------------------------------------------+
  */
 
-/* $Id: 18abfc0c7b50c44820d1845ab78fe497064b7739 */
+/* $Id: fb23a9f77c3f75336236e893bb2ac22fb52ae2cd */
 
 #ifndef SWOOLE_LIBRARY_H
 #define SWOOLE_LIBRARY_H
@@ -41,6 +41,10 @@ typedef zend_string zend_source_string_t;
 #define ZEND_STR_CONST const
 #endif
 
+#ifdef SW_THREAD
+#include <mutex>
+static std::mutex swoole_library_mutex;
+#endif
 
 static zend_op_array *(*old_compile_string)(zend_source_string_t *source_string, ZEND_STR_CONST char *filename ZEND_COMPILE_POSITION_DC);
 
@@ -50,20 +54,15 @@ static inline zend_op_array *_compile_string(zend_source_string_t *source_string
         return NULL;
     }
     zend_op_array *opa = old_compile_string(source_string, filename ZEND_COMPILE_POSITION_RELAY_C);
+    if (UNEXPECTED(!opa)) {
+        return NULL;
+    }
     opa->type = ZEND_USER_FUNCTION;
     return opa;
 }
 
 static inline zend_bool _eval(const char *code, const char *filename) {
-    if (!old_compile_string) {
-        old_compile_string = zend_compile_string;
-    }
-    // overwrite
-    zend_compile_string = _compile_string;
-    int ret = (zend_eval_stringl((char *) code, strlen(code), NULL, (char *) filename) == SUCCESS);
-    // recover
-    zend_compile_string = old_compile_string;
-    return ret;
+    return (zend_eval_stringl((char *) code, strlen(code), NULL, (char *) filename) == SUCCESS);
 }
 
 #endif
@@ -13158,62 +13157,86 @@ static const char* swoole_library_source_alias =
 
 void php_swoole_load_library(void)
 {
-    _eval(swoole_library_source_constants, "@swoole/library/constants.php");
-    _eval(swoole_library_source_std_exec, "@swoole/library/std/exec.php");
-    _eval(swoole_library_source_core_constant, "@swoole/library/core/Constant.php");
-    _eval(swoole_library_source_core_string_object, "@swoole/library/core/StringObject.php");
-    _eval(swoole_library_source_core_multibyte_string_object, "@swoole/library/core/MultibyteStringObject.php");
-    _eval(swoole_library_source_core_exception_array_key_not_exists, "@swoole/library/core/Exception/ArrayKeyNotExists.php");
-    _eval(swoole_library_source_core_array_object, "@swoole/library/core/ArrayObject.php");
-    _eval(swoole_library_source_core_object_proxy, "@swoole/library/core/ObjectProxy.php");
-    _eval(swoole_library_source_core_coroutine_wait_group, "@swoole/library/core/Coroutine/WaitGroup.php");
-    _eval(swoole_library_source_core_coroutine_server, "@swoole/library/core/Coroutine/Server.php");
-    _eval(swoole_library_source_core_coroutine_server_connection, "@swoole/library/core/Coroutine/Server/Connection.php");
-    _eval(swoole_library_source_core_coroutine_barrier, "@swoole/library/core/Coroutine/Barrier.php");
-    _eval(swoole_library_source_core_coroutine_http_client_proxy, "@swoole/library/core/Coroutine/Http/ClientProxy.php");
-    _eval(swoole_library_source_core_coroutine_http_functions, "@swoole/library/core/Coroutine/Http/functions.php");
-    _eval(swoole_library_source_core_coroutine_http2_multiplex_client, "@swoole/library/core/Coroutine/Http2/MultiplexClient.php");
-    _eval(swoole_library_source_core_connection_pool, "@swoole/library/core/ConnectionPool.php");
-    _eval(swoole_library_source_core_database_object_proxy, "@swoole/library/core/Database/ObjectProxy.php");
-    _eval(swoole_library_source_core_database_mysqli_config, "@swoole/library/core/Database/MysqliConfig.php");
-    _eval(swoole_library_source_core_database_mysqli_exception, "@swoole/library/core/Database/MysqliException.php");
-    _eval(swoole_library_source_core_database_mysqli_pool, "@swoole/library/core/Database/MysqliPool.php");
-    _eval(swoole_library_source_core_database_mysqli_proxy, "@swoole/library/core/Database/MysqliProxy.php");
-    _eval(swoole_library_source_core_database_mysqli_statement_proxy, "@swoole/library/core/Database/MysqliStatementProxy.php");
-    _eval(swoole_library_source_core_database_detects_lost_connections, "@swoole/library/core/Database/DetectsLostConnections.php");
-    _eval(swoole_library_source_core_database_pdo_config, "@swoole/library/core/Database/PDOConfig.php");
-    _eval(swoole_library_source_core_database_pdo_pool, "@swoole/library/core/Database/PDOPool.php");
-    _eval(swoole_library_source_core_database_pdo_proxy, "@swoole/library/core/Database/PDOProxy.php");
-    _eval(swoole_library_source_core_database_pdo_statement_proxy, "@swoole/library/core/Database/PDOStatementProxy.php");
-    _eval(swoole_library_source_core_database_redis_config, "@swoole/library/core/Database/RedisConfig.php");
-    _eval(swoole_library_source_core_database_redis_pool, "@swoole/library/core/Database/RedisPool.php");
-    _eval(swoole_library_source_core_http_status, "@swoole/library/core/Http/Status.php");
-    _eval(swoole_library_source_core_curl_exception, "@swoole/library/core/Curl/Exception.php");
-    _eval(swoole_library_source_core_curl_handler, "@swoole/library/core/Curl/Handler.php");
-    _eval(swoole_library_source_core_process_manager, "@swoole/library/core/Process/Manager.php");
-    _eval(swoole_library_source_core_remote_object, "@swoole/library/core/RemoteObject.php");
-    _eval(swoole_library_source_core_remote_object_server, "@swoole/library/core/RemoteObject/Server.php");
-    _eval(swoole_library_source_core_remote_object_context, "@swoole/library/core/RemoteObject/Context.php");
-    _eval(swoole_library_source_core_remote_object_client, "@swoole/library/core/RemoteObject/Client.php");
-    _eval(swoole_library_source_core_remote_object_exception, "@swoole/library/core/RemoteObject/Exception.php");
-    _eval(swoole_library_source_core_remote_object_proxy_trait, "@swoole/library/core/RemoteObject/ProxyTrait.php");
-    _eval(swoole_library_source_core_server_admin, "@swoole/library/core/Server/Admin.php");
-    _eval(swoole_library_source_core_server_helper, "@swoole/library/core/Server/Helper.php");
-    _eval(swoole_library_source_core_name_resolver, "@swoole/library/core/NameResolver.php");
-    _eval(swoole_library_source_core_name_resolver_exception, "@swoole/library/core/NameResolver/Exception.php");
-    _eval(swoole_library_source_core_name_resolver_cluster, "@swoole/library/core/NameResolver/Cluster.php");
-    _eval(swoole_library_source_core_name_resolver_redis, "@swoole/library/core/NameResolver/Redis.php");
-    _eval(swoole_library_source_core_name_resolver_nacos, "@swoole/library/core/NameResolver/Nacos.php");
-    _eval(swoole_library_source_core_name_resolver_registration, "@swoole/library/core/NameResolver/Registration.php");
-    _eval(swoole_library_source_core_name_resolver_service_registration, "@swoole/library/core/NameResolver/ServiceRegistration.php");
-    _eval(swoole_library_source_core_name_resolver_consul, "@swoole/library/core/NameResolver/Consul.php");
-    _eval(swoole_library_source_core_thread_pool, "@swoole/library/core/Thread/Pool.php");
-    _eval(swoole_library_source_core_thread_runnable, "@swoole/library/core/Thread/Runnable.php");
-    _eval(swoole_library_source_core_coroutine_functions, "@swoole/library/core/Coroutine/functions.php");
-    _eval(swoole_library_source_ext_curl, "@swoole/library/ext/curl.php");
-    _eval(swoole_library_source_ext_sockets, "@swoole/library/ext/sockets.php");
-    _eval(swoole_library_source_ext_standard, "@swoole/library/ext/standard.php");
-    _eval(swoole_library_source_ext_mongodb, "@swoole/library/ext/mongodb.php");
-    _eval(swoole_library_source_functions, "@swoole/library/functions.php");
-    _eval(swoole_library_source_alias, "@swoole/library/alias.php");
+#ifdef SW_THREAD
+    std::unique_lock<std::mutex> lock(swoole_library_mutex);
+#endif
+
+    old_compile_string = zend_compile_string;
+    zend_compile_string = _compile_string;
+
+    void (*old_zend_execute_ex)(zend_execute_data * execute_data) = zend_execute_ex;
+    zend_execute_ex = execute_ex;
+
+    zend_try {
+        _eval(swoole_library_source_constants, "@swoole/library/constants.php");
+        _eval(swoole_library_source_std_exec, "@swoole/library/std/exec.php");
+        _eval(swoole_library_source_core_constant, "@swoole/library/core/Constant.php");
+        _eval(swoole_library_source_core_string_object, "@swoole/library/core/StringObject.php");
+        _eval(swoole_library_source_core_multibyte_string_object, "@swoole/library/core/MultibyteStringObject.php");
+        _eval(swoole_library_source_core_exception_array_key_not_exists, "@swoole/library/core/Exception/ArrayKeyNotExists.php");
+        _eval(swoole_library_source_core_array_object, "@swoole/library/core/ArrayObject.php");
+        _eval(swoole_library_source_core_object_proxy, "@swoole/library/core/ObjectProxy.php");
+        _eval(swoole_library_source_core_coroutine_wait_group, "@swoole/library/core/Coroutine/WaitGroup.php");
+        _eval(swoole_library_source_core_coroutine_server, "@swoole/library/core/Coroutine/Server.php");
+        _eval(swoole_library_source_core_coroutine_server_connection, "@swoole/library/core/Coroutine/Server/Connection.php");
+        _eval(swoole_library_source_core_coroutine_barrier, "@swoole/library/core/Coroutine/Barrier.php");
+        _eval(swoole_library_source_core_coroutine_http_client_proxy, "@swoole/library/core/Coroutine/Http/ClientProxy.php");
+        _eval(swoole_library_source_core_coroutine_http_functions, "@swoole/library/core/Coroutine/Http/functions.php");
+        _eval(swoole_library_source_core_coroutine_http2_multiplex_client, "@swoole/library/core/Coroutine/Http2/MultiplexClient.php");
+        _eval(swoole_library_source_core_connection_pool, "@swoole/library/core/ConnectionPool.php");
+        _eval(swoole_library_source_core_database_object_proxy, "@swoole/library/core/Database/ObjectProxy.php");
+        _eval(swoole_library_source_core_database_mysqli_config, "@swoole/library/core/Database/MysqliConfig.php");
+        _eval(swoole_library_source_core_database_mysqli_exception, "@swoole/library/core/Database/MysqliException.php");
+        _eval(swoole_library_source_core_database_mysqli_pool, "@swoole/library/core/Database/MysqliPool.php");
+        _eval(swoole_library_source_core_database_mysqli_proxy, "@swoole/library/core/Database/MysqliProxy.php");
+        _eval(swoole_library_source_core_database_mysqli_statement_proxy, "@swoole/library/core/Database/MysqliStatementProxy.php");
+        _eval(swoole_library_source_core_database_detects_lost_connections, "@swoole/library/core/Database/DetectsLostConnections.php");
+        _eval(swoole_library_source_core_database_pdo_config, "@swoole/library/core/Database/PDOConfig.php");
+        _eval(swoole_library_source_core_database_pdo_pool, "@swoole/library/core/Database/PDOPool.php");
+        _eval(swoole_library_source_core_database_pdo_proxy, "@swoole/library/core/Database/PDOProxy.php");
+        _eval(swoole_library_source_core_database_pdo_statement_proxy, "@swoole/library/core/Database/PDOStatementProxy.php");
+        _eval(swoole_library_source_core_database_redis_config, "@swoole/library/core/Database/RedisConfig.php");
+        _eval(swoole_library_source_core_database_redis_pool, "@swoole/library/core/Database/RedisPool.php");
+        _eval(swoole_library_source_core_http_status, "@swoole/library/core/Http/Status.php");
+        _eval(swoole_library_source_core_curl_exception, "@swoole/library/core/Curl/Exception.php");
+        _eval(swoole_library_source_core_curl_handler, "@swoole/library/core/Curl/Handler.php");
+        _eval(swoole_library_source_core_process_manager, "@swoole/library/core/Process/Manager.php");
+        _eval(swoole_library_source_core_remote_object, "@swoole/library/core/RemoteObject.php");
+        _eval(swoole_library_source_core_remote_object_server, "@swoole/library/core/RemoteObject/Server.php");
+        _eval(swoole_library_source_core_remote_object_context, "@swoole/library/core/RemoteObject/Context.php");
+        _eval(swoole_library_source_core_remote_object_client, "@swoole/library/core/RemoteObject/Client.php");
+        _eval(swoole_library_source_core_remote_object_exception, "@swoole/library/core/RemoteObject/Exception.php");
+        _eval(swoole_library_source_core_remote_object_proxy_trait, "@swoole/library/core/RemoteObject/ProxyTrait.php");
+        _eval(swoole_library_source_core_server_admin, "@swoole/library/core/Server/Admin.php");
+        _eval(swoole_library_source_core_server_helper, "@swoole/library/core/Server/Helper.php");
+        _eval(swoole_library_source_core_name_resolver, "@swoole/library/core/NameResolver.php");
+        _eval(swoole_library_source_core_name_resolver_exception, "@swoole/library/core/NameResolver/Exception.php");
+        _eval(swoole_library_source_core_name_resolver_cluster, "@swoole/library/core/NameResolver/Cluster.php");
+        _eval(swoole_library_source_core_name_resolver_redis, "@swoole/library/core/NameResolver/Redis.php");
+        _eval(swoole_library_source_core_name_resolver_nacos, "@swoole/library/core/NameResolver/Nacos.php");
+        _eval(swoole_library_source_core_name_resolver_registration, "@swoole/library/core/NameResolver/Registration.php");
+        _eval(swoole_library_source_core_name_resolver_service_registration, "@swoole/library/core/NameResolver/ServiceRegistration.php");
+        _eval(swoole_library_source_core_name_resolver_consul, "@swoole/library/core/NameResolver/Consul.php");
+        _eval(swoole_library_source_core_thread_pool, "@swoole/library/core/Thread/Pool.php");
+        _eval(swoole_library_source_core_thread_runnable, "@swoole/library/core/Thread/Runnable.php");
+        _eval(swoole_library_source_core_coroutine_functions, "@swoole/library/core/Coroutine/functions.php");
+        _eval(swoole_library_source_ext_curl, "@swoole/library/ext/curl.php");
+        _eval(swoole_library_source_ext_sockets, "@swoole/library/ext/sockets.php");
+        _eval(swoole_library_source_ext_standard, "@swoole/library/ext/standard.php");
+        _eval(swoole_library_source_ext_mongodb, "@swoole/library/ext/mongodb.php");
+        _eval(swoole_library_source_functions, "@swoole/library/functions.php");
+        _eval(swoole_library_source_alias, "@swoole/library/alias.php");
+    }
+    zend_catch {
+        zend_compile_string = old_compile_string;
+        zend_execute_ex = old_zend_execute_ex;
+#ifdef SW_THREAD
+        lock.unlock();
+#endif
+        zend_bailout();
+    }
+    zend_end_try();
+
+    zend_compile_string = old_compile_string;
+    zend_execute_ex = old_zend_execute_ex;
 }
