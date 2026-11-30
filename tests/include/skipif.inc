@@ -138,6 +138,12 @@ function skip_if_no_http2()
     skip('no http2', !class_exists(Swoole\Http2\Request::class, false));
 }
 
+function skip_if_curl_no_http2(): void
+{
+    skip_if_function_not_exist('curl_init');
+    skip_if_constant_not_defined('CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE');
+    skip('libcurl has no HTTP/2 support', !(curl_version()['features'] & CURL_VERSION_HTTP2));
+}
 
 function skip_if_no_ipv6()
 {

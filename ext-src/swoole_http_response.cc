@@ -302,16 +302,12 @@ static void http_response_add_custom_header(String *http_buffer, const char *key
 }
 
 #ifdef SW_HAVE_COMPRESSION
-static bool http_response_vary_contains_encoding(zval *value) {
-    if (ZVAL_IS_NULL(value)) {
+bool http_response_vary_contains_encoding(const char *value, size_t length) {
+    if (swoole_http_has_crlf(value, length)) {
         return false;
     }
-    zend::String str(value);
-    if (swoole_http_has_crlf(str.val(), str.len())) {
-        return false;
-    }
-    const char *end = str.val() + str.len();
-    for (const char *token = str.val(); token < end;) {
+    const char *end = value + length;
+    for (const char *token = value; token < end;) {
         const char *comma = static_cast<const char *>(memchr(token, ',', end - token));
         const char *token_end = comma ? comma : end;
         while (token < token_end && (*token == ' ' || *token == '\t')) {
@@ -348,8 +344,11 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
     uint32_t header_flags = 0x0;
 #ifdef SW_HAVE_COMPRESSION
     // Identity responses need the same cache key as their compressed counterparts, even without Accept-Encoding.
+    // HEAD/304 describe a negotiated representation without sending a body.
     bool vary_accept_encoding =
-        enable_compression && body && length >= compression_min_length && !send_chunked && !upgrade;
+        enable_compression && !send_chunked && !upgrade &&
+        (parser.method == HTTP_HEAD || response.status == SW_HTTP_NOT_MODIFIED ||
+         (body && length >= compression_min_length));
     bool vary_contains_encoding = false;
 #endif
     zval *zheader =
@@ -361,6 +360,25 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
         zval *zvalue;
         zend_string *string_key;
         zend_ulong num_key;
+#ifdef SW_HAVE_COMPRESSION
+        // Normalize once and emit the same bytes that were scanned, so a Stringable header cannot
+        // report one value to the scanner and another to the client.
+        auto add_vary_header = [&](zend_string *key, zval *value) {
+            if (ZVAL_IS_NULL(value)) {
+                return;
+            }
+            zend::String str_value(value);
+            str_value.rtrim();
+            if (swoole_http_has_crlf(str_value.val(), str_value.len())) {
+                return;
+            }
+            vary_contains_encoding |= http_response_vary_contains_encoding(str_value.val(), str_value.len());
+            http_buffer->append(ZSTR_VAL(key), ZSTR_LEN(key));
+            http_buffer->append(SW_STRL(": "));
+            http_buffer->append(str_value.val(), str_value.len());
+            http_buffer->append(SW_STRL("\r\n"));
+        };
+#endif
 
         ZEND_HASH_FOREACH_KEY_VAL(Z_ARRVAL_P(zheader), num_key, string_key, zvalue) {
             if (!string_key) {
@@ -374,7 +392,8 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
 
             if (key_header > 0) {
 #ifdef SW_HAVE_COMPRESSION
-                if (key_header == HTTP_HEADER_CONTENT_TYPE && enable_compression && compression_types) {
+                if (key_header == HTTP_HEADER_CONTENT_TYPE && enable_compression && compression_types &&
+                    (accept_compression || vary_accept_encoding)) {
                     content_type = zval_get_string(zvalue);
                 }
                 if (key_header == HTTP_HEADER_CONTENT_ENCODING && ZVAL_IS_STRING(zvalue)) {
@@ -409,7 +428,8 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
                 SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(zvalue), zvalue_2) {
 #ifdef SW_HAVE_COMPRESSION
                     if (vary_accept_encoding && SW_STRCASEEQ(ZSTR_VAL(string_key), ZSTR_LEN(string_key), "vary")) {
-                        vary_contains_encoding |= http_response_vary_contains_encoding(zvalue_2);
+                        add_vary_header(string_key, zvalue_2);
+                        continue;
                     }
 #endif
                     http_response_add_custom_header(http_buffer, ZSTR_VAL(string_key), ZSTR_LEN(string_key), zvalue_2);
@@ -418,7 +438,8 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
             } else {
 #ifdef SW_HAVE_COMPRESSION
                 if (vary_accept_encoding && SW_STRCASEEQ(ZSTR_VAL(string_key), ZSTR_LEN(string_key), "vary")) {
-                    vary_contains_encoding |= http_response_vary_contains_encoding(zvalue);
+                    add_vary_header(string_key, zvalue);
+                    continue;
                 }
 #endif
                 http_response_add_custom_header(http_buffer, ZSTR_VAL(string_key), ZSTR_LEN(string_key), zvalue);
@@ -427,7 +448,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
         ZEND_HASH_FOREACH_END();
 
 #ifdef SW_HAVE_COMPRESSION
-        if (enable_compression && compression_types) {
+        if (enable_compression && compression_types && (accept_compression || vary_accept_encoding)) {
             std::string str_content_type = content_type ? std::string(ZSTR_VAL(content_type), ZSTR_LEN(content_type))
                                                         : std::string(ZEND_STRL(SW_HTTP_DEFAULT_CONTENT_TYPE));
             const bool compressible = compression_types->find(str_content_type) != compression_types->end();
