@@ -53,7 +53,7 @@ static double http2_server_now() {
 static double http2_server_send_timeout(HttpContext *ctx) {
     double timeout;
     if (ctx->is_co_socket()) {
-        timeout = ctx->get_co_socket()->get_timeout(SW_TIMEOUT_WRITE);
+        timeout = ctx->http2_write_timeout;
     } else {
 #ifndef _WIN32
         timeout = ctx->get_async_server()->send_timeout;
@@ -65,18 +65,23 @@ static double http2_server_send_timeout(HttpContext *ctx) {
     return timeout > 0 ? timeout : SW_SOCKET_DEFAULT_WRITE_TIMEOUT;
 }
 
+// Kept per coroutine: other coroutines can write to the same response at the same time
+static double &http2_server_write_deadline() {
+    return swoole::PHPCoroutine::get_context()->http2_write_deadline;
+}
+
 class Http2WriteDeadline {
-    HttpContext *ctx_;
+    double &deadline_;
     double previous_;
 
   public:
-    explicit Http2WriteDeadline(HttpContext *ctx) : ctx_(ctx), previous_(ctx->http2_write_deadline) {
-        if (previous_ == 0) {
-            ctx->http2_write_deadline = http2_server_now() + http2_server_send_timeout(ctx);
-        }
+    explicit Http2WriteDeadline(double deadline) : deadline_(http2_server_write_deadline()), previous_(deadline_) {
+        deadline_ = deadline;
     }
+    explicit Http2WriteDeadline(HttpContext *ctx)
+        : Http2WriteDeadline(http2_server_now() + http2_server_send_timeout(ctx)) {}
     ~Http2WriteDeadline() {
-        ctx_->http2_write_deadline = previous_;
+        deadline_ = previous_;
     }
 };
 
@@ -138,7 +143,7 @@ static bool http2_server_write_timed_out(const std::shared_ptr<Http2Session> &se
 
 static bool http2_server_wait_send_buffer(HttpContext *ctx, const std::shared_ptr<Http2Session> &session) {
 #ifndef _WIN32
-    double remaining = ctx->http2_write_deadline - http2_server_now();
+    double remaining = http2_server_write_deadline() - http2_server_now();
     if (remaining <= 0) {
         return http2_server_write_timed_out(session);
     }
@@ -202,9 +207,7 @@ class Http2WriteLock {
         long cid = Coroutine::get_current_cid();
         session_ = session;
         socket_ = socket;
-        double timeout = socket->get_timeout(SW_TIMEOUT_WRITE);
-        deadline_ =
-            deadline > 0 ? deadline : http2_server_now() + (timeout > 0 ? timeout : SW_SOCKET_DEFAULT_WRITE_TIMEOUT);
+        deadline_ = deadline > 0 ? deadline : http2_server_now() + http2_server_send_timeout(session->default_ctx);
         if (session->terminating) {
             return false;
         }
@@ -279,11 +282,11 @@ class Http2::HeaderTurn {
         return session_->write_lock && session_->write_lock->is_full();
     }
 
-    bool take(HttpContext *ctx) {
+    bool take() {
         if (!session_->write_lock) {
             session_->write_lock = std::make_unique<swoole::coroutine::Channel>(1);
         }
-        double remaining = ctx->http2_write_deadline - http2_server_now();
+        double remaining = http2_server_write_deadline() - http2_server_now();
         if (remaining <= 0) {
             return http2_server_write_timed_out(session_);
         }
@@ -921,7 +924,7 @@ bool swoole_http2_server_coro_send(HttpContext *ctx, const char *data, size_t le
         return false;
     }
     Http2WriteLock lock;
-    return lock.lock(ctx->get_co_socket(), iter->second, ctx->http2_write_deadline) && lock.write(data, length);
+    return lock.lock(ctx->get_co_socket(), iter->second, http2_server_write_deadline()) && lock.write(data, length);
 }
 
 void swoole_http2_server_coro_write_queued(SocketImpl *socket) {
@@ -936,6 +939,8 @@ void swoole_http2_server_coro_write_queued(SocketImpl *socket) {
 }
 
 bool swoole_http2_server_ping(HttpContext *ctx) {
+    // Sent with the transport's own timeout, not that of an operation running on this coroutine
+    Http2WriteDeadline deadline(0.0);
     char frame[SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_FRAME_PING_PAYLOAD_SIZE] = {};
     Http2::set_frame_header(frame, SW_HTTP2_TYPE_PING, SW_HTTP2_FRAME_PING_PAYLOAD_SIZE, SW_HTTP2_FLAG_NONE, 0);
     return ctx->send(ctx, frame, SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_FRAME_PING_PAYLOAD_SIZE);
@@ -948,6 +953,7 @@ static bool http2_server_send_setting_ack(HttpContext *ctx) {
 }
 
 bool swoole_http2_server_goaway(HttpContext *ctx, zend_long error_code, zend_string *sdata) {
+    Http2WriteDeadline deadline(0.0);
     const char *debug_data = sdata ? ZSTR_VAL(sdata) : nullptr;
     size_t debug_data_len = sdata ? ZSTR_LEN(sdata) : 0;
     auto client = http2_sessions[ctx->fd];
@@ -1002,7 +1008,7 @@ bool Http2Stream::send_header_block(const String *frame, const std::shared_ptr<H
 bool Http2Stream::send_header(const String *body, bool end_stream, const std::shared_ptr<Http2Session> &session) const {
     Http2WriteLock lock;
     if (ctx->is_co_socket() &&
-        (!lock.lock(ctx->get_co_socket(), session, ctx->http2_write_deadline) || !lock.flush())) {
+        (!lock.lock(ctx->get_co_socket(), session, http2_server_write_deadline()) || !lock.flush())) {
         return false;
     }
     String *http_buffer = lock.get_write_buffer(ctx);
@@ -1047,7 +1053,7 @@ bool Http2Stream::send_header(const String *body, bool end_stream, const std::sh
 bool Http2Stream::send_end_stream_data_frame(const std::shared_ptr<Http2Session> &session) const {
     Http2WriteLock lock;
     if (ctx->is_co_socket() &&
-        (!lock.lock(ctx->get_co_socket(), session, ctx->http2_write_deadline) || !lock.flush())) {
+        (!lock.lock(ctx->get_co_socket(), session, http2_server_write_deadline()) || !lock.flush())) {
         return false;
     }
     if (session->get_stream(id).get() != this) {
@@ -1070,7 +1076,8 @@ static bool http2_server_check_stream(const std::shared_ptr<Http2Session> &sessi
 bool Http2Stream::send_frame(const char *frame, size_t length, Http2::HeaderTurn *turn) const {
 #ifndef _WIN32
     if (!ctx->is_co_socket()) {
-        if (sw_unlikely(ctx->http2_write_deadline > 0 && http2_server_now() >= ctx->http2_write_deadline)) {
+        const double deadline = http2_server_write_deadline();
+        if (sw_unlikely(deadline > 0 && http2_server_now() >= deadline)) {
             auto iter = http2_sessions.find(ctx->fd);
             if (iter != http2_sessions.end()) {
                 return http2_server_write_timed_out(iter->second);
@@ -1109,7 +1116,7 @@ bool Http2Stream::send_frame(const char *frame, size_t length, Http2::HeaderTurn
             }
         };
         if (turn) {
-            if (!turn->take(ctx)) {
+            if (!turn->take()) {
                 return false;
             }
             if (queued) {
@@ -1148,7 +1155,6 @@ static bool http2_server_wait_for_window(const std::shared_ptr<Http2Session> &se
     if (!stream) {
         return false;
     }
-    auto *ctx = stream->ctx;
     while (true) {
         if (session->terminating || !http2_server_check_stream(session, stream.get())) {
             return false;
@@ -1168,7 +1174,7 @@ static bool http2_server_wait_for_window(const std::shared_ptr<Http2Session> &se
         };
         // Registration and the predicate check do not yield. Notifications are retained by the channel, and
         // cancellation (including a throwing cancellation) removes the registration on every exit path.
-        double remaining = ctx->http2_write_deadline - http2_server_now();
+        double remaining = http2_server_write_deadline() - http2_server_now();
         if (remaining <= 0) {
             return http2_server_write_timed_out(session);
         }
@@ -1223,7 +1229,7 @@ bool Http2Stream::send_body(
             return false;
         }
         Http2WriteLock lock;
-        if (co_socket && (!lock.lock(ctx->get_co_socket(), session, ctx->http2_write_deadline) || !lock.flush() ||
+        if (co_socket && (!lock.lock(ctx->get_co_socket(), session, http2_server_write_deadline()) || !lock.flush() ||
                           !http2_server_check_stream(session, this))) {
             return false;
         }
@@ -1283,7 +1289,7 @@ bool Http2Stream::send_body(
 bool Http2Stream::send_trailer(const std::shared_ptr<Http2Session> &session) const {
     Http2WriteLock lock;
     if (ctx->is_co_socket() &&
-        (!lock.lock(ctx->get_co_socket(), session, ctx->http2_write_deadline) || !lock.flush())) {
+        (!lock.lock(ctx->get_co_socket(), session, http2_server_write_deadline()) || !lock.flush())) {
         return false;
     }
     String *http_buffer = lock.get_write_buffer(ctx);
@@ -1474,7 +1480,8 @@ static bool http2_server_sync_write(const std::shared_ptr<Http2Session> &session
         offset += length;
     }
 
-    if (sw_unlikely(ctx->http2_write_deadline > 0 && http2_server_now() >= ctx->http2_write_deadline)) {
+    const double deadline = http2_server_write_deadline();
+    if (sw_unlikely(deadline > 0 && http2_server_now() >= deadline)) {
         return http2_server_write_timed_out(session);
     }
     // Submit all frames as one logical send. Partial socket writes remain in the transport's output
@@ -1625,7 +1632,6 @@ static bool http2_server_send_status_code(HttpContext *ctx, int status_code) {
 }
 
 static bool http2_server_send_range_file(HttpContext *ctx, StaticHandler *handler) {
-    Http2WriteDeadline deadline(ctx);
     auto client = http2_sessions[ctx->fd];
     auto stream = client->get_stream(ctx->stream_id);
 

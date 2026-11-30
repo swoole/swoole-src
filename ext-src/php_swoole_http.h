@@ -193,8 +193,8 @@ struct Context {
 
     zval zsocket;
     uint32_t stream_id;
-    // One deadline covers HTTP/2 write-lock, flow-control and socket waits.
-    double http2_write_deadline = 0;
+    // The coroutine server's socket write timeout. Writers change the socket's timeout while they send.
+    double http2_write_timeout = 0;
     bool http2_send_result = true;
     std::shared_ptr<Http2HeaderSnapshot> http2_header_snapshot;
     String *write_buffer;

@@ -81,6 +81,8 @@ struct PHPContext {
     bool callback_running;
     // The coroutine is waiting to send an already encoded HTTP/2 header block.
     bool http2_header_send_pending;
+    // One deadline covers an HTTP/2 response operation's write-lock, flow-control and socket waits.
+    double http2_write_deadline;
     int error_reporting;
     Coroutine *co;
     zend_fcall_info fci;
