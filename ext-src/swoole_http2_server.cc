@@ -703,6 +703,17 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
     uint32_t header_flags = 0x0;
     std::vector<std::string> content_lengths;
 
+    // Identity responses share the cache key of their compressed counterparts.
+    bool vary_accept_encoding = false;
+    bool vary_contains_encoding = false;
+#ifdef SW_HAVE_COMPRESSION
+    // HEAD/304 carry no body but still describe a negotiated representation.
+    vary_accept_encoding =
+        ctx->enable_compression && !ctx->send_chunked &&
+        (ctx->parser.method == HTTP_HEAD || ctx->response.status == SW_HTTP_NOT_MODIFIED ||
+         (body && body->length >= ctx->compression_min_length));
+#endif
+
     // headers
     if (ZVAL_IS_ARRAY(zheader)) {
         const char *key;
@@ -711,8 +722,7 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
         int type;
 
         zend_string *content_type = nullptr;
-        auto add_header =
-            [ctx, &content_type, &content_lengths](
+        auto add_header = [ctx, &content_type, &content_lengths, &vary_accept_encoding, &vary_contains_encoding](
                 Http2::HeaderSet &headers, const char *key, size_t l_key, zval *value, uint32_t &header_flags) {
                 if (ZVAL_IS_NULL(value)) {
                     return;
@@ -737,17 +747,29 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
 #ifdef SW_HAVE_COMPRESSION
                     // The application owns the representation encoding; do not compress it again.
                     ctx->accept_compression = 0;
+                    vary_accept_encoding = false;
 #endif
                     // An empty value keeps the field explicit without emitting it, like other known headers.
                     if (str_value.len() == 0) {
                         return;
                     }
+                } else if (SW_STRCASEEQ(key, l_key, "vary")) {
+                    if (str_value.len() == 0) {
+                        return;
+                    }
+#ifdef SW_HAVE_COMPRESSION
+                    if (vary_accept_encoding) {
+                        vary_contains_encoding |= http_response_vary_contains_encoding(str_value.val(), str_value.len());
+                    }
+#endif
                 } else if (SW_STRCASEEQ(key, l_key, "date")) {
                     header_flags |= HTTP_HEADER_DATE;
                 } else if (SW_STRCASEEQ(key, l_key, "content-type")) {
                     header_flags |= HTTP_HEADER_CONTENT_TYPE;
 #ifdef SW_HAVE_COMPRESSION
-                    if (ctx->accept_compression && ctx->compression_types) {
+                    // Filter by MIME even for identity requests, but skip when neither automatic
+                    // compression nor automatic Vary generation is active.
+                    if (ctx->compression_types && (ctx->accept_compression || vary_accept_encoding)) {
                         content_type = zval_get_string(value);
                     }
 #endif
@@ -773,10 +795,12 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
         (void) type;
 
 #ifdef SW_HAVE_COMPRESSION
-        if (ctx->accept_compression && ctx->compression_types) {
+        if (ctx->compression_types && (ctx->accept_compression || vary_accept_encoding)) {
             std::string str_content_type = content_type ? std::string(ZSTR_VAL(content_type), ZSTR_LEN(content_type))
                                                         : std::string(ZEND_STRL(SW_HTTP_DEFAULT_CONTENT_TYPE));
-            ctx->accept_compression = ctx->compression_types->find(str_content_type) != ctx->compression_types->end();
+            const bool compressible = ctx->compression_types->find(str_content_type) != ctx->compression_types->end();
+            ctx->accept_compression = ctx->accept_compression && compressible;
+            vary_accept_encoding = vary_accept_encoding && compressible;
         }
         // Released unconditionally: an application content-encoding can clear accept_compression
         // after content-type was captured, which would skip the refinement above.
@@ -840,6 +864,12 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
             headers.add(ZEND_STRL("content-length"), intbuf[1], ret);
         }
     }
+
+#ifdef SW_HAVE_COMPRESSION
+    if (vary_accept_encoding && !vary_contains_encoding) {
+        headers.add(ZEND_STRL("vary"), ZEND_STRL("Accept-Encoding"));
+    }
+#endif
 
     auto session = http2_sessions.find(ctx->fd);
     if (session == http2_sessions.end() || !session->second->get_stream(ctx->stream_id)) {
