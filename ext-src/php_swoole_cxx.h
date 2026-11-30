@@ -75,6 +75,7 @@
     _(SW_ZEND_STR_IN_COROUTINE,             "in_coroutine") \
     _(SW_ZEND_STR_PRIVATE_DATA,             "private_data") \
     _(SW_ZEND_STR_CLASS_NAME_RESOLVER,      "Swoole\\NameResolver") \
+    _(SW_ZEND_STR_CLASS_NAME_RESOLVER_CLUSTER, "Swoole\\NameResolver\\Cluster") \
     _(SW_ZEND_STR_SOCKET,                   "socket") \
     _(SW_ZEND_STR_ADDR_LOOPBACK_V4,         "127.0.0.1") \
     _(SW_ZEND_STR_ADDR_LOOPBACK_V6,         "::1")  \

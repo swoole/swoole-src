@@ -229,8 +229,6 @@ bool php_swoole_name_resolver_add(zval *zresolver) {
     return true;
 }
 
-static SW_THREAD_LOCAL zend_class_entry *cluster_ce = nullptr;
-
 std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolver::Context *ctx, void *_resolver) {
     zval retval;
     ZVAL_UNDEF(&retval);
@@ -251,12 +249,8 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
             return "";
         }
         if (Z_TYPE(retval) == IS_OBJECT) {
-            if (sw_unlikely(!cluster_ce)) {
-                zend_string *class_name = zend_string_init(ZEND_STRL("Swoole\\NameResolver\\Cluster"), false);
-                cluster_ce = zend_lookup_class(class_name);
-                zend_string_release(class_name);
-            }
-
+            // The CE is request-owned, so it must not be cached; the lowercase known string keeps this allocation-free.
+            zend_class_entry *cluster_ce = zend_lookup_class(SW_ZSTR_KNOWN(SW_ZEND_STR_CLASS_NAME_RESOLVER_CLUSTER));
             if (sw_unlikely(!cluster_ce) || !instanceof_function(Z_OBJCE(retval), cluster_ce)) {
                 zval_ptr_dtor(&retval);
                 zend_type_error("NameResolver::lookup() must return a Cluster, node array, IP string, false or null");
