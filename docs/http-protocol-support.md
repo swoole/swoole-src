@@ -183,6 +183,11 @@ uses `send_timeout` for its HTTP/2 sends. A nonpositive timeout uses a finite
 60-second HTTP/2 send deadline. Unrelated PINGs and other streams do not renew a
 blocked operation's deadline.
 
+Concurrent operations keep independent deadlines, including operations on the
+same response. The coroutine server captures the configured write timeout once
+per HTTP/2 connection; another stream's temporary socket timeout does not shorten
+a new operation's budget.
+
 When the deadline expires, the server terminates the connection and releases its
 waiting senders. It attempts GOAWAY with NO_ERROR and timeout debug information
 when the output is at a complete-frame boundary. This final write is limited to

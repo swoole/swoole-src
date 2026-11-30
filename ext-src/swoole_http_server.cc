@@ -290,7 +290,6 @@ void HttpContext::copy(const HttpContext *ctx) {
     send = ctx->send;
     sendfile = ctx->sendfile;
     close = ctx->close;
-    http2_write_timeout = ctx->http2_write_timeout;
     onBeforeRequest = ctx->onBeforeRequest;
     onAfterResponse = ctx->onAfterResponse;
 }

@@ -28,7 +28,12 @@ $pm->parentFunc = function () use ($pm) {
         while (!isset($peer->ended[1])) {
             Assert::notSame($peer->read()['type'], SWOOLE_HTTP2_TYPE_GOAWAY);
         }
-        Assert::same($peer->bodies[1], 'xA' . str_repeat('B', 100) . 'C');
+        // Concurrent writes may resume in either order; A can split B's DATA frames.
+        $body = $peer->bodies[1];
+        Assert::same($body[0], 'x');
+        Assert::same(substr($body, -1), 'C');
+        Assert::same(substr_count($body, 'A'), 1);
+        Assert::same(str_replace('A', '', $body), 'x' . str_repeat('B', 100) . 'C');
         $peer->close();
     } finally {
         $pm->kill();

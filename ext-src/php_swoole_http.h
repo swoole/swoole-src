@@ -193,8 +193,6 @@ struct Context {
 
     zval zsocket;
     uint32_t stream_id;
-    // The coroutine server's socket write timeout. Writers change the socket's timeout while they send.
-    double http2_write_timeout = 0;
     bool http2_send_result = true;
     std::shared_ptr<Http2HeaderSnapshot> http2_header_snapshot;
     String *write_buffer;
@@ -342,6 +340,8 @@ class Cookie {
 }  // namespace http
 
 namespace http2 {
+class WriteOperation;
+
 class Stream {
   public:
     enum class ReceivePhase : uint8_t { HEADERS, BODY, TRAILERS, COMPLETE };
@@ -362,21 +362,27 @@ class Stream {
     Stream(const Session *client, uint32_t _id);
     ~Stream();
 
-    bool send_header(const String *body, bool end_stream, const std::shared_ptr<Session> &session) const;
+    bool send_header(const String *body,
+                     bool end_stream,
+                     const std::shared_ptr<Session> &session,
+                     const WriteOperation &operation) const;
     bool send_body(const String *body,
                    bool end_stream,
                    const std::shared_ptr<Session> &session,
+                   const WriteOperation &operation,
                    off_t offset = 0,
                    size_t length = 0);
-    bool send_end_stream_data_frame(const std::shared_ptr<Session> &session) const;
-    bool send_trailer(const std::shared_ptr<Session> &session) const;
+    bool send_end_stream_data_frame(const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
+    bool send_trailer(const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
 
     bool reset(uint32_t error_code) const;
 
   private:
-    bool send_header_block(const String *frame, const std::shared_ptr<Session> &session) const;
+    bool send_header_block(const String *frame,
+                           const std::shared_ptr<Session> &session,
+                           const WriteOperation &operation) const;
     // A header block passes the connection's turn; DATA passes nullptr
-    bool send_frame(const char *frame, size_t length, HeaderTurn *turn) const;
+    bool send_frame(const char *frame, size_t length, HeaderTurn *turn, const WriteOperation &operation) const;
 };
 
 class Session : public std::enable_shared_from_this<Session> {
@@ -403,6 +409,8 @@ class Session : public std::enable_shared_from_this<Session> {
     std::unique_ptr<coroutine::Channel> write_lock;
     long write_owner = 0;
     long reader_cid = 0;
+    // Capture configuration before a writer temporarily replaces the shared socket's timeout.
+    double write_timeout = 0;
     std::string queued_frames;
     bool queued_partial = false;
     bool terminating = false;

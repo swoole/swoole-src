@@ -193,7 +193,7 @@ class HttpServer {
         session->write_lock = std::make_unique<coroutine::Channel>(1);
         session->reader_cid = Coroutine::get_current_cid();
         ctx->send = swoole_http2_server_coro_send;
-        ctx->http2_write_timeout = sock->get_timeout(SW_TIMEOUT_WRITE);
+        session->write_timeout = sock->get_timeout(SW_TIMEOUT_WRITE);
 
         char setting_frame[SW_HTTP2_SETTING_FRAME_SIZE];
         size_t setting_frame_length = http2::pack_setting_frame(setting_frame, session->local_settings, true);
