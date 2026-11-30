@@ -110,6 +110,11 @@ bool UringSocket::wait_for_pending_io() {
         return Socket::wait_for_pending_io();
     }
     while (has_bound()) {
+        // The ring is destroyed with the event loop; no completion can arrive for the bound coroutine anymore.
+        if (!SwooleTG.iouring) {
+            set_err(SW_ERROR_CO_CANNOT_CANCEL);
+            return false;
+        }
         if (SwooleTG.iouring->wait_for_completion() < 0) {
             set_err(errno);
             return false;
