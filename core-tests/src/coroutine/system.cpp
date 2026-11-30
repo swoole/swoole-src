@@ -22,6 +22,8 @@
 #include "swoole_pipe.h"
 #include "swoole_signal.h"
 
+#include <future>
+
 using namespace swoole;
 using namespace swoole::test;
 
@@ -148,8 +150,30 @@ TEST(coroutine_system, getaddrinfo_fail) {
 }
 
 TEST(coroutine_system, getaddrinfo_timeout) {
-    test::coroutine::run([](void *arg) {
-        auto ip_list = System::getaddrinfo("w12.baidu.com-not-exists", AF_INET, SOCK_STREAM, 0, "http", 0.005);
+    const auto core_workers = SwooleG.aio_core_worker_num;
+    const auto max_workers = SwooleG.aio_worker_num;
+    SwooleG.aio_core_worker_num = SwooleG.aio_worker_num = 1;
+    ON_SCOPE_EXIT {
+        SwooleG.aio_core_worker_num = core_workers;
+        SwooleG.aio_worker_num = max_workers;
+    };
+
+    std::promise<void> release;
+    auto resume = release.get_future();
+    test::coroutine::run([&](void *) {
+        // Release the worker on every exit, including a failed assertion, before reactor cleanup joins it.
+        ON_SCOPE_EXIT {
+            release.set_value();
+        };
+        AsyncEvent barrier{};
+        barrier.object = &resume;
+        barrier.handler = [](AsyncEvent *event) { static_cast<std::future<void> *>(event->object)->wait(); };
+        ASSERT_NE(async::dispatch(&barrier), nullptr);
+        ASSERT_EQ(sw_async_threads()->get_worker_num(), 1u);
+
+        // Single-worker FIFO keeps the lookup queued until its coroutine times out. A numeric address
+        // and service avoid external DNS, negative caches and /etc/services after the barrier opens.
+        auto ip_list = System::getaddrinfo("127.0.0.1", AF_INET, SOCK_STREAM, 0, "80", 0.005);
         ASSERT_EQ(ip_list.size(), 0);
         ASSERT_ERREQ(SW_ERROR_CO_TIMEDOUT);
     });
