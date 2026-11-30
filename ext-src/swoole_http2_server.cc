@@ -1182,6 +1182,18 @@ static bool http2_server_wait_for_window(const std::shared_ptr<Http2Session> &se
     }
 }
 
+static void http2_server_refund_send_window(const std::shared_ptr<Http2Session> &session,
+                                            Http2Stream *stream,
+                                            int64_t length) {
+    stream->remote_window_size += length;
+    session->remote_window_size += length;
+    if (stream->remote_window_size > INT32_MAX || session->remote_window_size > INT32_MAX) {
+        http2_server_abort(session, SW_HTTP2_ERROR_FLOW_CONTROL_ERROR, "window overflow after canceled send");
+    } else {
+        session->notify_flow_control_waiters();
+    }
+}
+
 bool Http2Stream::send_body(
     const String *body, bool end_stream, const std::shared_ptr<Http2Session> &session, off_t offset, size_t length) {
     if (!http2_server_check_stream(session, this)) {
@@ -1232,14 +1244,7 @@ bool Http2Stream::send_body(
             // Async sends enqueue complete frames atomically. A reset/cancellation before acceptance must return
             // the reserved connection credit; otherwise unrelated streams eventually stall on a phantom debt.
             if (!co_socket && !frame_sent) {
-                remote_window_size += send_n;
-                session->remote_window_size += send_n;
-                if (remote_window_size > INT32_MAX || session->remote_window_size > INT32_MAX) {
-                    http2_server_abort(
-                        session, SW_HTTP2_ERROR_FLOW_CONTROL_ERROR, "window overflow after canceled send");
-                } else {
-                    session->notify_flow_control_waiters();
-                }
+                http2_server_refund_send_window(session, this, send_n);
             }
         };
 
@@ -1419,6 +1424,73 @@ bool swoole_http2_server_end(HttpContext *ctx, zend_string *sdata) {
     return http2_server_respond(ctx, &http_body);
 }
 
+#ifndef _WIN32
+// A synchronous write cannot yield or report a partial byte count. Reject insufficient credit and
+// oversized transport messages before encoding response headers or accepting any of this chunk's DATA.
+static size_t http2_server_sync_write_size(const std::shared_ptr<Http2Session> &session,
+                                           Http2Stream *stream,
+                                           size_t length) {
+    if (session->terminating || !http2_server_check_stream(session, stream)) {
+        return 0;
+    }
+    const auto credit = std::min(session->remote_window_size, stream->remote_window_size);
+    if (credit <= 0 || length > static_cast<uint64_t>(credit)) {
+        swoole_set_last_error(SW_ERROR_OUTPUT_SEND_YIELD);
+        return 0;
+    }
+
+    const auto frame_size = session->remote_settings.max_frame_size;
+    if (sw_unlikely(frame_size == 0)) {
+        swoole_set_last_error(SW_ERROR_DATA_LENGTH_TOO_LARGE);
+        return 0;
+    }
+    const uint64_t frame_count = (length - 1) / frame_size + 1;
+    const uint64_t wire_size = length + frame_count * SW_HTTP2_FRAME_HEADER_SIZE;
+    const auto *server = stream->ctx->get_async_server();
+    if (wire_size > UINT32_MAX || (server->is_process_mode() && wire_size > server->output_buffer_size)) {
+        swoole_set_last_error(SW_ERROR_DATA_LENGTH_TOO_LARGE);
+        return 0;
+    }
+    return static_cast<size_t>(wire_size);
+}
+
+static bool http2_server_sync_write(const std::shared_ptr<Http2Session> &session,
+                                    Http2Stream *stream,
+                                    const String &body,
+                                    size_t wire_size) {
+    auto *ctx = stream->ctx;
+    auto *buffer = ctx->get_write_buffer();
+    buffer->clear();
+    if (buffer->size < wire_size) {
+        buffer->reserve(wire_size);
+    }
+    const size_t frame_size = session->remote_settings.max_frame_size;
+    for (size_t offset = 0; offset < body.length;) {
+        const size_t length = std::min(frame_size, body.length - offset);
+        char header[SW_HTTP2_FRAME_HEADER_SIZE];
+        Http2::set_frame_header(header, SW_HTTP2_TYPE_DATA, length, SW_HTTP2_FLAG_NONE, stream->id);
+        buffer->append(header, sizeof(header));
+        buffer->append(body.str + offset, length);
+        offset += length;
+    }
+
+    if (sw_unlikely(ctx->http2_write_deadline > 0 && http2_server_now() >= ctx->http2_write_deadline)) {
+        return http2_server_write_timed_out(session);
+    }
+    // Submit all frames as one logical send. Partial socket writes remain in the transport's output
+    // queue; a rejected batch has not accepted a DATA prefix that a retry would duplicate.
+    // Reserve both windows before submission and refund them only when the whole batch is rejected.
+    const auto length = static_cast<int64_t>(body.length);
+    stream->remote_window_size -= length;
+    session->remote_window_size -= length;
+    if (ctx->get_async_server()->send(ctx->fd, buffer->str, buffer->length)) {
+        return true;
+    }
+    http2_server_refund_send_window(session, stream, length);
+    return false;
+}
+#endif
+
 bool swoole_http2_server_write(HttpContext *ctx, zend_string *sdata) {
     Http2WriteDeadline deadline(ctx);
     String chunk = {};
@@ -1429,20 +1501,51 @@ bool swoole_http2_server_write(HttpContext *ctx, zend_string *sdata) {
         return false;
     }
 
-    auto client = http2_sessions[ctx->fd];
+    auto iter = http2_sessions.find(ctx->fd);
+    if (iter == http2_sessions.end()) {
+        return false;
+    }
+    auto client = iter->second;
     auto stream = client->get_stream(ctx->stream_id);
+    if (!stream || client->terminating) {
+        return false;
+    }
+
+#ifndef _WIN32
+    const bool sync_write = !ctx->is_co_socket() && !swoole_coroutine_is_in();
+    size_t wire_size = 0;
+    if (sync_write) {
+        wire_size = http2_server_sync_write_size(client, stream.get(), chunk.length);
+        if (wire_size == 0) {
+            return false;
+        }
+    }
+#endif
 
     ctx->send_chunked = 1;
 
-    if (!ctx->send_header_ && !stream->send_header(nullptr, false, client)) {
-        return false;
+    if (!ctx->send_header_) {
+        if (!stream->send_header(nullptr, false, client)) {
+            return false;
+        }
+
+#ifndef _WIN32
+        if (sync_write) {
+            // PHP header value conversion can re-enter the server and change the available credit.
+            wire_size = http2_server_sync_write_size(client, stream.get(), chunk.length);
+            if (wire_size == 0) {
+                return false;
+            }
+        }
+#endif
     }
 
-    if (!stream->send_body(&chunk, false, client)) {
-        return false;
+#ifndef _WIN32
+    if (sync_write) {
+        return http2_server_sync_write(client, stream.get(), chunk, wire_size);
     }
-
-    return true;
+#endif
+    return stream->send_body(&chunk, false, client);
 }
 
 static bool http2_server_respond(HttpContext *ctx, const String *body) {

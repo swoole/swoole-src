@@ -160,8 +160,15 @@ than delivery to the peer. Further writes to that response are rejected. Header 
 converted on the caller's stack and retained as a snapshot, so conversion
 exceptions remain catchable by that callback and later property mutations do
 not change queued fields. A
-synchronous `write()` cannot suspend for missing credit and can return `false`;
-use coroutine callbacks for streaming writes that need to wait.
+synchronous `write()` cannot suspend. It accepts the entire chunk, or returns
+`false` without submitting any DATA from that call. Both the stream and connection
+must have enough credit for the whole chunk; insufficient credit reports
+`SWOOLE_ERROR_OUTPUT_SEND_YIELD`. After the peer grants credit, the application
+can retry the same chunk without duplicating a prefix. The complete DATA batch,
+including its frame headers, must also fit the PROCESS server's
+`buffer_output_size`. Response headers may already have been sent when output
+backpressure rejects the DATA batch. Use coroutine callbacks for streaming
+writes that need to wait for credit or output capacity.
 
 An application `goaway()` stops accepting new requests while existing streams
 continue to receive DATA, trailers, SETTINGS and WINDOW_UPDATE. Ignored new

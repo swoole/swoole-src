@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Make synchronous HTTP/2 `Response::write()` accept the complete DATA chunk or reject it without sending a prefix, preserving flow-control credit for safe retries after backpressure.
 - Load each thread's embedded PHP library without replacing process-global Zend compiler or executor hooks, avoiding races with running interpreters and retaining local library execution semantics (#6455).
 - Wake concurrent coroutine Socket close callers when the owner's I/O drain fails, preserving the failed attempt's error across retries. Prevent non-coroutine closes from prematurely resuming suspended release callbacks.
 - Fix PHP 8.5 builds with MSVC in C++14 mode by avoiding C++20 designated initializers when registering shutdown functions (#6452).
