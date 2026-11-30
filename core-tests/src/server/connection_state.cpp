@@ -16,6 +16,7 @@ class CloseFactory : public Factory {
     bool throw_notification = false;
     bool reject_close_command = false;
     bool defer_close_command = false;
+    std::function<void(DataHead *)> on_notify;
     std::atomic<size_t> close_commands{0};
     std::atomic<uint32_t> close_flags{0};
 
@@ -29,12 +30,18 @@ class CloseFactory : public Factory {
     bool dispatch(SendData *) override {
         return true;
     }
-    bool notify(DataHead *) override {
+    bool notify(DataHead *event) override {
         notifications++;
         if (throw_notification) {
             throw std::runtime_error("notification failed");
         }
-        return !reject_notification;
+        if (reject_notification) {
+            return false;
+        }
+        if (on_notify) {
+            on_notify(event);
+        }
+        return true;
     }
     bool finish(SendData *data) override {
         close_commands++;
@@ -53,6 +60,7 @@ class ConnectionState : public testing::Test {
     std::unique_ptr<CloseFactory> factory;
     Factory *original_factory = nullptr;
     Reactor *saved_reactor = nullptr;
+    uint32_t saved_thread_id = 0;
     WorkerGlobal saved_worker{};
     Worker worker{};
     ListenPort *port = nullptr;
@@ -65,6 +73,8 @@ class ConnectionState : public testing::Test {
 
     void SetUp() override {
         saved_reactor = SwooleTG.reactor;
+        saved_thread_id = swoole_get_thread_id();
+        swoole_set_thread_id(0);
         saved_worker = SwooleWG;
         SwooleWG.id = 0;
         server.reset(new Server(server_mode()));
@@ -139,6 +149,30 @@ class ConnectionState : public testing::Test {
         return server->send_to_connection(&event);
     }
 
+    int send(Connection *conn, const char *data, uint32_t length) {
+        SendData event{};
+        event.info.fd = conn->session_id;
+        event.info.type = SW_SERVER_EVENT_SEND_DATA;
+        event.info.len = length;
+        event.data = data;
+        return server->send_to_connection(&event);
+    }
+
+    int flush(Connection *conn) {
+        Event event{};
+        event.fd = conn->fd;
+        event.socket = conn->socket;
+        return reactor->get_handler(SW_FD_SESSION, SW_EVENT_WRITE)(reactor.get(), &event);
+    }
+
+    void dispatch_notifications(Connection *conn) {
+        factory->on_notify = [this, conn](DataHead *event) {
+            DataHead notification = *event;
+            notification.fd = conn->session_id;
+            server->worker_accept_event(&notification);
+        };
+    }
+
     void TearDown() override {
         if (server && reactor) {
             server->foreach_connection(
@@ -158,6 +192,7 @@ class ConnectionState : public testing::Test {
         server.reset();
         reactor.reset();
         SwooleTG.reactor = saved_reactor;
+        swoole_set_thread_id(saved_thread_id);
         SwooleWG = saved_worker;
     }
 };
@@ -189,6 +224,97 @@ TEST_F(ConnectionState, sendwait_does_not_overtake_queued_output) {
     char reply[5];
     ASSERT_EQ(peers.back()->recv_sync(reply, sizeof(reply), MSG_WAITALL), sizeof(reply));
     EXPECT_EQ(std::string(reply, sizeof(reply)), "later");
+}
+
+TEST_F(ConnectionState, buffer_full_rearms_without_an_empty_callback) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    port->buffer_high_watermark = 4;
+    port->buffer_low_watermark = 0;
+    size_t fulls = 0;
+    server->onBufferFull = [&](Server *, DataHead *) { fulls++; };
+    ASSERT_FALSE(server->onBufferEmpty);
+    dispatch_notifications(conn);
+
+    for (size_t round = 1; round <= 3; round++) {
+        ASSERT_EQ(send(conn, "data", 4), SW_OK);
+        EXPECT_EQ(fulls, round);
+        EXPECT_TRUE(conn->high_watermark);
+        ASSERT_EQ(flush(conn), SW_OK);
+        EXPECT_FALSE(conn->high_watermark);
+        EXPECT_EQ(conn->socket->get_out_buffer_length(), 0u);
+    }
+}
+
+TEST_F(ConnectionState, buffer_full_is_published_before_a_native_callback_sends_again) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    port->buffer_high_watermark = 4;
+    size_t fulls = 0;
+    server->onBufferFull = [&](Server *, DataHead *) {
+        fulls++;
+        EXPECT_TRUE(conn->high_watermark);
+        if (fulls == 1) {
+            EXPECT_EQ(send(conn, "more", 4), SW_OK);
+        }
+    };
+    dispatch_notifications(conn);
+
+    EXPECT_EQ(send(conn, "data", 4), SW_OK);
+    EXPECT_EQ(fulls, 1u);
+    EXPECT_EQ(conn->socket->get_out_buffer_length(), 8u);
+}
+
+TEST_F(ConnectionState, buffer_full_callback_can_release_the_socket_before_send_returns) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    port->buffer_high_watermark = 4;
+    const auto id = conn->session_id;
+    server->onBufferFull = [&](Server *, DataHead *) {
+        EXPECT_EQ(Server::close_connection(reactor.get(), conn->socket), SW_OK);
+    };
+    dispatch_notifications(conn);
+
+    EXPECT_EQ(send(conn, "data", 4), SW_OK);
+    EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+}
+
+TEST_F(ConnectionState, buffer_empty_callback_can_start_a_new_watermark_cycle) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    port->buffer_high_watermark = 4;
+    port->buffer_low_watermark = 0;
+    size_t fulls = 0;
+    size_t empties = 0;
+    server->onBufferFull = [&](Server *, DataHead *) { fulls++; };
+    server->onBufferEmpty = [&](Server *, DataHead *) {
+        EXPECT_FALSE(conn->high_watermark);
+        if (++empties == 1) {
+            EXPECT_EQ(send(conn, "more", 4), SW_OK);
+        }
+    };
+    dispatch_notifications(conn);
+
+    ASSERT_EQ(send(conn, "data", 4), SW_OK);
+    ASSERT_EQ(flush(conn), SW_OK);
+    EXPECT_EQ(fulls, 2u);
+    EXPECT_EQ(empties, 1u);
+    EXPECT_TRUE(conn->high_watermark);
+    EXPECT_TRUE(conn->socket->isset_writable_event());
+    ASSERT_EQ(flush(conn), SW_OK);
+    EXPECT_EQ(empties, 2u);
+    EXPECT_FALSE(conn->high_watermark);
+}
+
+TEST_F(ConnectionState, startup_rejects_unreachable_watermarks_before_starting_workers) {
+    server->onReceive = [](Server *, RecvData *) { return SW_OK; };
+    port->buffer_high_watermark = static_cast<uint32_t>(port->socket_buffer_size) + 1;
+    EXPECT_EQ(server->start(), SW_ERR);
+    EXPECT_ERREQ(SW_ERROR_INVALID_PARAMS);
 }
 
 TEST_F(ConnectionState, paused_timeout_waits_for_one_worker_close) {

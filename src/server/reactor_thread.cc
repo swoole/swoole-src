@@ -907,10 +907,18 @@ static int ReactorThread_onWrite(Reactor *reactor, Event *ev) {
         conn->overflow = 0;
     }
 
-    if (serv->onBufferEmpty && conn->high_watermark) {
-        if (socket->get_out_buffer_length() <= port->buffer_low_watermark) {
-            conn->high_watermark = 0;
-            serv->notify(conn, SW_SERVER_EVENT_BUFFER_EMPTY);
+    if (conn->high_watermark && socket->get_out_buffer_length() <= port->buffer_low_watermark) {
+        // The owner reactor rearms Full even if the application has no Empty callback. Reset before
+        // notification: native callbacks and send-yield wakeups may start a new output cycle here.
+        conn->high_watermark = 0;
+        if (serv->onBufferEmpty) {
+            const auto session_id = conn->session_id;
+            if (sw_unlikely(!serv->notify(conn, SW_SERVER_EVENT_BUFFER_EMPTY))) {
+                swoole_trace_log(SW_TRACE_SERVER, "failed to dispatch BufferEmpty for session#%ld", session_id);
+            }
+            if (conn->session_id != session_id) {
+                return SW_OK;
+            }
         }
     }
 

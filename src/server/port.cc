@@ -210,7 +210,35 @@ bool ListenPort::ssl_context_create(SSLContext *context, bool allow_empty_cert) 
     return true;
 }
 
+bool ListenPort::init_buffer_watermarks() {
+    // Master/startup role, before workers or reactors share this port. Native listen() callers
+    // use the same validation. An unreachable high or premature low can strand send-yield waiters.
+    if (socket_buffer_size <= 0) {
+        swoole_error_log(SW_LOG_WARNING, SW_ERROR_INVALID_PARAMS, "socket_buffer_size must be greater than 0");
+        return false;
+    }
+    const auto limit = static_cast<uint32_t>(socket_buffer_size);
+    const auto high = buffer_high_watermark
+                          ? buffer_high_watermark
+                          : std::max<uint32_t>(1, static_cast<uint32_t>(static_cast<uint64_t>(limit) * 4 / 5));
+    if (high > limit || buffer_low_watermark >= high) {
+        swoole_error_log(SW_LOG_WARNING,
+                         SW_ERROR_INVALID_PARAMS,
+                         "buffer watermarks must satisfy 0 <= low < high <= socket_buffer_size "
+                         "(low=%u, high=%u, socket_buffer_size=%u)",
+                         buffer_low_watermark,
+                         high,
+                         limit);
+        return false;
+    }
+    buffer_high_watermark = high;
+    return true;
+}
+
 int ListenPort::listen() {
+    if (!init_buffer_watermarks()) {
+        return SW_ERR;
+    }
     // listen stream socket
     if (!listening && socket->listen(backlog) < 0) {
         swoole_sys_warning("listen(%s:%d, %d) failed", host.c_str(), port, backlog);
@@ -268,10 +296,6 @@ int ListenPort::listen() {
 #endif
     }
 #endif
-
-    if (buffer_high_watermark == 0) {
-        buffer_high_watermark = socket_buffer_size * 0.8;
-    }
 
     return SW_OK;
 }

@@ -114,6 +114,8 @@ struct Connection {
     // reading a fresh token from a cached Connection pointer could target a replacement session.
     SessionId session_id;
     //--------------------------------------------------------------
+    // Owner reactor: a high-water/overflow cycle is waiting to reach the low watermark.
+    // Reset this even without an Empty callback, so Full can fire on the next cycle.
     uint8_t high_watermark;
     uint8_t http_upgrade;
     uint8_t http2_stream;
@@ -638,6 +640,7 @@ struct ListenPort {
 
     explicit ListenPort(Server *server);
     ~ListenPort();
+    bool init_buffer_watermarks();
     int listen();
     void close();
     bool import(int sock);

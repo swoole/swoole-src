@@ -74,6 +74,33 @@ order, so deferring Full does not allow its corresponding Empty callback to
 overtake it. Internal send-yield coroutine wakeups still happen when the buffer
 empty notification is processed.
 
+Reaching the low watermark rearms the next Full notification even if no user
+`onBufferEmpty` callback is registered. The two callbacks can be registered
+independently. Registering `onBufferFull` does not disable the internal Empty
+notification used by `send_yield`.
+
+Watermarks are configured per listening port. A zero `buffer_high_watermark`
+selects 80% of `socket_buffer_size`, rounded down with a minimum of one byte.
+The default `buffer_low_watermark` is zero. The final settings must satisfy:
+
+```text
+0 <= buffer_low_watermark < buffer_high_watermark <= socket_buffer_size
+```
+
+Invalid settings are rejected at startup before any worker starts, including
+settings on additional listening ports.
+
+The watermarks measure queued user-space data buffers. A queued `sendfile()`
+request holds a file reference and a range, rather than loading the whole file
+into that buffer, so its remaining file bytes do not contribute to the watermarks.
+Neither Full nor Empty is a file-transfer completion notification, and Empty does
+not confirm that the peer application has received or processed the data.
+
+In PROCESS mode, buffer callbacks are disabled by default for dispatch modes
+without stable connection affinity. `send_yield` requires a supported fixed
+dispatch mode. Explicitly enabling unsafe events does not make arbitrary worker
+selection suitable for connection-local PHP state.
+
 ## Coroutine behavior
 
 `onClose` continues to follow `enable_coroutine`. With coroutines enabled, its

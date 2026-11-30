@@ -561,6 +561,10 @@ int Server::start_check() {
         }
     }
     for (auto port : ports) {
+        // Validate final per-port settings before factory_->start() can create workers.
+        if (port->is_stream() && !port->init_buffer_watermarks()) {
+            return SW_ERR;
+        }
         if (port->protocol.package_max_length < SW_BUFFER_MIN_SIZE) {
             port->protocol.package_max_length = SW_BUFFER_MIN_SIZE;
         }
@@ -1898,8 +1902,15 @@ int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *fil
         conn->send_queued_bytes = _socket->out_buffer->length();
 
         if (onBufferFull && conn->high_watermark == 0 && _socket->out_buffer->length() >= port->buffer_high_watermark) {
-            notify(conn, SW_SERVER_EVENT_BUFFER_FULL);
+            // BASE/THREAD native callbacks are synchronous and may send again or close this session.
+            // Publish the transition first, so reentrant sends cannot dispatch Full recursively.
             conn->high_watermark = 1;
+            if (sw_unlikely(!notify(conn, SW_SERVER_EVENT_BUFFER_FULL))) {
+                swoole_trace_log(SW_TRACE_SERVER, "failed to dispatch BufferFull for session#%ld", session_id);
+            }
+            if (!conn->active || conn->session_id != session_id || conn->socket != _socket) {
+                return SW_OK;
+            }
         }
     }
 
