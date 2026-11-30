@@ -307,7 +307,10 @@ class Http2::HeaderTurn {
 
     ~HeaderTurn() {
         if (held_) {
+            // pop() resumes the next writer synchronously; preserve this writer's thread-local error.
+            const auto error = swoole_get_last_error();
             session_->write_lock->pop();
+            swoole_set_last_error(error);
         }
     }
 };
