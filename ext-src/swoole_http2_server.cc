@@ -42,8 +42,10 @@ using Http2Session = Http2::Session;
 
 static SW_THREAD_LOCAL std::unordered_map<SessionId, std::shared_ptr<Http2Session>> http2_sessions;
 
-static bool http2_server_respond(HttpContext *ctx, const String *body);
-static bool http2_server_send_range_file(HttpContext *ctx, StaticHandler *handler);
+static bool http2_server_respond(HttpContext *ctx, const String *body, const Http2::WriteOperation &operation);
+static bool http2_server_send_range_file(HttpContext *ctx,
+                                         StaticHandler *handler,
+                                         const Http2::WriteOperation &operation);
 static bool http2_server_send_status_code(HttpContext *ctx, int status_code);
 
 static double http2_server_now() {
@@ -53,7 +55,8 @@ static double http2_server_now() {
 static double http2_server_send_timeout(HttpContext *ctx) {
     double timeout;
     if (ctx->is_co_socket()) {
-        timeout = ctx->get_co_socket()->get_timeout(SW_TIMEOUT_WRITE);
+        auto iter = http2_sessions.find(ctx->fd);
+        timeout = iter != http2_sessions.end() ? iter->second->write_timeout : 0;
     } else {
 #ifndef _WIN32
         timeout = ctx->get_async_server()->send_timeout;
@@ -65,19 +68,36 @@ static double http2_server_send_timeout(HttpContext *ctx) {
     return timeout > 0 ? timeout : SW_SOCKET_DEFAULT_WRITE_TIMEOUT;
 }
 
-class Http2WriteDeadline {
-    HttpContext *ctx_;
-    double previous_;
+// Owned by one public write/end/sendfile call, on its coroutine stack. Passing the operation explicitly keeps
+// overlapping writers independent without adding HTTP/2 state to every PHP coroutine or response context.
+class Http2::WriteOperation {
+  public:
+    const double deadline;
+
+    explicit WriteOperation(HttpContext *ctx) : deadline(http2_server_now() + http2_server_send_timeout(ctx)) {}
+};
+
+// Only blocked, already encoded header sends are registered. RST_STREAM must not remove one from its send
+// queue: the HPACK encoder has advanced, so later blocks still depend on this block reaching the peer first.
+// This registry is local to the HTTP/2 module and reactor thread; unrelated coroutines allocate nothing.
+static SW_THREAD_LOCAL std::unordered_map<long, size_t> http2_header_send_waiters;
+
+class Http2HeaderSendWaiter {
+    long cid_;
 
   public:
-    explicit Http2WriteDeadline(HttpContext *ctx) : ctx_(ctx), previous_(ctx->http2_write_deadline) {
-        if (previous_ == 0) {
-            ctx->http2_write_deadline = http2_server_now() + http2_server_send_timeout(ctx);
+    explicit Http2HeaderSendWaiter(bool pending) : cid_(pending ? Coroutine::get_current_cid() : 0) {
+        if (cid_ > 0) {
+            ++http2_header_send_waiters[cid_];
         }
     }
-    ~Http2WriteDeadline() {
-        ctx_->http2_write_deadline = previous_;
+    ~Http2HeaderSendWaiter() {
+        if (cid_ > 0 && --http2_header_send_waiters[cid_] == 0) {
+            http2_header_send_waiters.erase(cid_);
+        }
     }
+    Http2HeaderSendWaiter(const Http2HeaderSendWaiter &) = delete;
+    Http2HeaderSendWaiter &operator=(const Http2HeaderSendWaiter &) = delete;
 };
 
 // Connection errors and local timeouts share a bounded, best-effort GOAWAY path. Never insert GOAWAY into a
@@ -136,9 +156,11 @@ static bool http2_server_write_timed_out(const std::shared_ptr<Http2Session> &se
     return false;
 }
 
-static bool http2_server_wait_send_buffer(HttpContext *ctx, const std::shared_ptr<Http2Session> &session) {
+static bool http2_server_wait_send_buffer(HttpContext *ctx,
+                                          const std::shared_ptr<Http2Session> &session,
+                                          const Http2::WriteOperation &operation) {
 #ifndef _WIN32
-    double remaining = ctx->http2_write_deadline - http2_server_now();
+    double remaining = operation.deadline - http2_server_now();
     if (remaining <= 0) {
         return http2_server_write_timed_out(session);
     }
@@ -202,7 +224,7 @@ class Http2WriteLock {
         long cid = Coroutine::get_current_cid();
         session_ = session;
         socket_ = socket;
-        double timeout = socket->get_timeout(SW_TIMEOUT_WRITE);
+        const double timeout = session->write_timeout;
         deadline_ =
             deadline > 0 ? deadline : http2_server_now() + (timeout > 0 ? timeout : SW_SOCKET_DEFAULT_WRITE_TIMEOUT);
         if (session->terminating) {
@@ -279,11 +301,11 @@ class Http2::HeaderTurn {
         return session_->write_lock && session_->write_lock->is_full();
     }
 
-    bool take(HttpContext *ctx) {
+    bool take(const Http2::WriteOperation &operation) {
         if (!session_->write_lock) {
             session_->write_lock = std::make_unique<swoole::coroutine::Channel>(1);
         }
-        double remaining = ctx->http2_write_deadline - http2_server_now();
+        double remaining = operation.deadline - http2_server_now();
         if (remaining <= 0) {
             return http2_server_write_timed_out(session_);
         }
@@ -568,6 +590,7 @@ static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
         }
         return true;
     }
+    Http2::WriteOperation operation(ctx);
     ctx->onAfterResponse = nullptr;
     ctx->onBeforeRequest = nullptr;
 #ifdef SW_HAVE_COMPRESSION
@@ -580,7 +603,7 @@ static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
             ctx->set_header(ZEND_STRL("Content-Length"), std::to_string(body.length), false);
         }
         String empty;
-        return http2_server_respond(ctx, head ? &empty : &body);
+        return http2_server_respond(ctx, head ? &empty : &body, operation);
     };
     if (handler.status_code == SW_HTTP_NOT_FOUND || handler.status_code == SW_HTTP_BAD_REQUEST) {
         String body;
@@ -641,16 +664,15 @@ static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
         ctx->set_header(ZEND_STRL("Content-Length"), std::to_string(handler.get_content_length()), false);
         ctx->set_header(ZEND_STRL("Content-Type"), handler.get_content_type(), false);
         String empty;
-        http2_server_respond(ctx, &empty);
+        http2_server_respond(ctx, &empty, operation);
     } else {
-        http2_server_send_range_file(ctx, &handler);
+        http2_server_send_range_file(ctx, &handler, operation);
     }
     // Once a static response is selected, a send failure must not dispatch PHP.
     return true;
 }
 
 void swoole_http2_server_send_static_file(HttpContext *ctx) {
-    Http2WriteDeadline deadline(ctx);
     auto iter = http2_sessions.find(ctx->fd);
     if (iter == http2_sessions.end() || !iter->second->get_stream(ctx->stream_id)) {
         ctx->end_ = true;
@@ -945,13 +967,17 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
     return rv;
 }
 
-bool swoole_http2_server_coro_send(HttpContext *ctx, const char *data, size_t length) {
+static bool http2_server_coro_send(HttpContext *ctx, const char *data, size_t length, double deadline) {
     auto iter = http2_sessions.find(ctx->fd);
     if (iter == http2_sessions.end()) {
         return false;
     }
     Http2WriteLock lock;
-    return lock.lock(ctx->get_co_socket(), iter->second, ctx->http2_write_deadline) && lock.write(data, length);
+    return lock.lock(ctx->get_co_socket(), iter->second, deadline) && lock.write(data, length);
+}
+
+bool swoole_http2_server_coro_send(HttpContext *ctx, const char *data, size_t length) {
+    return http2_server_coro_send(ctx, data, length, 0);
 }
 
 void swoole_http2_server_coro_write_queued(SocketImpl *socket) {
@@ -1003,13 +1029,15 @@ bool swoole_http2_server_goaway(HttpContext *ctx, zend_long error_code, zend_str
     return rv;
 }
 
-bool Http2Stream::send_header_block(const String *frame, const std::shared_ptr<Http2Session> &session) const {
+bool Http2Stream::send_header_block(const String *frame,
+                                    const std::shared_ptr<Http2Session> &session,
+                                    const Http2::WriteOperation &operation) const {
 #ifndef _WIN32
     // Preserve encoded header order and the operation's deadline on every async send-yield path.
     if (!ctx->is_co_socket()) {
         // Released after the close below, so no block waiting for the turn is sent after this one is lost
         Http2::HeaderTurn turn(session);
-        if (send_frame(frame->str, frame->length, &turn)) {
+        if (send_frame(frame->str, frame->length, &turn, operation)) {
             return true;
         }
         // Encoding has already changed the connection's HPACK state.
@@ -1021,7 +1049,7 @@ bool Http2Stream::send_header_block(const String *frame, const std::shared_ptr<H
         return false;
     }
 #endif
-    if (!ctx->send(ctx, frame->str, frame->length)) {
+    if (!http2_server_coro_send(ctx, frame->str, frame->length, operation.deadline)) {
         ctx->end_ = 1;
         ctx->close(ctx);
         return false;
@@ -1029,10 +1057,12 @@ bool Http2Stream::send_header_block(const String *frame, const std::shared_ptr<H
     return true;
 }
 
-bool Http2Stream::send_header(const String *body, bool end_stream, const std::shared_ptr<Http2Session> &session) const {
+bool Http2Stream::send_header(const String *body,
+                              bool end_stream,
+                              const std::shared_ptr<Http2Session> &session,
+                              const Http2::WriteOperation &operation) const {
     Http2WriteLock lock;
-    if (ctx->is_co_socket() &&
-        (!lock.lock(ctx->get_co_socket(), session, ctx->http2_write_deadline) || !lock.flush())) {
+    if (ctx->is_co_socket() && (!lock.lock(ctx->get_co_socket(), session, operation.deadline) || !lock.flush())) {
         return false;
     }
     String *http_buffer = lock.get_write_buffer(ctx);
@@ -1066,7 +1096,7 @@ bool Http2Stream::send_header(const String *body, bool end_stream, const std::sh
         http2::set_frame_header(http_buffer->str, SW_HTTP2_TYPE_HEADERS, bytes, SW_HTTP2_FLAG_END_HEADERS, id);
     }
 
-    if (!lock.flush() || !send_header_block(http_buffer, session)) {
+    if (!lock.flush() || !send_header_block(http_buffer, session, operation)) {
         ctx->send_header_ = 0;
         return false;
     }
@@ -1074,10 +1104,10 @@ bool Http2Stream::send_header(const String *body, bool end_stream, const std::sh
     return true;
 }
 
-bool Http2Stream::send_end_stream_data_frame(const std::shared_ptr<Http2Session> &session) const {
+bool Http2Stream::send_end_stream_data_frame(const std::shared_ptr<Http2Session> &session,
+                                             const Http2::WriteOperation &operation) const {
     Http2WriteLock lock;
-    if (ctx->is_co_socket() &&
-        (!lock.lock(ctx->get_co_socket(), session, ctx->http2_write_deadline) || !lock.flush())) {
+    if (ctx->is_co_socket() && (!lock.lock(ctx->get_co_socket(), session, operation.deadline) || !lock.flush())) {
         return false;
     }
     if (session->get_stream(id).get() != this) {
@@ -1086,7 +1116,7 @@ bool Http2Stream::send_end_stream_data_frame(const std::shared_ptr<Http2Session>
     }
     char frame_header[SW_HTTP2_FRAME_HEADER_SIZE];
     http2::set_frame_header(frame_header, SW_HTTP2_TYPE_DATA, 0, SW_HTTP2_FLAG_END_STREAM, id);
-    return send_frame(frame_header, sizeof(frame_header), nullptr);
+    return send_frame(frame_header, sizeof(frame_header), nullptr, operation);
 }
 
 static bool http2_server_check_stream(const std::shared_ptr<Http2Session> &session, Http2Stream *stream) {
@@ -1097,10 +1127,14 @@ static bool http2_server_check_stream(const std::shared_ptr<Http2Session> &sessi
     return false;
 }
 
-bool Http2Stream::send_frame(const char *frame, size_t length, Http2::HeaderTurn *turn) const {
+bool Http2Stream::send_frame(const char *frame,
+                             size_t length,
+                             Http2::HeaderTurn *turn,
+                             const Http2::WriteOperation &operation) const {
 #ifndef _WIN32
     if (!ctx->is_co_socket()) {
-        if (sw_unlikely(ctx->http2_write_deadline > 0 && http2_server_now() >= ctx->http2_write_deadline)) {
+        const double deadline = operation.deadline;
+        if (sw_unlikely(deadline > 0 && http2_server_now() >= deadline)) {
             auto iter = http2_sessions.find(ctx->fd);
             if (iter != http2_sessions.end()) {
                 return http2_server_write_timed_out(iter->second);
@@ -1131,15 +1165,9 @@ bool Http2Stream::send_frame(const char *frame, size_t length, Http2::HeaderTurn
         auto session = iter->second;
         // Another writer can reuse the context's buffer while we are suspended.
         zend::String pending(frame, length);
-        auto *header_task = turn ? static_cast<swoole::PHPContext *>(Coroutine::get_current_task()) : nullptr;
-        const bool was_header_pending = header_task && std::exchange(header_task->http2_header_send_pending, true);
-        ON_SCOPE_EXIT {
-            if (header_task) {
-                header_task->http2_header_send_pending = was_header_pending;
-            }
-        };
+        Http2HeaderSendWaiter header_waiter(turn != nullptr);
         if (turn) {
-            if (!turn->take(ctx)) {
+            if (!turn->take(operation)) {
                 return false;
             }
             if (queued) {
@@ -1153,7 +1181,7 @@ bool Http2Stream::send_frame(const char *frame, size_t length, Http2::HeaderTurn
         }
         SW_LOOP {
             // A failed header block may have closed the connection while we waited
-            if (!http2_server_wait_send_buffer(ctx, session) || session->terminating) {
+            if (!http2_server_wait_send_buffer(ctx, session, operation) || session->terminating) {
                 break;
             }
             if (!turn && session->get_stream(id).get() != this) {
@@ -1170,15 +1198,15 @@ bool Http2Stream::send_frame(const char *frame, size_t length, Http2::HeaderTurn
         return false;
     }
 #endif
-    return ctx->send(ctx, frame, length);
+    return http2_server_coro_send(ctx, frame, length, operation.deadline);
 }
 
 static bool http2_server_wait_for_window(const std::shared_ptr<Http2Session> &session,
-                                         const std::shared_ptr<Http2Stream> &stream) {
+                                         const std::shared_ptr<Http2Stream> &stream,
+                                         const Http2::WriteOperation &operation) {
     if (!stream) {
         return false;
     }
-    auto *ctx = stream->ctx;
     while (true) {
         if (session->terminating || !http2_server_check_stream(session, stream.get())) {
             return false;
@@ -1198,7 +1226,7 @@ static bool http2_server_wait_for_window(const std::shared_ptr<Http2Session> &se
         };
         // Registration and the predicate check do not yield. Notifications are retained by the channel, and
         // cancellation (including a throwing cancellation) removes the registration on every exit path.
-        double remaining = ctx->http2_write_deadline - http2_server_now();
+        double remaining = operation.deadline - http2_server_now();
         if (remaining <= 0) {
             return http2_server_write_timed_out(session);
         }
@@ -1224,8 +1252,12 @@ static void http2_server_refund_send_window(const std::shared_ptr<Http2Session> 
     }
 }
 
-bool Http2Stream::send_body(
-    const String *body, bool end_stream, const std::shared_ptr<Http2Session> &session, off_t offset, size_t length) {
+bool Http2Stream::send_body(const String *body,
+                            bool end_stream,
+                            const std::shared_ptr<Http2Session> &session,
+                            const Http2::WriteOperation &operation,
+                            off_t offset,
+                            size_t length) {
     if (!http2_server_check_stream(session, this)) {
         return false;
     }
@@ -1249,11 +1281,11 @@ bool Http2Stream::send_body(
 #endif
 
     while (l > 0) {
-        if (!http2_server_wait_for_window(session, session->get_stream(id))) {
+        if (!http2_server_wait_for_window(session, session->get_stream(id), operation)) {
             return false;
         }
         Http2WriteLock lock;
-        if (co_socket && (!lock.lock(ctx->get_co_socket(), session, ctx->http2_write_deadline) || !lock.flush() ||
+        if (co_socket && (!lock.lock(ctx->get_co_socket(), session, operation.deadline) || !lock.flush() ||
                           !http2_server_check_stream(session, this))) {
             return false;
         }
@@ -1287,14 +1319,14 @@ bool Http2Stream::send_body(
             http_buffer->clear();
             http_buffer->append(frame_header, SW_HTTP2_FRAME_HEADER_SIZE);
             http_buffer->append(p, send_n);
-            if (!send_frame(http_buffer->str, http_buffer->length, nullptr)) {
+            if (!send_frame(http_buffer->str, http_buffer->length, nullptr, operation)) {
                 return false;
             }
         } else {
-            if (!ctx->send(ctx, frame_header, SW_HTTP2_FRAME_HEADER_SIZE)) {
+            if (!http2_server_coro_send(ctx, frame_header, SW_HTTP2_FRAME_HEADER_SIZE, operation.deadline)) {
                 return false;
             }
-            if (!ctx->send(ctx, p, send_n)) {
+            if (!http2_server_coro_send(ctx, p, send_n, operation.deadline)) {
                 return false;
             }
         }
@@ -1310,10 +1342,10 @@ bool Http2Stream::send_body(
     return true;
 }
 
-bool Http2Stream::send_trailer(const std::shared_ptr<Http2Session> &session) const {
+bool Http2Stream::send_trailer(const std::shared_ptr<Http2Session> &session,
+                               const Http2::WriteOperation &operation) const {
     Http2WriteLock lock;
-    if (ctx->is_co_socket() &&
-        (!lock.lock(ctx->get_co_socket(), session, ctx->http2_write_deadline) || !lock.flush())) {
+    if (ctx->is_co_socket() && (!lock.lock(ctx->get_co_socket(), session, operation.deadline) || !lock.flush())) {
         return false;
     }
     String *http_buffer = lock.get_write_buffer(ctx);
@@ -1329,7 +1361,7 @@ bool Http2Stream::send_trailer(const std::shared_ptr<Http2Session> &session) con
 
     http2::set_frame_header(
         http_buffer->str, SW_HTTP2_TYPE_HEADERS, bytes, SW_HTTP2_FLAG_END_HEADERS | SW_HTTP2_FLAG_END_STREAM, id);
-    return lock.flush() && send_header_block(http_buffer, session);
+    return lock.flush() && send_header_block(http_buffer, session, operation);
 }
 
 // Resolve user Stringable values on the synchronous caller's stack. The background writer must not invoke
@@ -1442,7 +1474,7 @@ bool swoole_http2_server_end(HttpContext *ctx, zend_string *sdata) {
         return http2_server_schedule_response(ctx, ZEND_STRL("sendhttp2response"), 1, &body);
     }
 #endif
-    Http2WriteDeadline deadline(ctx);
+    Http2::WriteOperation operation(ctx);
     String http_body = {};
     if (sdata) {
         http_body.length = ZSTR_LEN(sdata);
@@ -1451,7 +1483,7 @@ bool swoole_http2_server_end(HttpContext *ctx, zend_string *sdata) {
         http_body.length = 0;
         http_body.str = nullptr;
     }
-    return http2_server_respond(ctx, &http_body);
+    return http2_server_respond(ctx, &http_body, operation);
 }
 
 #ifndef _WIN32
@@ -1487,7 +1519,8 @@ static size_t http2_server_sync_write_size(const std::shared_ptr<Http2Session> &
 static bool http2_server_sync_write(const std::shared_ptr<Http2Session> &session,
                                     Http2Stream *stream,
                                     const String &body,
-                                    size_t wire_size) {
+                                    size_t wire_size,
+                                    const Http2::WriteOperation &operation) {
     auto *ctx = stream->ctx;
     auto *buffer = ctx->get_write_buffer();
     buffer->clear();
@@ -1504,7 +1537,8 @@ static bool http2_server_sync_write(const std::shared_ptr<Http2Session> &session
         offset += length;
     }
 
-    if (sw_unlikely(ctx->http2_write_deadline > 0 && http2_server_now() >= ctx->http2_write_deadline)) {
+    const double deadline = operation.deadline;
+    if (sw_unlikely(deadline > 0 && http2_server_now() >= deadline)) {
         return http2_server_write_timed_out(session);
     }
     // Submit all frames as one logical send. Partial socket writes remain in the transport's output
@@ -1522,7 +1556,7 @@ static bool http2_server_sync_write(const std::shared_ptr<Http2Session> &session
 #endif
 
 bool swoole_http2_server_write(HttpContext *ctx, zend_string *sdata) {
-    Http2WriteDeadline deadline(ctx);
+    Http2::WriteOperation operation(ctx);
     String chunk = {};
     chunk.length = ZSTR_LEN(sdata);
     chunk.str = ZSTR_VAL(sdata);
@@ -1555,7 +1589,7 @@ bool swoole_http2_server_write(HttpContext *ctx, zend_string *sdata) {
     ctx->send_chunked = 1;
 
     if (!ctx->send_header_) {
-        if (!stream->send_header(nullptr, false, client)) {
+        if (!stream->send_header(nullptr, false, client, operation)) {
             return false;
         }
 
@@ -1572,13 +1606,13 @@ bool swoole_http2_server_write(HttpContext *ctx, zend_string *sdata) {
 
 #ifndef _WIN32
     if (sync_write) {
-        return http2_server_sync_write(client, stream.get(), chunk, wire_size);
+        return http2_server_sync_write(client, stream.get(), chunk, wire_size, operation);
     }
 #endif
-    return stream->send_body(&chunk, false, client);
+    return stream->send_body(&chunk, false, client, operation);
 }
 
-static bool http2_server_respond(HttpContext *ctx, const String *body) {
+static bool http2_server_respond(HttpContext *ctx, const String *body, const Http2::WriteOperation &operation) {
     auto iter = http2_sessions.find(ctx->fd);
     // After a fatal error, request shutdown releases the sessions before Zend frees unfinished responses.
     if (iter == http2_sessions.end()) {
@@ -1597,7 +1631,7 @@ static bool http2_server_respond(HttpContext *ctx, const String *body) {
 
     bool end_stream = (ztrailer == nullptr);
 
-    if (!ctx->send_header_ && !stream->send_header(body, end_stream, client)) {
+    if (!ctx->send_header_ && !stream->send_header(body, end_stream, client, operation)) {
         return false;
     }
 
@@ -1615,13 +1649,13 @@ static bool http2_server_respond(HttpContext *ctx, const String *body) {
     SW_LOOP {
         if (body->length == 0) {
             // Trailer HEADERS carry END_STREAM, so only trailerless streamed responses need an empty DATA frame.
-            if (ctx->send_chunked && !ztrailer && !stream->send_end_stream_data_frame(client)) {
+            if (ctx->send_chunked && !ztrailer && !stream->send_end_stream_data_frame(client, operation)) {
                 break;
             }
-        } else if (!stream->send_body(body, end_stream, client)) {
+        } else if (!stream->send_body(body, end_stream, client, operation)) {
             break;
         }
-        if (ztrailer && !stream->send_trailer(client)) {
+        if (ztrailer && !stream->send_trailer(client, operation)) {
             break;
         }
         error = false;
@@ -1648,14 +1682,16 @@ static bool http2_server_respond(HttpContext *ctx, const String *body) {
 }
 
 static bool http2_server_send_status_code(HttpContext *ctx, int status_code) {
+    Http2::WriteOperation operation(ctx);
     auto client = http2_sessions[ctx->fd];
     auto stream = client->get_stream(ctx->stream_id);
     ctx->response.status = status_code;
-    return stream->send_header(nullptr, true, client);
+    return stream->send_header(nullptr, true, client, operation);
 }
 
-static bool http2_server_send_range_file(HttpContext *ctx, StaticHandler *handler) {
-    Http2WriteDeadline deadline(ctx);
+static bool http2_server_send_range_file(HttpContext *ctx,
+                                         StaticHandler *handler,
+                                         const Http2::WriteOperation &operation) {
     auto client = http2_sessions[ctx->fd];
     auto stream = client->get_stream(ctx->stream_id);
 
@@ -1676,7 +1712,7 @@ static bool http2_server_send_range_file(HttpContext *ctx, StaticHandler *handle
     bool end_stream = (ztrailer == nullptr);
     auto body = std::make_shared<String>();
     body->length = handler->get_content_length();
-    if (!stream->send_header(body.get(), end_stream, client)) {
+    if (!stream->send_header(body.get(), end_stream, client, operation)) {
         return false;
     }
 
@@ -1712,7 +1748,7 @@ static bool http2_server_send_range_file(HttpContext *ctx, StaticHandler *handle
         if (tasks.size() > 1) {
             for (auto i = tasks.begin(); i != tasks.end(); ++i) {
                 body = std::make_shared<String>(i->part_header, strlen(i->part_header));
-                if (!stream->send_body(body.get(), false, client)) {
+                if (!stream->send_body(body.get(), false, client, operation)) {
                     error = true;
                     break;
                 }
@@ -1721,7 +1757,7 @@ static bool http2_server_send_range_file(HttpContext *ctx, StaticHandler *handle
                     error = true;
                     break;
                 }
-                if (!stream->send_body(body.get(), false, client)) {
+                if (!stream->send_body(body.get(), false, client, operation)) {
                     error = true;
                     break;
                 }
@@ -1729,7 +1765,7 @@ static bool http2_server_send_range_file(HttpContext *ctx, StaticHandler *handle
 
             if (!error) {
                 body = std::make_shared<String>(handler->get_end_part());
-                if (!stream->send_body(body.get(), end_stream, client)) {
+                if (!stream->send_body(body.get(), end_stream, client, operation)) {
                     error = true;
                 }
             }
@@ -1744,14 +1780,14 @@ static bool http2_server_send_range_file(HttpContext *ctx, StaticHandler *handle
                 callback();
             }
             error = error || !read_ok;
-            if (!error && !stream->send_body(body.get(), end_stream, client)) {
+            if (!error && !stream->send_body(body.get(), end_stream, client, operation)) {
                 error = true;
             }
         }
     }
 
     if (!error && ztrailer) {
-        if (!stream->send_trailer(client)) {
+        if (!stream->send_trailer(client, operation)) {
             error = true;
         }
     }
@@ -1784,7 +1820,7 @@ bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, off_t of
         return http2_server_schedule_response(ctx, ZEND_STRL("sendhttp2file"), 3, args, true);
     }
 #endif
-    Http2WriteDeadline deadline(ctx);
+    Http2::WriteOperation operation(ctx);
 
 #ifdef SW_HAVE_COMPRESSION
     ctx->accept_compression = 0;
@@ -1817,7 +1853,7 @@ bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, off_t of
     // Compression is disabled above, so send_header() reads only the transfer length.
     String content_length{};
     content_length.length = length;
-    if (!stream->send_header(&content_length, end_stream, client)) {
+    if (!stream->send_header(&content_length, end_stream, client, operation)) {
         return false;
     }
 
@@ -1855,14 +1891,14 @@ bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, off_t of
         remaining -= n_read;
 
         const bool last_data = remaining == 0 && !ztrailer;
-        if (!stream->send_body(&chunk, last_data, client)) {
+        if (!stream->send_body(&chunk, last_data, client, operation)) {
             error = true;
             break;
         }
     }
 
     if (!error && ztrailer) {
-        if (!stream->send_trailer(client)) {
+        if (!stream->send_trailer(client, operation)) {
             error = true;
         }
     }
@@ -1881,7 +1917,8 @@ static bool http2_server_onBeforeRequest(HttpContext *ctx) {
     if (serv->is_unavailable()) {
         String null_body{};
         ctx->response.status = SW_HTTP_SERVICE_UNAVAILABLE;
-        http2_server_respond(ctx, &null_body);
+        Http2::WriteOperation operation(ctx);
+        http2_server_respond(ctx, &null_body, operation);
         zval_ptr_dtor(&ctx->request.zobject);
         zval_ptr_dtor(&ctx->response.zobject);
         return false;
@@ -2504,7 +2541,8 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
                     add_assoc_long(reason.ptr(), "code", value);
                     add_assoc_string(reason.ptr(), "message", "HTTP2 Stream Reset");
                     // Preserve the original send queue position for an encoded HPACK block.
-                    const bool wake = !task->http2_header_send_pending;
+                    const bool wake =
+                        http2_header_send_waiters.find(stream->request_cid) == http2_header_send_waiters.end();
                     php_swoole_coroutine_throw_exception(stream->request_cid, true, nullptr, reason.ptr(), wake);
                 }
             }

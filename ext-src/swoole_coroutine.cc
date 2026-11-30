@@ -328,7 +328,6 @@ PHPContext *PHPCoroutine::create_context(const Args *args) {
     ctx->on_close = nullptr;
     ctx->enable_scheduler = true;
     ctx->callback_running = false;
-    ctx->http2_header_send_pending = false;
 
     if (UNEXPECTED(SWOOLE_G(enable_fiber_mock))) {
         fiber_context_init(ctx);
