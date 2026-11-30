@@ -11,31 +11,41 @@ require __DIR__ . '/../include/bootstrap.php';
 Swoole\Runtime::enableCoroutine(SWOOLE_HOOK_ALL);
 
 Swoole\Coroutine\run(function () {
-    $server = stream_socket_server('tcp://127.0.0.1:0');
-    $name = stream_socket_get_name($server, false);
-    go(function () use ($server) {
-        stream_socket_accept($server, 5);
-        Co::sleep(1);
+    $server   = stream_socket_server('tcp://127.0.0.1:0');
+    $name     = stream_socket_get_name($server, false);
+    $accepted = new Swoole\Coroutine\Channel(1);
+    $release  = new Swoole\Coroutine\Channel(1);
+    go(function () use ($server, $accepted, $release) {
+        // Keep the peer alive: this test must cancel a pending read, not race a remote EOF.
+        $peer = stream_socket_accept($server, 5);
+        Assert::true(is_resource($peer));
+        $accepted->push(true);
+        $release->pop();
+        fclose($peer);
+        fclose($server);
     });
-    $stream = stream_socket_client("tcp://$name");
+    $stream = stream_socket_client("tcp://{$name}");
+    $accepted->pop();
     $order = [];
     go(function () use ($stream, &$order) {
         $order[] = 'read:' . var_export(fread($stream, 10), true);
     });
-    go(function () use ($stream, &$order) {
+    $closed = new Swoole\Coroutine\Channel(1);
+    go(function () use ($stream, &$order, $closed) {
         $order[] = 'close:' . var_export(fclose($stream), true);
+        $closed->push(true);
     });
-    Co::sleep(0.1);
+    $closed->pop();
     try {
         fclose($stream);
-    } catch (Throwable $e) {
+    } catch (TypeError $e) {
         $order[] = 'invalid';
     }
-    Co::sleep(0.1);
+    $release->push(true);
     echo implode(',', $order), "\n";
 });
 echo "DONE\n";
 ?>
 --EXPECT--
-read:'',close:true,invalid
+read:false,close:true,invalid
 DONE
