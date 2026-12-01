@@ -80,7 +80,8 @@ jobs:
           # hit line with no evaluated branches - and aborts --list. Ignore that class together with
           # "mismatch", and use the same options when capturing and reading the tracefile.
           lcov_options=(--branch-coverage --demangle-cpp --ignore-errors mismatch,inconsistent)
-          sudo lcov "${lcov_options[@]}" --directory . --capture --exclude '/usr/*' \
+          # Tests are instrumented to capture inline library functions, but test source is outside the coverage scope.
+          sudo lcov "${lcov_options[@]}" --directory . --capture --exclude '/usr/*' --exclude '*/core-tests/*' \
             --rc geninfo_unexecuted_blocks=1 --output-file coverage.info
           sudo lcov "${lcov_options[@]}" --list coverage.info
 

@@ -243,7 +243,9 @@ file(GLOB_RECURSE core_test_files core-tests/src/*.cpp thirdparty/llhttp/*.c)
 add_executable(core-tests ${core_test_files})
 add_dependencies(core-tests lib-swoole)
 include_directories(BEFORE core-tests/include thirdparty thirdparty/hiredis thirdparty/llhttp/ ${GTEST_INCLUDE_DIRS} ${NGHTTP2_INCLUDE_DIR})
-target_link_libraries(core-tests swoole pthread ssl crypto ${GTEST_BOTH_LIBRARIES} ${NGHTTP2_LIBRARIES})
+# The executable can supply weak definitions of inline functions from public headers.
+# Instrument those definitions too, otherwise their calls hide the library's coverage counters.
+target_link_libraries(core-tests swoole coverage_config pthread ssl crypto ${GTEST_BOTH_LIBRARIES} ${NGHTTP2_LIBRARIES})
 
 # find libpq
 if (DEFINED libpq_dir)
