@@ -317,6 +317,8 @@ bool IocpSocket::poll(EventType _type, double timeout) {
         return false;
     }
 
+    // close() must see this waiter and drain it before releasing or reusing the descriptor.
+    IoBinding binding(this, _type);
     struct pollfd fds[1];
     fds[0].events = translate_events_to_poll(_type);
     fds[0].fd = socket->get_fd();
@@ -327,6 +329,15 @@ bool IocpSocket::poll(EventType _type, double timeout) {
         set_err(rc == 0 ? ETIMEDOUT : errno);
         return false;
     }
+    if (sw_unlikely(fds[0].revents & POLLNVAL)) {
+        set_err(EBADF);
+        return false;
+    }
+    if (sw_unlikely(!(fds[0].revents & (fds[0].events | POLLERR | POLLHUP)))) {
+        set_err(EIO);
+        return false;
+    }
+    set_err(0);
     return true;
 }
 

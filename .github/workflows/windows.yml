@@ -103,6 +103,7 @@ jobs:
             'tests\swoole_windows\iocp_curl_multi.phpt',
             'tests\swoole_windows\iocp_descriptor_reuse.phpt',
             'tests\swoole_windows\iocp_file.phpt',
+            'tests\swoole_windows\iocp_proxy_poll_cancel.phpt',
             'tests\swoole_windows\iocp_shutdown.phpt',
             'tests\swoole_windows\iocp_socket.phpt',
             'tests\swoole_windows\local_ip.phpt',

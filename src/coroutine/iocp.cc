@@ -1061,7 +1061,9 @@ int Iocp::poll(struct pollfd *fds, nfds_t nfds, int timeout) {
     const double started = microtime();
     while (true) {
         fds[0].revents = 0;
-        int retval = WSAPoll(fds, nfds, 0);
+        // poll is a Windows compatibility macro for WSAPoll, including this method's name.
+        // Qualify the system API to avoid resolving to Iocp::WSAPoll recursively.
+        int retval = ::WSAPoll(fds, nfds, 0);
         if (retval != 0 || timeout == 0) {
             if (retval < 0) {
                 set_socket_error(WSAGetLastError());
@@ -1069,11 +1071,17 @@ int Iocp::poll(struct pollfd *fds, nfds_t nfds, int timeout) {
             return retval;
         }
         if (timeout > 0 && microtime() - started >= timeout_sec) {
-            errno = ETIMEDOUT;
+            return 0;
+        }
+        // A timer wakeup continues polling. Co::cancel() and Socket::cancel()/close() must end it,
+        // including a bare resume that does not set the coroutine's cancellation flag.
+        auto *co = Coroutine::get_current_safe();
+        co->yield_ex(0.001);
+        if (sw_unlikely(!co->is_timedout())) {
+            errno = ECANCELED;
             swoole_set_last_error(errno);
             return -1;
         }
-        System::sleep(0.001);
     }
 }
 

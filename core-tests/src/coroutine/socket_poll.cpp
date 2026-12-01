@@ -1,0 +1,111 @@
+#include "test_coroutine.h"
+
+#ifdef SW_USE_IOCP_SOCKET
+using PollTestSocket = swoole::coroutine::IocpSocket;
+#else
+using PollTestSocket = swoole::coroutine::Socket;
+#endif
+
+using swoole::Coroutine;
+using swoole::coroutine::Channel;
+using swoole::test::coroutine;
+
+namespace {
+std::pair<std::shared_ptr<PollTestSocket>, std::shared_ptr<PollTestSocket>> poll_socket_pair() {
+    auto listener = std::make_shared<PollTestSocket>(SW_SOCK_TCP);
+    EXPECT_TRUE(listener->bind("127.0.0.1", 0));
+    EXPECT_TRUE(listener->listen());
+    EXPECT_TRUE(listener->getsockname());
+    auto accepted = std::make_shared<Channel>(1);
+    Coroutine::create([listener, accepted](void *) { accepted->push(listener->accept(1)); });
+    auto client = std::make_shared<PollTestSocket>(SW_SOCK_TCP);
+    EXPECT_TRUE(client->connect("127.0.0.1", listener->get_port()));
+    auto peer = std::shared_ptr<PollTestSocket>(static_cast<PollTestSocket *>(accepted->pop(2)));
+    return {client, peer};
+}
+
+enum class InterruptPoll { COROUTINE_CANCEL, SOCKET_CANCEL, SOCKET_CLOSE };
+
+void check_poll_interrupt(InterruptPoll operation) {
+    coroutine::run([operation](void *) {
+        auto pair = poll_socket_pair();
+        auto client = pair.first;
+        ASSERT_NE(pair.second, nullptr);
+        struct Result {
+            bool ready = true;
+            int error = 0;
+            Channel completed{1};
+        };
+        auto result = std::make_shared<Result>();
+        const auto cid = Coroutine::create([client, result](void *) {
+            result->ready = client->poll(SW_EVENT_READ, 1);
+            result->error = client->errCode;
+            result->completed.push(result.get());
+        });
+        EXPECT_EQ(client->get_bound_cid(SW_EVENT_READ), cid);
+        if (operation == InterruptPoll::COROUTINE_CANCEL) {
+            EXPECT_TRUE(Coroutine::get_by_cid(cid)->cancel());
+        } else if (operation == InterruptPoll::SOCKET_CANCEL) {
+            EXPECT_TRUE(client->cancel(SW_EVENT_READ));
+        } else {
+            EXPECT_TRUE(client->close());
+            EXPECT_TRUE(client->is_closed());
+        }
+        ASSERT_EQ(result->completed.pop(2), result.get());
+        EXPECT_FALSE(result->ready);
+        EXPECT_EQ(result->error, ECANCELED);
+        EXPECT_EQ(client->get_bound_cid(SW_EVENT_READ), 0);
+        if (operation != InterruptPoll::SOCKET_CLOSE) {
+            // Cancellation must leave the connection usable after its binding has been released.
+            ASSERT_EQ(pair.second->send("x", 1), 1);
+            EXPECT_TRUE(client->poll(SW_EVENT_READ, 1));
+            char token = 0;
+            EXPECT_EQ(client->recv(&token, 1), 1);
+            EXPECT_EQ(token, 'x');
+        }
+    });
+}
+}  // namespace
+
+TEST(socket_poll, coroutine_cancel) {
+    check_poll_interrupt(InterruptPoll::COROUTINE_CANCEL);
+}
+
+TEST(socket_poll, socket_cancel) {
+    check_poll_interrupt(InterruptPoll::SOCKET_CANCEL);
+}
+
+TEST(socket_poll, close_waits_for_poll) {
+    check_poll_interrupt(InterruptPoll::SOCKET_CLOSE);
+}
+
+TEST(socket_poll, readiness_and_timeout) {
+    coroutine::run([](void *) {
+        auto pair = poll_socket_pair();
+        ASSERT_NE(pair.second, nullptr);
+        EXPECT_FALSE(pair.first->poll(SW_EVENT_READ, 0.01));
+        EXPECT_EQ(pair.first->errCode, ETIMEDOUT);
+        EXPECT_EQ(pair.first->get_bound_cid(SW_EVENT_READ), 0);
+        ASSERT_EQ(pair.second->send("x", 1), 1);
+        EXPECT_TRUE(pair.first->poll(SW_EVENT_READ, 1));
+        EXPECT_EQ(pair.first->errCode, 0);
+        EXPECT_EQ(pair.first->get_bound_cid(SW_EVENT_READ), 0);
+    });
+}
+
+#ifdef SW_USE_IOCP_SOCKET
+TEST(socket_poll, invalid_descriptor_is_not_readiness) {
+    coroutine::run([](void *) {
+        auto pair = poll_socket_pair();
+        ASSERT_NE(pair.second, nullptr);
+        ASSERT_EQ(closesocket(pair.first->get_fd()), 0);
+        ON_SCOPE_EXIT {
+            // The test deliberately closed the native descriptor; the wrapper must not close it again.
+            pair.first->move_fd();
+        };
+        EXPECT_FALSE(pair.first->poll(SW_EVENT_READ, 0));
+        // Winsock can reject an all-invalid array with ENOTSOCK instead of reporting POLLNVAL.
+        EXPECT_TRUE(pair.first->errCode == EBADF || pair.first->errCode == ENOTSOCK);
+    });
+}
+#endif
