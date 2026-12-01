@@ -5,6 +5,7 @@
 ### Bug fixes
 
 - Preserve each `stream_select()` input set's keys, duplicate streams and order, and count descriptors once per ready set.
+- Return zero on coroutine `poll()` timeouts, clear stale result flags, and preserve duplicate descriptor entries and their individual event masks.
 - Preserve `waitpid()` process-group selection and exit reporting with io_uring, accept a null status pointer, and reject unsupported wait options without consuming a child status.
 - Fix recursive IOCP polling caused by the Windows `poll` compatibility macro. Let coroutine cancellation and Socket close interrupt polling, drain its I/O binding before releasing the descriptor, and reject invalid-descriptor readiness.
 - Retry backpressured task-result forwards after `ENOBUFS`, preventing coroutine task waits from timing out during worker reload on macOS when writable notifications do not resume forwarding.

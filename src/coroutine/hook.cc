@@ -26,6 +26,7 @@
 #include <io.h>
 #endif
 
+#include <chrono>
 #include <mutex>
 #include <unordered_map>
 
@@ -224,32 +225,63 @@ int swoole_coroutine_poll(struct pollfd *fds, nfds_t nfds, int timeout) {
         return poll(fds, nfds, timeout);
     }
 
+    // Preserve native immediate readiness, invalid-fd handling and per-entry revents.
+    int retval = ::poll(fds, nfds, 0);
+    if (retval != 0) {
+        return retval;
+    }
+
 #ifdef SW_USE_IOURING
-    if (nfds == 1) {
-        return Iouring::poll(fds, nfds, timeout);
+    if (nfds == 1 && static_cast<int64_t>(fds[0].fd) >= 0) {
+        retval = Iouring::poll(fds, nfds, timeout);
+        return retval < 0 && errno == ETIMEDOUT ? 0 : retval;
     }
 #endif
 
     std::unordered_map<swSocketFd, PollSocket> _fds;
     for (nfds_t i = 0; i < nfds; i++) {
-        _fds.emplace(static_cast<swSocketFd>(fds[i].fd), PollSocket(translate_events_from_poll(fds[i].events), &fds[i]));
-    }
-
-    if (!System::socket_poll(_fds, (double) timeout / 1000)) {
-        return -1;
-    }
-
-    int retval = 0;
-    for (auto &i : _fds) {
-        int revents = i.second.revents;
-        auto *_fd = static_cast<struct pollfd *>(i.second.ptr);
-        _fd->revents = translate_events_to_poll(revents);
-        if (revents > 0) {
-            retval++;
+        // Negative descriptors are ignored by poll(), including their requested events.
+        if (static_cast<int64_t>(fds[i].fd) < 0) {
+            continue;
         }
+        const int events = translate_events_from_poll(fds[i].events) | SW_EVENT_ERROR;
+        auto entry = _fds.emplace(static_cast<swSocketFd>(fds[i].fd), PollSocket(events, nullptr));
+        entry.first->second.events |= events;
     }
 
-    return retval;
+    if (_fds.empty()) {
+        auto *co = Coroutine::get_current_safe();
+        co->yield_ex((double) timeout / 1000);
+        if (co->is_canceled()) {
+            errno = ECANCELED;
+            return -1;
+        }
+        return 0;
+    }
+
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    double remaining = (double) timeout / 1000;
+    do {
+        if (!System::socket_poll(_fds, remaining)) {
+            return errno == ETIMEDOUT ? 0 : -1;
+        }
+
+        // The reactor merges descriptors; the native probe restores each original mask,
+        // duplicate entry and unconditional error/hangup bit without lossy event translation.
+        retval = ::poll(fds, nfds, 0);
+        if (retval != 0) {
+            return retval;
+        }
+        // Another coroutine may have consumed readiness before our deferred wakeup.
+        // Keep one deadline rather than restarting the timeout after such a wakeup.
+        if (timeout > 0) {
+            remaining = (double) timeout / 1000 - std::chrono::duration<double>(Clock::now() - started).count();
+            if (remaining <= 0) {
+                return 0;
+            }
+        }
+    } while (true);
 }
 
 int swoole_coroutine_socket_create(int fd) {

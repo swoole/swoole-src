@@ -451,10 +451,14 @@ static int socket_poll_error_callback(Reactor *reactor, Event *event) {
 }
 
 bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double timeout) {
+    for (auto &fd : fds) {
+        fd.second.revents = 0;
+    }
     if (timeout == 0) {
         auto *event_list = static_cast<struct pollfd *>(sw_calloc(fds.size(), sizeof(struct pollfd)));
         if (!event_list) {
             swoole_warning("calloc() failed");
+            errno = ENOMEM;
             return false;
         }
         int n = 0;
@@ -470,11 +474,14 @@ bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double
                 i->second.revents = translate_events_from_poll(event_list[_n].revents);
             }
         }
+        const int error = retval < 0 ? errno : (retval == 0 ? ETIMEDOUT : 0);
         sw_free(event_list);
+        errno = error;
         return retval > 0;
     }
 
     size_t tasked_num = 0;
+    int registration_error = EINVAL;
     CoroPollTask task;
     task.fds = &fds;
     task.co = Coroutine::get_current_safe();
@@ -482,6 +489,7 @@ bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double
     for (auto &fd : fds) {
         auto *socket = make_socket(fd.first, SW_FD_CO_POLL);
         if (swoole_event_add(socket, fd.second.events) < 0) {
+            registration_error = errno;
             // socket_poll() is not the owner of the socket,
             // so the socket should not be closed upon failure or successful return;
             // it is necessary to release control over the fd.
@@ -495,6 +503,7 @@ bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double
     }
 
     if (sw_unlikely(tasked_num == 0)) {
+        errno = registration_error;
         return false;
     }
 
@@ -504,6 +513,8 @@ bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double
 
     task.co->yield();
 
+    // errno belongs to the OS thread, so publish the result after other coroutines have run.
+    errno = task.success ? 0 : ETIMEDOUT;
     return task.success;
 }
 
