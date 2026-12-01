@@ -53,11 +53,16 @@ $pm->childFunc = function () use ($pm) {
     $server->set([
         'worker_num' => 1,
         'log_file' => '/dev/null',
+        // The assertions finish before shutdown; do not spend the default grace period draining canceled writers.
+        'max_wait_time' => 1,
         'open_http2_protocol' => true,
         'http2_cancel_on_stream_reset' => true,
         'http_compression' => false,
         'send_yield' => true,
         'buffer_output_size' => 1024 * 1024,
+        // Leave no partially drained application-buffer headroom for a small HEADERS write.
+        'socket_buffer_size' => 1,
+        'kernel_socket_send_buffer_size' => 65536,
     ]);
     $server->on('WorkerStart', fn () => $pm->wakeup());
     $server->on('Request', function ($request, $response) use ($pm) {
@@ -69,7 +74,7 @@ $pm->childFunc = function () use ($pm) {
         }
         try {
             $response->write($request->streamId === 1 ? str_repeat('A', 16 * 1024 * 1024) : 'B');
-            Assert::true(false, 'expected cancellation');
+            Assert::true(false, 'expected cancellation for stream ' . $request->streamId);
         } catch (CanceledException $e) {
             Assert::same($e->getReason()['code'], 8);
             if ($request->streamId === 1) {

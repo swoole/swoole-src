@@ -13,19 +13,22 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
     foreach ([false, true] as $withEmpty) {
         $fulls          = new Swoole\Atomic();
         $empties        = new Swoole\Atomic();
+        $sent           = new Swoole\Atomic();
         $pm             = new ProcessManager();
-        $pm->parentFunc = function () use ($pm, $fulls, $empties, $withEmpty) {
+        $pm->parentFunc = function () use ($pm, $fulls, $empties, $withEmpty, $sent) {
             $client = new Swoole\Client(SWOOLE_SOCK_TCP);
+            $client->set(['socket_buffer_size' => 65536]);
             Assert::true($client->connect('127.0.0.1', $pm->getFreePort(), 5));
             Assert::same($client->send('begin'), 5);
             Assert::true($pm->wait());
-            $remaining = CHUNK_SIZE * CHUNKS;
-            while ($remaining > 0) {
-                $data = $client->recv(min(65536, $remaining));
-                Assert::assert(is_string($data) && $data !== '');
-                $remaining -= strlen($data);
-            }
-            Assert::same($client->recv(), '');
+            $received = 0;
+            do {
+                $data = $client->recv();
+                Assert::assert(is_string($data));
+                $received += strlen($data);
+            } while ($data !== '');
+            Assert::same($received, $sent->get());
+            Assert::greaterThanEq($received, CHUNK_SIZE * CHUNKS);
             Assert::true($pm->wait());
             Assert::greaterThan($fulls->get(), 0);
             if ($withEmpty) {
@@ -34,7 +37,8 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
             $client->close();
             $pm->kill();
         };
-        $pm->childFunc = function () use ($pm, $mode, $withEmpty, $fulls, $empties) {
+        $pm->childFunc = function () use ($pm, $mode, $withEmpty, $fulls, $empties, $sent) {
+            $drained = new Swoole\Coroutine\Channel(1);
             $server = new Swoole\Server('127.0.0.1', $pm->getFreePort(), $mode);
             $server->set([
                 'worker_num'                     => 1,
@@ -47,10 +51,20 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
                 'log_file'                       => '/dev/null',
             ]);
             $server->on('WorkerStart', fn () => $pm->wakeup());
-            $server->on('Receive', function ($server, $fd) {
+            $server->on('Receive', function ($server, $fd) use ($withEmpty, $drained, $fulls, $sent) {
                 $chunk = str_repeat('x', CHUNK_SIZE);
-                for ($i = 0; $i < CHUNKS; $i++) {
+                // Retain the minimum transfer, but allow for larger kernel queues before Full fires.
+                for ($i = 0; $i < 256 && ($i < CHUNKS || $fulls->get() === 0); $i++) {
                     Assert::true($server->send($fd, $chunk));
+                    $sent->add(CHUNK_SIZE);
+                    if ($fulls->get() === 0) {
+                        Co::sleep(0.001);
+                    }
+                }
+                Assert::greaterThan($fulls->get(), 0);
+                if ($withEmpty) {
+                    // Closing immediately can discard a queued BufferEmpty event in PROCESS mode.
+                    Assert::true($drained->pop(5));
                 }
                 Assert::true($server->close($fd));
             });
@@ -60,8 +74,10 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
                 }
             });
             if ($withEmpty) {
-                $server->on('BufferEmpty', function () use ($empties) {
-                    $empties->add();
+                $server->on('BufferEmpty', function () use ($empties, $drained) {
+                    if ($empties->add() === 1) {
+                        go(fn () => $drained->push(true));
+                    }
                 });
             }
             $server->on('Close', fn () => $pm->wakeup());

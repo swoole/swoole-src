@@ -32,7 +32,7 @@ $pm->childFunc = function () use ($pm) {
         "worker_num" => 1,
     ]);
 
-    $http->on("WorkerStart", function ($serv, $wid) use ($pm) {
+    $http->on("Start", function ($serv) use ($pm) {
         $pm->wakeup();
     });
 

@@ -1,5 +1,5 @@
 --TEST--
-swoole_http_server: When the process restarts, send a 500 status code to the clients waiting in the queue
+swoole_http_server: When the process restarts, send a 503 status code to the clients waiting in the queue
 --SKIPIF--
 <?php
 require __DIR__ . '/../include/skipif.inc';
@@ -12,6 +12,7 @@ use Swoole\Http\Server;
 use Swoole\Http\Request;
 use Swoole\Http\Response;
 use Swoole\Coroutine\WaitGroup;
+use Swoole\Coroutine\Channel;
 use Swoole\Runtime;
 use function Swoole\Coroutine\run;
 use function Swoole\Coroutine\go;
@@ -36,8 +37,6 @@ $pm->parentFunc = function () use ($pm) {
             $waitGroup->done();
         });
 
-        sleep(1);
-
         for ($i = 0; $i < 10; $i++) {
             go(function () use ($waitGroup, $pm, &$index, &$statusCodes) {
                 $waitGroup->add();
@@ -61,6 +60,8 @@ $pm->parentFunc = function () use ($pm) {
 };
 
 $pm->childFunc = function () use ($pm) {
+    $stopping = new Channel(1);
+    $exitNotified = false;
     $http = new Server('127.0.0.1', $pm->getFreePort(), SWOOLE_PROCESS);
     $http->set([
         'worker_num' => 1,
@@ -74,9 +75,23 @@ $pm->childFunc = function () use ($pm) {
     $http->on('workerStart', function () use ($pm) {
         $pm->wakeup();
     });
-    $http->on('request', function (Request $request, Response $response) use ($http) {
-        $http->reload();
-        sleep(2);
+    $http->on('WorkerExit', function () use ($stopping, &$exitNotified) {
+        // WorkerExit can run on more than one drain pass; only one notification is needed.
+        if (!$exitNotified) {
+            $exitNotified = true;
+            go(fn () => $stopping->push(true));
+        }
+    });
+    $http->on('request', function (Request $request, Response $response) use ($http, $stopping) {
+        // Do not reload until all other requests are queued behind this handler.
+        $deadline = microtime(true) + 5;
+        while ($http->stats()['concurrency'] < 11 && microtime(true) < $deadline) {
+            Co::sleep(0.001);
+        }
+        Assert::same($http->stats()['concurrency'], 11);
+        Assert::true($http->reload());
+        // The worker must be shutting down before this response releases the queued requests.
+        Assert::true($stopping->pop(5));
         $response->end("id=" . $request->get['id']);
     });
     $http->start();

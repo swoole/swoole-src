@@ -18,6 +18,10 @@ $pool = new Pool(2, SWOOLE_IPC_MSGQUEUE, MSGQ_KEY);
 
 $pool->on('workerStart', function (Pool $pool, int $workerId) {
     if ($workerId == 0) {
+        // Stay alive until the manager shuts down, rather than being respawned before it receives SIGTERM.
+        Swoole\Process::signal(SIGTERM, static function () {
+            Swoole\Event::exit();
+        });
         echo "worker start\n";
         Assert::true($pool->getProcess()->push('hello world' . PHP_EOL));
     } else {

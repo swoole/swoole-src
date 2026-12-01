@@ -11,28 +11,37 @@ require __DIR__ . '/../../include/bootstrap.php';
 // disable file hook
 Swoole\Runtime::enableCoroutine(SWOOLE_HOOK_ALL & ~SWOOLE_HOOK_FILE);
 
-$FILE = __DIR__ . '/test.data';
-$startTime = microtime(true);
+$file = tempnam(sys_get_temp_dir(), 'swoole-flock-');
+$exclusive = new Swoole\Coroutine\Channel(1);
+$shared = new Swoole\Coroutine\Channel(1);
+$release = new Swoole\Coroutine\Channel(1);
 
-go(function () use ($startTime, $FILE) {
-    $f = fopen("async.file://" . $FILE, 'w+');
-    flock($f, LOCK_EX);
-    co::sleep(0.1);
-    flock($f, LOCK_UN);
+go(function () use ($file, $exclusive, $shared, $release) {
+    $f = fopen('async.file://' . $file, 'w+');
+    Assert::true(flock($f, LOCK_EX));
+    $exclusive->push(true);
+    co::sleep(0.01);
+    Assert::true(flock($f, LOCK_UN));
 
-    flock($f, LOCK_SH);
-    flock($f, LOCK_UN);
-    Assert::assert((microtime(true) - $startTime) < 1);
+    // A shared lock must remain compatible with the other coroutine's held shared lock.
+    Assert::true($shared->pop(5));
+    Assert::true(flock($f, LOCK_SH | LOCK_NB));
+    Assert::true(flock($f, LOCK_UN));
+    $release->push(true);
+    fclose($f);
 });
 
-go(function () use ($FILE) {
-    $f = fopen("async.file://" . $FILE, 'w+');
-    flock($f, LOCK_SH);
-    co::sleep(2);
-    flock($f, LOCK_UN);
+go(function () use ($file, $exclusive, $shared, $release) {
+    Assert::true($exclusive->pop(5));
+    $f = fopen('async.file://' . $file, 'w+');
+    Assert::true(flock($f, LOCK_SH));
+    $shared->push(true);
+    Assert::true($release->pop(5));
+    Assert::true(flock($f, LOCK_UN));
+    fclose($f);
 });
 
 Swoole\Event::wait();
-unlink($FILE);
+unlink($file);
 ?>
 --EXPECT--

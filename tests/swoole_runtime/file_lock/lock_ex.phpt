@@ -9,11 +9,13 @@ require __DIR__ . '/../../include/bootstrap.php';
 
 \Swoole\Runtime::enableCoroutine();
 $file = tempnam(sys_get_temp_dir(), 'swoole-flock-');
+$exclusive = new Swoole\Coroutine\Channel(1);
 $shared = new Swoole\Coroutine\Channel(1);
 $release = new Swoole\Coroutine\Channel(1);
-go(function () use ($file, $shared, $release) {
+go(function () use ($file, $exclusive, $shared, $release) {
     $f = fopen($file, 'w+');
     Assert::true(flock($f, LOCK_EX));
+    $exclusive->push(true);
     co::sleep(0.01);
     Assert::true(flock($f, LOCK_UN));
 
@@ -24,7 +26,8 @@ go(function () use ($file, $shared, $release) {
     $release->push(true);
     fclose($f);
 });
-go(function () use ($file, $shared, $release) {
+go(function () use ($file, $exclusive, $shared, $release) {
+    Assert::true($exclusive->pop(5));
     $f = fopen($file, 'w+');
     Assert::true(flock($f, LOCK_SH));
     $shared->push(true);

@@ -5,7 +5,7 @@ swoole_runtime/file_lock: lock_nb
 --FILE--
 <?php
 require __DIR__ . '/../../include/bootstrap.php';
-const FILE = __DIR__ . '/test.data';
+define('FILE', tempnam(sys_get_temp_dir(), 'swoole-flock-'));
 \Swoole\Runtime::enableCoroutine();
 go(function () {
     $fp = fopen(FILE, 'w+');

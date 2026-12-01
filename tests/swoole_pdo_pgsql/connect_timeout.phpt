@@ -1,7 +1,10 @@
 --TEST--
 swoole_pdo_pgsql: connect timeout
 --SKIPIF--
-<?php require __DIR__ . '/../include/skipif.inc'; ?>
+<?php
+require __DIR__ . '/../include/skipif.inc';
+skip_if_not_defined('SWOOLE_HOOK_PDO_PGSQL');
+?>
 --FILE--
 <?php
 
@@ -17,7 +20,8 @@ $connect = static function () use ($port): void {
         new PDO("pgsql:host=127.0.0.1;port={$port};dbname=test", 'user', 'pass', [PDO::ATTR_TIMEOUT => 1]);
     } catch (PDOException $e) {
         Assert::eq($e->errorInfo[0], '08006');
-        Assert::greaterThanEq(microtime(true) - $start, 1);
+        // libpq rounds its polling deadline to milliseconds.
+        Assert::greaterThanEq(microtime(true) - $start, 0.95);
         echo "timeout\n";
     }
 };

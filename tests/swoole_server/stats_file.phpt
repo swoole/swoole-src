@@ -8,7 +8,7 @@ require __DIR__ . '/../include/bootstrap.php';
 
 use function Swoole\Coroutine\run;
 
-const STATS_FILE = __DIR__ . '/stats.log';
+define('STATS_FILE', tempnam(sys_get_temp_dir(), 'swoole-stats-'));
 $rm_fn = function () {
     if (is_file(STATS_FILE)) {
         unlink(STATS_FILE);
@@ -51,8 +51,10 @@ $pm->childFunc = function () use ($pm) {
         'log_file' => DEV_NULL,
         'worker_num' => $worker_num,
     ]);
-    $server->on('ManagerStart', function ($serv) use ($pm) {
-        $pm->wakeup();
+    $server->on('WorkerStart', function ($serv, $workerId) use ($pm) {
+        if ($workerId === 0) {
+            $pm->wakeup();
+        }
     });
     $server->on('request', function ($request, $response) {
         $response->end("<h1>Hello Swoole. #" . rand(1000, 9999) . "</h1>");
