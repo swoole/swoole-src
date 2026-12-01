@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Validate native cURL multi/easy ownership through object handlers instead of the writable marker, and preserve libcurl removal results without detaching an easy handle from another multi.
 - Apply custom dispatch discard/close results only to incoming data. Keep lifecycle notifications deliverable and actually close TCP connections when dispatch requests it, including raw TCP input.
 - Preserve each `stream_select()` input set's keys, duplicate streams and order, and count descriptors once per ready set.
 - Return zero on coroutine `poll()` timeouts, clear stale result flags, and preserve duplicate descriptor entries and their individual event masks.

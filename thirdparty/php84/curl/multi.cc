@@ -37,14 +37,15 @@ SW_EXTERN_C_BEGIN
 
 #define SAVE_CURLM_ERROR(__handle, __err) (__handle)->err.no = (int) __err;
 
+static zend_object_handlers swoole_coroutine_curl_multi_handle_handlers;
+
 void swoole_curl_multi_set_in_coroutine(php_curlm *mh, bool value) {
     zend_update_property_bool(nullptr, &mh->std, ZEND_STRL("in_coroutine"), value);
 }
 
 bool swoole_curl_multi_is_in_coroutine(php_curlm *mh) {
-    zval rv;
-    zval *zv = zend_read_property_ex(nullptr, &mh->std, SW_ZSTR_KNOWN(SW_ZEND_STR_IN_COROUTINE), 1, &rv);
-    return zval_is_true(zv);
+    // Ownership is fixed at creation; the public property is only a compatibility marker.
+    return mh->std.handlers == &swoole_coroutine_curl_multi_handle_handlers;
 }
 
 /* CurlMultiHandle class */
@@ -53,6 +54,30 @@ static inline php_curlm *curl_multi_from_obj(zend_object *obj) {
 }
 
 #define Z_CURL_MULTI_P(zv) curl_multi_from_obj(Z_OBJ_P(zv))
+
+// Validate ownership before interpreting the multi pointer or writing its error state.
+static php_curlm *swoole_curl_multi_get_handle(zval *z_mh) {
+    auto *mh = Z_CURL_MULTI_P(z_mh);
+    if (UNEXPECTED(!swoole_curl_multi_is_in_coroutine(mh))) {
+        swoole_fatal_error(SW_ERROR_WRONG_OPERATION,
+                           "The given object is not a valid coroutine CurlMultiHandle object");
+        return nullptr;
+    }
+    return mh;
+}
+
+// Native ext-curl also uses CURLOPT_PRIVATE, but its value is not a Swoole Handle*.
+// Check the object's handlers before reading that value, even outside a coroutine.
+static php_curl *swoole_curl_multi_get_easy_handle(zval *z_ch, bool exclusive = true, bool required = true) {
+    auto *ch = Z_CURL_P(z_ch);
+    if (UNEXPECTED(!swoole_curl_is_coroutine_handle(ch))) {
+        if (required) {
+            php_swoole_fatal_error(E_WARNING, "The given handle is not initialized in coroutine");
+        }
+        return nullptr;
+    }
+    return swoole_curl_get_handle(z_ch, exclusive, required);
+}
 
 static void _php_curl_multi_free(php_curlm *mh);
 static zend_object *swoole_curl_multi_create_object(zend_class_entry *class_type);
@@ -87,17 +112,14 @@ PHP_FUNCTION(swoole_native_curl_multi_add_handle) {
     Z_PARAM_OBJECT_OF_CLASS(z_ch, swoole_coroutine_curl_handle_ce)
     ZEND_PARSE_PARAMETERS_END();
 
-    mh = Z_CURL_MULTI_P(z_mh);
-    ch = swoole_curl_get_handle(z_ch);
-    if (!ch) {
+    mh = swoole_curl_multi_get_handle(z_mh);
+    if (UNEXPECTED(!mh)) {
+        RETURN_THROWS();
+    }
+    ch = swoole_curl_multi_get_easy_handle(z_ch);
+    if (UNEXPECTED(!ch)) {
         SAVE_CURLM_ERROR(mh, CURLM_BAD_EASY_HANDLE);
         RETURN_LONG(CURLM_BAD_EASY_HANDLE);
-    }
-
-    if (!(swoole_curl_multi_is_in_coroutine(mh))) {
-        swoole_fatal_error(SW_ERROR_WRONG_OPERATION,
-                           "The given object is not a valid coroutine CurlMultiHandle object");
-        RETURN_FALSE;
     }
 
     swoole_curl_verify_handlers(ch, /* reporterror */ true);
@@ -165,19 +187,21 @@ PHP_FUNCTION(swoole_native_curl_multi_remove_handle) {
     Z_PARAM_OBJECT_OF_CLASS(z_ch, swoole_coroutine_curl_handle_ce)
     ZEND_PARSE_PARAMETERS_END();
 
-    mh = Z_CURL_MULTI_P(z_mh);
-    if (!(swoole_curl_multi_is_in_coroutine(mh))) {
-        swoole_fatal_error(SW_ERROR_WRONG_OPERATION,
-                           "The given object is not a valid coroutine CurlMultiHandle object");
-        RETURN_FALSE;
+    mh = swoole_curl_multi_get_handle(z_mh);
+    if (UNEXPECTED(!mh)) {
+        RETURN_THROWS();
     }
 
-    ch = Z_CURL_P(z_ch);
+    ch = swoole_curl_multi_get_easy_handle(z_ch);
+    if (UNEXPECTED(!ch)) {
+        SAVE_CURLM_ERROR(mh, CURLM_BAD_EASY_HANDLE);
+        RETURN_LONG(CURLM_BAD_EASY_HANDLE);
+    }
     auto handle = swoole::curl::get_handle(ch->cp);
     if (handle && handle->multi == mh->multi) {
         error = mh->multi->remove_handle(handle);
     } else {
-        error = curl_multi_remove_handle(mh->multi, ch->cp);
+        error = curl_multi_remove_handle(mh->multi->get_multi_handle(), ch->cp);
     }
 
     swoole_trace_log(SW_TRACE_CO_CURL, "multi=%p, cp=%p, handle=%p, error=%d", mh->multi, ch->cp, handle, error);
@@ -202,11 +226,9 @@ PHP_FUNCTION(swoole_native_curl_multi_select) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END();
 
-    mh = Z_CURL_MULTI_P(z_mh);
-    if (!(swoole_curl_multi_is_in_coroutine(mh))) {
-        swoole_fatal_error(SW_ERROR_WRONG_OPERATION,
-                           "The given object is not a valid coroutine CurlMultiHandle object");
-        RETURN_FALSE;
+    mh = swoole_curl_multi_get_handle(z_mh);
+    if (UNEXPECTED(!mh)) {
+        RETURN_THROWS();
     }
 
 #if PHP_VERSION_ID >= 80500
@@ -238,11 +260,9 @@ PHP_FUNCTION(swoole_native_curl_multi_exec) {
     Z_PARAM_ZVAL(z_still_running)
     ZEND_PARSE_PARAMETERS_END();
 
-    mh = Z_CURL_MULTI_P(z_mh);
-    if (!(swoole_curl_multi_is_in_coroutine(mh))) {
-        swoole_fatal_error(SW_ERROR_WRONG_OPERATION,
-                           "The given object is not a valid coroutine CurlMultiHandle object");
-        RETURN_FALSE;
+    mh = swoole_curl_multi_get_handle(z_mh);
+    if (UNEXPECTED(!mh)) {
+        RETURN_THROWS();
     }
 
     {
@@ -304,11 +324,9 @@ PHP_FUNCTION(swoole_native_curl_multi_info_read) {
     Z_PARAM_ZVAL(zmsgs_in_queue)
     ZEND_PARSE_PARAMETERS_END();
 
-    mh = Z_CURL_MULTI_P(z_mh);
-    if (!(swoole_curl_multi_is_in_coroutine(mh))) {
-        swoole_fatal_error(SW_ERROR_WRONG_OPERATION,
-                           "The given object is not a valid coroutine CurlMultiHandle object");
-        RETURN_FALSE;
+    mh = swoole_curl_multi_get_handle(z_mh);
+    if (UNEXPECTED(!mh)) {
+        RETURN_THROWS();
     }
 
     tmp_msg = curl_multi_info_read(mh->multi->get_multi_handle(), &queued_msgs);
@@ -351,20 +369,23 @@ PHP_FUNCTION(swoole_native_curl_multi_close) {
     Z_PARAM_OBJECT_OF_CLASS(z_mh, swoole_coroutine_curl_multi_handle_ce)
     ZEND_PARSE_PARAMETERS_END();
 
-    mh = Z_CURL_MULTI_P(z_mh);
+    mh = swoole_curl_multi_get_handle(z_mh);
+    if (UNEXPECTED(!mh)) {
+        RETURN_THROWS();
+    }
 
     for (pz_ch = (zval *) zend_llist_get_first_ex(&mh->easyh, &pos); pz_ch;
          pz_ch = (zval *) zend_llist_get_next_ex(&mh->easyh, &pos)) {
-        php_curl *ch = Z_CURL_P(pz_ch);
+        php_curl *ch = swoole_curl_multi_get_easy_handle(pz_ch, false, false);
         if (!ch) {
             continue;
         }
         swoole_curl_verify_handlers(ch, 0);
         auto handle = swoole::curl::get_handle(ch->cp);
-        if (handle) {
+        if (handle && handle->multi == mh->multi) {
             mh->multi->remove_handle(handle);
         } else {
-            curl_multi_remove_handle(mh->multi, ch->cp);
+            curl_multi_remove_handle(mh->multi->get_multi_handle(), ch->cp);
         }
     }
     zend_llist_clean(&mh->easyh);
@@ -380,7 +401,10 @@ PHP_FUNCTION(swoole_native_curl_multi_errno) {
     Z_PARAM_OBJECT_OF_CLASS(z_mh, swoole_coroutine_curl_multi_handle_ce)
     ZEND_PARSE_PARAMETERS_END();
 
-    mh = Z_CURL_MULTI_P(z_mh);
+    mh = swoole_curl_multi_get_handle(z_mh);
+    if (UNEXPECTED(!mh)) {
+        RETURN_THROWS();
+    }
 
     RETURN_LONG(mh->err.no);
 }
@@ -530,11 +554,9 @@ PHP_FUNCTION(swoole_native_curl_multi_setopt) {
     Z_PARAM_ZVAL(zvalue)
     ZEND_PARSE_PARAMETERS_END();
 
-    mh = Z_CURL_MULTI_P(z_mh);
-    if (!(swoole_curl_multi_is_in_coroutine(mh))) {
-        swoole_fatal_error(SW_ERROR_WRONG_OPERATION,
-                           "The given object is not a valid coroutine CurlMultiHandle object");
-        RETURN_FALSE;
+    mh = swoole_curl_multi_get_handle(z_mh);
+    if (UNEXPECTED(!mh)) {
+        RETURN_THROWS();
     }
     if (_php_curl_multi_setopt(mh, (CURLMoption) options, zvalue, return_value)) {
         RETURN_TRUE;
@@ -545,8 +567,6 @@ PHP_FUNCTION(swoole_native_curl_multi_setopt) {
 /* }}} */
 
 /* CurlMultiHandle class */
-
-static zend_object_handlers swoole_coroutine_curl_multi_handle_handlers;
 
 static zend_object *swoole_curl_multi_create_object(zend_class_entry *class_type) {
     php_curlm *intern = (php_curlm *) zend_object_alloc(sizeof(php_curlm), class_type);
@@ -583,10 +603,10 @@ static void _php_curl_multi_free(php_curlm *mh) {
         if (OBJ_FLAGS(Z_OBJ_P(z_ch)) & IS_OBJ_FREE_CALLED) {
             continue;
         }
-        if ((ch = swoole_curl_get_handle(z_ch, true, false))) {
+        if ((ch = swoole_curl_multi_get_easy_handle(z_ch, true, false))) {
             swoole_curl_verify_handlers(ch, 0);
             auto handle = swoole::curl::get_handle(ch->cp);
-            if (handle) {
+            if (handle && handle->multi == mh->multi) {
                 mh->multi->remove_handle(handle);
             }
         }
