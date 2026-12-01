@@ -2,8 +2,7 @@
 // The non-CLI RINIT never loads the bundled library, so each request defines the
 // resolver classes itself. The definition order differs between requests so the
 // allocator cannot hand request 2's Cluster the same address by luck.
-$marker = getenv('SW_NR_CLUSTER_MARKER');
-$second = is_file($marker);
+$second = ($_SERVER['QUERY_STRING'] ?? '') === 'second';
 
 $cluster = 'namespace Swoole\NameResolver; class Cluster {
     private array $nodes = [];
@@ -13,7 +12,6 @@ $cluster = 'namespace Swoole\NameResolver; class Cluster {
 $base = 'namespace Swoole; class NameResolver {}';
 
 if (!$second) {
-    file_put_contents($marker, '1');
     for ($i = 0; $i < 8; $i++) {
         eval("class NrPaddingA$i {}");
     }
@@ -40,9 +38,12 @@ if (swoole_name_resolver_add($resolver) !== true) {
     echo "ADD FAILED\n";
     exit(1);
 }
-echo swoole_name_resolver_lookup('service', new Swoole\NameResolver\Context()), "\n";
+header('Content-Type: application/json');
+echo json_encode([
+    'pid' => getmypid(),
+    'resolved' => swoole_name_resolver_lookup('service', new Swoole\NameResolver\Context()),
+], JSON_THROW_ON_ERROR);
 // Remove within the request so only the class-entry cache can leak across requests.
-swoole_name_resolver_remove($resolver);
-if ($second) {
-    unlink($marker);
+if (!swoole_name_resolver_remove($resolver)) {
+    throw new RuntimeException('could not remove the request-local resolver');
 }

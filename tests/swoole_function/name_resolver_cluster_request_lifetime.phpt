@@ -2,127 +2,95 @@
 NameResolver: Cluster class-entry lookup stays valid across two requests on one interpreter
 --SKIPIF--
 <?php
-if (!extension_loaded('swoole')) die('skip swoole required');
-$php_cgi = getenv('TEST_PHP_CGI_EXECUTABLE');
-if (!$php_cgi || !is_executable($php_cgi)) die('skip php-cgi (TEST_PHP_CGI_EXECUTABLE) not available');
+require __DIR__ . '/../include/skipif.inc';
+skip_if_function_not_exist('proc_open');
+skip_if_function_not_exist('stream_socket_server');
+skip_if_no_php_cgi();
 ?>
 --FILE--
 <?php
-// One php-cgi process (PHP_FCGI_CHILDREN=0) serves exactly our two FastCGI requests
-// on the same thread, then exits by itself via PHP_FCGI_MAX_REQUESTS=2.
-function fcgi_len(int $n): string {
-    return $n < 128 ? chr($n) : pack('N', $n | 0x80000000);
-}
-function fcgi_record(int $type, string $content): string {
-    return pack('CCnnCC', 1, $type, 1, strlen($content), 0, 0) . $content;
-}
-function fcgi_params(array $pairs): string {
-    $s = '';
-    foreach ($pairs as $k => $v) {
-        $s .= fcgi_len(strlen($k)) . fcgi_len(strlen($v)) . $k . $v;
+require __DIR__ . '/../include/bootstrap.php';
+require __DIR__ . '/../include/api/fastcgi_client.php';
+
+$listener = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+Assert::assert(is_resource($listener), "cannot reserve a port: $errstr");
+$address = stream_socket_get_name($listener, false);
+fclose($listener);
+
+// Replay the runner's INI flags, including its exact extension path. Do not
+// append extension=swoole.so: it may be a different build or load Swoole twice.
+$command = (PHP_OS_FAMILY === 'Windows' ? '' : 'exec ')
+    . escapeshellarg(get_php_cgi_executable()) . ' ' . getenv('TEST_PHP_EXTRA_ARGS')
+    . ' -d cgi.force_redirect=0 -b ' . escapeshellarg($address);
+$environment = array_merge(getenv(), ['PHP_FCGI_CHILDREN' => '0', 'PHP_FCGI_MAX_REQUESTS' => '2']);
+$stdoutFile = tempnam(sys_get_temp_dir(), 'sw-fcgi-out-');
+$stderrFile = tempnam(sys_get_temp_dir(), 'sw-fcgi-err-');
+$process = null;
+
+try {
+    // Files cannot fill a pipe and deadlock the child, and remain readable after proc_close().
+    $process = proc_open($command, [
+        0 => ['pipe', 'r'],
+        1 => ['file', $stdoutFile, 'w'],
+        2 => ['file', $stderrFile, 'w'],
+    ], $pipes, null, $environment, ['bypass_shell' => true]);
+    if (!is_resource($process)) {
+        throw new RuntimeException('cannot start php-cgi');
     }
-    return $s;
-}
-function read_exact($conn, int $n): ?string {
-    $buf = '';
-    while (strlen($buf) < $n) {
-        $chunk = fread($conn, $n - strlen($buf));
-        if ($chunk === false || $chunk === '') {
-            return null;
-        }
-        $buf .= $chunk;
-    }
-    return $buf;
-}
-function fcgi_request(string $addr, string $script, float $connect_deadline): array {
-    // Retry the connect: php-cgi binds only after module startup, so an immediate
-    // connect races the bind and gets ECONNREFUSED.
-    $conn = false;
-    while (microtime(true) < $connect_deadline) {
-        $conn = @stream_socket_client($addr, $errno, $errstr, 0.2);
-        if ($conn) {
-            break;
-        }
-        usleep(50000);
-    }
-    if (!$conn) {
-        return ['', "connect failed: $errstr"];
-    }
-    stream_set_timeout($conn, 10);
-    fwrite($conn, fcgi_record(1, pack('nCCCCC', 1, 0, 0, 0, 0, 0, 0)));
-    fwrite($conn, fcgi_record(4, fcgi_params([
-        'SCRIPT_FILENAME' => $script,
+    fclose($pipes[0]);
+    $params = [
+        'SCRIPT_FILENAME' => __DIR__ . '/name_resolver_cluster_request_lifetime.inc',
         'SCRIPT_NAME' => '/fixture',
         'REQUEST_METHOD' => 'GET',
         'SERVER_PROTOCOL' => 'HTTP/1.1',
-        'REQUEST_URI' => '/',
-    ])));
-    fwrite($conn, fcgi_record(4, ''));
-    fwrite($conn, fcgi_record(5, ''));
-    $out = $err = '';
-    while (($hdr = read_exact($conn, 8)) !== null) {
-        $h = unpack('Cver/Ctype/nrid/nlen/Cpad/Cres', $hdr);
-        $content = $h['len'] ? read_exact($conn, $h['len']) : '';
-        if ($h['pad']) {
-            read_exact($conn, $h['pad']);
-        }
-        if ($content === null) {
-            break;
-        }
-        if ($h['type'] == 6) {
-            $out .= $content;
-        } elseif ($h['type'] == 7) {
-            $err .= $content;
-        } elseif ($h['type'] == 3) {
-            break;
-        }
+    ];
+    $pids = [];
+    foreach (['first', 'second'] as $phase) {
+        [$stdout, $stderr, $status] = fastcgi_test_request($address, $params + ['QUERY_STRING' => $phase]);
+        Assert::same($status, 0);
+        Assert::same($stderr, '');
+        // FastCGI STDOUT includes HTTP response headers, even with php-cgi -q.
+        $separator = strpos($stdout, "\r\n\r\n");
+        Assert::notSame($separator, false);
+        $response = json_decode(substr($stdout, $separator + 4), true, 512, JSON_THROW_ON_ERROR);
+        Assert::same($response['resolved'], '127.0.0.2');
+        $pids[] = $response['pid'];
     }
-    fclose($conn);
-    return [$out, $err];
-}
+    Assert::same($pids[0], $pids[1], 'both requests must use the same interpreter process');
 
-$listener = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
-if (!$listener) {
-    die("FAIL: cannot reserve a port: $errstr");
-}
-$addr = stream_socket_get_name($listener, false);
-fclose($listener);
-$marker = sys_get_temp_dir() . '/swoole_nr_cluster_' . getmypid() . '_' . uniqid();
-putenv('SW_NR_CLUSTER_MARKER=' . $marker);
-putenv('PHP_FCGI_CHILDREN=0');
-putenv('PHP_FCGI_MAX_REQUESTS=2');
-$cmd = escapeshellarg(getenv('TEST_PHP_CGI_EXECUTABLE')) . ' ' . getenv('TEST_PHP_EXTRA_ARGS')
-    . ' -q -b ' . escapeshellarg($addr);
-$proc = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-if (!is_resource($proc)) {
-    die('FAIL: proc_open failed');
-}
-$script = __DIR__ . '/name_resolver_cluster_request_lifetime.inc';
-[$out1, $err1] = fcgi_request($addr, $script, microtime(true) + 10);
-[$out2, $err2] = fcgi_request($addr, $script, microtime(true) + 5);
-// php-cgi exits on its own after the second request; terminate only as a backstop.
-$deadline = microtime(true) + 10;
-$status = proc_get_status($proc);
-while ($status['running'] && microtime(true) < $deadline) {
-    usleep(50000);
-    $status = proc_get_status($proc);
-}
-$timedout = $status['running'];
-if ($timedout) {
-    proc_terminate($proc);
-}
-$close = proc_close($proc);
-// proc_get_status reaps the exit status, so proc_close returns -1 afterwards.
-$exit = $timedout ? $close : $status['exitcode'];
-$stderr = stream_get_contents($pipes[2]);
-fclose($pipes[1]);
-fclose($pipes[2]);
-@unlink($marker);
-echo $out1, $out2;
-if ($exit !== 0 || $timedout || $err1 !== '' || $err2 !== '') {
-    echo 'EXIT ', $exit, $timedout ? " TIMEOUT\n" : "\n", $err1, $err2, $stderr;
+    $deadline = microtime(true) + 5;
+    do {
+        $status = proc_get_status($process);
+        if (!$status['running']) {
+            break;
+        }
+        usleep(10000);
+    } while (microtime(true) < $deadline);
+    if ($status['running']) {
+        throw new RuntimeException('php-cgi did not exit after two requests');
+    }
+    Assert::false($status['signaled']);
+    Assert::same($status['exitcode'], 0);
+    proc_close($process);
+    $process = null;
+    Assert::same(file_get_contents($stdoutFile), '');
+    Assert::same(file_get_contents($stderrFile), '');
+    echo "DONE\n";
+} catch (Throwable $error) {
+    throw new RuntimeException($error->getMessage()
+        . "\nphp-cgi response:\n" . ($stdout ?? '')
+        . "\nphp-cgi diagnostics:\n" . file_get_contents($stdoutFile) . file_get_contents($stderrFile), 0, $error);
+} finally {
+    if (is_resource($process)) {
+        $status = proc_get_status($process);
+        if ($status['running']) {
+            proc_terminate($process, 9);
+        }
+        proc_close($process);
+    }
+    unlink($stdoutFile);
+    unlink($stderrFile);
 }
 ?>
 --EXPECT--
-127.0.0.2
-127.0.0.2
+DONE
