@@ -35,6 +35,11 @@ struct ContextObject {
     zend_object std;
 };
 
+struct PhpNameResolver {
+    zval object;
+    zend_function *lookup;
+};
+
 static zend_always_inline NameResolver::Context *swoole_name_resolver_context_get_handle(zend_object *object) {
     return reinterpret_cast<ContextObject *>(reinterpret_cast<char *>(object) -
                                              swoole_name_resolver_context_handlers.offset)
@@ -91,6 +96,11 @@ ZEND_METHOD(Swoole_NameResolver_Context, __construct) {
         zend_throw_error(nullptr, "NameResolver Context is already in use");
         RETURN_THROWS();
     }
+    // reset() can run PHP destructors that re-enter this context; keep it marked in use meanwhile.
+    obj->resolving = true;
+    ON_SCOPE_EXIT {
+        obj->resolving = false;
+    };
     obj->context->reset();
     obj->context->with_port = with_port;
     obj->context->type = family;
@@ -165,13 +175,12 @@ PHP_FUNCTION(swoole_name_resolver_remove) {
             if (iter->type != NameResolver::TYPE_PHP || iter->private_data == nullptr) {
                 return SW_TRAVERSE_KEEP;
             }
-            zval *stored_resolver = static_cast<zval *>(iter->private_data);
-            if (Z_OBJ_P(stored_resolver) == Z_OBJ_P(zresolver)) {
+            auto *stored_resolver = static_cast<PhpNameResolver *>(iter->private_data);
+            if (Z_OBJ(stored_resolver->object) == Z_OBJ_P(zresolver)) {
                 found = true;
                 return SW_TRAVERSE_REMOVE;
-            } else {
-                return SW_TRAVERSE_KEEP;
             }
+            return SW_TRAVERSE_KEEP;
         });
     RETURN_BOOL(found);
 }
@@ -195,7 +204,7 @@ bool php_swoole_name_resolver_add(zval *zresolver) {
     swoole_name_resolver_each(
         [&exists, zresolver](const std::list<NameResolver>::iterator &iter) -> swTraverseOperation {
             if (iter->type == NameResolver::TYPE_PHP && iter->private_data &&
-                Z_OBJ_P(static_cast<zval *>(iter->private_data)) == Z_OBJ_P(zresolver)) {
+                Z_OBJ(static_cast<PhpNameResolver *>(iter->private_data)->object) == Z_OBJ_P(zresolver)) {
                 exists = true;
                 return SW_TRAVERSE_STOP;
             }
@@ -204,11 +213,17 @@ bool php_swoole_name_resolver_add(zval *zresolver) {
     if (exists) {
         return true;
     }
-    auto owner = std::shared_ptr<zval>(sw_zval_dup(zresolver), [](zval *value) {
-        zval_ptr_dtor(value);
-        efree(value);
-    });
-    Z_TRY_ADDREF_P(owner.get());
+    auto owner = std::shared_ptr<PhpNameResolver>(static_cast<PhpNameResolver *>(emalloc(sizeof(PhpNameResolver))),
+                                                  [](PhpNameResolver *payload) {
+                                                      zval_ptr_dtor(&payload->object);
+                                                      efree(payload);
+                                                  });
+
+    ZVAL_COPY(&owner->object, zresolver);
+
+    owner->lookup = static_cast<zend_function *>(
+        zend_hash_str_find_ptr(&Z_OBJCE_P(zresolver)->function_table, ZEND_STRL("lookup")));
+
     NameResolver resolver{php_swoole_name_resolver_lookup, owner.get(), NameResolver::TYPE_PHP, owner};
     swoole_name_resolver_add(resolver);
     return true;
@@ -217,12 +232,16 @@ bool php_swoole_name_resolver_add(zval *zresolver) {
 std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolver::Context *ctx, void *_resolver) {
     zval retval;
     ZVAL_UNDEF(&retval);
-    zval *zresolver = (zval *) _resolver;
+    auto *resolver = static_cast<PhpNameResolver *>(_resolver);
 
     if (!ctx->private_data) {
         zval zname;
         ZVAL_STRINGL(&zname, name.c_str(), name.length());
-        zend_call_method_with_1_params(Z_OBJ_P(zresolver), nullptr, nullptr, "lookup", &retval, &zname);
+        if (sw_likely(resolver->lookup)) {
+            zend_call_known_instance_method_with_1_params(resolver->lookup, Z_OBJ(resolver->object), &retval, &zname);
+        } else {
+            zend_call_method_with_1_params(Z_OBJ(resolver->object), nullptr, nullptr, "lookup", &retval, &zname);
+        }
         zval_dtor(&zname);
         if (EG(exception)) {
             zval_ptr_dtor(&retval);
@@ -230,28 +249,42 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
             return "";
         }
         if (Z_TYPE(retval) == IS_OBJECT) {
-            auto class_name = zend_string_init(ZEND_STRL("Swoole\\NameResolver\\Cluster"), false);
-            auto ce = zend_lookup_class(class_name);
-            zend_string_release(class_name);
-            if (!ce || !instanceof_function(Z_OBJCE(retval), ce)) {
+            // The CE is request-owned, so it must not be cached; the lowercase known string keeps this allocation-free.
+            zend_class_entry *cluster_ce = zend_lookup_class(SW_ZSTR_KNOWN(SW_ZEND_STR_CLASS_NAME_RESOLVER_CLUSTER));
+            if (sw_unlikely(!cluster_ce) || !instanceof_function(Z_OBJCE(retval), cluster_ce)) {
                 zval_ptr_dtor(&retval);
                 zend_type_error("NameResolver::lookup() must return a Cluster, node array, IP string, false or null");
                 ctx->final_ = true;
                 return "";
             }
-            auto *zcluster_object = (zval *) emalloc(sizeof(zval));
-            ZVAL_OBJ(zcluster_object, Z_OBJ_HT(retval)->clone_obj(Z_OBJ(retval)));
+            // Clone first: clone_obj may be null, and __clone() may throw after the clone exists.
+            const zend_object_handlers *handlers = Z_OBJ_HT(retval);
+            zend_object *cluster_object = handlers->clone_obj ? handlers->clone_obj(Z_OBJ(retval)) : nullptr;
             zval_ptr_dtor(&retval);
-            if (EG(exception)) {
-                zval_ptr_dtor(zcluster_object);
-                efree(zcluster_object);
+            ZVAL_UNDEF(&retval);
+
+            if (sw_unlikely(!cluster_object)) {
+                if (!EG(exception)) {
+                    zend_type_error("NameResolver::lookup() must return a cloneable Cluster");
+                }
                 ctx->final_ = true;
                 return "";
             }
+
+            if (UNEXPECTED(EG(exception))) {
+                // __clone() threw: drop the half-built clone and let the exception propagate.
+                OBJ_RELEASE(cluster_object);
+                ctx->final_ = true;
+                return "";
+            }
+
+            zval *zcluster_object = (zval *) emalloc(sizeof(zval));
+            ZVAL_OBJ(zcluster_object, cluster_object);
+
             ctx->private_data = zcluster_object;
-            ctx->dtor = [](NameResolver::Context *ctx) {
-                zval *_zcluster_object = (zval *) ctx->private_data;
-                zval_dtor(_zcluster_object);
+            ctx->dtor = [](void *data) {
+                zval *_zcluster_object = static_cast<zval *>(data);
+                zval_ptr_dtor(_zcluster_object);
                 efree(_zcluster_object);
             };
             ctx->resolver = _resolver;
@@ -298,11 +331,13 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
                 return "";
             }
         }
+
         if (Z_TYPE(retval) != IS_ARRAY) {
             zval_ptr_dtor(&retval);
             zend_type_error("NameResolver cluster nodes must be arrays");
             return "";
         }
+
         zval *zhost = zend_hash_str_find(Z_ARRVAL(retval), ZEND_STRL("host"));
         zval *zport = zend_hash_str_find(Z_ARRVAL(retval), ZEND_STRL("port"));
         if (!zhost || Z_TYPE_P(zhost) != IS_STRING ||
@@ -313,6 +348,7 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
             zend_value_error("NameResolver node must contain a valid IP host and an integer port between 1 and 65535");
             return "";
         }
+
         std::string result(Z_STRVAL_P(zhost), Z_STRLEN_P(zhost));
         if (!swoole::network::Address::verify_ip(ctx->type, result)) {
             zval_ptr_dtor(&retval);
@@ -321,14 +357,21 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
             }
             return "";
         }
+
         if (ctx->with_port) {
-            result.append(ctx->type == AF_INET6 ? "@" : ":");
-            result.append(std::to_string(Z_LVAL_P(zport)));
+            // Large enough for any long, so the size does not depend on the port validation above.
+            char port_buf[24];
+            const int port_len = swoole_itoa(port_buf, Z_LVAL_P(zport));
+            result.reserve(result.size() + 1 + port_len);
+            result.push_back(ctx->type == AF_INET6 ? '@' : ':');
+            result.append(port_buf, port_len);
         }
+
         if (!ctx->private_data) {
             ctx->resolver = _resolver;
             ctx->exhausted = true;
         }
+
         zval_ptr_dtor(&retval);
         return result;
     }

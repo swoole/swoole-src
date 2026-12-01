@@ -96,6 +96,12 @@ function skip_if_function_not_exist(string $function_name)
     skip("{$function_name} not exist", !function_exists($function_name));
 }
 
+function skip_if_no_php_cgi(): void
+{
+    require_once __DIR__ . '/functions.php';
+    skip('php-cgi is required to serve consecutive FastCGI requests', get_php_cgi_executable() === null);
+}
+
 function skip_if_class_not_exist(string $class_name)
 {
     skip("{$class_name} not exist", !class_exists($class_name, false));
