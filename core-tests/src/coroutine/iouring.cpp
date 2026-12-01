@@ -21,11 +21,12 @@
 
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <limits>
 
 #ifdef SW_USE_IOURING
+using swoole::Coroutine;
 using swoole::Iouring;
 using swoole::Reactor;
-using swoole::Coroutine;
 using swoole::coroutine::System;
 using swoole::test::coroutine;
 using swoole::test::create_socket_pair;
@@ -125,7 +126,7 @@ TEST(iouring, rename) {
 #ifdef HAVE_IOURING_STATX
 TEST(iouring, fstat_and_stat) {
     coroutine::run([](void *arg) {
-        struct stat statbuf {};
+        struct stat statbuf{};
         int fd = Iouring::open(TEST_TMP_FILE, O_CREAT | O_RDWR, 0666);
         ASSERT_TRUE(fd > 0);
 
@@ -423,6 +424,12 @@ TEST(iouring, wait_timeout) {
     });
 
     kill(pid, SIGKILL);
+    // Do not leave a zombie that a later waitpid(0) test could legitimately collect.
+    pid_t reaped;
+    do {
+        reaped = ::waitpid(pid, nullptr, 0);
+    } while (reaped < 0 && errno == EINTR);
+    EXPECT_EQ(reaped, pid);
 }
 
 TEST(iouring, waitpid) {
@@ -437,6 +444,149 @@ TEST(iouring, waitpid) {
         kill(pid, SIGKILL);
         System::sleep(0.3);
         ASSERT_EQ(Iouring::waitpid(pid, &status, 0, 0.1), pid);
+    });
+}
+
+namespace {
+// Reap every child even when an assertion aborts a test or a coroutine wait fails.
+class WaitpidChildren {
+    std::vector<pid_t> children;
+
+  public:
+    pid_t spawn(const std::function<void()> &fn) {
+        const auto pid = swoole::test::spawn_exec(fn);
+        children.push_back(pid);
+        return pid;
+    }
+
+    ~WaitpidChildren() {
+        for (auto pid : children) {
+            pid_t result;
+            do {
+                result = ::waitpid(pid, nullptr, WNOHANG);
+            } while (result < 0 && errno == EINTR);
+            if (result == 0) {
+                kill(pid, SIGKILL);
+                do {
+                    result = ::waitpid(pid, nullptr, 0);
+                } while (result < 0 && errno == EINTR);
+            }
+        }
+    }
+};
+
+void check_waitpid_process_group(bool explicit_group) {
+    WaitpidChildren children;
+    const auto unrelated = children.spawn([] {
+        if (setpgid(0, 0) < 0) {
+            _exit(99);
+        }
+        _exit(11);
+    });
+    siginfo_t info{};
+    // Leave an older zombie in another group, making an accidental P_ALL selection observable.
+    ASSERT_EQ(::waitid(P_PID, unrelated, &info, WEXITED | WNOWAIT), 0);
+    ASSERT_EQ(info.si_status, 11);
+    const auto target = children.spawn([explicit_group] {
+        if (explicit_group && setpgid(0, 0) < 0) {
+            _exit(99);
+        }
+        _exit(23);
+    });
+    if (explicit_group) {
+        ASSERT_EQ(::waitid(P_PID, target, &info, WEXITED | WNOWAIT), 0);
+        ASSERT_EQ(info.si_status, 23);
+    }
+
+    coroutine::run([&](void *) {
+        int status = 0;
+        ASSERT_EQ(Iouring::waitpid(explicit_group ? -target : 0, &status, 0, 2), target);
+        ASSERT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status), 23);
+        ASSERT_EQ(Iouring::waitpid(unrelated, &status, 0, 2), unrelated);
+        EXPECT_EQ(WEXITSTATUS(status), 11);
+    });
+}
+}  // namespace
+
+TEST(iouring, waitpid_accepts_null_status) {
+    WaitpidChildren children;
+    const auto pid = children.spawn([] { _exit(17); });
+    coroutine::run([&](void *) { EXPECT_EQ(Iouring::waitpid(pid, nullptr, 0, 2), pid); });
+}
+
+TEST(iouring, waitpid_current_process_group) {
+    check_waitpid_process_group(false);
+}
+
+TEST(iouring, waitpid_explicit_process_group) {
+    check_waitpid_process_group(true);
+}
+
+TEST(iouring, waitpid_status_options_still_report_exit) {
+    WaitpidChildren children;
+    for (int options : {WUNTRACED, WCONTINUED, WUNTRACED | WCONTINUED}) {
+        SCOPED_TRACE(options);
+        const auto pid = children.spawn([] { _exit(23); });
+        coroutine::run([&](void *) {
+            int status = 0;
+            ASSERT_EQ(Iouring::waitpid(pid, &status, options, 2), pid);
+            ASSERT_TRUE(WIFEXITED(status));
+            EXPECT_EQ(WEXITSTATUS(status), 23);
+        });
+    }
+}
+
+TEST(iouring, waitpid_stop_continue_and_exit) {
+    int pipe_fds[2];
+    ASSERT_EQ(pipe(pipe_fds), 0);
+    ON_SCOPE_EXIT {
+        close(pipe_fds[0]);
+        close(pipe_fds[1]);
+    };
+    WaitpidChildren children;
+    const auto pid = children.spawn([&] {
+        close(pipe_fds[1]);
+        raise(SIGSTOP);
+        // Do not exit until the parent has consumed the continued event.
+        char token;
+        ssize_t n;
+        do {
+            n = read(pipe_fds[0], &token, 1);
+        } while (n < 0 && errno == EINTR);
+        _exit(n == 1 ? 23 : 99);
+    });
+    coroutine::run([&](void *) {
+        int status = 0;
+        ASSERT_EQ(Iouring::waitpid(pid, &status, WUNTRACED, 2), pid);
+        ASSERT_TRUE(WIFSTOPPED(status));
+        EXPECT_EQ(WSTOPSIG(status), SIGSTOP);
+        ASSERT_EQ(kill(pid, SIGCONT), 0);
+        ASSERT_EQ(Iouring::waitpid(pid, &status, WCONTINUED, 2), pid);
+        EXPECT_TRUE(WIFCONTINUED(status));
+        ASSERT_EQ(write(pipe_fds[1], "x", 1), 1);
+        ASSERT_EQ(Iouring::waitpid(pid, &status, 0, 2), pid);
+        ASSERT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status), 23);
+    });
+}
+
+TEST(iouring, waitpid_rejects_waitid_only_options_and_unrepresentable_group) {
+    WaitpidChildren children;
+    const auto pid = children.spawn([] { _exit(23); });
+    coroutine::run([&](void *) {
+        for (int options : {WEXITED, WNOWAIT}) {
+            int status = 0x9501;
+            EXPECT_EQ(Iouring::waitpid(pid, &status, options, 2), -1);
+            EXPECT_EQ(errno, EINVAL);
+            EXPECT_EQ(status, 0x9501);
+        }
+        EXPECT_EQ(Iouring::waitpid(std::numeric_limits<pid_t>::min(), nullptr, 0, 2), -1);
+        EXPECT_EQ(errno, ESRCH);
+        int status = 0;
+        ASSERT_EQ(Iouring::waitpid(pid, &status, 0, 2), pid);
+        ASSERT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status), 23);
     });
 }
 

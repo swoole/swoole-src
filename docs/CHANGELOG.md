@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Preserve `waitpid()` process-group selection and exit reporting with io_uring, accept a null status pointer, and reject unsupported wait options without consuming a child status.
 - Retry backpressured task-result forwards after `ENOBUFS`, preventing coroutine task waits from timing out during worker reload on macOS when writable notifications do not resume forwarding.
 - Rearm Server `BufferFull` after output drains even without a `BufferEmpty` callback. Reject unreachable or overlapping output watermarks before worker startup, and publish Full state before native callbacks can reenter sending or close the connection. See [Server buffer notifications](server-events.md#buffer-notifications).
 - Make synchronous HTTP/2 `Response::write()` accept the complete DATA chunk or reject it without sending a prefix, preserving flow-control credit for safe retries after backpressure.
