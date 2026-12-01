@@ -50,6 +50,36 @@ struct Server::TaskResultChannel {
     };
     std::unordered_map<uint32_t, std::unique_ptr<Forwarder>> forwarders;
     size_t queued_bytes = 0;
+    TimerNode *retry_timer = nullptr;
+
+    void cancel_retry() {
+        if (retry_timer) {
+            if (swoole_timer_is_available()) {
+                swoole_timer_del(retry_timer);
+            }
+            retry_timer = nullptr;
+        }
+    }
+
+    void schedule_retry() {
+        if (retry_timer) {
+            return;
+        }
+        // ENOBUFS is resource pressure, not necessarily a socket-writability transition.
+        // In particular, macOS poll() can stay asleep after the peer drains its datagram queue.
+        retry_timer = swoole_timer_add(10L, true, [this](Timer *, TimerNode *node) {
+            for (auto iter = forwarders.begin(); iter != forwarders.end();) {
+                const auto pid = (iter++)->first;
+                flush(pid);
+            }
+            if (queued_bytes == 0 && retry_timer == node) {
+                cancel_retry();
+            }
+        });
+        if (!retry_timer) {
+            swoole_warning("failed to schedule task result forwarding retry");
+        }
+    }
 
     static void discard(const EventData *result) {
         if ((result->info.ext_flags & SW_TASK_TMPFILE) && result->info.len == sizeof(PacketTask)) {
@@ -68,6 +98,9 @@ struct Server::TaskResultChannel {
             queued_bytes -= message.size();
         }
         forwarder.messages.clear();
+        if (queued_bytes == 0) {
+            cancel_retry();
+        }
     }
 
     explicit TaskResultChannel(Server *serv) : server(serv) {
@@ -129,6 +162,7 @@ struct Server::TaskResultChannel {
     }
 
     void close() {
+        cancel_retry();
         for (auto &entry : forwarders) {
             discard_queue(*entry.second);
         }
@@ -182,6 +216,9 @@ struct Server::TaskResultChannel {
             const auto &message = forwarder.messages.front();
             if (forwarder.socket->send(message.data(), message.size(), 0) != static_cast<ssize_t>(message.size())) {
                 if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
+                    if (errno == ENOBUFS) {
+                        schedule_retry();
+                    }
                     return;
                 }
                 swoole_sys_warning("forward task result to worker[%u] failed", pid);
@@ -196,6 +233,9 @@ struct Server::TaskResultChannel {
         // An idle cached socket must not pin this worker's reactor during shutdown.
         if (!forwarder.socket->removed) {
             sw_reactor()->remove_write_event(forwarder.socket);
+        }
+        if (queued_bytes == 0) {
+            cancel_retry();
         }
     }
 
@@ -247,6 +287,9 @@ struct Server::TaskResultChannel {
                 discard(result);
                 forwarders.erase(iter);
                 return;
+            }
+            if (errno == ENOBUFS) {
+                schedule_retry();
             }
         }
         // Only backpressured sends copy the caller's message into an owned queue.

@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Retry backpressured task-result forwards after `ENOBUFS`, preventing coroutine task waits from timing out during worker reload on macOS when writable notifications do not resume forwarding.
 - Rearm Server `BufferFull` after output drains even without a `BufferEmpty` callback. Reject unreachable or overlapping output watermarks before worker startup, and publish Full state before native callbacks can reenter sending or close the connection. See [Server buffer notifications](server-events.md#buffer-notifications).
 - Make synchronous HTTP/2 `Response::write()` accept the complete DATA chunk or reject it without sending a prefix, preserving flow-control credit for safe retries after backpressure.
 - Load each thread's embedded PHP library without replacing process-global Zend compiler or executor hooks, avoiding races with running interpreters and retaining local library execution semantics (#6455).

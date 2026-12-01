@@ -196,12 +196,26 @@ class TaskResult : public testing::Test {
         return ids;
     }
 
-    TimerNode *expiry() {
-        if (!sw_timer() || sw_timer()->count() != 1) {
-            ADD_FAILURE() << "expected exactly one forwarding timer";
-            return nullptr;
+    size_t expiry_count() {
+        size_t count = 0;
+        if (sw_timer()) {
+            for (const auto &entry : sw_timer()->get_map()) {
+                count += entry.second->interval == 0;
+            }
         }
-        return sw_timer()->get_map().begin()->second;
+        return count;
+    }
+
+    TimerNode *expiry() {
+        if (expiry_count() == 1) {
+            for (const auto &entry : sw_timer()->get_map()) {
+                if (entry.second->interval == 0) {
+                    return entry.second;
+                }
+            }
+        }
+        ADD_FAILURE() << "expected exactly one forwarding expiration timer";
+        return nullptr;
     }
 
     void expire_now(TimerNode *node) {
@@ -356,7 +370,7 @@ TEST_F(TaskResult, forwarding_preserves_payload_and_reuses_the_original_expiry) 
     for (uint16_t flags : {SW_TASK_CALLBACK, SW_TASK_COROUTINE}) {
         message = result(11, flags);
         server->finish_task(&message);
-        EXPECT_EQ(sw_timer()->count(), 1u);
+        EXPECT_EQ(expiry_count(), 1u);
         EXPECT_EQ(sw_timer()->get(id), node);
         EXPECT_EQ(node->exec_msec, deadline);
     }
@@ -382,7 +396,7 @@ TEST_F(TaskResult, backpressure_preserves_fifo_and_blocks_exit_without_write_int
         server->finish_task(&message);
     }
     ASSERT_TRUE(server->prepare_task_result_channel());
-    EXPECT_EQ(sw_timer()->count(), 0u);
+    EXPECT_EQ(expiry_count(), 0u);
     EXPECT_FALSE(reactor->if_exit());
     // The explicit queued-byte condition must work independently of WRITE events.
     ASSERT_EQ(reactor->del(sender), SW_OK);
@@ -396,6 +410,61 @@ TEST_F(TaskResult, backpressure_preserves_fifo_and_blocks_exit_without_write_int
         EXPECT_EQ(ids[i], static_cast<TaskId>(i + 1));
     }
     EXPECT_EQ(channel_socket(SW_EVENT_WRITE), nullptr);
+    reactor->execute_end_callbacks();
+    EXPECT_TRUE(reactor->if_exit());
+}
+
+TEST_F(TaskResult, poll_drains_backpressured_results_without_waiting_for_expiration) {
+    // Exercise the live backend, rather than manually invoking WRITE handlers. macOS can
+    // return ENOBUFS and then leave poll() asleep even after the datagram receiver drains.
+    reactor.reset(new Reactor(128, Reactor::TYPE_POLL));
+    ASSERT_TRUE(reactor->ready());
+    reactor->ptr = server.get();
+    SwooleTG.reactor = reactor.get();
+    auto *peer = listen_as_owner();
+    ASSERT_NE(peer, nullptr);
+    constexpr TaskId count = 256;
+    for (TaskId id = 1; id <= count; id++) {
+        auto message = result(id);
+        server->finish_task(&message);
+    }
+    ASSERT_NE(channel_socket(SW_EVENT_WRITE), nullptr);
+    std::vector<TaskId> ids;
+    peer->fd_type = SW_FD_USER;
+    peer->object = &ids;
+    reactor->set_handler(SW_FD_USER, SW_EVENT_READ, [](Reactor *reactor, Event *event) -> int {
+        auto &ids = *static_cast<std::vector<TaskId> *>(event->socket->object);
+        EventData message;
+        while (event->socket->recv(&message, sizeof(message), 0) > 0) {
+            ids.push_back(message.info.fd);
+        }
+        if (ids.size() == count) {
+            reactor->running = false;
+        }
+        return SW_OK;
+    });
+    ASSERT_EQ(reactor->add(peer, SW_EVENT_READ), SW_OK);
+    bool timed_out = false;
+    auto *timeout = swoole_timer_add(500L, false, [&](Timer *, TimerNode *) {
+        timed_out = true;
+        reactor->running = false;
+    });
+    ASSERT_NE(timeout, nullptr);
+    ASSERT_EQ(reactor->wait(), SW_OK);
+    if (!timed_out) {
+        swoole_timer_del(timeout);
+    }
+    EXPECT_FALSE(timed_out);
+    ASSERT_EQ(ids.size(), static_cast<size_t>(count));
+    for (TaskId id = 1; id <= count; id++) {
+        EXPECT_EQ(ids[id - 1], id);
+    }
+    ASSERT_EQ(reactor->del(peer), SW_OK);
+    // Drain the final sender readiness before checking that an idle cache permits exit.
+    if (auto *sender = channel_socket(SW_EVENT_WRITE)) {
+        trigger(sender, SW_EVENT_WRITE);
+    }
+    ASSERT_TRUE(server->prepare_task_result_channel());
     reactor->execute_end_callbacks();
     EXPECT_TRUE(reactor->if_exit());
 }
