@@ -2393,29 +2393,57 @@ static PHP_FUNCTION(swoole_time_sleep_until) {
     RETURN_TRUE;
 }
 
-static void stream_array_to_fd_set(zval *stream_array, std::unordered_map<swSocketFd, PollSocket> &fds, int event) {
+using StreamSelectEntries = std::vector<std::pair<swSocketFd, std::unique_ptr<zend::KeyValue>>>;
+
+static StreamSelectEntries stream_array_to_fd_set(zval *stream_array,
+                                                  std::unordered_map<swSocketFd, PollSocket> &fds,
+                                                  int event) {
+    StreamSelectEntries entries;
     zval *elem;
     zend_ulong index;
     zend_string *key;
 
-    if (!ZVAL_IS_ARRAY(stream_array)) {
-        return;
+    if (!stream_array || !ZVAL_IS_ARRAY(stream_array)) {
+        return entries;
     }
 
+    entries.reserve(zend_hash_num_elements(Z_ARRVAL_P(stream_array)));
     ZEND_HASH_FOREACH_KEY_VAL(Z_ARRVAL_P(stream_array), index, key, elem) {
         ZVAL_DEREF(elem);
         php_socket_t sock = php_swoole_convert_to_fd(elem);
         if (sock < (php_socket_t)0) {
             continue;
         }
+        // Retain each input entry separately, including duplicate streams and per-set keys.
+        entries.emplace_back((swSocketFd) sock, std::make_unique<zend::KeyValue>(index, key, elem));
         auto i = fds.find((swSocketFd)sock);
         if (i == fds.end()) {
-            fds.emplace((swSocketFd)sock, PollSocket(event, new zend::KeyValue(index, key, elem)));
+            fds.emplace((swSocketFd) sock, PollSocket(event, nullptr));
         } else {
             i->second.events |= event;
         }
     }
     ZEND_HASH_FOREACH_END();
+    return entries;
+}
+
+static void stream_array_from_fd_set(zval *stream_array,
+                                     const StreamSelectEntries &entries,
+                                     const std::unordered_map<swSocketFd, PollSocket> &fds,
+                                     int events) {
+    if (!stream_array) {
+        return;
+    }
+    zend::Variable selected;
+    array_init_size(selected.ptr(), entries.size());
+    for (const auto &entry : entries) {
+        if ((fds.at(entry.first).revents & events) == events) {
+            entry.second->add_to(selected.ptr());
+        }
+    }
+    zval_ptr_dtor(stream_array);
+    ZVAL_COPY_VALUE(stream_array, selected.ptr());
+    selected.reset();
 }
 
 static int stream_array_emulate_read_fd_set(zval *stream_array) {
@@ -2503,29 +2531,14 @@ static PHP_FUNCTION(swoole_stream_select) {
 
     std::unordered_map<swSocketFd, PollSocket> fds;
 
-    if (r_array != nullptr) {
-        stream_array_to_fd_set(r_array, fds, SW_EVENT_READ);
-    }
-
-    if (w_array != nullptr) {
-        stream_array_to_fd_set(w_array, fds, SW_EVENT_WRITE);
-    }
-
-    if (e_array != nullptr) {
-        stream_array_to_fd_set(e_array, fds, SW_EVENT_ERROR);
-    }
+    auto read_entries = stream_array_to_fd_set(r_array, fds, SW_EVENT_READ);
+    auto write_entries = stream_array_to_fd_set(w_array, fds, SW_EVENT_WRITE);
+    auto error_entries = stream_array_to_fd_set(e_array, fds, SW_EVENT_ERROR);
 
     if (fds.empty()) {
         php_error_docref(nullptr, E_WARNING, "No stream arrays were passed");
         RETURN_FALSE;
     }
-
-    ON_SCOPE_EXIT {
-        for (auto &i : fds) {
-            const auto *kv = static_cast<zend::KeyValue *>(i.second.ptr);
-            delete kv;
-        }
-    };
 
     /* slight hack to support buffered data; if there is data sitting in the
      * read buffer of the streams in the read array, let's pretend
@@ -2560,23 +2573,22 @@ static PHP_FUNCTION(swoole_stream_select) {
         RETURN_LONG(0);
     }
 
-    for (auto &i : fds) {
-        auto *kv = static_cast<zend::KeyValue *>(i.second.ptr);
-        int revents = i.second.revents;
+    for (const auto &i : fds) {
+        const int revents = i.second.revents & i.second.events;
         SW_ASSERT((revents & (~(SW_EVENT_READ | SW_EVENT_WRITE | SW_EVENT_ERROR))) == 0);
-        if (revents > 0) {
-            if ((revents & SW_EVENT_READ) && r_array) {
-                kv->add_to(r_array);
-            }
-            if ((revents & SW_EVENT_WRITE) && w_array) {
-                kv->add_to(w_array);
-            }
-            if ((revents & SW_EVENT_ERROR) && e_array) {
-                kv->add_to(e_array);
-            }
-            retval++;
-        }
+        // select() counts a descriptor once per ready set, not once per array entry.
+        retval += (revents & SW_EVENT_READ) != 0;
+        retval += (revents & SW_EVENT_WRITE) != 0;
+        retval += (revents & SW_EVENT_ERROR) != 0;
     }
+    // PHP filters aliased arrays in place, in read/write/except order. Later sets
+    // must therefore also satisfy the readiness filters already applied to that array.
+    const int write_events = SW_EVENT_WRITE | (w_array == r_array ? SW_EVENT_READ : 0);
+    const int error_events =
+        SW_EVENT_ERROR | (e_array == r_array ? SW_EVENT_READ : 0) | (e_array == w_array ? write_events : 0);
+    stream_array_from_fd_set(r_array, read_entries, fds, SW_EVENT_READ);
+    stream_array_from_fd_set(w_array, write_entries, fds, write_events);
+    stream_array_from_fd_set(e_array, error_entries, fds, error_events);
 
     RETURN_LONG(retval);
 }

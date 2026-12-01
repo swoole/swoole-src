@@ -36,7 +36,7 @@ go(function () use ($n) {
     $e_array = null;
     usleep(1000);
     $retval = stream_select($r_array, $w_array, $e_array, 10);
-    Assert::same($retval, 2);
+    Assert::same($retval, 4);
     Assert::same(count($r_array), 2);
     Assert::same(count($w_array), 2);
     $n->set(0);
