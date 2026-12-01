@@ -262,8 +262,20 @@ bool ProcessFactory::dispatch(SendData *task) {
             // the connection, rather than interpret the discard as a callback failure.
             return true;
         case Server::DISPATCH_RESULT_CLOSE_CONNECTION:
-            // TODO: close connection
-            return false;
+            // Datagram input has no connection to close; consume just this packet.
+            if (Server::is_dgram_event(task->info.type)) {
+                return true;
+            }
+            // This runs on the owning reactor. Use the normal close handshake so the
+            // worker receives onClose once, rather than relying on a parser to close
+            // after a failed dispatch (raw TCP has no such parser failure handling).
+            // schedule_worker() falls back for control events, preventing recursion
+            // or loss when the same callback also returns CLOSE for this notification.
+            do {
+                auto *conn = server_->get_connection(fd);
+                return conn && conn->active &&
+                       server_->request_close(sw_reactor(), conn, ConnectionCloseReason::APPLICATION) == SW_OK;
+            } while (0);
         default:
             swoole_warning("invalid target worker id[%d]", target_worker_id);
             return false;

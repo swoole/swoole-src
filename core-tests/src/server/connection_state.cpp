@@ -1898,6 +1898,169 @@ TEST_F(ConnectionHandoff, process_factory_discard_keeps_the_session_and_does_not
     EXPECT_EQ(port->gs->dispatch_count, 1u);
 }
 
+TEST_F(ConnectionHandoff, packet_dispatch_results_fall_back_for_control_routing) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    ON_SCOPE_EXIT {
+        server->dispatch_func = nullptr;
+        server->private_data_2 = server->private_data_3 = nullptr;
+    };
+    server->dispatch_mode = Server::DISPATCH_FDMOD;
+    for (auto result : {Server::DISPATCH_RESULT_DISCARD_PACKET, Server::DISPATCH_RESULT_CLOSE_CONNECTION}) {
+        size_t calls = 0;
+        // A function pointer callback cannot capture test state; count through private_data.
+        server->private_data_2 = &calls;
+        server->private_data_3 = &result;
+        server->dispatch_func = [](Server *serv, Connection *, SendData *) {
+            ++*static_cast<size_t *>(serv->private_data_2);
+            return static_cast<int>(*static_cast<Server::FactoryDispatchResult *>(serv->private_data_3));
+        };
+        for (const auto type : {SW_SERVER_EVENT_CONNECT,
+                                SW_SERVER_EVENT_CLOSE,
+                                SW_SERVER_EVENT_BUFFER_FULL,
+                                SW_SERVER_EVENT_BUFFER_EMPTY}) {
+            SendData event{};
+            event.info.type = type;
+            EXPECT_EQ(server->schedule_worker(conn->fd, &event), 0);
+        }
+        EXPECT_EQ(server->schedule_worker(conn->fd, nullptr), 0);
+        for (const auto type : {SW_SERVER_EVENT_RECV_DATA, SW_SERVER_EVENT_RECV_DGRAM}) {
+            SendData event{};
+            event.info.type = type;
+            EXPECT_EQ(server->schedule_worker(conn->fd, &event), result);
+        }
+        EXPECT_EQ(calls, 7u);
+    }
+}
+
+TEST_F(ConnectionHandoff, packet_dispatch_results_preserve_lifecycle_notifications) {
+    prepare_process_dispatch();
+    server->get_worker(0)->pid = getpid();
+    server->dispatch_mode = Server::DISPATCH_FDMOD;
+    server->factory_ = original_factory;
+    ON_SCOPE_EXIT {
+        server->factory_ = factory.get();
+        server->dispatch_func = nullptr;
+        server->private_data_3 = nullptr;
+    };
+    size_t connects = 0;
+    server->onConnect = [&](Server *, DataHead *) { connects++; };
+    for (auto result : {Server::DISPATCH_RESULT_DISCARD_PACKET, Server::DISPATCH_RESULT_CLOSE_CONNECTION}) {
+        auto *conn = connect();
+        ASSERT_NE(conn, nullptr);
+        const auto id = conn->session_id;
+        server->private_data_3 = &result;
+        server->dispatch_func = [](Server *serv, Connection *, SendData *) {
+            return static_cast<int>(*static_cast<Server::FactoryDispatchResult *>(serv->private_data_3));
+        };
+        for (const auto type : {SW_SERVER_EVENT_CONNECT, SW_SERVER_EVENT_BUFFER_FULL, SW_SERVER_EVENT_BUFFER_EMPTY}) {
+            DataHead event{};
+            event.fd = conn->fd;
+            event.type = type;
+            ASSERT_TRUE(original_factory->notify(&event));
+            pollfd ready = {server->get_worker_pipe_worker(0)->fd, POLLIN, 0};
+            ASSERT_EQ(::poll(&ready, 1, 0), 1);
+            ASSERT_GT(server->message_bus.read(server->get_worker_pipe_worker(0)), 0);
+            auto notification = server->message_bus.get_buffer()->info;
+            EXPECT_EQ(notification.type, type);
+            EXPECT_EQ(notification.fd, id);
+            server->worker_accept_event(&notification);
+            server->message_bus.pop();
+        }
+        auto *thread = server->get_thread(0);
+        ASSERT_EQ(server->request_close(reactor.get(), conn, ConnectionCloseReason::PEER_EOF), SW_OK);
+        ASSERT_EQ(thread->waiting_close.count(id), 1u);
+        EXPECT_EQ(server->request_close(reactor.get(), conn, ConnectionCloseReason::PEER_EOF), SW_OK);
+        ASSERT_GT(server->message_bus.read(server->get_worker_pipe_worker(0)), 0);
+        auto notification = server->message_bus.get_buffer()->info;
+        ASSERT_EQ(notification.type, SW_SERVER_EVENT_CLOSE);
+        EXPECT_EQ(notification.fd, id);
+        server->message_bus.pop();
+        // Model the worker acknowledgement through the fixture's local transport.
+        server->factory_ = factory.get();
+        const auto before = callbacks;
+        server->worker_accept_event(&notification);
+        server->worker_accept_event(&notification);
+        EXPECT_EQ(callbacks, before + 1);
+        EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+        EXPECT_TRUE(thread->waiting_close.empty());
+        server->factory_ = original_factory;
+    }
+    EXPECT_EQ(connects, 2u);
+    EXPECT_EQ(server->get_dispatch_count(), 0u);
+}
+
+TEST_F(ConnectionHandoff, close_dispatch_result_stops_raw_receiving_and_notifies_once) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    const auto id = conn->session_id;
+    prepare_process_dispatch();
+    server->get_worker(0)->pid = getpid();
+    server->factory_ = original_factory;
+    ON_SCOPE_EXIT {
+        server->factory_ = factory.get();
+    };
+    server->dispatch_func = [](Server *, Connection *, SendData *) -> int {
+        return Server::DISPATCH_RESULT_CLOSE_CONNECTION;
+    };
+    ASSERT_EQ(peers.back()->send("close", 5, 0), 5);
+    Event event{};
+    event.fd = conn->fd;
+    event.socket = conn->socket;
+    EXPECT_EQ(ListenPort::readable_callback_raw(reactor.get(), port, &event), SW_OK);
+    ASSERT_TRUE(conn->is_close_requested());
+    EXPECT_TRUE(conn->socket->removed);
+    EXPECT_TRUE(conn->close_waiting_worker);
+    EXPECT_EQ(conn->close_reason, static_cast<sw_atomic_t>(ConnectionCloseReason::APPLICATION));
+    EXPECT_EQ(server->get_thread(0)->waiting_close.count(id), 1u);
+    EXPECT_EQ(server->get_dispatch_count(), 0u);
+    EXPECT_EQ(conn->get_recv_queued_bytes(), 0u);
+    ASSERT_GT(server->message_bus.read(server->get_worker_pipe_worker(0)), 0);
+    auto notification = server->message_bus.get_buffer()->info;
+    ASSERT_EQ(notification.type, SW_SERVER_EVENT_CLOSE);
+    server->message_bus.pop();
+    server->factory_ = factory.get();
+    server->worker_accept_event(&notification);
+    server->worker_accept_event(&notification);
+    EXPECT_EQ(callbacks, 1u);
+    EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+}
+
+TEST_F(ConnectionHandoff, close_dispatch_result_retires_without_worker_notification_when_disabled) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    const auto id = conn->session_id;
+    server->disable_notify = true;
+    server->dispatch_func = [](Server *, Connection *, SendData *) -> int {
+        return Server::DISPATCH_RESULT_CLOSE_CONNECTION;
+    };
+    SendData event{};
+    event.info.fd = conn->fd;
+    event.info.type = SW_SERVER_EVENT_RECV_DATA;
+    EXPECT_TRUE(original_factory->dispatch(&event));
+    EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+    EXPECT_TRUE(server->get_thread(0)->waiting_close.empty());
+    EXPECT_EQ(callbacks, 0u);
+    EXPECT_EQ(server->get_close_count(), 1u);
+}
+
+TEST_F(ConnectionHandoff, close_dispatch_result_discards_only_the_datagram) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    server->dispatch_func = [](Server *, Connection *, SendData *) -> int {
+        return Server::DISPATCH_RESULT_CLOSE_CONNECTION;
+    };
+    // A datagram routing key may coincide with a live TCP fd. It must never close that slot.
+    SendData event{};
+    event.info.fd = conn->fd;
+    event.info.type = SW_SERVER_EVENT_RECV_DGRAM;
+    EXPECT_TRUE(original_factory->dispatch(&event));
+    EXPECT_TRUE(conn->active);
+    EXPECT_FALSE(conn->is_close_requested());
+    EXPECT_EQ(server->get_dispatch_count(), 0u);
+    EXPECT_EQ(server->get_close_count(), 0u);
+}
+
 TEST_F(ConnectionHandoff, process_factory_rolls_back_accounting_when_pipe_write_fails) {
     auto *conn = connect();
     ASSERT_NE(conn, nullptr);

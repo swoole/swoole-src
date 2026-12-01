@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Apply custom dispatch discard/close results only to incoming data. Keep lifecycle notifications deliverable and actually close TCP connections when dispatch requests it, including raw TCP input.
 - Preserve each `stream_select()` input set's keys, duplicate streams and order, and count descriptors once per ready set.
 - Return zero on coroutine `poll()` timeouts, clear stale result flags, and preserve duplicate descriptor entries and their individual event masks.
 - Preserve `waitpid()` process-group selection and exit reporting with io_uring, accept a null status pointer, and reject unsupported wait options without consuming a child status.

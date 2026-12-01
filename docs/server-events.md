@@ -63,6 +63,24 @@ connection after a send failure. If the operation throws a coroutine
 cancellation exception, the current PHP execution can catch it before a deferred
 `onClose` callback starts. This preserves the operation's exception delivery.
 
+## Custom dispatch results
+
+In PROCESS mode, `dispatch_func` may select a worker or return
+`SWOOLE_DISPATCH_RESULT_USERFUNC_FALLBACK` to use the configured built-in
+dispatch mode. `SWOOLE_DISPATCH_RESULT_DISCARD_PACKET` consumes the incoming
+packet without delivering it to a worker. `SWOOLE_DISPATCH_RESULT_CLOSE_CONNECTION`
+also consumes the packet and starts the normal TCP close handshake: receiving
+stops, and the worker is notified to run `onClose` once before transport cleanup.
+For a datagram, CLOSE consumes only that datagram because there is no TCP
+connection to close.
+
+DISCARD and CLOSE apply to received data. For CONNECT, CLOSE and buffer
+notifications, or an internal routing query without a data packet, these two
+results fall back to the configured built-in dispatch mode. They cannot suppress
+lifecycle notifications. A nonnegative worker ID returned by the callback still
+selects that worker; applications with worker-local session state should route
+that session's data and lifecycle events to the same worker.
+
 ## Buffer notifications
 
 Crossing the output buffer's high watermark queues `onBufferFull`. It runs from

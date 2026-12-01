@@ -1656,6 +1656,15 @@ int Server::schedule_worker(int fd, SendData *data) {
 
     if (dispatch_func) {
         int id = dispatch_func(this, get_connection(fd), data);
+        if (sw_unlikely(id == DISPATCH_RESULT_DISCARD_PACKET || id == DISPATCH_RESULT_CLOSE_CONNECTION)) {
+            // These results consume incoming data, not lifecycle or buffer notifications.
+            // Routing-only calls (data == nullptr) must also resolve to a real worker.
+            // Fall back without invoking the callback again, especially for CLOSE: its
+            // delivery and worker-exit tracking are required to finish retiring the session.
+            if (!data || (data->info.type != SW_SERVER_EVENT_RECV_DATA && !is_dgram_event(data->info.type))) {
+                id = DISPATCH_RESULT_USERFUNC_FALLBACK;
+            }
+        }
         if (id != DISPATCH_RESULT_USERFUNC_FALLBACK) {
             return id;
         }
