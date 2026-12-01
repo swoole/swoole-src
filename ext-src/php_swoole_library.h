@@ -14,7 +14,7 @@
   +----------------------------------------------------------------------+
  */
 
-/* $Id: 69157dd296870a0976c83e0d778c51aa2b242e59 */
+/* $Id: a3400fdb4ab6f661fc5c6944acc5c7ad8aeec04a */
 
 #ifndef SWOOLE_LIBRARY_H
 #define SWOOLE_LIBRARY_H
@@ -5386,6 +5386,7 @@ static const char* swoole_library_source_core_curl_handler =
     "{\n"
     "    // libcurl error 65 is not exposed as a PHP constant on every supported version.\n"
     "    private const ERROR_SEND_FAIL_REWIND = 65;\n"
+    "\n"
     "    private const READFUNC_ABORT = 0x10000000;\n"
     "\n"
     "    private const DEFAULT_INFO = [\n"
@@ -6332,12 +6333,12 @@ static const char* swoole_library_source_core_curl_handler =
     "     */\n"
     "    private function readCallbackUpload($stream, int $size, ?float $deadline, float $timeBegin): ?int\n"
     "    {\n"
-    "        $read = $this->readFunction;\n"
-    "        $input = $this->infile;\n"
+    "        $read   = $this->readFunction;\n"
+    "        $input  = $this->infile;\n"
     "        $length = 0;\n"
     "        while ($size < 0 || $length < $size) {\n"
     "            $limit = $size < 0 ? 8192 : min(8192, $size - $length);\n"
-    "            $data = $read($this, $input, $limit);\n"
+    "            $data  = $read($this, $input, $limit);\n"
     "            if ($deadline !== null && self::remainingTimeout($deadline) <= 0) {\n"
     "                $this->setTimeoutError($timeBegin);\n"
     "                return null;\n"
@@ -6488,13 +6489,14 @@ static const char* swoole_library_source_core_curl_handler =
     "            if ($sendBody && $this->readFunction !== null && ($method === 'PUT' || $this->postData === null)\n"
     "                && $callbackUpload === null) {\n"
     "                // A seekable temporary stream provides a content length and can be replayed on redirects.\n"
-    "                $callbackUpload = fopen('php://temp', 'w+b');\n"
-    "                if ($callbackUpload === false) {\n"
+    "                $upload = fopen('php://temp', 'w+b');\n"
+    "                if ($upload === false) {\n"
     "                    $this->setError(CURLE_READ_ERROR, 'Failed to open a temporary upload stream');\n"
     "                    return false;\n"
     "                }\n"
-    "                $size = $method === 'PUT' ? $this->infileSize : -1;\n"
-    "                $infileLength = $this->readCallbackUpload($callbackUpload, $size, $deadline, $timeBegin);\n"
+    "                $callbackUpload = $upload;\n"
+    "                $size           = $method === 'PUT' ? $this->infileSize : -1;\n"
+    "                $infileLength   = $this->readCallbackUpload($callbackUpload, $size, $deadline, $timeBegin);\n"
     "                if ($infileLength === null) {\n"
     "                    return false;\n"
     "                }\n"
