@@ -29,6 +29,7 @@
 #include <climits>
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #ifdef SW_USE_THREAD_CONTEXT
@@ -127,6 +128,16 @@ class Coroutine {
 
     void set_task(void *_task) {
         task = _task;
+    }
+
+    // Coroutine-local storage, released together with the coroutine.
+    void *get_local(const void *key) const {
+        auto i = locals_.find(key);
+        return i == locals_.end() ? nullptr : i->second.get();
+    }
+
+    void set_local(const void *key, std::shared_ptr<void> value) {
+        locals_[key] = std::move(value);
     }
 
     void set_origin(Coroutine *co);
@@ -259,6 +270,7 @@ class Coroutine {
     long switch_usec = time<seconds_type>(true);
     long execute_usec = 0;
     void *task = nullptr;
+    std::unordered_map<const void *, std::shared_ptr<void>> locals_;
     coroutine::Context ctx;
     Coroutine *origin = nullptr;
     /* The coroutines resumed by this coroutine that are still alive */

@@ -28,7 +28,9 @@
 
 #include <chrono>
 #include <mutex>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "swoole_coroutine_system.h"
 #include "swoole_socket_impl.h"
@@ -501,12 +503,86 @@ int swoole_coroutine_getaddrinfo(const char *name, const char *service, const ad
     return retval;
 }
 
+namespace {
+// Copy of the lookup result, the libc buffer may be reused by other lookups.
+struct HostEntCopy {
+    hostent ent;
+    std::string strings;
+    std::vector<char *> aliases;
+    std::vector<char *> addrs;
+};
+
+void copy_hostent(const hostent *src, HostEntCopy &dst) {
+    size_t total = strlen(src->h_name) + 1;
+    size_t n_alias = 0, n_addr = 0;
+    for (; src->h_aliases && src->h_aliases[n_alias]; n_alias++) {
+        total += strlen(src->h_aliases[n_alias]) + 1;
+    }
+    for (; src->h_addr_list && src->h_addr_list[n_addr]; n_addr++) {
+        total += src->h_length;
+    }
+    dst.strings.assign(total, '\0');
+    dst.aliases.assign(n_alias + 1, nullptr);
+    dst.addrs.assign(n_addr + 1, nullptr);
+
+    // reserved up front, so the pointers below stay valid
+    char *p = &dst.strings[0];
+    size_t len = strlen(src->h_name) + 1;
+    memcpy(p, src->h_name, len);
+    dst.ent.h_name = p;
+    p += len;
+    for (size_t i = 0; i < n_alias; i++) {
+        len = strlen(src->h_aliases[i]) + 1;
+        memcpy(p, src->h_aliases[i], len);
+        dst.aliases[i] = p;
+        p += len;
+    }
+    for (size_t i = 0; i < n_addr; i++) {
+        memcpy(p, src->h_addr_list[i], src->h_length);
+        dst.addrs[i] = p;
+        p += src->h_length;
+    }
+    dst.ent.h_aliases = dst.aliases.data();
+    dst.ent.h_addrtype = src->h_addrtype;
+    dst.ent.h_length = src->h_length;
+    dst.ent.h_addr_list = dst.addrs.data();
+}
+}  // namespace
+
 hostent *swoole_coroutine_gethostbyname(const char *name) {
-    hostent *retval = nullptr;
+    // The result must outlive this call, so it is owned by the coroutine and freed when it exits.
+    static const char key = 0;
+    Coroutine *co = Coroutine::get_current_safe();
+    auto *copy_ptr = static_cast<HostEntCopy *>(co->get_local(&key));
+    if (!copy_ptr) {
+        auto holder = std::make_shared<HostEntCopy>();
+        copy_ptr = holder.get();
+        co->set_local(&key, std::move(holder));
+    }
+    HostEntCopy &copy = *copy_ptr;
+    bool found = false;
     int _tmp_h_errno = 0;
     async([&]() {
-        retval = gethostbyname(name);
+#if defined(__linux__) && defined(__GLIBC__)
+        // glibc's gethostbyname() shares one global buffer between threads and releases its lock on return
+        hostent storage, *ent = nullptr;
+        std::vector<char> buf(1024);
+        int rc;
+        while ((rc = gethostbyname_r(name, &storage, buf.data(), buf.size(), &ent, &_tmp_h_errno)) == ERANGE) {
+            buf.resize(buf.size() * 2);
+        }
+        if (rc == 0 && ent) {
+            copy_hostent(ent, copy);
+            found = true;
+        }
+#else
+        hostent *ent = gethostbyname(name);
+        if (ent) {
+            copy_hostent(ent, copy);
+            found = true;
+        }
         _tmp_h_errno = h_errno;
+#endif
     });
 #ifdef _WIN32
     // On Windows, h_errno is a macro that expands to a function call, not an lvalue
@@ -514,7 +590,7 @@ hostent *swoole_coroutine_gethostbyname(const char *name) {
 #else
     h_errno = _tmp_h_errno;
 #endif
-    return retval;
+    return found ? &copy.ent : nullptr;
 }
 
 int swoole_coroutine_open(const char *pathname, int flags, mode_t mode) {

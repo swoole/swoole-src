@@ -898,3 +898,25 @@ TEST(coroutine_hook, create_socket_fail) {
         ASSERT_EQ(errno, EAFNOSUPPORT);
     });
 }
+
+TEST(coroutine_hook, gethostbyname_result_is_not_shared) {
+    coroutine::run([](void *arg) {
+        std::string resolved[2];
+        std::vector<Coroutine *> cos;
+        const char *names[2] = {"127.0.0.2", "127.0.0.3"};
+        for (int i = 0; i < 2; i++) {
+            Coroutine::create([&, i](void *) {
+                auto result = swoole_coroutine_gethostbyname(names[i]);
+                // Let the other lookup finish before the result is read.
+                System::sleep(0.05);
+                ASSERT_NE(result, nullptr);
+                char buf[INET_ADDRSTRLEN];
+                inet_ntop(AF_INET, result->h_addr_list[0], buf, sizeof(buf));
+                resolved[i] = buf;
+            });
+        }
+        System::sleep(0.3);
+        EXPECT_EQ(resolved[0], names[0]);
+        EXPECT_EQ(resolved[1], names[1]);
+    });
+}
