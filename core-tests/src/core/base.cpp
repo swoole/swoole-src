@@ -224,6 +224,9 @@ TEST(base, mkdir_recursive) {
 
 TEST(base, set_task_tmpdir) {
     auto ori_tmpdir = swoole_get_task_tmpdir();
+    ON_SCOPE_EXIT {
+        EXPECT_TRUE(swoole_set_task_tmpdir(dirname(ori_tmpdir)));
+    };
     ASSERT_FALSE(swoole_set_task_tmpdir("aaa"));
 
     size_t length = SW_TASK_TMP_PATH_SIZE + 1;
@@ -262,8 +265,90 @@ TEST(base, set_task_tmpdir) {
     ASSERT_FALSE(swoole_set_task_tmpdir(dir));
 
     test::recursive_rmdir(dir.c_str());
+}
 
-    ASSERT_TRUE(swoole_set_task_tmpdir(ori_tmpdir));
+namespace {
+class TaskTmpdirTest : public testing::Test {
+  protected:
+    void SetUp() override {
+        previous = swoole_get_task_tmpdir();
+        char path[] = "/tmp/sw-task-tmpdir-XXXXXX";
+        ASSERT_NE(mkdtemp(path), nullptr);
+        root = path;
+        valid_directory = root + "/valid";
+        ASSERT_TRUE(swoole_set_task_tmpdir(valid_directory));
+        valid_template = swoole_get_task_tmpdir();
+    }
+
+    void TearDown() override {
+        if (!root.empty()) {
+            chmod((root + "/permissions").c_str(), 0700);
+            test::recursive_rmdir(root.c_str());
+        }
+        EXPECT_TRUE(swoole_set_task_tmpdir(dirname(previous)));
+    }
+
+    void expect_previous_directory_usable() {
+        EXPECT_EQ(swoole_get_task_tmpdir(), valid_template);
+        auto file = make_tmpfile();
+        ASSERT_TRUE(file.ready());
+        EXPECT_EQ(dirname(file.get_path()), valid_directory);
+        EXPECT_EQ(unlink(file.get_path().c_str()), 0);
+    }
+
+    std::string previous;
+    std::string root;
+    std::string valid_directory;
+    std::string valid_template;
+};
+}  // namespace
+
+TEST_F(TaskTmpdirTest, validates_the_complete_template_before_creating_a_directory) {
+    const size_t max_directory_length = SW_TASK_TMP_PATH_SIZE - 1 - strlen("/" SW_TASK_TMP_FILE);
+    ASSERT_LT(root.length() + 1, max_directory_length);
+    const auto too_long = root + "/" + std::string(max_directory_length - root.length(), 'x');
+    EXPECT_FALSE(swoole_set_task_tmpdir(too_long));
+    EXPECT_FALSE(file_exists(too_long));
+    expect_previous_directory_usable();
+
+    const auto boundary = root + "/" + std::string(max_directory_length - root.length() - 1, 'y');
+    ASSERT_TRUE(swoole_set_task_tmpdir(boundary));
+    EXPECT_EQ(swoole_get_task_tmpdir().length(), SW_TASK_TMP_PATH_SIZE - 1);
+    auto file = make_tmpfile();
+    ASSERT_TRUE(file.ready());
+    EXPECT_EQ(dirname(file.get_path()), boundary);
+    EXPECT_EQ(unlink(file.get_path().c_str()), 0);
+}
+
+TEST_F(TaskTmpdirTest, invalid_paths_do_not_replace_the_previous_template) {
+    const auto regular_file = root + "/file";
+    ASSERT_TRUE(file_put_contents(regular_file, "x", 1));
+    const std::vector<std::string> invalid = {"", "relative", regular_file, root + std::string("\0extra", 6)};
+    for (const auto &path : invalid) {
+        SCOPED_TRACE(path);
+        ASSERT_TRUE(swoole_set_task_tmpdir(valid_directory));
+        EXPECT_FALSE(swoole_set_task_tmpdir(path));
+        expect_previous_directory_usable();
+    }
+}
+
+TEST_F(TaskTmpdirTest, requires_write_and_search_permission_but_not_read_permission) {
+    if (geteuid() == 0) {
+        GTEST_SKIP() << "Root bypasses directory permission checks";
+    }
+    const auto directory = root + "/permissions";
+    ASSERT_EQ(mkdir(directory.c_str(), 0700), 0);
+    for (mode_t mode : {0500, 0600}) {
+        SCOPED_TRACE(mode);
+        ASSERT_EQ(chmod(directory.c_str(), mode), 0);
+        EXPECT_FALSE(swoole_set_task_tmpdir(directory));
+        expect_previous_directory_usable();
+    }
+    ASSERT_EQ(chmod(directory.c_str(), 0300), 0);
+    ASSERT_TRUE(swoole_set_task_tmpdir(directory));
+    auto file = make_tmpfile();
+    ASSERT_TRUE(file.ready());
+    EXPECT_EQ(unlink(file.get_path().c_str()), 0);
 }
 
 TEST(base, set_task_tmpdir_in_threads) {

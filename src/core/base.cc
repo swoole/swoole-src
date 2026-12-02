@@ -267,6 +267,11 @@ SW_API void swoole_set_print_backtrace_on_error(bool enable) {
 bool swoole_set_task_tmpdir(const std::string &dir) {
     std::unique_lock<std::mutex> _lock(sw_thread_lock);
 
+    if (dir.find('\0') != std::string::npos) {
+        swoole_warning("task tmp_dir must not contain null bytes");
+        return false;
+    }
+
 #ifdef _WIN32
     // On Windows, an absolute path can be:
     // 1. Drive letter path: "C:\..." or "C:/..."
@@ -288,22 +293,35 @@ bool swoole_set_task_tmpdir(const std::string &dir) {
     }
 #endif
 
-    if (sw_access(dir.c_str(), R_OK) < 0 && !swoole_mkdir_recursive(dir)) {
-        swoole_warning("create task tmp dir('%s') failed", dir.c_str());
-        return false;
-    }
-
 #ifdef _WIN32
-    SwooleG.task_tmpfile = dir + "\\" SW_TASK_TMP_FILE;
+    std::string tmpfile = dir + "\\" SW_TASK_TMP_FILE;
 #else
-    SwooleG.task_tmpfile = dir + "/" SW_TASK_TMP_FILE;
+    std::string tmpfile = dir + "/" SW_TASK_TMP_FILE;
 #endif
 
-    if (SwooleG.task_tmpfile.length() >= SW_TASK_TMP_PATH_SIZE) {
+    // Validate the complete template before filesystem side effects or publishing global state.
+    if (tmpfile.length() >= SW_TASK_TMP_PATH_SIZE) {
         swoole_warning("task tmp_dir is too large, the max size is '%d'", SW_TASK_TMP_PATH_SIZE - 1);
         return false;
     }
 
+    struct stat info;
+    if (stat(dir.c_str(), &info) < 0) {
+        if (errno != ENOENT || !swoole_mkdir_recursive(dir) || stat(dir.c_str(), &info) < 0) {
+            swoole_warning("create task tmp dir('%s') failed", dir.c_str());
+            return false;
+        }
+    }
+    if (!S_ISDIR(info.st_mode)) {
+        swoole_warning("task tmp dir('%s') is not a directory", dir.c_str());
+        return false;
+    }
+    if (sw_access(dir.c_str(), W_OK | X_OK) < 0) {
+        swoole_warning("task tmp dir('%s') is not writable or searchable", dir.c_str());
+        return false;
+    }
+
+    SwooleG.task_tmpfile = std::move(tmpfile);
     return true;
 }
 

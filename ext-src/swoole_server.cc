@@ -2279,6 +2279,14 @@ static PHP_METHOD(swoole_server, set) try {
         RETURN_THROWS();
     }
 
+    // Reject an invalid task directory before applying any other Server options.
+    if (php_swoole_array_get_value(vht, "task_tmpdir", ztmp)) {
+        auto str_v = zend::setting::get_string(ztmp);
+        if (!swoole_set_task_tmpdir(str_v.to_std_string())) {
+            RETURN_FALSE;
+        }
+    }
+
     php_swoole_set_global_option(vht);
     if (UNEXPECTED(EG(exception))) {
         RETURN_THROWS();
@@ -2421,13 +2429,6 @@ static PHP_METHOD(swoole_server, set) try {
     if (php_swoole_array_get_value(vht, "task_ipc_mode", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->task_ipc_mode = SW_MAX(0, SW_MIN(v, UINT8_MAX));
-    }
-    /**
-     * Temporary file directory for task_worker
-     */
-    if (php_swoole_array_get_value(vht, "task_tmpdir", ztmp)) {
-        auto str_v = zend::setting::get_string(ztmp);
-        swoole_set_task_tmpdir(str_v.to_std_string());
     }
     // task_max_request
     if (php_swoole_array_get_value(vht, "task_max_request", ztmp)) {
