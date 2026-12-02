@@ -530,6 +530,48 @@ TEST(reactor, write) {
     ASSERT_EQ(SwooleTG.reactor, nullptr);
 }
 
+TEST(reactor, write_failure_without_error_handler) {
+    UnixSocket p(true, SOCK_STREAM);
+    ASSERT_TRUE(p.ready());
+    p.set_blocking(false);
+    p.set_buffer_size(65536);
+
+    ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
+
+    auto sock = p.get_socket(true);
+    sock->buffer_size = 2 * 1024 * 1024;
+
+    String str(512 * 1024);
+    str.append_random_bytes(str.size - 1, false);
+    str.append('\0');
+    // The peer does not read, so the data stays queued.
+    ASSERT_EQ(swoole_event_write(sock, str.value(), str.get_length()), (ssize_t) str.get_length());
+    ASSERT_GT(sock->get_out_buffer_length(), 0);
+
+    // The queued data can never be written, and no error handler is registered for SW_FD_PIPE.
+    ::close(p.get_socket(false)->get_fd());
+
+    auto previous = signal(SIGPIPE, SIG_IGN);
+    EXPECT_EQ(swoole_event_wait(), SW_OK);
+    signal(SIGPIPE, previous);
+}
+
+TEST(reactor, write_empty_data_ignores_stale_errno) {
+    UnixSocket p(true, SOCK_STREAM);
+    ASSERT_TRUE(p.ready());
+    p.set_blocking(false);
+
+    ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
+    auto sock = p.get_socket(true);
+
+    errno = EAGAIN;
+    EXPECT_NO_THROW(swoole_event_write(sock, "", 0));
+    errno = EINTR;
+    EXPECT_NO_THROW(swoole_event_write(sock, "", 0));
+
+    swoole_event_free();
+}
+
 TEST(reactor, wait_timeout) {
     ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
     ASSERT_NE(SwooleTG.reactor, nullptr);

@@ -70,6 +70,16 @@ static sw_inline ProcessPool *process_pool_get_and_check_pool(const zval *zobjec
     return pool;
 }
 
+// The coroutine worker loop supports no IPC or Unix datagrams, not the synchronous socket/msgqueue protocols.
+// Use the same rule before construction and before set() can change any pool or global options.
+static bool process_pool_check_coroutine_ipc(zend_long ipc_type, bool enable_coroutine) {
+    if (enable_coroutine && ipc_type > 0 && ipc_type != SW_IPC_UNIXSOCK) {
+        zend_throw_error(nullptr, "the parameter $ipc_type must be SWOOLE_IPC_UNIXSOCK when enable coroutine");
+        return false;
+    }
+    return true;
+}
+
 static sw_inline bool process_pool_set_callback(zend::Callable **target, zval *zfn) {
     auto cb = sw_callable_create(zfn);
     if (!cb) {
@@ -409,16 +419,8 @@ static PHP_METHOD(swoole_process_pool, __construct) {
         RETURN_FALSE;
     }
 
-    if (enable_coroutine && ipc_type > 0
-#ifndef _WIN32
-        && ipc_type != SW_IPC_UNIXSOCK
-#endif
-    ) {
-#ifndef _WIN32
-        ipc_type = SW_IPC_UNIXSOCK;
-#endif
-        zend_throw_error(nullptr, "the parameter $ipc_type must be SWOOLE_IPC_UNIXSOCK when enable coroutine");
-        RETURN_FALSE;
+    if (!process_pool_check_coroutine_ipc(ipc_type, enable_coroutine)) {
+        RETURN_THROWS();
     }
 
     auto *pool = static_cast<ProcessPool *>(emalloc(sizeof(ProcessPool)));
@@ -450,6 +452,12 @@ static PHP_METHOD(swoole_process_pool, set) try {
     ProcessPoolObject *pp = process_pool_fetch_object(ZEND_THIS);
     ProcessPool *pool = process_pool_get_and_check_pool(ZEND_THIS);
 
+    const bool has_enable_coroutine = php_swoole_array_get_value(vht, "enable_coroutine", ztmp);
+    const bool enable_coroutine = has_enable_coroutine ? zval_is_true(ztmp) : pp->enable_coroutine;
+    if (has_enable_coroutine && !process_pool_check_coroutine_ipc(pool->ipc_mode, enable_coroutine)) {
+        RETURN_THROWS();
+    }
+
     php_swoole_set_global_option(vht);
     if (UNEXPECTED(EG(exception))) {
         RETURN_THROWS();
@@ -463,8 +471,8 @@ static PHP_METHOD(swoole_process_pool, set) try {
         RETURN_THROWS();
     }
 
-    if (php_swoole_array_get_value(vht, "enable_coroutine", ztmp)) {
-        pool->async = pp->enable_coroutine = zval_is_true(ztmp);
+    if (has_enable_coroutine) {
+        pool->async = pp->enable_coroutine = enable_coroutine;
     }
     if (php_swoole_array_get_value(vht, "enable_message_bus", ztmp)) {
         pp->enable_message_bus = zval_is_true(ztmp);
@@ -605,16 +613,11 @@ static PHP_METHOD(swoole_process_pool, sendMessage) {
         php_swoole_fatal_error(E_WARNING, "process pool is not started.");
         RETURN_FALSE;
     }
-#ifndef _WIN32
     if (pool->ipc_mode != SW_IPC_UNIXSOCK) {
         php_swoole_fatal_error(
             E_WARNING, "unsupported ipc type[%d], sendMessage requires SWOOLE_IPC_UNIXSOCK", pool->ipc_mode);
         RETURN_FALSE;
     }
-#else
-    php_swoole_fatal_error(E_WARNING, "sendMessage is not supported on Windows");
-    RETURN_FALSE;
-#endif
 
     char *message;
     size_t l_message;
@@ -762,7 +765,6 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
         object_init_ex(zprocess, swoole_process_ce);
         zend_update_property_long(swoole_process_ce, Z_OBJ_P(zprocess), ZEND_STRL("id"), worker->id);
         zend_update_property_long(swoole_process_ce, Z_OBJ_P(zprocess), ZEND_STRL("pid"), worker->pid);
-#ifndef _WIN32
         if (current_pool->ipc_mode == SW_IPC_UNIXSOCK) {
             // current process
             if (worker->id == swoole_get_worker_id()) {
@@ -778,7 +780,6 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
             zend_update_property_long(
                 swoole_process_ce, Z_OBJ_P(zprocess), ZEND_STRL("pipe"), worker->pipe_current->fd);
         }
-#endif
         /**
          * The message bus is enabled and forbid to read/write/close the pipeline in the php layer
          */
