@@ -133,7 +133,7 @@ static int ReactorProcess_onPipeRead(Reactor *reactor, Event *event) {
     case SW_SERVER_EVENT_SEND_DATA: {
         if (pipe_buffer->info.reactor_id < 0 || pipe_buffer->info.reactor_id >= (int16_t) serv->get_all_worker_num()) {
             swoole_warning("invalid worker_id=%d", pipe_buffer->info.reactor_id);
-            return SW_OK;
+            break;
         }
         auto packet = serv->message_bus.get_packet();
         memcpy(&_send.info, &pipe_buffer->info, sizeof(_send.info));
