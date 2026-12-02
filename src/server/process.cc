@@ -92,11 +92,18 @@ void Factory::kill_event_workers() const {
         return;
     }
 
+    // Nonpositive PIDs are group/wildcard selectors, not individual worker identities.
     SW_LOOP_N(server_->worker_num) {
+        if (sw_unlikely(server_->workers[i].pid <= 0)) {
+            continue;
+        }
         swoole_trace_log(SW_TRACE_SERVER, "kill worker#%d[pid=%d]", server_->workers[i].id, server_->workers[i].pid);
         swoole_kill(server_->workers[i].pid, SIGTERM);
     }
     SW_LOOP_N(server_->worker_num) {
+        if (sw_unlikely(server_->workers[i].pid <= 0)) {
+            continue;
+        }
         swoole_trace_log(SW_TRACE_SERVER, "wait worker#%d[pid=%d]", server_->workers[i].id, server_->workers[i].pid);
         if (swoole_waitpid(server_->workers[i].pid, &status, 0) < 0) {
             swoole_sys_warning("waitpid(%d) failed", server_->workers[i].pid);
