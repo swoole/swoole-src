@@ -550,12 +550,8 @@ void copy_hostent(const hostent *src, HostEntCopy &dst) {
 }  // namespace
 
 hostent *swoole_coroutine_gethostbyname(const char *name) {
-    // The caller consumes the result right after return, so it is released on the next reactor loop.
     auto *copy_ptr = new HostEntCopy();
     HostEntCopy &copy = *copy_ptr;
-    sw_reactor()->defer([](void *data) { delete static_cast<HostEntCopy *>(data); },
-                        copy_ptr,
-                        [](void *data) { delete static_cast<HostEntCopy *>(data); });
     bool found = false;
     int _tmp_h_errno = 0;
     async([&]() {
@@ -586,6 +582,11 @@ hostent *swoole_coroutine_gethostbyname(const char *name) {
 #else
     h_errno = _tmp_h_errno;
 #endif
+    // The caller consumes the result right after return, so it is released on the next reactor loop.
+    // Deferring only after the lookup finished, as the loop may run while this coroutine waits for the AIO thread.
+    sw_reactor()->defer([](void *data) { delete static_cast<HostEntCopy *>(data); },
+                        copy_ptr,
+                        [](void *data) { delete static_cast<HostEntCopy *>(data); });
     return found ? &copy.ent : nullptr;
 }
 
