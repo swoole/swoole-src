@@ -268,6 +268,7 @@ ssize_t Reactor::write_func(const Reactor *reactor,
 
     if (Buffer::empty(buffer)) {
         ssize_t retval;
+        int error;
         if (socket->ssl_send_) {
             goto _alloc_buffer;
         }
@@ -280,7 +281,11 @@ ssize_t Reactor::write_func(const Reactor *reactor,
             } else {
                 goto _alloc_buffer;
             }
-        } else if (socket->catch_write_error(errno) == SW_WAIT) {
+        }
+        // Socket failures use WSAGetLastError() on Windows, independently of the C runtime's errno.
+        // Read it only after a failed send, and preserve it across buffering and error classification.
+        error = sw_errno();
+        if (socket->catch_write_error(error) == SW_WAIT) {
         _alloc_buffer:
             if (!socket->out_buffer) {
                 buffer = new Buffer(socket->chunk_size);
@@ -295,10 +300,10 @@ ssize_t Reactor::write_func(const Reactor *reactor,
              * Ensure that the async write operation either succeeds completely or fails entirely.
              */
             goto _append_buffer;
-        } else if (errno == EINTR) {
+        } else if (error == EINTR) {
             goto _do_send;
         } else {
-            swoole_set_last_error(errno);
+            swoole_set_last_error(error);
             return SW_ERR;
         }
     } else {

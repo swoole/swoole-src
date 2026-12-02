@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Use socket error codes for asynchronous Reactor sends on Windows, preserving buffered writes on backpressure and reporting fatal socket failures independently of stale C runtime errors.
 - Keep asynchronous UDP Client reads nonblocking and return transient read failures to the reactor. Use synchronous waiting and timeout handling for synchronous UDP clients, including nonblocking descriptors.
 - Remove the redundant Windows Mutex ownership flag, preventing an old owner from overwriting a new owner's state after releasing the lock.
 - Isolate PHP serialization locks, options and reference tables when creating or switching coroutines, including empty states, so a suspended serializer cannot corrupt another coroutine's serialized references.

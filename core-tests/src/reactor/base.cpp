@@ -573,6 +573,45 @@ TEST(reactor, write_empty_data_ignores_stale_errno) {
     swoole_event_free();
 }
 
+TEST(reactor, write_uses_socket_error_for_backpressure_and_failure) {
+    ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
+    ON_SCOPE_EXIT {
+        swoole_event_free();
+    };
+    auto socket = std::unique_ptr<network::Socket, void (*)(network::Socket *)>(
+        make_socket(SW_SOCK_UDP, SW_FD_DGRAM_CLIENT, SW_SOCK_NONBLOCK),
+        [](network::Socket *socket) { socket->free(); });
+    ASSERT_NE(socket, nullptr);
+    int attempts = 0;
+    std::function<ssize_t()> send = [&]() -> ssize_t {
+        ++attempts;
+        errno = EINVAL;
+        sw_set_errno(EAGAIN);
+        return -1;
+    };
+    auto append = [](Buffer *buffer) { buffer->append(SW_STRL("data")); };
+    EXPECT_EQ(Reactor::write_func(sw_reactor(), socket.get(), 4, send, append), 4);
+    EXPECT_EQ(attempts, 1);
+    ASSERT_NE(socket->out_buffer, nullptr);
+    EXPECT_EQ(socket->get_out_buffer_length(), 4);
+    EXPECT_TRUE(socket->isset_writable_event());
+
+    ASSERT_EQ(sw_reactor()->del(socket.get()), SW_OK);
+    socket->out_buffer->pop();
+    swoole_set_last_error(0);
+    send = [&]() -> ssize_t {
+        ++attempts;
+        errno = EAGAIN;
+        sw_set_errno(ECONNRESET);
+        return -1;
+    };
+    EXPECT_EQ(Reactor::write_func(sw_reactor(), socket.get(), 4, send, append), SW_ERR);
+    EXPECT_EQ(attempts, 2);
+    EXPECT_EQ(swoole_get_last_error(), ECONNRESET);
+    EXPECT_EQ(socket->get_out_buffer_length(), 0);
+    EXPECT_TRUE(socket->removed);
+}
+
 TEST(reactor, wait_timeout) {
     ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
     ASSERT_NE(SwooleTG.reactor, nullptr);
