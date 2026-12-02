@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Compute Unix datagram routing CRC32 from the effective peer path instead of the sockaddr size, excluding terminators, padding and stale receive-buffer bytes.
 - Hash complete Unix peer socket paths in IPMOD dispatch instead of treating the address as an IPv6 sockaddr. Ignore pathname padding, preserve abstract-name bytes, and use FDMOD for unnamed peers.
 - Hash only the IPv6 address in IPMOD dispatch, keeping TCP and UDP senders with the same address on the same worker regardless of their source port or other sockaddr metadata.
 - Compute UDP6 routing CRC32 from the complete 16-byte IPv6 address, avoiding dependence on stale address-formatting buffer contents and source ports.

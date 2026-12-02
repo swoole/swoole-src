@@ -153,7 +153,10 @@ _do_recvfrom:
         const auto &addr = pkt->socket_addr.addr.inet_v6.sin6_addr;
         task.info.fd = swoole_crc32(reinterpret_cast<const char *>(&addr), sizeof(addr));
     } else {
-        task.info.fd = swoole_crc32(pkt->socket_addr.get_addr(), pkt->socket_addr.len);
+        // A Unix sockaddr length includes its header and possibly pathname padding.
+        // Hash only the peer path; unnamed senders use the empty-path CRC32 (zero).
+        const auto &addr = pkt->socket_addr;
+        task.info.fd = swoole_crc32(addr.get_unix_path(), addr.get_unix_path_length());
     }
 
     pkt->length = ret;

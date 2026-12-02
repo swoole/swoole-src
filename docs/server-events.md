@@ -105,6 +105,11 @@ routing key. Formatting another address on the reactor thread or using a differe
 source port does not change that key. IPv4 routing keys retain their existing
 representation.
 
+For Unix datagrams, FDMOD uses CRC32 of the effective peer path, using the same
+pathname and abstract-name length rules as IPMOD. The sockaddr header, pathname
+terminator and unused buffer contents do not contribute to the key. Unnamed
+senders use the empty-path CRC32, which is zero.
+
 A custom `dispatch_func` still runs first. Its native `Connection *` argument is
 null for datagrams; the PHP callback receives the datagram routing key as its
 second argument. Returning `SWOOLE_DISPATCH_RESULT_USERFUNC_FALLBACK` applies
