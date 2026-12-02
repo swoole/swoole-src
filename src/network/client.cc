@@ -842,10 +842,12 @@ static ssize_t Client_udp_send(Client *cli, const char *data, size_t len, int fl
 }
 
 static ssize_t Client_udp_recv(Client *cli, char *data, size_t length, int flags) {
+    // Async clients return EAGAIN to the reactor; sync clients retain poll-based waiting and timeout handling,
+    // including when their descriptor is nonblocking.
     if (cli->async) {
-        return cli->socket->recvfrom_sync(data, length, flags, &cli->remote_addr);
-    } else {
         return cli->socket->recvfrom(data, length, flags, &cli->remote_addr);
+    } else {
+        return cli->socket->recvfrom_sync(data, length, flags, &cli->remote_addr);
     }
 }
 
@@ -1006,7 +1008,7 @@ static int Client_onDgramRead(Reactor *reactor, Event *event) {
 
     int n = Client_udp_recv(cli, buffer, sizeof(buffer), 0);
     if (n < 0) {
-        return SW_ERR;
+        return cli->socket->catch_read_error(sw_errno()) == SW_WAIT ? SW_OK : SW_ERR;
     } else {
         cli->onReceive(cli, buffer, n);
     }

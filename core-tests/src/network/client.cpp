@@ -190,6 +190,50 @@ TEST(client, async_tcp6_dns) {
     test_async_client_tcp("localhost", swoole::test::get_random_port(), SW_SOCK_TCP6);
 }
 
+TEST(client, async_udp_spurious_read_does_not_wait) {
+    ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
+    ON_SCOPE_EXIT {
+        swoole_event_free();
+    };
+    Client cli(SW_SOCK_UDP, true);
+    ASSERT_TRUE(cli.ready());
+    ASSERT_EQ(cli.bind(TEST_HOST, 0), SW_OK);
+    int received = 0;
+    cli.onConnect = [](Client *) {};
+    cli.onReceive = [&received](Client *, const char *, size_t) { ++received; };
+    ASSERT_EQ(cli.connect(TEST_HOST, 9, 1), SW_OK);
+    // No datagram is queued: simulate a readiness notification which no longer has data.
+    // Bound the old synchronous path as well; the regression is a poll timeout/error, not a timing assertion.
+    cli.socket->read_timeout = 0.01;
+    swoole_set_last_error(0);
+    swoole::Event event{};
+    event.fd = cli.socket->get_fd();
+    event.socket = cli.socket;
+    event.type = SW_FD_DGRAM_CLIENT;
+    auto handler = sw_reactor()->get_handler(SW_FD_DGRAM_CLIENT, SW_EVENT_READ);
+    ASSERT_NE(handler, nullptr);
+    EXPECT_EQ(handler(sw_reactor(), &event), SW_OK);
+    EXPECT_EQ(sw_errno(), EAGAIN);
+    EXPECT_EQ(swoole_get_last_error(), 0);
+    EXPECT_EQ(received, 0);
+    EXPECT_EQ(cli.close(), SW_OK);
+}
+
+TEST(client, sync_udp_nonblocking_descriptor_waits_for_timeout) {
+    Client cli(SW_SOCK_UDP, false);
+    ASSERT_TRUE(cli.ready());
+    ASSERT_EQ(cli.bind(TEST_HOST, 0), SW_OK);
+    ASSERT_EQ(cli.connect(TEST_HOST, 9, 1), SW_OK);
+    ASSERT_TRUE(cli.socket->set_nonblock());
+    cli.socket->read_timeout = 0.01;
+    swoole_set_last_error(0);
+    char buffer[16];
+    EXPECT_EQ(cli.recv(buffer, sizeof(buffer), 0), SW_ERR);
+    EXPECT_EQ(sw_errno(), EAGAIN);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_SOCKET_POLL_TIMEOUT);
+    EXPECT_EQ(cli.close(), SW_OK);
+}
+
 static void test_async_client_dns_detach(swSocketType type, bool destroy, bool completed) {
     const auto old_core_workers = SwooleG.aio_core_worker_num;
     const auto old_max_workers = SwooleG.aio_worker_num;
