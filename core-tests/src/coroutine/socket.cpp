@@ -2195,3 +2195,48 @@ TEST(coroutine_socket, reinit) {
         ASSERT_EQ(sock.get_sock_domain(), AF_INET);
     });
 }
+
+// A TLS read can need the socket to become writable and a TLS write can need it to become readable.
+// The want_* flags are set by hand here, they model a renegotiation or key update of a real connection.
+TEST(coroutine_socket, tls_reader_and_writer_wait_for_opposite_events) {
+    coroutine::run([](void *arg) {
+        const int port = __LINE__ + TEST_PORT;
+        Coroutine::create([](void *arg) {
+            Socket server(SW_SOCK_TCP);
+            ASSERT_TRUE(server.bind("127.0.0.1", port));
+            ASSERT_TRUE(server.listen(128));
+            Socket *conn = server.accept();
+            ASSERT_NE(conn, nullptr);
+            System::sleep(0.2);
+            conn->send(TEST_STR);
+            System::sleep(0.5);
+            delete conn;
+        });
+
+        Socket sock(SW_SOCK_TCP);
+        ASSERT_TRUE(sock.connect("127.0.0.1", port));
+        auto *raw = sock.get_socket();
+        // Only the truthiness of ssl is checked by poll(), the object is never touched.
+        raw->ssl = reinterpret_cast<SSL *>(raw);
+        ON_SCOPE_EXIT {
+            raw->ssl = nullptr;
+        };
+
+        bool reader_done = false;
+        bool reader_result = false;
+        Coroutine::create([&](void *) {
+            raw->ssl_want_read = 0;
+            raw->ssl_want_write = 1;
+            reader_result = sock.poll(SW_EVENT_READ, 2);
+            reader_done = true;
+        });
+
+        raw->ssl_want_write = 0;
+        raw->ssl_want_read = 1;
+        EXPECT_TRUE(sock.poll(SW_EVENT_WRITE, 2));
+
+        System::sleep(0.1);
+        EXPECT_TRUE(reader_done);
+        EXPECT_TRUE(reader_result);
+    });
+}

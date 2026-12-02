@@ -133,11 +133,15 @@ void Socket::timer_callback(Timer *timer, TimerNode *tnode) {
 int Socket::readable_event_callback(Reactor *reactor, Event *event) {
     auto *socket = static_cast<Socket *>(event->socket->object);
     socket->set_err(0);
-    if (sw_unlikely(socket->want_event != SW_EVENT_NULL)) {
-        if (socket->want_event == SW_EVENT_READ) {
-            socket->write_co->resume();
+    // A writer blocked by a TLS read waits for this event as well as the reader.
+    if (sw_unlikely(socket->write_co && socket->write_want_event == SW_EVENT_READ)) {
+        socket->write_co->resume();
+        // The writer may have closed and freed the socket.
+        if (event->socket->removed) {
+            return SW_OK;
         }
-    } else {
+    }
+    if (sw_likely(socket->read_co && socket->read_want_event == SW_EVENT_NULL)) {
         if (socket->recv_barrier && (*socket->recv_barrier)() && !event->socket->event_hup) {
             return SW_OK;
         }
@@ -150,11 +154,15 @@ int Socket::readable_event_callback(Reactor *reactor, Event *event) {
 int Socket::writable_event_callback(Reactor *reactor, Event *event) {
     auto *socket = static_cast<Socket *>(event->socket->object);
     socket->set_err(0);
-    if (sw_unlikely(socket->want_event != SW_EVENT_NULL)) {
-        if (socket->want_event == SW_EVENT_WRITE) {
-            socket->read_co->resume();
+    // A reader blocked by a TLS write waits for this event as well as the writer.
+    if (sw_unlikely(socket->read_co && socket->read_want_event == SW_EVENT_WRITE)) {
+        socket->read_co->resume();
+        // The reader may have closed and freed the socket.
+        if (event->socket->removed) {
+            return SW_OK;
         }
-    } else {
+    }
+    if (sw_likely(socket->write_co && socket->write_want_event == SW_EVENT_NULL)) {
         if (socket->send_barrier && (*socket->send_barrier)() && !event->socket->event_hup) {
             return SW_OK;
         }
@@ -249,13 +257,13 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
     if (sw_unlikely(socket->ssl && ((event == SW_EVENT_READ && socket->ssl_want_write) ||
                                     (event == SW_EVENT_WRITE && socket->ssl_want_read)))) {
         if (sw_likely(socket->ssl_want_write && add_event(SW_EVENT_WRITE))) {
-            want_event = SW_EVENT_WRITE;
+            added_event = SW_EVENT_WRITE;
         } else if (socket->ssl_want_read && add_event(SW_EVENT_READ)) {
-            want_event = SW_EVENT_READ;
+            added_event = SW_EVENT_READ;
         } else {
             return false;
         }
-        added_event = want_event;
+        (event == SW_EVENT_READ ? read_want_event : write_want_event) = added_event;
     } else if (sw_unlikely(!add_event(event))) {
         return false;
     }
@@ -284,8 +292,13 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
         assert(0);
         return false;
     }
-    // maybe read_co and write_co are all waiting for the same event when we use SSL
-    if (sw_likely(want_event == SW_EVENT_NULL || !has_bound())) {
+    (event == SW_EVENT_READ ? read_want_event : write_want_event) = SW_EVENT_NULL;
+    // The other coroutine may wait for the same event when we use SSL, keep it registered for that one.
+    const bool still_needed =
+        event == SW_EVENT_READ
+            ? (write_co && (write_want_event == SW_EVENT_NULL ? SW_EVENT_WRITE : write_want_event) == added_event)
+            : (read_co && (read_want_event == SW_EVENT_NULL ? SW_EVENT_READ : read_want_event) == added_event);
+    if (sw_likely(!still_needed)) {
         Reactor *reactor = SwooleTG.reactor;
         if (sw_likely(added_event == SW_EVENT_READ)) {
             reactor->remove_read_event(socket);
@@ -293,7 +306,6 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
             reactor->remove_write_event(socket);
         }
     }
-    want_event = SW_EVENT_NULL;
     swoole_trace_log(SW_TRACE_SOCKET,
                      "socket#%d blongs to cid#%ld trigger %s event",
                      sock_fd,

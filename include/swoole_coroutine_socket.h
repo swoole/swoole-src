@@ -476,7 +476,10 @@ class Socket {
     Coroutine *read_co = nullptr;
     Coroutine *write_co = nullptr;
 
-    EventType want_event = SW_EVENT_NULL;
+    // A TLS read may need the socket to become writable, and a TLS write may need it to become readable.
+    // These record the event each bound coroutine really waits for, SW_EVENT_NULL means the usual one.
+    EventType read_want_event = SW_EVENT_NULL;
+    EventType write_want_event = SW_EVENT_NULL;
 
     std::string connect_host;
     int connect_port = 0;
