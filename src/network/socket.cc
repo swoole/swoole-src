@@ -435,6 +435,7 @@ ssize_t Socket::recvfrom(char *buf, size_t len, int flags, sockaddr *addr, sockl
 }
 
 ssize_t Socket::recvfrom_sync(char *buf, size_t len, int flags, Address *sa) {
+    sa->len = sizeof(sa->addr);
     return recvfrom_sync(buf, len, flags, &sa->addr.ss, &sa->len);
 }
 

@@ -158,8 +158,8 @@ void swoole_init() {
     if (sw_getrlimit(RLIMIT_NOFILE, &rlmt) < 0) {
         swoole_sys_warning("getrlimit() failed");
     } else {
-        SwooleG.max_sockets = SW_MAX((uint32_t) rlmt.rlim_cur, SW_MAX_SOCKETS_DEFAULT);
-        SwooleG.max_sockets = SW_MIN((uint32_t) rlmt.rlim_cur, SW_SESSION_LIST_SIZE);
+        // rlim_cur may be RLIM_INFINITY or exceed 32 bits, so compare as 64-bit before narrowing.
+        SwooleG.max_sockets = static_cast<uint32_t>(SW_MIN(static_cast<uint64_t>(rlmt.rlim_cur), SW_SESSION_LIST_SIZE));
     }
 
 #ifdef _WIN32

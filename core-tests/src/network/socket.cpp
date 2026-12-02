@@ -1147,3 +1147,31 @@ TEST(socket, misc) {
     ASSERT_EQ(sock2.read(rbuf, sizeof(rbuf)), strlen(test_data));
     ASSERT_MEMEQ(test_data, rbuf, strlen(test_data));
 }
+
+TEST(socket, recvfrom_sync_fills_peer_address) {
+    auto *receiver = make_socket(SW_SOCK_UDP, SW_FD_DGRAM_SERVER, 0);
+    auto *sender = make_socket(SW_SOCK_UDP, SW_FD_DGRAM_CLIENT, 0);
+    ASSERT_NE(receiver, nullptr);
+    ASSERT_NE(sender, nullptr);
+    ON_SCOPE_EXIT {
+        receiver->close_fd();
+        sender->close_fd();
+        delete receiver;
+        delete sender;
+    };
+
+    ASSERT_EQ(receiver->bind("127.0.0.1", 0), 0);
+    ASSERT_EQ(receiver->get_name(), 0);
+    ASSERT_EQ(sender->bind("127.0.0.1", 0), 0);
+    ASSERT_EQ(sender->get_name(), 0);
+    receiver->set_nonblock();
+
+    ASSERT_EQ(sender->sendto("127.0.0.1", receiver->info.get_port(), SW_STRL("ping")), 4);
+
+    network::Address peer{};
+    peer.type = SW_SOCK_UDP;
+    char buf[16];
+    ASSERT_EQ(receiver->recvfrom_sync(buf, sizeof(buf), 0, &peer), 4);
+    EXPECT_EQ(peer.get_port(), sender->info.get_port());
+    EXPECT_STREQ(peer.get_addr(), "127.0.0.1");
+}
