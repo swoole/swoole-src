@@ -24,6 +24,11 @@
 #include <limits>
 
 #ifdef SW_USE_IOURING
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+
 using swoole::Coroutine;
 using swoole::Iouring;
 using swoole::Reactor;
@@ -39,6 +44,89 @@ TEST(iouring, create) {
         ASSERT_GE(fd, 0);
         ASSERT_NE(Iouring::close(fd), -1);
     });
+}
+
+TEST(iouring, submit_completion_backpressure) {
+    const auto previous_entries = SwooleG.iouring_entries;
+    SwooleG.iouring_entries = 64;
+    ON_SCOPE_EXIT {
+        SwooleG.iouring_entries = previous_entries;
+    };
+
+    constexpr size_t request_count = 512;
+    std::vector<unsigned int> completions(request_count, 0);
+    bool all_created = false;
+    coroutine::run([&](void *) {
+        // Invalid closes complete immediately in the kernel. Enqueue several CQ capacities before
+        // entering the reactor so submission must coexist with a full/overflowing completion queue.
+        // No real descriptors are closed, and no sleeps or submit hooks are needed to create pressure.
+        for (size_t i = 0; i < request_count; ++i) {
+            ASSERT_GT(Coroutine::create([&, i](void *) {
+                          const int result = Iouring::close(-1);
+                          const int error = errno;
+                          ++completions[i];
+                          EXPECT_TRUE(all_created);
+                          EXPECT_EQ(result, -1);
+                          EXPECT_EQ(error, EBADF);
+                      }),
+                      0);
+        }
+        all_created = true;
+    });
+    for (const auto completed : completions) {
+        EXPECT_EQ(completed, 1);
+    }
+}
+
+TEST(iouring, submit_busy_returns_to_reactor) {
+    const int status = swoole::test::spawn_exec_and_wait([] {
+        // Bound the old implementation's infinite retry loop. The seccomp filter is inherited
+        // by neither the parent nor later tests, and requires no changes to production submit().
+        alarm(5);
+        constexpr size_t count_offset = offsetof(seccomp_data, args) + sizeof(uint64_t) +
+                                        (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? sizeof(uint32_t) : 0);
+        sock_filter instructions[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_io_uring_enter, 0, 3),
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, count_offset),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 1, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EBUSY),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        sock_fprog filter{static_cast<unsigned short>(sizeof(instructions) / sizeof(instructions[0])), instructions};
+        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) < 0) {
+            _exit(77);
+        }
+
+        bool dispatched = false;
+        unsigned int completions = 0;
+        coroutine::run([&](void *) {
+            swoole_event_defer(
+                [&](void *) {
+                    dispatched = true;
+                    // Adding a second request lets the next submit pass the filter. The first
+                    // SQE must still be queued, so both owners receive exactly one completion.
+                    Coroutine::create([&](void *) {
+                        EXPECT_EQ(Iouring::close(-1), -1);
+                        EXPECT_EQ(errno, EBADF);
+                        ++completions;
+                    });
+                },
+                nullptr);
+            EXPECT_EQ(Iouring::close(-1), -1);
+            EXPECT_EQ(errno, EBADF);
+            EXPECT_TRUE(dispatched);
+            ++completions;
+        });
+        EXPECT_EQ(completions, 2);
+        _exit(::testing::Test::HasFailure() ? 1 : 0);
+    });
+    ASSERT_NE(status, -1);
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 77) {
+        GTEST_SKIP() << "seccomp errno injection is unavailable";
+    }
+    ASSERT_TRUE(WIFEXITED(status)) << "child status=" << status;
+    EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 
 TEST(iouring, list_all_opcode) {

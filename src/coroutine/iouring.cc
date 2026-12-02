@@ -371,14 +371,11 @@ void Iouring::submit(bool immediately) {
          */
         int ret = io_uring_submit(&ring);
         if (ret < 0) {
-            /**
-             * Returned EAGAIN error, ignoring this error, will retry on the next submit.
-             */
-            if (-ret == EAGAIN) {
+            // EBUSY can require consuming CQEs before the kernel accepts more submissions.
+            // Leave SQEs queued and return to the reactor: it drains completions and retries
+            // submission in its end callback. Sleeping/retrying here would prevent that progress.
+            if (-ret == EAGAIN || -ret == EBUSY) {
                 return;
-            } else if (-ret == EBUSY) {
-                sw_usleep(10000);
-                continue;
             } else if (-ret == EINTR) {
                 continue;
             } else {
