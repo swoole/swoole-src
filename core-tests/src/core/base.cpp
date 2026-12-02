@@ -30,6 +30,7 @@
 #include <chrono>
 #include <csignal>
 #include <pthread.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 
 #ifdef HAVE_FUTEX
@@ -583,6 +584,26 @@ TEST(base, spinlock) {
     t2.join();
 
     ASSERT_EQ(counter[1], n * 2);
+}
+
+TEST(base, atomic_load_relaxed_readonly) {
+    const auto size = swoole_pagesize();
+    void *memory = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    ASSERT_NE(memory, MAP_FAILED);
+    ON_SCOPE_EXIT {
+        munmap(memory, size);
+    };
+    auto *values = static_cast<uint32_t *>(memory);
+    const uint32_t expected[] = {0, 1, UINT32_C(0x80000000), UINT32_MAX};
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
+        new (&values[i]) uint32_t(expected[i]);
+    }
+    ASSERT_EQ(mprotect(memory, size, PROT_READ), 0);
+    // A CAS-based "load" would write to this page and fault, even when it leaves the value unchanged.
+    const sw_atomic_t *snapshot = values;
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
+        EXPECT_EQ(static_cast<uint32_t>(sw_atomic_load_relaxed(snapshot + i)), expected[i]);
+    }
 }
 
 TEST(base, futex) {

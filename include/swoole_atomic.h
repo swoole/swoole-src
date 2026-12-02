@@ -75,6 +75,9 @@ static inline void sw_atomic_double_store_relaxed(double *value, double set) {
 #define sw_atomic_load(value) \
     _InterlockedCompareExchange(reinterpret_cast<volatile LONG *>(value), 0, 0)
 
+// Read-only contention snapshots; the successful lock CAS supplies acquire ordering.
+#define sw_atomic_load_relaxed(value) ReadNoFence(reinterpret_cast<const volatile LONG *>(value))
+
 // Keep the conservative Interlocked implementation on MSVC.
 #define sw_atomic_load_acquire(value) sw_atomic_load(value)
 #define sw_atomic_store_release(value, set) \
@@ -123,6 +126,7 @@ static inline void sw_atomic_double_store_relaxed(double *value, double set) {
 #define sw_atomic_add_fetch(value, add) __sync_add_and_fetch(value, add)
 #define sw_atomic_sub_fetch(value, sub) __sync_sub_and_fetch(value, sub)
 #define sw_atomic_load(value) __sync_val_compare_and_swap(value, 0, 0)
+#define sw_atomic_load_relaxed(value) __atomic_load_n(value, __ATOMIC_RELAXED)
 #define sw_atomic_load_acquire(value) __atomic_load_n(value, __ATOMIC_ACQUIRE)
 #define sw_atomic_store_release(value, set) __atomic_store_n(value, set, __ATOMIC_RELEASE)
 

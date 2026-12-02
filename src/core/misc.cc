@@ -27,7 +27,8 @@
 void sw_spinlock(sw_atomic_t *lock) {
     uint32_t i, n;
     while (true) {
-        if (*lock == 0 && sw_atomic_cmp_set(lock, 0, 1)) {
+        // The relaxed read only avoids a contended CAS; ownership and ordering come from the CAS.
+        if (sw_atomic_load_relaxed(lock) == 0 && sw_atomic_cmp_set(lock, 0, 1)) {
             return;
         }
         if (SW_CPU_NUM > 1) {
@@ -36,7 +37,7 @@ void sw_spinlock(sw_atomic_t *lock) {
                     sw_atomic_cpu_pause();
                 }
 
-                if (*lock == 0 && sw_atomic_cmp_set(lock, 0, 1)) {
+                if (sw_atomic_load_relaxed(lock) == 0 && sw_atomic_cmp_set(lock, 0, 1)) {
                     return;
                 }
             }

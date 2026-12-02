@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Read generic spinlock contention state atomically with relaxed ordering, retaining CAS acquisition and release semantics without adding read-modify-write operations to the spin loop.
 - Return to the reactor when io_uring submission reports `EBUSY`, allowing completion queues to drain before retrying instead of blocking the event loop in a sleep/retry loop.
 - Make hooked `stream_socket_sendto()` wait cooperatively under backpressure when a destination is supplied, honoring write timeouts and cancellation while keeping nonblocking and zero-timeout sends immediate.
 - Make native io_uring `stat()` follow symbolic links and route `lstat()` through a separate no-follow operation, matching operating-system metadata and errors for file, directory and dangling links.
