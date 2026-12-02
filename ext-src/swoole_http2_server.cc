@@ -372,10 +372,9 @@ bool Http2Stream::reset(uint32_t error_code) const {
 Http2Session::Session(SessionId _fd) {
     fd = _fd;
     init_settings(&local_settings);
-    // [init]: we must set default value, peer is not always send all the settings
-    init_settings(&remote_settings);
+    // Omitted peer settings retain protocol defaults, independent of our advertised receive limits.
+    init_remote_settings(&remote_settings);
     local_window_size = SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE;
-    remote_settings.init_window_size = SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE;
     remote_window_size = SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE;
     last_stream_id = 0;
     shutting_down = false;

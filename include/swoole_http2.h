@@ -172,6 +172,19 @@ static sw_inline void init_settings(Settings *settings) {
     settings->max_header_list_size = get_default_setting(SW_HTTP2_SETTINGS_MAX_HEADER_LIST_SIZE);
 }
 
+// RFC 9113 section 6.5.2: use protocol initial values until the peer advertises its settings.
+// These are the peer's receive capabilities, independent of configurable local policies.
+static sw_inline void init_remote_settings(Settings *settings) {
+    *settings = {
+        SW_HTTP2_DEFAULT_HEADER_TABLE_SIZE,
+        1,
+        UINT32_MAX,
+        SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE,
+        SW_HTTP2_DEFAULT_MAX_FRAME_SIZE,
+        UINT32_MAX,
+    };
+}
+
 static inline std::string get_flag_string(int _flags) {
     std::string str;
     if (_flags & SW_HTTP2_FLAG_ACK) {

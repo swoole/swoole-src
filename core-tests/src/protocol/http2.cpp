@@ -109,6 +109,27 @@ TEST_F(Http2SettingsTest, unknown_setting_preserves_defaults) {
     }
 }
 
+TEST_F(Http2SettingsTest, peer_initial_settings_ignore_local_configuration) {
+    const http2::Settings protocol_defaults = {4096, 1, UINT32_MAX, 65535, 16384, UINT32_MAX};
+    for (const uint32_t header_table_size : {0u, 8192u}) {
+        SCOPED_TRACE(header_table_size);
+        const http2::Settings local_configuration = {header_table_size, 0, 3, 100000, 65536, 1024};
+        for (const auto &field : setting_fields) {
+            http2::put_default_setting(field.id, local_configuration.*(field.member));
+        }
+        http2::Settings local{};
+        http2::Settings peer{};
+        http2::init_settings(&local);
+        http2::init_remote_settings(&peer);
+        for (const auto &field : setting_fields) {
+            SCOPED_TRACE(field.id);
+            EXPECT_EQ(local.*(field.member), local_configuration.*(field.member));
+            EXPECT_EQ(peer.*(field.member), protocol_defaults.*(field.member));
+            EXPECT_EQ(http2::get_default_setting(field.id), local_configuration.*(field.member));
+        }
+    }
+}
+
 TEST_F(Http2SettingsTest, max_headers_ignores_zero) {
     http2::set_http2_max_headers(17);
     EXPECT_EQ(http2::get_http2_max_headers(), 17u);
