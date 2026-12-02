@@ -53,7 +53,7 @@ int CoroutineLock::unlock() {
         return SW_ERROR_CO_OUT_OF_COROUTINE;
     }
 
-    if (*value == 0) {
+    if (sw_atomic_load_acquire(value) == 0) {
         return 0;
     }
 
@@ -68,7 +68,9 @@ int CoroutineLock::unlock() {
     recursion_count = 0;
     cid = 0;
     coroutine = nullptr;
-    *value = 0;
+    // Publish protected writes before another process can acquire the shared lock through CAS.
+    // A plain volatile store does not provide release ordering on weakly ordered CPUs.
+    sw_atomic_store_release(value, 0);
 
 #ifdef HAVE_IOURING_FUTEX
     return Iouring::futex_wakeup((uint32_t *) value) >= 0 ? 0 : errno;

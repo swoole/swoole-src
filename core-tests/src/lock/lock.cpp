@@ -233,6 +233,74 @@ TEST(lock, coroutine_lock) {
     delete lock;
 }
 
+TEST(lock, coroutine_lock_shared_publication) {
+    struct SharedState {
+        sw_atomic_t ready;
+        uint32_t sequence;
+        // Separate the protected values to exercise publication across cache lines.
+        char padding[64];
+        uint32_t checksum;
+    };
+    auto *state = static_cast<SharedState *>(sw_shm_malloc(sizeof(SharedState)));
+    ASSERT_NE(state, nullptr);
+    *state = {};
+    state->checksum = ~uint32_t(0);
+    ON_SCOPE_EXIT {
+        sw_shm_free(state);
+    };
+    CoroutineLock lock(true);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    auto run = [&]() {
+        bool success = true;
+        sw_atomic_fetch_add(&state->ready, 1);
+        while (sw_atomic_load_acquire(&state->ready) != 2) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                return false;
+            }
+            std::this_thread::yield();
+        }
+        coroutine::run([&](void *) {
+            for (int i = 0; i < 2000; ++i) {
+                int result;
+                while ((result = lock.lock(LOCK_EX | LOCK_NB)) == EBUSY) {
+                    if (std::chrono::steady_clock::now() >= deadline) {
+                        success = false;
+                        return;
+                    }
+                    std::this_thread::yield();
+                }
+                if (result != 0) {
+                    success = false;
+                    return;
+                }
+                const bool consistent = state->checksum == ~state->sequence;
+                ++state->sequence;
+                state->checksum = ~state->sequence;
+                if (lock.unlock() != 0 || !consistent) {
+                    success = false;
+                    return;
+                }
+            }
+        });
+        return success;
+    };
+    // Fork before either process creates a reactor: ownership metadata remains process-local,
+    // while the lock word and protected payload are shared through inherited mappings.
+    const pid_t pid = fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0) {
+        _exit(run() ? 0 : 1);
+    }
+    const bool success = run();
+    int status = 0;
+    ASSERT_EQ(waitpid(pid, &status, 0), pid);
+    EXPECT_TRUE(success);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+    EXPECT_EQ(state->sequence, 4000);
+    EXPECT_EQ(state->checksum, ~state->sequence);
+}
+
 #ifndef HAVE_IOURING_FUTEX
 TEST(lock, coroutine_lock_cancel) {
     CoroutineLock lock(true);
