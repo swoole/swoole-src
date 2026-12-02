@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Ignore empty Server datagrams without reporting stale receive errors or stopping the receive drain loop. Preserve PHP callback behavior; accepting empty packets requires a native-only option that defaults to disabled, and empty DTLS datagrams never create sessions.
 - Keep Task Worker management commands out of `tasking_num` and `task_count`, preserving ordinary task accounting and command failure cleanup.
 - Release Server command socket pairs through a single RAII owner, including servers discarded before startup, after borrowed MessageBus wrappers are released.
 - Compute Unix datagram routing CRC32 from the effective peer path instead of the sockaddr size, excluding terminators, padding and stale receive-buffer bytes.

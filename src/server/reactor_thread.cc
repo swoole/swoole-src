@@ -122,7 +122,8 @@ static int ReactorThread_onPacketReceived(Reactor *reactor, Event *event) {
 _do_recvfrom:
 
     ssize_t ret = sock->recvfrom(pkt->data, sw_tg_buffer()->size - sizeof(*pkt), 0, &pkt->socket_addr);
-    if (ret <= 0) {
+    // Unlike a stream EOF, a zero-length datagram is a successfully received packet.
+    if (ret < 0) {
         if (errno == EAGAIN) {
             return SW_OK;
         } else {
@@ -131,9 +132,14 @@ _do_recvfrom:
         }
     }
 
-#ifdef SW_SUPPORT_DTLS
     auto port = static_cast<ListenPort *>(server_sock->object);
+    // Preserve the default of ignoring empty datagrams, while continuing to drain the socket.
+    // Even when enabled, an empty DTLS datagram contains no record and cannot start a session.
+    if (sw_unlikely(ret == 0) && (!serv->enable_empty_packet || port->is_dtls())) {
+        goto _do_recvfrom;
+    }
 
+#ifdef SW_SUPPORT_DTLS
     if (port->is_dtls()) {
         auto *socket = serv->accept_dtls_socket(port, &pkt->socket_addr, pkt->data, ret);
         if (!socket) {

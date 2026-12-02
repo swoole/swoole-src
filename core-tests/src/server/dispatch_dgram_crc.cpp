@@ -9,15 +9,126 @@ namespace {
 class DatagramKeyFactory : public BaseFactory {
   public:
     std::vector<uint32_t> keys;
+    std::vector<std::string> packets;
 
     explicit DatagramKeyFactory(Server *server) : BaseFactory(server) {}
 
     bool dispatch(SendData *data) override {
         keys.push_back(static_cast<uint32_t>(data->info.fd));
+        const auto *packet = reinterpret_cast<const DgramPacket *>(data->data);
+        EXPECT_EQ(data->info.type, SW_SERVER_EVENT_RECV_DGRAM);
+        EXPECT_EQ(data->info.len, sizeof(*packet) + packet->length);
+        packets.emplace_back(packet->data, packet->length);
         return true;
     }
 };
+
+class DatagramReceiveTest : public testing::TestWithParam<swSocketType> {
+  protected:
+    void SetUp() override {
+        const auto type = GetParam();
+        server.worker_num = server.reactor_num = 1;
+        const char *host = type == SW_SOCK_UDP6 ? "::1" : "127.0.0.1";
+        if (type == SW_SOCK_UNIX_DGRAM) {
+            path = "/tmp/sw-empty-dgram-" + std::to_string(getpid());
+            host = path.c_str();
+        }
+        port = server.add_port(type, host, 0);
+        ASSERT_NE(port, nullptr);
+        ASSERT_EQ(server.create(), SW_OK);
+        auto *listener = server.get_connection(port->get_fd());
+        ASSERT_NE(listener, nullptr);
+        listener->socket = port->socket;
+        listener->socket_type = type;
+        listener->object = port;
+        ASSERT_TRUE(reactor.ready());
+        reactor.ptr = &server;
+        server.init_reactor(&reactor);
+        original_factory = server.factory_;
+        server.factory_ = &factory;
+        peer = std::make_unique<network::Client>(type, false);
+        ASSERT_EQ(peer->connect(host, port->port, -1, 0), SW_OK);
+        event.fd = port->get_fd();
+        event.socket = port->socket;
+    }
+
+    void TearDown() override {
+        peer.reset();
+        if (original_factory) {
+            server.factory_ = original_factory;
+        }
+        server.destroy();
+        if (!path.empty()) {
+            unlink(path.c_str());
+        }
+    }
+
+    void send_and_receive(const std::vector<std::string> &packets) {
+        for (const auto &packet : packets) {
+            ASSERT_EQ(peer->send(packet.data(), packet.length(), 0), static_cast<ssize_t>(packet.length()));
+        }
+        ASSERT_EQ(port->socket->wait_event(1000, SW_EVENT_READ), SW_OK);
+        // A successful zero-length recvfrom must not consult an unrelated prior errno.
+        errno = EIO;
+        auto receive = reactor.get_handler(SW_FD_DGRAM_SERVER, SW_EVENT_READ);
+        ASSERT_NE(receive, nullptr);
+        ASSERT_EQ(receive(&reactor, &event), SW_OK);
+    }
+
+    Server server{Server::MODE_PROCESS};
+    Reactor reactor;
+    DatagramKeyFactory factory{&server};
+    Factory *original_factory = nullptr;
+    ListenPort *port = nullptr;
+    std::unique_ptr<network::Client> peer;
+    Event event{};
+    std::string path;
+};
+
+#ifdef SW_SUPPORT_DTLS
+class DatagramIpReceiveTest : public DatagramReceiveTest {};
+#endif
 }  // namespace
+
+TEST_P(DatagramReceiveTest, empty_packets_are_dispatched_and_do_not_stop_draining) {
+    EXPECT_FALSE(server.enable_empty_packet);
+    server.enable_empty_packet = true;
+    const std::vector<std::string> packets = {"", "after", "", "last"};
+    send_and_receive(packets);
+    EXPECT_EQ(factory.packets, packets);
+}
+
+TEST_P(DatagramReceiveTest, empty_packets_are_ignored_by_default_without_stopping_draining) {
+    ASSERT_FALSE(server.enable_empty_packet);
+    send_and_receive({"", "after", "", "last"});
+    const std::vector<std::string> expected = {"after", "last"};
+    EXPECT_EQ(factory.packets, expected);
+}
+
+#ifdef SW_SUPPORT_DTLS
+TEST_P(DatagramIpReceiveTest, dtls_empty_packets_do_not_create_sessions_or_stop_draining) {
+    port->ssl_context = std::make_shared<SSLContext>();
+    port->ssl_context->set_protocols(SW_SSL_DTLS);
+    ASSERT_TRUE(port->is_dtls());
+    for (bool enabled : {false, true}) {
+        SCOPED_TRACE(enabled);
+        // DTLS must discard empty packets even when native datagram delivery is enabled.
+        server.enable_empty_packet = enabled;
+        send_and_receive({"", ""});
+        EXPECT_TRUE(factory.packets.empty());
+        EXPECT_TRUE(!port->dtls_sessions || port->dtls_sessions->empty());
+        char byte;
+        network::Address address{};
+        // Both empty packets must have been consumed without accepting a DTLS connection.
+        EXPECT_EQ(port->socket->recvfrom(&byte, sizeof(byte), MSG_DONTWAIT, &address), -1);
+        EXPECT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(DatagramIp, DatagramIpReceiveTest, testing::Values(SW_SOCK_UDP, SW_SOCK_UDP6));
+#endif
+
+INSTANTIATE_TEST_SUITE_P(Datagram, DatagramReceiveTest, testing::Values(SW_SOCK_UDP, SW_SOCK_UDP6, SW_SOCK_UNIX_DGRAM));
 
 TEST(server, udp6_dispatch_key_ignores_text_buffer_history_and_source_port) {
     Server server(Server::MODE_PROCESS);

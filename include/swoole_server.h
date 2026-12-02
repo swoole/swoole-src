@@ -1279,6 +1279,11 @@ class Server {
      * server status
      */
     bool running = true;
+    /**
+     * Native-only option; PHP keeps ignoring zero-length datagrams for compatibility.
+     * Configure before startup. Empty DTLS datagrams are always ignored.
+     */
+    bool enable_empty_packet = false;
 
     int *cpu_affinity_available = nullptr;
     int cpu_affinity_available_num = 0;
