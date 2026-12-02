@@ -582,11 +582,8 @@ hostent *swoole_coroutine_gethostbyname(const char *name) {
 #else
     h_errno = _tmp_h_errno;
 #endif
-    // The caller consumes the result right after return, so it is released on the next reactor loop.
-    // Deferring only after the lookup finished, as the loop may run while this coroutine waits for the AIO thread.
-    sw_reactor()->defer([](void *data) { delete static_cast<HostEntCopy *>(data); },
-                        copy_ptr,
-                        [](void *data) { delete static_cast<HostEntCopy *>(data); });
+    // The result stays valid until the calling coroutine exits.
+    Coroutine::get_current_safe()->defer([copy_ptr]() { delete copy_ptr; });
     return found ? &copy.ent : nullptr;
 }
 

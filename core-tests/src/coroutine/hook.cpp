@@ -906,8 +906,9 @@ TEST(coroutine_hook, gethostbyname_result_is_not_shared) {
         const char *names[2] = {"127.0.0.2", "127.0.0.3"};
         for (int i = 0; i < 2; i++) {
             Coroutine::create([&, i](void *) {
-                // The result is only valid until the next reactor loop, so it is consumed immediately.
                 auto result = swoole_coroutine_gethostbyname(names[i]);
+                // The result stays valid until the coroutine exits, even after a reactor loop iteration.
+                System::sleep(0.05);
                 ASSERT_NE(result, nullptr);
                 char buf[INET_ADDRSTRLEN];
                 inet_ntop(AF_INET, result->h_addr_list[0], buf, sizeof(buf));
@@ -917,5 +918,20 @@ TEST(coroutine_hook, gethostbyname_result_is_not_shared) {
         System::sleep(0.3);
         EXPECT_EQ(resolved[0], names[0]);
         EXPECT_EQ(resolved[1], names[1]);
+    });
+}
+
+TEST(coroutine_hook, defer_runs_in_reverse_order_on_exit) {
+    std::string order;
+    coroutine::run([&](void *arg) {
+        Coroutine::create([&](void *) {
+            auto co = Coroutine::get_current();
+            co->defer([&]() { order += "1"; });
+            co->defer([&]() { order += "2"; });
+            System::sleep(0.01);
+            ASSERT_TRUE(order.empty());
+        });
+        System::sleep(0.1);
+        EXPECT_EQ(order, "21");
     });
 }

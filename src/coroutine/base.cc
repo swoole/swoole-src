@@ -188,9 +188,22 @@ bool Coroutine::cancel() {
     return fn(this);
 }
 
+void Coroutine::defer(std::function<void()> fn) {
+    if (!defer_tasks_) {
+        defer_tasks_ = new std::vector<std::function<void()>>();
+    }
+    defer_tasks_->push_back(std::move(fn));
+}
+
 void Coroutine::close() {
     SW_ASSERT(current == this);
     state = STATE_END;
+    if (defer_tasks_) {
+        auto tasks = std::unique_ptr<std::vector<std::function<void()>>>(std::exchange(defer_tasks_, nullptr));
+        for (auto i = tasks->rbegin(); i != tasks->rend(); ++i) {
+            (*i)();
+        }
+    }
     if (on_close && task) {
         on_close(task);
     }

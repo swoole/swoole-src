@@ -31,6 +31,7 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 #ifdef SW_USE_THREAD_CONTEXT
 #include <system_error>
 #endif
@@ -128,6 +129,9 @@ class Coroutine {
     void set_task(void *_task) {
         task = _task;
     }
+
+    // Runs fn when the coroutine exits, in reverse order of registration.
+    void defer(std::function<void()> fn);
 
     void set_origin(Coroutine *co);
 
@@ -259,6 +263,7 @@ class Coroutine {
     long switch_usec = time<seconds_type>(true);
     long execute_usec = 0;
     void *task = nullptr;
+    std::vector<std::function<void()>> *defer_tasks_ = nullptr;
     coroutine::Context ctx;
     Coroutine *origin = nullptr;
     /* The coroutines resumed by this coroutine that are still alive */
