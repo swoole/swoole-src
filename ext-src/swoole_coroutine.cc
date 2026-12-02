@@ -622,18 +622,26 @@ inline void PHPCoroutine::restore_og(PHPContext *ctx) {
 }
 
 void PHPCoroutine::save_bg(PHPContext *ctx) {
+    // restore_bg() consumes the saved state, so an active context has empty serializer slots.
+    // Move only live state out of PHP globals; a newly created coroutine must not inherit it.
+    // Keep the common path (no serialization in progress) free of copies and stores.
     if (BG(serialize_lock)) {
         ctx->serialize_lock = BG(serialize_lock);
+        BG(serialize_lock) = 0;
     }
     if (BG(serialize).data) {
         memcpy(&ctx->serialize, &BG(serialize), sizeof(BG(serialize)));
+        BG(serialize) = {};
     }
     if (BG(unserialize).data) {
         memcpy(&ctx->unserialize, &BG(unserialize), sizeof(BG(unserialize)));
+        BG(unserialize) = {};
     }
 }
 
 void PHPCoroutine::restore_bg(PHPContext *ctx) {
+    // The outgoing coroutine has already cleared its globals in save_bg(), or completed serialization
+    // before exiting. Restore only live state and leave the suspended context's slots empty again.
     if (ctx->serialize_lock) {
         BG(serialize_lock) = ctx->serialize_lock;
         ctx->serialize_lock = 0;

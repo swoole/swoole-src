@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Isolate PHP serialization locks, options and reference tables when creating or switching coroutines, including empty states, so a suspended serializer cannot corrupt another coroutine's serialized references.
 - Initialize HTTP/2 Server peer settings from protocol defaults instead of local receive configuration. Omitted peer settings now retain their initial frame, HPACK, window and concurrency limits while local SETTINGS advertisements remain unchanged.
 - Apply the constructor's coroutine/IPC restrictions to Process Pool `set()`. Reject coroutine mode for socket and message-queue IPC before changing pool or global options, preserving synchronous operation after a rejected update.
 - Keep Event callbacks unchanged when `Event::set()` fails validation or a reactor update. Release unused callback candidates on errors, and defer replaced callbacks only after successful updates.
