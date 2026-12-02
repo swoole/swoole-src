@@ -21,7 +21,6 @@ namespace swoole {
 #ifdef _WIN32
 struct MutexImpl {
     SRWLOCK lock_;
-    bool exclusive_;
 };
 
 Mutex::Mutex(bool shared) : Lock(MUTEX, shared) {
@@ -34,37 +33,29 @@ Mutex::Mutex(bool shared) : Lock(MUTEX, shared) {
         impl = new MutexImpl();
     }
     InitializeSRWLock(&impl->lock_);
-    impl->exclusive_ = false;
 }
 
 int Mutex::lock(int operation, int timeout_msec) {
     if (operation & LOCK_NB) {
         // TryAcquireSRWLockExclusive returns TRUE if acquired
         if (TryAcquireSRWLockExclusive(&impl->lock_)) {
-            impl->exclusive_ = true;
             return 0;
         }
         return EBUSY;
     }
     if (timeout_msec > 0) {
-        return sw_wait_for([this]() {
-            if (TryAcquireSRWLockExclusive(&impl->lock_)) {
-                impl->exclusive_ = true;
-                return true;
-            }
-            return false;
-        }, timeout_msec) ? 0 : ETIMEDOUT;
+        return sw_wait_for([this]() { return TryAcquireSRWLockExclusive(&impl->lock_) != 0; }, timeout_msec)
+                   ? 0
+                   : ETIMEDOUT;
     }
     AcquireSRWLockExclusive(&impl->lock_);
-    impl->exclusive_ = true;
     return 0;
 }
 
 int Mutex::unlock() {
-    if (impl->exclusive_) {
-        ReleaseSRWLockExclusive(&impl->lock_);
-        impl->exclusive_ = false;
-    }
+    // As with pthread_mutex_unlock(), only the owner may release an acquired mutex.
+    // A separate ownership flag can be overwritten after a new owner acquires the released SRWLOCK.
+    ReleaseSRWLockExclusive(&impl->lock_);
     return 0;
 }
 

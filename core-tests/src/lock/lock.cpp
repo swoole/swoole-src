@@ -22,6 +22,7 @@
 #include "swoole_util.h"
 
 #include <thread>
+#include <atomic>
 #include <future>
 #include <stdexcept>
 #include <type_traits>
@@ -148,6 +149,42 @@ static void test_share_lock_fun(Lock &lock) {
 TEST(lock, mutex) {
     Mutex lock(0);
     test_func(reinterpret_cast<Lock &>(lock));
+}
+
+TEST(lock, mutex_contended_handoff) {
+    Mutex lock(false);
+    std::atomic<bool> failed{false};
+    int count = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    auto contender = [&]() {
+        for (int i = 0; i < 5000 && !failed.load(std::memory_order_relaxed); ++i) {
+            int result;
+            while ((result = lock.lock(LOCK_EX | LOCK_NB)) == EBUSY) {
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    failed.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                std::this_thread::yield();
+            }
+            if (result != 0) {
+                failed.store(true, std::memory_order_relaxed);
+                return;
+            }
+            ++count;
+            if (lock.unlock() != 0) {
+                failed.store(true, std::memory_order_relaxed);
+                return;
+            }
+        }
+    };
+    std::thread first(contender);
+    std::thread second(contender);
+    first.join();
+    second.join();
+    ASSERT_FALSE(failed.load(std::memory_order_relaxed));
+    EXPECT_EQ(count, 10000);
+    ASSERT_EQ(lock.lock(LOCK_EX | LOCK_NB), 0);
+    EXPECT_EQ(lock.unlock(), 0);
 }
 
 TEST(lock, lockwait) {
