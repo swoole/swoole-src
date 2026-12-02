@@ -81,6 +81,36 @@ lifecycle notifications. A nonnegative worker ID returned by the callback still
 selects that worker; applications with worker-local session state should route
 that session's data and lifecycle events to the same worker.
 
+## Datagram dispatch
+
+IPMOD (4) hashes only the sender IP address for both TCP and UDP. For IPv6,
+the input is the 16-byte binary address, excluding the source port, flowinfo,
+scope ID and sockaddr padding. Different source ports for the same IP therefore
+select the same worker. Existing IPv4 IPMOD behavior is unchanged.
+
+For Unix stream and datagram sockets, IPMOD hashes the complete peer socket
+path. Pathname terminators and padding are excluded; abstract names include all
+bytes within the returned address length, including embedded NUL bytes. An
+unnamed peer has no path, so dispatch falls back to FDMOD. In particular, a Unix
+stream client does not need to bind a path to use the server.
+
+In PROCESS mode, datagrams support ROUND (1), FDMOD (2), IDLE_WORKER (3) and
+IPMOD (4). Other built-in modes automatically use FDMOD for datagrams, without
+changing the configured dispatch mode for TCP connections on the same server.
+A datagram's routing key is not a TCP file descriptor and never selects a
+`Connection` slot. IPMOD reads the sender address from the datagram itself.
+
+For UDP6, FDMOD uses the CRC32 of the 16-byte binary IPv6 sender address as its
+routing key. Formatting another address on the reactor thread or using a different
+source port does not change that key. IPv4 routing keys retain their existing
+representation.
+
+A custom `dispatch_func` still runs first. Its native `Connection *` argument is
+null for datagrams; the PHP callback receives the datagram routing key as its
+second argument. Returning `SWOOLE_DISPATCH_RESULT_USERFUNC_FALLBACK` applies
+the datagram rules above, while an explicit worker ID, DISCARD or CLOSE retains
+its normal meaning.
+
 ## Buffer notifications
 
 Crossing the output buffer's high watermark queues `onBufferFull`. It runs from

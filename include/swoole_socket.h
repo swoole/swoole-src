@@ -144,14 +144,20 @@ struct Address {
     int get_port() const;
     void set_port(int _port);
     const char *get_addr() const;
+    // Unix addresses only. The pointer borrows sun_path; abstract names are not C strings.
+    const char *get_unix_path() const {
+        return addr.un.sun_path;
+    }
+    // Excludes pathname terminators/padding, preserves abstract-name bytes, and returns 0 for unnamed peers.
+    size_t get_unix_path_length() const;
     bool is_loopback_addr() const;
     bool empty() const;
 
-    in_addr *addr_v4() {
+    const in_addr *addr_v4() const {
         return &addr.inet_v4.sin_addr;
     }
 
-    in6_addr *addr_v6() {
+    const in6_addr *addr_v6() const {
         return &addr.inet_v6.sin6_addr;
     }
 

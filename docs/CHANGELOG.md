@@ -4,6 +4,10 @@
 
 ### Bug fixes
 
+- Hash complete Unix peer socket paths in IPMOD dispatch instead of treating the address as an IPv6 sockaddr. Ignore pathname padding, preserve abstract-name bytes, and use FDMOD for unnamed peers.
+- Hash only the IPv6 address in IPMOD dispatch, keeping TCP and UDP senders with the same address on the same worker regardless of their source port or other sockaddr metadata.
+- Compute UDP6 routing CRC32 from the complete 16-byte IPv6 address, avoiding dependence on stale address-formatting buffer contents and source ports.
+- Dispatch datagrams without looking up TCP connection slots. Preserve custom dispatch and supported UDP policies, and fall back to FDMOD for unsupported datagram dispatch modes.
 - Validate native cURL multi/easy ownership through object handlers instead of the writable marker, and preserve libcurl removal results without detaching an easy handle from another multi.
 - Apply custom dispatch discard/close results only to incoming data. Keep lifecycle notifications deliverable and actually close TCP connections when dispatch requests it, including raw TCP input.
 - Preserve each `stream_select()` input set's keys, duplicate streams and order, and count descriptors once per ready set.

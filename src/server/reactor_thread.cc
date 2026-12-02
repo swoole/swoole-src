@@ -147,6 +147,11 @@ _do_recvfrom:
 
     if (pkt->socket_type == SW_SOCK_UDP) {
         task.info.fd = *reinterpret_cast<int *>(&pkt->socket_addr.addr.inet_v4.sin_addr);
+    } else if (pkt->socket_type == SW_SOCK_UDP6) {
+        // Hash only the 16-byte address, without formatting into the shared TLS text buffer
+        // or including the sender's port, sockaddr padding and unrelated buffer contents.
+        const auto &addr = pkt->socket_addr.addr.inet_v6.sin6_addr;
+        task.info.fd = swoole_crc32(reinterpret_cast<const char *>(&addr), sizeof(addr));
     } else {
         task.info.fd = swoole_crc32(pkt->socket_addr.get_addr(), pkt->socket_addr.len);
     }

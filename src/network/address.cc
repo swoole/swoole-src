@@ -16,6 +16,7 @@
 
 #include "swoole_socket.h"
 
+#include <algorithm>
 #include <regex>
 
 static bool IN_IS_ADDR_LOOPBACK(const in_addr *a) {
@@ -55,9 +56,27 @@ const char *Address::get_addr() const {
         return addr_str(AF_INET6, &addr.inet_v6.sin6_addr);
     }
     if (Socket::is_local(type)) {
-        return addr.un.sun_path;
+        return get_unix_path();
     }
     return "unknown";
+}
+
+size_t Address::get_unix_path_length() const {
+    const size_t path_offset = offsetof(sockaddr_un, sun_path);
+    if (len <= path_offset) {
+        return 0;
+    }
+    const char *path = get_unix_path();
+    const size_t length = std::min<size_t>(len - path_offset, sizeof(addr.un.sun_path));
+    // Only pathname sockets use a NUL terminator. A leading NUL identifies an
+    // abstract name, whose declared bytes (including embedded NULs) are significant.
+    if (path[0] != '\0') {
+        const auto *end = static_cast<const char *>(memchr(path, '\0', length));
+        if (end) {
+            return end - path;
+        }
+    }
+    return length;
 }
 
 bool Address::empty() const {

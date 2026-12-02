@@ -488,7 +488,8 @@ TEST(server, schedule_4) {
         counter[worker_id]++;
     }
 
-    SendData sdata;
+    SendData sdata{};
+    sdata.info.type = SW_SERVER_EVENT_RECV_DGRAM;
     auto pkt = reinterpret_cast<DgramPacket *>(sw_tg_buffer()->str);
     pkt->socket_addr.assign(SW_SOCK_UDP, "192.168.1.103", 29321, false);
     sdata.data = (char *) pkt;
@@ -496,9 +497,9 @@ TEST(server, schedule_4) {
     counter[worker_id]++;
 
     ASSERT_EQ(counter[0], 0);
-    ASSERT_EQ(counter[1], schedule_count + 1);
-    ASSERT_EQ(counter[2], 0);
-    ASSERT_EQ(counter[3], schedule_count);
+    ASSERT_EQ(counter[1], schedule_count);
+    ASSERT_EQ(counter[2], schedule_count);
+    ASSERT_EQ(counter[3], 1);
 }
 
 TEST(server, schedule_5) {

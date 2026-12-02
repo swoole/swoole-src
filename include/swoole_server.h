@@ -1078,13 +1078,14 @@ class Server {
         THREAD_WORKER = 4,
     };
 
+    // Applications have configured these numeric values since before public named constants existed.
+    // Keep existing values stable when removing entries; do not renumber the remaining modes.
     enum DispatchMode {
         DISPATCH_ROUND = 1,
         DISPATCH_FDMOD = 2,
         DISPATCH_IDLE_WORKER = 3,
         DISPATCH_IPMOD = 4,
         DISPATCH_UIDMOD = 5,
-        DISPATCH_USERFUNC = 6,
         DISPATCH_CO_CONN_LB = 8,
         DISPATCH_CO_REQ_LB = 9,
         DISPATCH_CONCURRENT_LB = 10,
