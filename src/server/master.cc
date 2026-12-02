@@ -1557,7 +1557,8 @@ bool Server::command(WorkerId process_id,
         buf.info.fd = request_id;
         buf.info.server_fd = command_id;
         int _dst_worker_id = process_id;
-        if (!this->task(&buf, &_dst_worker_id)) {
+        // Commands share task IPC, but bypass onTask and must not enter ordinary task accounting.
+        if (get_task_worker_pool()->dispatch(&buf, &_dst_worker_id) != SW_OK) {
             return false;
         }
         dispatched = true;

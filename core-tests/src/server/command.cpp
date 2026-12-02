@@ -51,7 +51,109 @@ class ThreadCommandTest : public testing::Test {
     Server server{Server::MODE_THREAD};
     uint8_t previous_thread_type = 0;
 };
+
+class TaskCommandTest : public testing::Test {
+  protected:
+    void SetUp() override {
+        previous_worker = SwooleWG;
+        SwooleWG = {};
+        SwooleWG.type = SW_MASTER;
+        SwooleWG.pid = getpid();
+        server.worker_num = server.reactor_num = server.task_worker_num = 1;
+        ASSERT_NE(server.add_port(SW_SOCK_TCP, TEST_HOST, 0), nullptr);
+        ASSERT_EQ(server.create(), SW_OK);
+        ASSERT_TRUE(server.add_command(
+            "echo", Server::Command::TASK_WORKER, [](Server *, const std::string &message) { return message; }));
+        server.set_started(true);
+    }
+
+    void TearDown() override {
+        server.set_started(false);
+        server.destroy();
+        SwooleWG = previous_worker;
+    }
+
+    void receive(EventData *message) {
+        auto *socket = server.get_task_worker_pool()->workers[0].pipe_worker;
+        // A dispatch has already succeeded; never wait indefinitely for a missing packet.
+        ASSERT_GE(socket->recv(message, sizeof(*message), MSG_DONTWAIT), static_cast<ssize_t>(sizeof(DataHead)));
+    }
+
+    Server server{Server::MODE_PROCESS};
+    WorkerGlobal previous_worker{};
+};
 }  // namespace
+
+TEST_F(TaskCommandTest, commands_preserve_payload_without_changing_task_statistics) {
+    const std::string payload = "{\"value\":42}";
+    int64_t request_id = -1;
+    bool completed = false;
+    ASSERT_TRUE(server.command(0,
+                               Server::Command::TASK_WORKER,
+                               "echo",
+                               payload,
+                               [&](Server *, const std::string &result) {
+                                   EXPECT_EQ(result, payload);
+                                   completed = true;
+                               },
+                               &request_id,
+                               {}));
+    EXPECT_EQ(server.get_tasking_num(), 0);
+    EXPECT_EQ(server.get_task_count(), 0);
+    EventData message{};
+    receive(&message);
+    EXPECT_EQ(message.info.type, SW_SERVER_EVENT_COMMAND_REQUEST);
+    EXPECT_EQ(message.info.fd, request_id);
+    EXPECT_EQ(message.info.server_fd, server.commands.at("echo").id);
+    EXPECT_EQ(std::string(message.data, message.info.len), payload);
+    server.call_command_callback(request_id, payload);
+    EXPECT_TRUE(completed);
+    EXPECT_TRUE(server.command_callbacks.empty());
+}
+
+TEST_F(TaskCommandTest, commands_do_not_disturb_real_queued_tasks) {
+    EventData task{};
+    ASSERT_TRUE(Server::task_pack(&task, "task", 4));
+    int destination = 0;
+    ASSERT_TRUE(server.task(&task, &destination));
+    EXPECT_EQ(server.get_tasking_num(), 1);
+    EXPECT_EQ(server.get_task_count(), 1);
+    ASSERT_TRUE(
+        server.command(0, Server::Command::TASK_WORKER, "echo", "message", [](Server *, const std::string &) {}));
+    EXPECT_EQ(server.get_tasking_num(), 1);
+    EXPECT_EQ(server.get_task_count(), 1);
+    EventData received{};
+    receive(&received);
+    EXPECT_EQ(received.info.type, SW_SERVER_EVENT_TASK);
+    // The PHP onTask entry performs this decrement for a real task, but never for a command.
+    server.decrement_tasking_num();
+    receive(&received);
+    EXPECT_EQ(received.info.type, SW_SERVER_EVENT_COMMAND_REQUEST);
+    EXPECT_EQ(server.get_tasking_num(), 0);
+    EXPECT_EQ(server.get_task_count(), 1);
+    server.cancel_command(received.info.fd);
+}
+
+TEST_F(TaskCommandTest, failed_dispatch_releases_callbacks_and_preserves_task_statistics) {
+    server.get_task_worker_pool()->workers[0].pipe_master->close_fd();
+    auto owner = std::make_shared<int>(42);
+    std::weak_ptr<int> lifetime = owner;
+    Server::Command::Callback callback = [owner](Server *, const std::string &) { ADD_FAILURE(); };
+    owner.reset();
+    EXPECT_FALSE(server.command(0, Server::Command::TASK_WORKER, "echo", "message", callback));
+    callback = nullptr;
+    EXPECT_TRUE(lifetime.expired());
+    EXPECT_TRUE(server.command_callbacks.empty());
+    EXPECT_EQ(server.get_tasking_num(), 0);
+    EXPECT_EQ(server.get_task_count(), 0);
+
+    EventData task{};
+    ASSERT_TRUE(Server::task_pack(&task, "task", 4));
+    int destination = 0;
+    EXPECT_FALSE(server.task(&task, &destination));
+    EXPECT_EQ(server.get_tasking_num(), 0);
+    EXPECT_EQ(server.get_task_count(), 0);
+}
 
 TEST(server_command, releases_command_pipe_when_abandoned_before_start) {
     std::unique_ptr<Server> server(new Server(Server::MODE_PROCESS));

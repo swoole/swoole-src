@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Keep Task Worker management commands out of `tasking_num` and `task_count`, preserving ordinary task accounting and command failure cleanup.
 - Release Server command socket pairs through a single RAII owner, including servers discarded before startup, after borrowed MessageBus wrappers are released.
 - Compute Unix datagram routing CRC32 from the effective peer path instead of the sockaddr size, excluding terminators, padding and stale receive-buffer bytes.
 - Hash complete Unix peer socket paths in IPMOD dispatch instead of treating the address as an IPv6 sockaddr. Ignore pathname padding, preserve abstract-name bytes, and use FDMOD for unnamed peers.
