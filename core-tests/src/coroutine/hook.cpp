@@ -926,8 +926,8 @@ TEST(coroutine_hook, defer_runs_in_reverse_order_on_exit) {
     coroutine::run([&](void *arg) {
         Coroutine::create([&](void *) {
             auto co = Coroutine::get_current();
-            co->defer([&]() { order += "1"; });
-            co->defer([&]() { order += "2"; });
+            co->defer([&](void *) { order += "1"; });
+            co->defer([&](void *) { order += "2"; });
             System::sleep(0.01);
             ASSERT_TRUE(order.empty());
         });

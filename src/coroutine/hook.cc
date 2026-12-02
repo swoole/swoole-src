@@ -102,7 +102,7 @@ std::shared_ptr<SocketImpl> swoole_coroutine_get_socket_object_ex(swSocketFd soc
 SW_EXTERN_C_BEGIN
 int swoole_coroutine_socket(int domain, int type, int protocol) {
     if (sw_unlikely(is_no_coro())) {
-        return (int)::socket(domain, type, protocol);
+        return (int) ::socket(domain, type, protocol);
     }
     auto socket = std::make_shared<SocketImpl>(domain, type, protocol);
     swSocketFd fd = socket->get_fd();
@@ -112,7 +112,7 @@ int swoole_coroutine_socket(int domain, int type, int protocol) {
         std::unique_lock<std::mutex> _lock(socket_map_lock);
         socket_map[fd] = socket;
     }
-    return (int)fd;
+    return (int) fd;
 }
 
 ssize_t swoole_coroutine_send(int sockfd, const void *buf, size_t len, int flags) {
@@ -290,14 +290,14 @@ int swoole_coroutine_socket_create(int fd) {
     if (sw_unlikely(is_no_coro())) {
         return -1;
     }
-    auto socket = std::make_shared<SocketImpl>((swSocketFd)fd, SW_SOCK_RAW);
+    auto socket = std::make_shared<SocketImpl>((swSocketFd) fd, SW_SOCK_RAW);
     swSocketFd _fd = socket->get_fd();
     if (sw_unlikely(_fd == SW_BAD_SOCKET)) {
         return -1;
     }
     socket->get_socket()->set_nonblock();
     std::unique_lock<std::mutex> _lock(socket_map_lock);
-    socket_map[(swSocketFd)fd] = socket;
+    socket_map[(swSocketFd) fd] = socket;
     return 0;
 }
 
@@ -305,13 +305,13 @@ int swoole_coroutine_socket_unwrap(int fd) {
     if (sw_unlikely(is_no_coro())) {
         return -1;
     }
-    auto socket = get_socket((swSocketFd)fd);
+    auto socket = get_socket((swSocketFd) fd);
     if (socket == nullptr) {
         return -1;
     }
     std::unique_lock<std::mutex> _lock(socket_map_lock);
     socket->move_fd();
-    socket_map.erase((swSocketFd)fd);
+    socket_map.erase((swSocketFd) fd);
     return 0;
 }
 
@@ -555,8 +555,9 @@ hostent *swoole_coroutine_gethostbyname(const char *name) {
     bool found = false;
     int _tmp_h_errno = 0;
     async([&]() {
-#if defined(__linux__) && defined(__GLIBC__)
-        // glibc's gethostbyname() shares one global buffer between threads and releases its lock on return
+#ifdef __linux__
+        // glibc/musl gethostbyname() returns one buffer shared by all threads and is unlocked before we copy it,
+        // so use the reentrant version (GNU signature, available in both).
         hostent storage, *ent = nullptr;
         std::vector<char> buf(1024);
         int rc;
@@ -568,6 +569,8 @@ hostent *swoole_coroutine_gethostbyname(const char *name) {
             found = true;
         }
 #else
+        // On macOS, BSD and Windows, gethostbyname() is thread-safe: the result lives in thread-local storage
+        // (per-thread buffer in the libc / Winsock), so copying it in this same AIO thread cannot race with others.
         hostent *ent = gethostbyname(name);
         if (ent) {
             copy_hostent(ent, copy);
@@ -583,7 +586,9 @@ hostent *swoole_coroutine_gethostbyname(const char *name) {
     h_errno = _tmp_h_errno;
 #endif
     // The result stays valid until the calling coroutine exits.
-    Coroutine::get_current_safe()->defer([copy_ptr]() { delete copy_ptr; });
+    Coroutine::get_current_safe()->defer([](void *data) { delete static_cast<HostEntCopy *>(data); },
+                                         copy_ptr,
+                                         [](void *data) { delete static_cast<HostEntCopy *>(data); });
     return found ? &copy.ent : nullptr;
 }
 
@@ -610,7 +615,7 @@ int swoole_coroutine_close(int sockfd) {
         return close(sockfd);
     }
 
-    auto socket = get_socket((swSocketFd)sockfd);
+    auto socket = get_socket((swSocketFd) sockfd);
     if (socket != nullptr) {
         // Keep the entry available while close() wakes coroutines with pending I/O.
         bool closed = socket->close([](CoSocket *closing) {

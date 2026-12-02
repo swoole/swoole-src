@@ -91,7 +91,6 @@ struct PHPContext {
     void *stack_base;
     void *stack_limit;
 #endif
-    std::stack<zend::Function *> *defer_tasks;
     SwapCallback *on_yield;
     SwapCallback *on_resume;
     SwapCallback *on_close;
@@ -154,7 +153,7 @@ class PHPCoroutine {
     static void shutdown();
     static long create(zend_fcall_info_cache *fci_cache, uint32_t argc, zval *argv, zval *callable);
     static PHPContext *create_context(const Args *args);
-    static void defer(zend::Function *fci);
+    static void defer(zend::Callable *fn);
     static void deadlock_check();
     static bool enable_hook(uint32_t flags);
     static bool disable_hook();

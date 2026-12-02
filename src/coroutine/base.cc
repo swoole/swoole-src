@@ -188,22 +188,29 @@ bool Coroutine::cancel() {
     return fn(this);
 }
 
-void Coroutine::defer(std::function<void()> fn) {
+void Coroutine::defer(const Callback &cb, void *data, CallbackManager::Cleanup discard) {
     if (!defer_tasks_) {
-        defer_tasks_ = new std::vector<std::function<void()>>();
+        defer_tasks_ = new CallbackManager();
     }
-    defer_tasks_->push_back(std::move(fn));
+    defer_tasks_->prepend(cb, data, discard);
+}
+
+void Coroutine::run_defers() {
+    // A task may register more tasks or discard all of them, so the manager is looked up again on each round.
+    while (defer_tasks_ && defer_tasks_->execute_next()) {
+        // pass
+    }
+    discard_defers();
+}
+
+void Coroutine::discard_defers() {
+    delete std::exchange(defer_tasks_, nullptr);
 }
 
 void Coroutine::close() {
     SW_ASSERT(current == this);
     state = STATE_END;
-    if (defer_tasks_) {
-        auto tasks = std::unique_ptr<std::vector<std::function<void()>>>(std::exchange(defer_tasks_, nullptr));
-        for (auto i = tasks->rbegin(); i != tasks->rend(); ++i) {
-            (*i)();
-        }
-    }
+    run_defers();
     if (on_close && task) {
         on_close(task);
     }

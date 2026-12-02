@@ -89,8 +89,8 @@ class CallbackManager {
     void append(const Callback &fn, void *private_data, Cleanup discard = nullptr) {
         list_.emplace_back(fn, private_data, discard);
     }
-    void prepend(const Callback &fn, void *private_data) {
-        list_.emplace_front(fn, private_data, nullptr);
+    void prepend(const Callback &fn, void *private_data, Cleanup discard = nullptr) {
+        list_.emplace_front(fn, private_data, discard);
     }
     void prepend(CallbackManager &callbacks) {
         list_.splice(list_.begin(), callbacks.list_);
@@ -101,11 +101,18 @@ class CallbackManager {
     void remove(const TaskList::iterator iter) {
         list_.erase(iter);
     }
+    // Executes the first task. The callback may destroy this manager, so it is not accessed afterwards.
+    bool execute_next() {
+        if (list_.empty()) {
+            return false;
+        }
+        auto task = std::move(list_.front());
+        list_.pop_front();
+        task.execute();
+        return true;
+    }
     void execute() {
-        while (!list_.empty()) {
-            auto task = std::move(list_.front());
-            list_.pop_front();
-            task.execute();
+        while (execute_next()) {
         }
     }
 

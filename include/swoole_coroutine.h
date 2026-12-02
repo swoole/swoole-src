@@ -31,7 +31,6 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
-#include <vector>
 #ifdef SW_USE_THREAD_CONTEXT
 #include <system_error>
 #endif
@@ -130,8 +129,13 @@ class Coroutine {
         task = _task;
     }
 
-    // Runs fn when the coroutine exits, in reverse order of registration.
-    void defer(std::function<void()> fn);
+    // Registers a task to run when the coroutine exits, the latest registered one runs first.
+    // discard is called instead of the callback if the task is dropped without running.
+    void defer(const Callback &cb, void *data = nullptr, CallbackManager::Cleanup discard = nullptr);
+    // Runs the pending defer tasks now, including those registered while running. close() calls it again as a fallback.
+    void run_defers();
+    // Drops the pending defer tasks without running them.
+    void discard_defers();
 
     void set_origin(Coroutine *co);
 
@@ -263,7 +267,7 @@ class Coroutine {
     long switch_usec = time<seconds_type>(true);
     long execute_usec = 0;
     void *task = nullptr;
-    std::vector<std::function<void()>> *defer_tasks_ = nullptr;
+    CallbackManager *defer_tasks_ = nullptr;
     coroutine::Context ctx;
     Coroutine *origin = nullptr;
     /* The coroutines resumed by this coroutine that are still alive */
