@@ -3,6 +3,7 @@
 #include "swoole_util.h"
 
 #include <memory>
+#include <fcntl.h>
 #include <stdexcept>
 #include <thread>
 
@@ -39,21 +40,64 @@ class ThreadCommandTest : public testing::Test {
         swoole_set_thread_type(Server::THREAD_MASTER);
         ASSERT_TRUE(server.add_command(
             "echo", Server::Command::ALL_PROCESS, [](Server *, const std::string &message) { return message; }));
-        command_pipe.reset(server.pipe_command);
         server.set_started(true);
     }
 
     void TearDown() override {
         server.set_started(false);
-        server.pipe_command = nullptr;
         swoole_set_thread_type(previous_thread_type);
     }
 
     Server server{Server::MODE_THREAD};
-    std::unique_ptr<UnixSocket> command_pipe;
     uint8_t previous_thread_type = 0;
 };
 }  // namespace
+
+TEST(server_command, releases_command_pipe_when_abandoned_before_start) {
+    std::unique_ptr<Server> server(new Server(Server::MODE_PROCESS));
+    ASSERT_TRUE(server->add_command(
+        "echo", Server::Command::MASTER, [](Server *, const std::string &message) { return message; }));
+    const int master_fd = server->pipe_command->get_socket(true)->get_fd();
+    const int worker_fd = server->pipe_command->get_socket(false)->get_fd();
+    server.reset();
+    if (sw_reactor()) {
+        sw_reactor()->execute_end_callbacks();
+    }
+    EXPECT_EQ(fcntl(master_fd, F_GETFD), -1);
+    EXPECT_EQ(errno, EBADF);
+    EXPECT_EQ(fcntl(worker_fd, F_GETFD), -1);
+    EXPECT_EQ(errno, EBADF);
+}
+
+TEST(server_command, command_pipe_outlives_borrowed_message_bus_wrappers) {
+    std::unique_ptr<Server> server(new Server(Server::MODE_PROCESS));
+    server->worker_num = server->reactor_num = 1;
+    ASSERT_NE(server->add_port(SW_SOCK_TCP, TEST_HOST, 0), nullptr);
+    ASSERT_EQ(server->create(), SW_OK);
+    ASSERT_TRUE(server->add_command(
+        "echo", Server::Command::MASTER, [](Server *, const std::string &message) { return message; }));
+    const auto *master_socket = server->pipe_command->get_socket(true);
+    const auto *worker_socket = server->pipe_command->get_socket(false);
+    const int master_fd = master_socket->get_fd();
+    const int worker_fd = worker_socket->get_fd();
+    server->message_bus.init_pipe_socket(master_socket);
+    server->get_thread(0)->message_bus.init_pipe_socket(worker_socket);
+    server->destroy();
+    if (sw_reactor()) {
+        sw_reactor()->execute_end_callbacks();
+    }
+    // Destroying reactor-slot wrappers must not close the Server-owned endpoints.
+    EXPECT_NE(fcntl(master_fd, F_GETFD), -1);
+    EXPECT_NE(fcntl(worker_fd, F_GETFD), -1);
+    server.reset();
+    if (sw_reactor()) {
+        sw_reactor()->execute_end_callbacks();
+    }
+    EXPECT_EQ(fcntl(master_fd, F_GETFD), -1);
+    EXPECT_EQ(errno, EBADF);
+    EXPECT_EQ(fcntl(worker_fd, F_GETFD), -1);
+    EXPECT_EQ(errno, EBADF);
+}
 
 TEST_F(ThreadCommandTest, master_command_executes_and_completes_on_its_owner) {
     const auto owner = std::this_thread::get_id();

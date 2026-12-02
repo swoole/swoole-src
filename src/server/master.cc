@@ -2188,7 +2188,7 @@ bool Server::add_command(const std::string &name, int accepted_process_types, co
         if (!pipe->ready()) {
             return false;
         }
-        pipe_command = pipe.release();
+        pipe_command = std::move(pipe);
     }
     int command_id = command_current_id++;
     Command command{

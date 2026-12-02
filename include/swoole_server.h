@@ -1284,7 +1284,9 @@ class Server {
     int cpu_affinity_available_num = 0;
 
 #ifndef _WIN32
-    UnixSocket *pipe_command = nullptr;
+    // Owns the command endpoints. MessageBus wrappers only borrow their descriptors.
+    // Declare the owner first so the member message_bus releases its wrappers before the pair.
+    std::unique_ptr<UnixSocket> pipe_command;
 #endif
     MessageBus message_bus;
 
