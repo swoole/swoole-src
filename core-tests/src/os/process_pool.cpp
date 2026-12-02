@@ -804,6 +804,61 @@ TEST(process_pool, async_mb) {
     test_async_pool_with_mb();
 }
 
+TEST(process_pool, async_worker_exits_when_pipe_is_broken) {
+    ProcessPool pool{};
+    ASSERT_EQ(pool.create(1, 0, SW_IPC_UNIXSOCK), SW_OK);
+    ASSERT_EQ(pool.create_message_bus(), SW_OK);
+
+    if (swoole_timer_is_available()) {
+        swoole_timer_free();
+    }
+    swoole_signal_clear();
+
+    pool.set_max_packet_size(8192);
+    pool.set_protocol(SW_PROTOCOL_TASK);
+    test::counter_init();
+    pool.async = true;
+
+    pool.onWorkerStart = [](ProcessPool *pool, Worker *worker) {
+        current_worker = worker;
+        current_pool = pool;
+        swoole_signal_set(SIGTERM, [](int sig) { current_pool->stop(sw_worker()); });
+
+        // A datagram pipe never reports EOF, so raise the error event by hand: the worker must leave on its own.
+        swoole_timer_after(100, [worker](TIMER_PARAMS) {
+            Event ev{};
+            ev.fd = worker->pipe_worker->get_fd();
+            ev.socket = worker->pipe_worker;
+            ev.type = SW_FD_PIPE;
+            sw_reactor()->trigger_close_event(&ev);
+        });
+    };
+
+    // counter 1: workers that left; counter 2: those seen before the pool itself asks them to stop
+    pool.onWorkerStop = [](ProcessPool *pool, Worker *worker) { test::counter_incr(1); };
+
+    pool.onStart = [](ProcessPool *pool) {
+        current_pool = pool;
+        swoole_signal_set(SIGTERM, [](int sig) { current_pool->running = false; });
+
+        swoole_timer_after(500, [pool](TIMER_PARAMS) {
+            test::counter_incr(2, test::counter_get(1));
+            pool->shutdown();
+        });
+    };
+
+    pool.onMessage = [](ProcessPool *pool, RecvData *msg) {};
+
+    ASSERT_EQ(pool.start(), SW_OK);
+    ASSERT_EQ(pool.wait(), SW_OK);
+    pool.destroy();
+
+    ASSERT_GE(test::counter_get(2), 1);
+
+    swoole_signal_clear();
+    sysv_signal(SIGTERM, SIG_DFL);
+}
+
 TEST(process_pool, mb1) {
     ProcessPool pool{};
     ASSERT_EQ(pool.create(1, 0, SW_IPC_NONE), SW_OK);

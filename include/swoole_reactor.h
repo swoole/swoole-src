@@ -396,7 +396,17 @@ class Reactor {
     }
 
     int trigger_close_event(Event *event) {
-        return get_handler(event->socket->fd_type, SW_EVENT_ERROR)(this, event);
+        // Do not use get_error_handler(): its fallback to the write handler would re-enter the failing writer.
+        auto handler = get_handler(event->socket->fd_type, SW_EVENT_ERROR);
+        if (sw_likely(handler)) {
+            return handler(this, event);
+        }
+        // Nobody registered a way to release this fd type. Stop watching the failed socket, so that it is not
+        // polled again, and leave its ownership to the creator.
+        if (!event->socket->removed) {
+            del(event->socket);
+        }
+        return SW_ERR;
     }
 
     void set_wait_exit(const bool enable) {

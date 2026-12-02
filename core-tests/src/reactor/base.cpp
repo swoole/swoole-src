@@ -565,9 +565,10 @@ TEST(reactor, write_empty_data_ignores_stale_errno) {
     auto sock = p.get_socket(true);
 
     errno = EAGAIN;
-    EXPECT_NO_THROW(swoole_event_write(sock, "", 0));
+    EXPECT_EQ(swoole_event_write(sock, "", 0), 0);
     errno = EINTR;
-    EXPECT_NO_THROW(swoole_event_write(sock, "", 0));
+    EXPECT_EQ(swoole_event_write(sock, "", 0), 0);
+    EXPECT_EQ(sock->get_out_buffer_length(), 0);
 
     swoole_event_free();
 }

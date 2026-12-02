@@ -692,7 +692,7 @@ int ProcessPool::recv_packet(Reactor *reactor, Event *event) {
     if (sw_unlikely(n < 0)) {
         if (errno != EINTR && errno != EAGAIN) {
             swoole_sys_warning("failed to read(%d) pipe", event->fd);
-            return SW_ERR;
+            return on_pipe_error(reactor, event);
         }
         return SW_OK;
     }
@@ -704,9 +704,37 @@ int ProcessPool::recv_packet(Reactor *reactor, Event *event) {
     return SW_OK;
 }
 
+/**
+ * The pipe is the only channel between this worker and the master. Once it is broken the worker can never receive
+ * a message again, so stop watching it and leave, so that the master starts a replacement.
+ */
+int ProcessPool::on_pipe_error(Reactor *reactor, Event *event) {
+    auto *pool = static_cast<ProcessPool *>(reactor->ptr);
+    if (!event->socket->removed) {
+        reactor->del(event->socket);
+    }
+    auto *worker = sw_worker();
+    if (sw_unlikely(!worker || !pool->is_worker_running(worker))) {
+        return SW_OK;
+    }
+    swoole_error_log(SW_LOG_WARNING,
+                     SW_ERROR_SERVER_WORKER_ABNORMAL_PIPE_DATA,
+                     "[Worker#%d] the pipe#%d to the master is broken, the worker will exit",
+                     worker->id,
+                     event->fd);
+    pool->stop(worker);
+    if (reactor->if_exit()) {
+        reactor->running = false;
+    }
+    return SW_OK;
+}
+
 int ProcessPool::recv_message(Reactor *reactor, Event *event) {
     auto *pool = static_cast<ProcessPool *>(reactor->ptr);
-    if (pool->message_bus->read(event->socket) <= 0) {
+    const auto rv = pool->message_bus->read(event->socket);
+    if (sw_unlikely(rv < 0)) {
+        return on_pipe_error(reactor, event);
+    } else if (rv == 0) {
         return SW_OK;
     }
     auto pipe_buffer = pool->message_bus->get_buffer();
@@ -732,6 +760,7 @@ int ProcessPool::run_async(ProcessPool *pool, Worker *worker) {
             }
             swoole_event_set_handler(SW_FD_PIPE, SW_EVENT_READ, recv_packet);
         }
+        swoole_event_set_handler(SW_FD_PIPE, SW_EVENT_ERROR, on_pipe_error);
     }
     return swoole_event_wait();
 }

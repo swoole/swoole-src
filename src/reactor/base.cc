@@ -246,15 +246,20 @@ ssize_t Reactor::write_func(const Reactor *reactor,
                             const std::function<void(Buffer *buffer)> &append_fn) {
     Buffer *buffer = socket->out_buffer;
 
+    // Nothing to write. A zero-byte send would otherwise be judged by a stale errno, and Buffer rejects empty chunks.
+    if (sw_unlikely(_len == 0)) {
+        return 0;
+    }
+
     if (socket->buffer_size == 0) {
         socket->set_memory_buffer_size(Socket::default_buffer_size);
     }
 
-    if (socket->nonblock == 0) {
+    if (sw_unlikely(socket->nonblock == 0)) {
         socket->set_fd_option(1, -1);
     }
 
-    if ((uint32_t) _len > socket->buffer_size) {
+    if (sw_unlikely(_len > socket->buffer_size)) {
         swoole_error_log(SW_LOG_WARNING,
                          SW_ERROR_PACKAGE_LENGTH_TOO_LARGE,
                          "data packet is too large, cannot exceed the socket buffer size");

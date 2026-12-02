@@ -27,6 +27,7 @@ namespace swoole {
 using namespace network;
 
 static int Worker_onPipeReceive(Reactor *reactor, Event *event);
+static int Worker_onPipeError(Reactor *reactor, Event *event);
 static void Worker_reactor_try_to_exit(Reactor *reactor);
 
 static void Worker_reopen_logger() {
@@ -614,6 +615,7 @@ int Server::start_event_worker(Worker *worker) {
     reactor->ptr = this;
     reactor->add(worker->pipe_worker, SW_EVENT_READ);
     reactor->set_handler(SW_FD_PIPE, SW_EVENT_READ, Worker_onPipeReceive);
+    reactor->set_handler(SW_FD_PIPE, SW_EVENT_ERROR, Worker_onPipeError);
 
     if (dispatch_mode == DISPATCH_CO_CONN_LB || dispatch_mode == DISPATCH_CO_REQ_LB) {
         reactor->set_end_callback(Reactor::PRIORITY_WORKER_CALLBACK,
@@ -675,13 +677,38 @@ static int Worker_onPipeReceive(Reactor *reactor, Event *event) {
     auto *serv = static_cast<Server *>(reactor->ptr);
     auto *pipe_buffer = serv->get_worker_message_bus()->get_buffer();
 
-    if (serv->get_worker_message_bus()->read(event->socket) <= 0) {
+    const auto rv = serv->get_worker_message_bus()->read(event->socket);
+    if (sw_unlikely(rv < 0)) {
+        return Worker_onPipeError(reactor, event);
+    } else if (rv == 0) {
         return SW_OK;
     }
 
     serv->worker_accept_event(&pipe_buffer->info);
     serv->get_worker_message_bus()->pop();
 
+    return SW_OK;
+}
+
+/**
+ * The pipe is the only channel between this worker and the master: once it is closed or broken, the worker can neither
+ * receive requests nor send responses. Stop watching it, otherwise the reactor reports the dead fd again and again,
+ * and leave through the graceful shutdown path so that the manager starts a replacement.
+ */
+static int Worker_onPipeError(Reactor *reactor, Event *event) {
+    auto *serv = static_cast<Server *>(reactor->ptr);
+    if (!event->socket->removed) {
+        reactor->del(event->socket);
+    }
+    if (sw_unlikely(!serv->is_running() || reactor->wait_exit)) {
+        return SW_OK;
+    }
+    swoole_error_log(SW_LOG_WARNING,
+                     SW_ERROR_SERVER_WORKER_ABNORMAL_PIPE_DATA,
+                     "[Worker#%u] the pipe#%d to the master is broken, the worker will exit",
+                     sw_worker()->id,
+                     event->fd);
+    serv->stop_async_worker(sw_worker());
     return SW_OK;
 }
 }  // namespace swoole
