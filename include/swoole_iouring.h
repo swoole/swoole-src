@@ -65,6 +65,9 @@ class Iouring {
     static Iouring *get_instance();
     static ssize_t execute(IouringEvent *event);
     static const char *get_opcode_name(enum io_uring_op opcode);
+#ifdef HAVE_IOURING_STATX
+    static int stat_impl(const char *path, struct stat *statbuf, int flags);
+#endif
 
   public:
     ~Iouring();
@@ -129,6 +132,7 @@ class Iouring {
 #ifdef HAVE_IOURING_STATX
     static int fstat(int fd, struct stat *statbuf);
     static int stat(const char *path, struct stat *statbuf);
+    static int lstat(const char *path, struct stat *statbuf);
 #endif
     static int rmdir(const char *pathname);
     static int fsync(int fd);

@@ -912,9 +912,18 @@ int Iouring::fstat(int fd, struct stat *statbuf) {
 }
 
 int Iouring::stat(const char *path, struct stat *statbuf) {
+    return stat_impl(path, statbuf, 0);
+}
+
+int Iouring::lstat(const char *path, struct stat *statbuf) {
+    return stat_impl(path, statbuf, AT_SYMLINK_NOFOLLOW);
+}
+
+int Iouring::stat_impl(const char *path, struct stat *statbuf, int flags) {
     struct statx statxbuf;
     INIT_EVENT(IORING_OP_FSTAT);
-    io_uring_prep_statx(&event.data, AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, &statxbuf);
+    // stat() follows the final symlink; only lstat() requests metadata for the link itself.
+    io_uring_prep_statx(&event.data, AT_FDCWD, path, flags, STATX_BASIC_STATS | STATX_BTIME, &statxbuf);
 
     auto retval = execute(&event);
     if (retval == 0) {

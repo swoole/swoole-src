@@ -652,7 +652,7 @@ int swoole_coroutine_lstat(const char *path, struct stat *statbuf) {
     async([&]() { ret = lstat(path, statbuf); });
     return ret;
 #else
-    return Iouring::stat(path, statbuf);
+    return Iouring::lstat(path, statbuf);
 #endif
 }
 
