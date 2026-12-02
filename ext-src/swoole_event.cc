@@ -590,27 +590,24 @@ static PHP_FUNCTION(swoole_event_set) {
         RETURN_FALSE;
     }
 
+    // Keep candidates local until validation and the reactor update both succeed.
+    // An omitted/null callback preserves the corresponding registered callback.
+    std::unique_ptr<zend::Callable> readable_callback(sw_callable_create_ex(zreadable_callback, "readable_callback"));
+    if (UNEXPECTED(EG(exception))) {
+        RETURN_THROWS();
+    }
+    std::unique_ptr<zend::Callable> writable_callback(sw_callable_create_ex(zwritable_callback, "writable_callback"));
+    if (UNEXPECTED(EG(exception))) {
+        RETURN_THROWS();
+    }
+
     auto *peo = static_cast<EventObject *>(socket->object);
-    auto readable_callback = sw_callable_create_ex(zreadable_callback, "readable_callback");
-    auto writable_callback = sw_callable_create_ex(zwritable_callback, "writable_callback");
-    if (readable_callback) {
-        if (peo->readable_callback) {
-            swoole_event_defer(sw_callable_free, peo->readable_callback);
-        }
-        peo->readable_callback = readable_callback;
-    }
-    if (writable_callback) {
-        if (peo->writable_callback) {
-            swoole_event_defer(sw_callable_free, peo->writable_callback);
-        }
-        peo->writable_callback = writable_callback;
-    }
-    if ((events & SW_EVENT_READ) && peo->readable_callback == nullptr) {
+    if ((events & SW_EVENT_READ) && !readable_callback && !peo->readable_callback) {
         php_swoole_fatal_error(
             E_WARNING, "%s: unable to find readable callback of fd [%d]", ZSTR_VAL(swoole_event_ce->name), socket_fd);
         RETURN_FALSE;
     }
-    if ((events & SW_EVENT_WRITE) && peo->writable_callback == nullptr) {
+    if ((events & SW_EVENT_WRITE) && !writable_callback && !peo->writable_callback) {
         php_swoole_fatal_error(
             E_WARNING, "%s: unable to find writable callback of fd [%d]", ZSTR_VAL(swoole_event_ce->name), socket_fd);
         RETURN_FALSE;
@@ -618,6 +615,22 @@ static PHP_FUNCTION(swoole_event_set) {
     if (swoole_event_set(socket, events) < 0) {
         php_swoole_fatal_error(E_WARNING, "%s::set failed", ZSTR_VAL(swoole_event_ce->name));
         RETURN_FALSE;
+    }
+
+    // Publish only after success. Defer old callback release because set() can run inside it.
+    if (readable_callback) {
+        auto *previous = peo->readable_callback;
+        peo->readable_callback = readable_callback.release();
+        if (previous) {
+            swoole_event_defer(sw_callable_free, previous);
+        }
+    }
+    if (writable_callback) {
+        auto *previous = peo->writable_callback;
+        peo->writable_callback = writable_callback.release();
+        if (previous) {
+            swoole_event_defer(sw_callable_free, previous);
+        }
     }
 
     RETURN_TRUE;

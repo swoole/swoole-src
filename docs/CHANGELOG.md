@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Keep Event callbacks unchanged when `Event::set()` fails validation or a reactor update. Release unused callback candidates on errors, and defer replaced callbacks only after successful updates.
 - Validate the complete `task_tmpdir` template, directory type and write/search permissions before replacing the global task-file path. Preserve the previous path on failure, and make Server `set()` reject invalid directories before applying other options.
 - Ignore empty Server datagrams without reporting stale receive errors or stopping the receive drain loop. Preserve PHP callback behavior; accepting empty packets requires a native-only option that defaults to disabled, and empty DTLS datagrams never create sessions.
 - Keep Task Worker management commands out of `tasking_num` and `task_count`, preserving ordinary task accounting and command failure cleanup.
