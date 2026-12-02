@@ -1133,7 +1133,10 @@ static int Client_onWrite(Reactor *reactor, Event *event) {
         if (cli->socks5_proxy && cli->socks5_proxy->state == SW_SOCKS5_STATE_WAIT) {
             const auto len = cli->socks5_proxy->pack_negotiate_request();
             cli->socks5_proxy->state = SW_SOCKS5_STATE_HANDSHAKE;
-            return cli->send(cli->socks5_proxy->buf, len, 0);
+            if (cli->send(cli->socks5_proxy->buf, len, 0) < 0) {
+                goto _connect_fail;
+            }
+            return SW_OK;
         }
         // http proxy
         if (cli->http_proxy && cli->http_proxy->state == SW_HTTP_PROXY_STATE_WAIT) {
@@ -1141,7 +1144,10 @@ static int Client_onWrite(Reactor *reactor, Event *event) {
             auto host_name = cli->get_http_proxy_host_name();
             size_t n = cli->http_proxy->pack(proxy_buf, host_name);
             swoole_trace_log(SW_TRACE_HTTP_CLIENT, "proxy request: <<EOF\n%.*sEOF", (int) n, proxy_buf->str);
-            return cli->send(proxy_buf->str, n, 0);
+            if (cli->send(proxy_buf->str, n, 0) < 0) {
+                goto _connect_fail;
+            }
+            return SW_OK;
         }
         if (cli->open_ssl) {
             if (cli->ssl_handshake() < 0) {
@@ -1156,8 +1162,11 @@ static int Client_onWrite(Reactor *reactor, Event *event) {
         execute_onConnect(cli);
     } else {
     _connect_fail:
+        // A proxy is not connected at the application level until its handshake finishes.
+        // Suppress onClose, cancel the connect timer and remove events before reporting onError.
         cli->active = false;
         cli->close();
+        cli->onerror_called = true;
         cli->onError(cli);
     }
 

@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Close asynchronous Clients and report `onError` immediately when the initial SOCKS5 or HTTP proxy handshake send fails, instead of leaving the connection active until timeout or indefinitely.
 - Read generic spinlock contention state atomically with relaxed ordering, retaining CAS acquisition and release semantics without adding read-modify-write operations to the spin loop.
 - Return to the reactor when io_uring submission reports `EBUSY`, allowing completion queues to drain before retrying instead of blocking the event loop in a sleep/retry loop.
 - Make hooked `stream_socket_sendto()` wait cooperatively under backpressure when a destination is supplied, honoring write timeouts and cancellation while keeping nonblocking and zero-timeout sends immediate.
