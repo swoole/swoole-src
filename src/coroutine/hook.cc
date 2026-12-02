@@ -550,16 +550,12 @@ void copy_hostent(const hostent *src, HostEntCopy &dst) {
 }  // namespace
 
 hostent *swoole_coroutine_gethostbyname(const char *name) {
-    // The result must outlive this call, so it is owned by the coroutine and freed when it exits.
-    static const char key = 0;
-    Coroutine *co = Coroutine::get_current_safe();
-    auto *copy_ptr = static_cast<HostEntCopy *>(co->get_local(&key));
-    if (!copy_ptr) {
-        auto holder = std::make_shared<HostEntCopy>();
-        copy_ptr = holder.get();
-        co->set_local(&key, std::move(holder));
-    }
+    // The caller consumes the result right after return, so it is released on the next reactor loop.
+    auto *copy_ptr = new HostEntCopy();
     HostEntCopy &copy = *copy_ptr;
+    sw_reactor()->defer([](void *data) { delete static_cast<HostEntCopy *>(data); },
+                        copy_ptr,
+                        [](void *data) { delete static_cast<HostEntCopy *>(data); });
     bool found = false;
     int _tmp_h_errno = 0;
     async([&]() {

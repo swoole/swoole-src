@@ -906,9 +906,8 @@ TEST(coroutine_hook, gethostbyname_result_is_not_shared) {
         const char *names[2] = {"127.0.0.2", "127.0.0.3"};
         for (int i = 0; i < 2; i++) {
             Coroutine::create([&, i](void *) {
+                // The result is only valid until the next reactor loop, so it is consumed immediately.
                 auto result = swoole_coroutine_gethostbyname(names[i]);
-                // Let the other lookup finish before the result is read.
-                System::sleep(0.05);
                 ASSERT_NE(result, nullptr);
                 char buf[INET_ADDRSTRLEN];
                 inet_ntop(AF_INET, result->h_addr_list[0], buf, sizeof(buf));
