@@ -1119,12 +1119,27 @@ static inline int socket_recvfrom(SocketImpl *sock, php_stream_xport_param *para
 }
 
 static inline int socket_sendto(
-    SocketImpl *sock, const char *buf, size_t buflen, struct sockaddr *addr, socklen_t addrlen) {
-    if (addr) {
-        return sendto(sock->get_fd(), buf, buflen, 0, addr, addrlen);
-    } else {
+    php_stream *stream, SocketImpl *sock, const char *buf, size_t buflen, struct sockaddr *addr, socklen_t addrlen) {
+    const auto *abstract = static_cast<const NetStream *>(stream->abstract);
+    const bool wait = abstract->is_blocking() && (!abstract->has_zero_timeout() || sock->has_ssl());
+    if (!wait) {
+        const auto ret = addr ? ::sendto(sock->get_fd(), buf, buflen, 0, addr, addrlen) : sock->send_once(buf, buflen);
+        sock->set_err(ret < 0 ? sw_errno() : 0);
+        return ret;
+    }
+    if (!addr) {
         return sock->send(buf, buflen);
     }
+
+    // Keep the destination and buffer alive on this coroutine's stack until sendmsg() completes.
+    // Its backend handles write readiness, timeout and cancellation just like a connected send.
+    iovec iov{const_cast<char *>(buf), buflen};
+    msghdr msg{};
+    msg.msg_name = addr;
+    msg.msg_namelen = addrlen;
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    return sock->sendmsg(&msg, 0);
 }
 
 static int socket_setup_crypto(php_stream *stream, SocketImpl *sock, php_stream_xport_crypto_param *cparam STREAMS_DC) {
@@ -1368,8 +1383,8 @@ static inline int socket_xport_api(php_stream *stream, SocketImpl *sock, php_str
             xparam->outputs.returncode = -1;
             break;
         }
-        xparam->outputs.returncode =
-            socket_sendto(sock, xparam->inputs.buf, xparam->inputs.buflen, xparam->inputs.addr, xparam->inputs.addrlen);
+        xparam->outputs.returncode = socket_sendto(
+            stream, sock, xparam->inputs.buf, xparam->inputs.buflen, xparam->inputs.addr, xparam->inputs.addrlen);
         if (xparam->outputs.returncode == -1) {
             char *err = php_socket_strerror(php_socket_errno(), nullptr, 0);
             php_error_docref(nullptr, E_WARNING, "%s\n", err);

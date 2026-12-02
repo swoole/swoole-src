@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Make hooked `stream_socket_sendto()` wait cooperatively under backpressure when a destination is supplied, honoring write timeouts and cancellation while keeping nonblocking and zero-timeout sends immediate.
 - Make native io_uring `stat()` follow symbolic links and route `lstat()` through a separate no-follow operation, matching operating-system metadata and errors for file, directory and dangling links.
 - Release shared coroutine locks with atomic release ordering and read their state atomically, ensuring protected writes are published before another process acquires the lock.
 - Preserve every byte received after an HTTP Client WebSocket handshake, including partial frame headers and complete empty frames, so the first frame is not lost when it arrives with the HTTP 101 response.
