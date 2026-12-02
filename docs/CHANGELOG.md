@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Preserve every byte received after an HTTP Client WebSocket handshake, including partial frame headers and complete empty frames, so the first frame is not lost when it arrives with the HTTP 101 response.
 - Use socket error codes for asynchronous Reactor sends on Windows, preserving buffered writes on backpressure and reporting fatal socket failures independently of stale C runtime errors.
 - Keep asynchronous UDP Client reads nonblocking and return transient read failures to the reactor. Use synchronous waiting and timeout handling for synchronous UDP clients, including nonblocking descriptors.
 - Remove the redundant Windows Mutex ownership flag, preventing an old owner from overwriting a new owner's state after releasing the lock.

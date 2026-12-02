@@ -2128,7 +2128,8 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
                 continue;
             }
             if (completed) {
-                if (parser.upgrade && (size_t) retval > parsed_n + SW_WEBSOCKET_HEADER_LEN) {
+                // Any bytes after the HTTP headers belong to the upgraded protocol, including a partial frame header.
+                if (parser.upgrade && (size_t) retval > parsed_n) {
                     buffer->length = retval;
                     buffer->offset = parsed_n;
                     buffer->reduce(parsed_n);
