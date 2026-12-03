@@ -78,6 +78,16 @@ ReactorKqueue::ReactorKqueue(Reactor *reactor, int max_events)
         swoole_sys_warning("kqueue() failed");
         return;
     }
+    // Unlike epoll_create1(), kqueue() has no flags argument on macOS.
+    const int flags = fcntl(epfd_, F_GETFD);
+    if (flags < 0 || fcntl(epfd_, F_SETFD, flags | FD_CLOEXEC) < 0) {
+        const int error = errno;
+        close(epfd_);
+        epfd_ = -1;
+        errno = error;
+        swoole_sys_warning("fcntl(kqueue, FD_CLOEXEC) failed");
+        return;
+    }
 
     reactor_->max_event_num = max_events;
     reactor_->native_handle = epfd_;

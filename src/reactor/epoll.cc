@@ -68,9 +68,9 @@ ReactorImpl *make_reactor_epoll(Reactor *_reactor, int max_events) {
 
 ReactorEpoll::ReactorEpoll(Reactor *_reactor, int max_events)
     : ReactorImpl(_reactor), events_(new epoll_event[max_events]) {
-    epfd_ = epoll_create(512);
+    epfd_ = epoll_create1(EPOLL_CLOEXEC);
     if (!ReactorEpoll::ready()) {
-        swoole_sys_warning("epoll_create() failed");
+        swoole_sys_warning("epoll_create1() failed");
         return;
     }
 

@@ -25,6 +25,7 @@
 #include "swoole_api.h"
 
 #include <atomic>
+#include <cstdio>
 #include <stdexcept>
 #include <type_traits>
 
@@ -43,6 +44,46 @@ static int reactor_destroy_count;
 
 static_assert(!std::is_copy_constructible<Reactor>::value, "A reactor must exclusively own its backend");
 static_assert(!std::is_copy_assignable<Reactor>::value, "A reactor must exclusively own its backend");
+
+#if defined(HAVE_EPOLL) || defined(HAVE_KQUEUE)
+TEST(reactor, native_descriptor_closes_on_exec) {
+    std::vector<Reactor::Type> types;
+#ifdef HAVE_EPOLL
+    types.push_back(Reactor::TYPE_EPOLL);
+#endif
+#ifdef HAVE_KQUEUE
+    types.push_back(Reactor::TYPE_KQUEUE);
+#endif
+    const auto style = ::testing::GTEST_FLAG(death_test_style);
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+    ON_SCOPE_EXIT {
+        ::testing::GTEST_FLAG(death_test_style) = style;
+    };
+    for (auto type : types) {
+        SCOPED_TRACE(type);
+        Reactor reactor(16, type);
+        ASSERT_TRUE(reactor.ready());
+        const int flags = fcntl(reactor.native_handle, F_GETFD);
+        ASSERT_GE(flags, 0);
+        EXPECT_NE(flags & FD_CLOEXEC, 0);
+
+        ASSERT_EXIT(
+            do {
+                // Create after the death-test fork: kqueue itself is not inherited across fork.
+                Reactor child_reactor(16, type);
+                if (!child_reactor.ready()) {
+                    _exit(2);
+                }
+                char fd[32];
+                std::snprintf(fd, sizeof(fd), "%d", child_reactor.native_handle);
+                execl("/bin/sh", "sh", "-c", "test ! -e \"/dev/fd/$1\"", "sh", fd, static_cast<char *>(nullptr));
+                _exit(3);
+            } while (0),
+            ::testing::ExitedWithCode(0),
+            "");
+    }
+}
+#endif
 
 TEST(reactor, wrapper_init_preserves_existing_reactor) {
     ASSERT_EQ(swoole_event_init(0), SW_OK);
