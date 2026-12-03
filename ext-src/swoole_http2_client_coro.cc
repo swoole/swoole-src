@@ -23,6 +23,8 @@
 #include "swoole_socket.h"
 #include "swoole_util.h"
 
+#include <queue>
+
 BEGIN_EXTERN_C()
 #include "stubs/php_swoole_http2_client_coro_arginfo.h"
 END_EXTERN_C()
