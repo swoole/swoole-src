@@ -247,6 +247,26 @@ TEST_F(ConnectionState, buffer_full_rearms_without_an_empty_callback) {
     }
 }
 
+TEST_F(ConnectionState, short_writes_publish_remaining_send_queue) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    ASSERT_TRUE(conn->socket->set_send_buffer_size(4096));
+    ASSERT_TRUE(peers.back()->set_recv_buffer_size(4096));
+
+    const std::string chunk(4096, 'Q');
+    for (size_t i = 0; i < 256; i++) {
+        ASSERT_EQ(send(conn, chunk.data(), chunk.size()), SW_OK);
+    }
+    const auto queued = conn->send_queued_bytes;
+    ASSERT_EQ(flush(conn), SW_OK);
+    ASSERT_TRUE(conn->socket->send_wait);
+    const auto remaining = conn->socket->get_out_buffer_length();
+    ASSERT_GT(remaining, 0u);
+    ASSERT_LT(remaining, queued);
+    EXPECT_EQ(conn->send_queued_bytes, remaining);
+}
+
 TEST_F(ConnectionState, buffer_full_is_published_before_a_native_callback_sends_again) {
     auto *conn = connect();
     ASSERT_NE(conn, nullptr);

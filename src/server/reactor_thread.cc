@@ -902,9 +902,9 @@ static int ReactorThread_onWrite(Reactor *reactor, Event *ev) {
             ret = socket->handle_sendfile();
         } else {
             ret = socket->handle_send();
-            if (SW_OK == ret) {
-                conn->send_queued_bytes = socket->out_buffer->length();
-            }
+            // A short vectored write can consume complete chunks before returning SW_ERR
+            // for backpressure. Publish that progress even when another writable event is needed.
+            conn->send_queued_bytes = socket->out_buffer->length();
         }
 
         if (ret < 0) {
