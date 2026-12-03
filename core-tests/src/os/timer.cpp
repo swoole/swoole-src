@@ -22,11 +22,125 @@
 #include "swoole_util.h"
 #include "swoole_timer.h"
 
+#include <map>
+#include <random>
+#include <set>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 
 using swoole::Timer;
 using swoole::TimerNode;
+
+static_assert(!std::is_copy_constructible<Timer>::value, "Timer owns its nodes exclusively");
+static_assert(!std::is_copy_assignable<Timer>::value, "Timer owns its nodes exclusively");
+
+TEST(timer, indexed_heap_preserves_cancel_and_expiry) {
+    Timer timer(true);
+    int callbacks = 0;
+    const auto callback = [&callbacks](Timer *, TimerNode *) { ++callbacks; };
+    auto *first = timer.add(60000, false, nullptr, callback);
+    auto *second = timer.add(60000, false, nullptr, callback);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    for (const auto *node : {first, second}) {
+        EXPECT_LT(node->heap_index, timer.count());
+        EXPECT_EQ(timer.get(node->id), node);
+    }
+    EXPECT_TRUE(timer.remove(first));
+    second->exec_msec = timer.get_relative_msec();
+    timer.update(second);
+    timer.select();
+    EXPECT_EQ(callbacks, 1);
+    EXPECT_EQ(timer.count(), 0u);
+}
+
+TEST(timer, heap_growth_updates_and_removal_match_deadline_order) {
+    Timer timer(true);
+    std::vector<TimerNode *> nodes(128, nullptr);
+    std::vector<size_t> fired;
+    std::map<int64_t, size_t> expected;
+    std::mt19937 random(0x53574f4f);
+    int64_t sequence = 0;
+    for (int step = 0; step < 5000; ++step) {
+        const auto index = random() % nodes.size();
+        auto *node = nodes[index];
+        const auto action = random() % 3;
+        if (!node) {
+            node = timer.add(60000, false, nullptr, [&, index](Timer *, TimerNode *) { fired.push_back(index); });
+            ASSERT_NE(node, nullptr);
+            nodes[index] = node;
+        } else if (action == 0) {
+            expected.erase(node->exec_msec);
+            ASSERT_TRUE(timer.remove(node));
+            nodes[index] = nullptr;
+            continue;
+        } else if (action == 1) {
+            // Updating an unchanged deadline must preserve both order and membership.
+            timer.update(node);
+            continue;
+        } else {
+            expected.erase(node->exec_msec);
+        }
+        // Distinct already-expired deadlines exercise both directions without waiting on a clock.
+        node->exec_msec = -1000000 + ((random() & 1) ? ++sequence : -(++sequence));
+        timer.update(node);
+        expected.emplace(node->exec_msec, index);
+        EXPECT_EQ(timer.count(), expected.size());
+        if (step % 32 == 0) {
+            std::set<size_t> positions;
+            for (auto *active : nodes) {
+                if (active) {
+                    EXPECT_LT(active->heap_index, timer.count());
+                    EXPECT_TRUE(positions.insert(active->heap_index).second);
+                    EXPECT_EQ(timer.get(active->id), active);
+                }
+            }
+        }
+    }
+    std::vector<size_t> order;
+    for (const auto &entry : expected) {
+        order.push_back(entry.second);
+    }
+    EXPECT_TRUE(fired.empty());
+    timer.select();
+    EXPECT_EQ(fired, order);
+    EXPECT_EQ(timer.count(), 0u);
+}
+
+TEST(timer, equal_deadlines_keep_legacy_heap_order) {
+    Timer timer(true);
+    std::vector<int> fired;
+    for (int i = 0; i < 5; ++i) {
+        auto *node = timer.add(60000, false, nullptr, [&, i](Timer *, TimerNode *) { fired.push_back(i); });
+        ASSERT_NE(node, nullptr);
+        node->exec_msec = 0;
+        timer.update(node);
+    }
+    timer.select();
+    EXPECT_EQ(fired, (std::vector<int>{0, 4, 3, 2, 1}));
+}
+
+TEST(timer, callbacks_can_cancel_and_insert_during_selection) {
+    Timer timer(true);
+    std::vector<int> fired;
+    auto *canceled = timer.add(60000, false, nullptr, [&](Timer *, TimerNode *) { fired.push_back(-1); });
+    ASSERT_NE(canceled, nullptr);
+    auto *parent = timer.add(60000, false, nullptr, [&](Timer *, TimerNode *) {
+        fired.push_back(1);
+        EXPECT_TRUE(timer.remove(canceled));
+        auto *child = timer.add(60000, false, nullptr, [&](Timer *, TimerNode *) { fired.push_back(2); });
+        ASSERT_NE(child, nullptr);
+        child->exec_msec = 0;
+        timer.update(child);
+    });
+    ASSERT_NE(parent, nullptr);
+    parent->exec_msec = 0;
+    timer.update(parent);
+    timer.select();
+    EXPECT_EQ(fired, (std::vector<int>{1, 2}));
+    EXPECT_EQ(timer.count(), 0u);
+}
 
 TEST(timer, deadline_overflow_preserves_existing_timers) {
     if (sizeof(long) < sizeof(int64_t)) {

@@ -73,7 +73,6 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "src\\core\\channel.cc ";
 	swoole_source_files += "src\\core\\crc32.cc ";
 	swoole_source_files += "src\\core\\error.cc ";
-	swoole_source_files += "src\\core\\heap.cc ";
 	swoole_source_files += "src\\core\\log.cc ";
 	swoole_source_files += "src\\core\\misc.cc ";
 	swoole_source_files += "src\\core\\string.cc ";

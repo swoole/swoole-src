@@ -203,7 +203,6 @@
             <file role="src" name="core-tests/src/core/channel.cpp" />
             <file role="src" name="core-tests/src/core/fork.cpp" />
             <file role="src" name="core-tests/src/core/hash.cpp" />
-            <file role="src" name="core-tests/src/core/heap.cpp" />
             <file role="src" name="core-tests/src/core/log.cpp" />
             <file role="src" name="core-tests/src/core/string.cpp" />
             <file role="src" name="core-tests/src/core/time.cpp" />
@@ -827,7 +826,6 @@
             <file role="src" name="include/swoole_file.h" />
             <file role="src" name="include/swoole_file_hook.h" />
             <file role="src" name="include/swoole_hash.h" />
-            <file role="src" name="include/swoole_heap.h" />
             <file role="src" name="include/swoole_http.h" />
             <file role="src" name="include/swoole_http2.h" />
             <file role="src" name="include/swoole_iocp.h" />
@@ -913,7 +911,6 @@
             <file role="src" name="src/core/channel.cc" />
             <file role="src" name="src/core/crc32.cc" />
             <file role="src" name="src/core/error.cc" />
-            <file role="src" name="src/core/heap.cc" />
             <file role="src" name="src/core/log.cc" />
             <file role="src" name="src/core/misc.cc" />
             <file role="src" name="src/core/string.cc" />

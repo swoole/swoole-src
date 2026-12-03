@@ -29,7 +29,8 @@ TimerDestructor Timer::set_user_destructor(TimerDestructor destructor) {
     return previous;
 }
 
-Timer::Timer(bool manually_trigger) : heap(16, Heap::MIN_HEAP) {
+Timer::Timer(bool manually_trigger) {
+    heap_.reserve(16);
     _current_id = -1;
     next_msec_ = -1;
     _next_id = 1;
@@ -88,9 +89,69 @@ Timer::~Timer() {
     if (close) {
         close(this);
     }
+    // The heap only indexes TimerNodes. Its vector destructor never dereferences these
+    // pointers, so pending timers and the index storage can still be released in linear time.
     for (const auto &iter : map) {
         release_node(iter.second);
     }
+}
+
+void Timer::heap_sift_up(size_t index) const {
+    const auto entry = heap_[index];
+    while (index > 0) {
+        const auto parent = (index - 1) / 2;
+        if (heap_[parent].priority <= entry.priority) {
+            break;
+        }
+        heap_[index] = heap_[parent];
+        heap_[index].node->heap_index = index;
+        index = parent;
+    }
+    heap_[index] = entry;
+    entry.node->heap_index = index;
+}
+
+void Timer::heap_sift_down(size_t index) const {
+    const auto entry = heap_[index];
+    // Check for a leaf before doubling the index, including the single-element case.
+    while (index < heap_.size() / 2) {
+        auto child = index * 2 + 1;
+        if (child + 1 < heap_.size() && heap_[child + 1].priority < heap_[child].priority) {
+            ++child;
+        }
+        if (entry.priority <= heap_[child].priority) {
+            break;
+        }
+        heap_[index] = heap_[child];
+        heap_[index].node->heap_index = index;
+        index = child;
+    }
+    heap_[index] = entry;
+    entry.node->heap_index = index;
+}
+
+void Timer::heap_push(TimerNode *tnode) {
+    // vector growth can throw before insertion; the add() caller still owns the TimerNode.
+    heap_.push_back({static_cast<uint64_t>(tnode->exec_msec), tnode});
+    tnode->heap_index = heap_.size() - 1;
+    heap_sift_up(tnode->heap_index);
+}
+
+void Timer::heap_remove(TimerNode *tnode) {
+    const auto index = tnode->heap_index;
+    const auto priority = heap_[index].priority;
+    const auto replacement = heap_.back();
+    heap_.pop_back();
+    if (index < heap_.size()) {
+        heap_[index] = replacement;
+        replacement.node->heap_index = index;
+        if (replacement.priority < priority) {
+            heap_sift_up(index);
+        } else {
+            heap_sift_down(index);
+        }
+    }
+    tnode->heap_index = SIZE_MAX;
 }
 
 TimerNode *Timer::add(long _msec, bool persistent, void *data, const TimerCallback &callback) {
@@ -122,15 +183,12 @@ TimerNode *Timer::add(long _msec, bool persistent, void *data, const TimerCallba
         next_msec_ = _msec;
     }
 
-    const auto remove_heap_node = [this](HeapNode *node) { heap.remove(node); };
-    std::unique_ptr<HeapNode, decltype(remove_heap_node)> heap_node(heap.push(tnode->exec_msec, tnode.get()),
-                                                                    remove_heap_node);
-    tnode->heap_node = heap_node.get();
-    if (sw_unlikely(tnode->heap_node == nullptr)) {
-        return nullptr;
-    }
+    heap_push(tnode.get());
+    // Unlink before the owning unique_ptr releases memory if map insertion throws.
+    const auto unlink = [this](TimerNode *node) { heap_remove(node); };
+    std::unique_ptr<TimerNode, decltype(unlink)> heap_entry(tnode.get(), unlink);
     map.emplace(tnode->id, tnode.get());
-    heap_node.release();
+    heap_entry.release();
     swoole_trace_log(SW_TRACE_TIMER,
                      "id=%ld, exec_msec=%" PRId64 ", msec=%ld, round=%" PRIu64 ", exist=%lu",
                      tnode->id,
@@ -158,9 +216,7 @@ bool Timer::remove(TimerNode *tnode) {
     if (sw_unlikely(!map.erase(tnode->id))) {
         return false;
     }
-    if (tnode->heap_node) {
-        heap.remove(tnode->heap_node);
-    }
+    heap_remove(tnode);
     swoole_trace_log(SW_TRACE_TIMER,
                      "id=%ld, exec_msec=%" PRId64 ", round=%" PRIu64 ", exist=%lu",
                      tnode->id,
@@ -175,12 +231,11 @@ void Timer::select() {
     const int64_t now_msec = get_relative_msec();
     const uint64_t current_round = get_round();
     TimerNode *tnode = nullptr;
-    HeapNode *tmp;
 
     swoole_trace_log(SW_TRACE_TIMER, "select begin: now_msec=%" PRId64 ", round=%" PRId64, now_msec, current_round);
 
-    while ((tmp = heap.top())) {
-        tnode = static_cast<TimerNode *>(tmp->data);
+    while (!heap_.empty()) {
+        tnode = heap_.front().node;
         if (tnode->exec_msec > now_msec || (reactor_ && tnode->round == current_round)) {
             break;
         }
@@ -207,17 +262,17 @@ void Timer::select() {
                 tnode->exec_msec += tnode->interval;
             }
             tnode->exec_count++;
-            heap.change_priority(tnode->exec_msec, tmp);
+            update(tnode);
             continue;
         }
 
-        heap.pop();
+        heap_remove(tnode);
         map.erase(tnode->id);
         release_node(tnode);
         tnode = nullptr;
     }
 
-    if (!tnode || !tmp) {
+    if (!tnode || heap_.empty()) {
         next_msec_ = -1;
         set(this, -1);
     } else {
