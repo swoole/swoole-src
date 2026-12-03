@@ -120,6 +120,12 @@ bool MsgQueue::set_access(uid_t uid, gid_t gid, mode_t mode) {
 
 ssize_t MsgQueue::pop(QueueNode *data, size_t mdata_size) const {
     ssize_t ret = msgrcv(msg_id_, data, mdata_size, data->mtype, flags_);
+    if (ret < 0 && errno == E2BIG) {
+        // An oversized message stays in the queue and fails every later receive, so drop it.
+        swoole_warning("msgqueue(%d) dropped an oversized message, buffer size: %zu", msg_id_, mdata_size);
+        msgrcv(msg_id_, data, mdata_size, data->mtype, flags_ | MSG_NOERROR | IPC_NOWAIT);
+        errno = EINTR;
+    }
     if (ret < 0) {
         swoole_set_last_error(errno);
         if (errno != ENOMSG && errno != EINTR) {

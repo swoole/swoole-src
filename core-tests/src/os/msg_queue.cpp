@@ -109,6 +109,36 @@ TEST(msg_queue, set_access_preserves_trusted_backlog) {
     ASSERT_STREQ(out.mdata, in.mdata);
 }
 
+TEST(msg_queue, oversized_message_is_dropped) {
+    MsgQueue q(make_queue_key(__LINE__), true, 0644);
+    ASSERT_TRUE(q.ready());
+    ON_SCOPE_EXIT {
+        q.destroy();
+    };
+
+    struct {
+        long mtype;
+        char mdata[64];
+    } big{};
+    big.mtype = 1;
+    memset(big.mdata, 'x', sizeof(big.mdata));
+    ASSERT_EQ(msgsnd(q.get_id(), &big, sizeof(big.mdata), 0), 0);
+
+    QueueNode in{};
+    in.mtype = 1;
+    strcpy(in.mdata, "ok");
+    ASSERT_TRUE(q.push(&in, strlen(in.mdata)));
+
+    QueueNode out{};
+    out.mtype = 1;
+    ASSERT_LT(q.pop(&out, 8), 0);
+    ASSERT_EQ(errno, EINTR);
+
+    out.mtype = 1;
+    ASSERT_EQ(q.pop(&out, 8), 2);
+    ASSERT_EQ(std::string(out.mdata, 2), "ok");
+}
+
 TEST(msg_queue, set_access_replaces_writable_backlog) {
     MsgQueue q(make_queue_key(__LINE__), true, 0666);
     ASSERT_TRUE(q.ready());
