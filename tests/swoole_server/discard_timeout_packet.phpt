@@ -28,7 +28,12 @@ $pm->parentFunc = function () use ($pm) {
             $client->send("Swoole\r\nhello world\r\nphp\r\njava\r\n");
             $client->close();
         }
-        Co::sleep(0.8);
+        // Wait for the discarded packets, rather than assuming the worker ran within 800ms.
+        $deadline = microtime(true) + 5;
+        while (substr_count(file_get_contents(TMP_LOG_FILE),
+            'Worker_discard_data() (ERRNO 1007): [2] ignore data') < 8 && microtime(true) < $deadline) {
+            Co::sleep(0.001);
+        }
     });
     $pm->kill();
     Assert::eq(substr_count(file_get_contents(TMP_LOG_FILE),
@@ -44,12 +49,19 @@ $pm->childFunc = function () use ($pm) {
         'open_eof_split' => true,
         'dispatch_mode' => 3,
         'discard_timeout_request' => true,
+        'enable_coroutine' => false,
         "worker_num" => 1,
         'log_file' => TMP_LOG_FILE,
     ]);
     $serv->on('workerStart', function (Server $serv) use ($pm) {
         $pm->wakeup();
-        Co::sleep(0.5);
+        // Block this worker until the reactor has closed both sessions. A coroutine sleep
+        // would let it consume requests before the clients' FIN events were processed.
+        $deadline = microtime(true) + 5;
+        while ($serv->stats()['close_count'] < 2 && microtime(true) < $deadline) {
+            usleep(1000);
+        }
+        Assert::same($serv->stats()['close_count'], 2);
     });
     $serv->on('receive', function (Server $serv, $fd, $rid, $data) {
         $serv->send($fd, "hello {$data}\r\n\r\n");

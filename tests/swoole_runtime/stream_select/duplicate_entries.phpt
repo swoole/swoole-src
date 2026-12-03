@@ -26,6 +26,12 @@ Swoole\Coroutine\run(function () {
         [$b, $peerB] = tcpPair();
         fwrite($peerA, 'a');
         fwrite($peerB, 'b');
+        // TCP delivery may be deferred even when both writes have completed.
+        foreach ([$a, $b] as $stream) {
+            $read = [$stream];
+            $write = $except = null;
+            Assert::same(stream_select($read, $write, $except, 1), 1);
+        }
         foreach ([0, 1] as $seconds) {
             $read = ['read-B' => $b, 42 => $a, 'read-A-again' => $a];
             $write = [7 => $a, 'write-B' => $b];

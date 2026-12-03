@@ -50,6 +50,21 @@ function blockedSender(): array
     throw new RuntimeException('Failed to fill the send buffer');
 }
 
+function sendUntilBlocked($sender, string $payload, ?string $target = null): int
+{
+    // A TCP ACK can free space after the first EAGAIN, especially on macOS.
+    for ($i = 0; $i < 1024; ++$i) {
+        $sent = $target === null
+            ? @stream_socket_sendto($sender, $payload)
+            : @stream_socket_sendto($sender, $payload, 0, $target);
+        if ($sent === -1) {
+            return $sent;
+        }
+        Assert::greaterThan($sent, 0);
+    }
+    throw new RuntimeException('Failed to exhaust the peer receive window');
+}
+
 Coroutine\run(function () {
     [$sender, $peer, $target, $bytes] = blockedSender();
     Assert::true(stream_set_blocking($sender, true));
@@ -69,11 +84,15 @@ Coroutine\run(function () {
         });
     });
     $payload = str_repeat('y', 65536);
-    $sent = stream_socket_sendto($sender, $payload, 0, $target);
-    Assert::greaterThan($sent, 0);
+    $expected = str_repeat('x', $bytes);
+    for ($i = 0; $i < 1024 && !$readerStarted; ++$i) {
+        $sent = stream_socket_sendto($sender, $payload, 0, $target);
+        Assert::greaterThan($sent, 0);
+        $expected .= substr($payload, 0, $sent);
+    }
     Assert::true($readerStarted);
     fclose($sender);
-    Assert::same($received->pop(2), str_repeat('x', $bytes) . substr($payload, 0, $sent));
+    Assert::same($received->pop(2), $expected);
 
     // A finite stream timeout also applies to destination-address sends.
     [$sender, $peer, $target] = blockedSender();
@@ -83,7 +102,7 @@ Coroutine\run(function () {
     Event::defer(static function () use (&$dispatched) {
         $dispatched = true;
     });
-    Assert::same(@stream_socket_sendto($sender, $payload, 0, $target), -1);
+    Assert::same(sendUntilBlocked($sender, $payload, $target), -1);
     Assert::true($dispatched);
     Assert::true(stream_get_meta_data($sender)['timed_out']);
     fclose($sender);
@@ -94,7 +113,7 @@ Coroutine\run(function () {
     Assert::true(stream_set_blocking($sender, true));
     $result = new Channel(1);
     $cid = Coroutine::create(static function () use ($sender, $target, $payload, $result) {
-        $sent = @stream_socket_sendto($sender, $payload, 0, $target);
+        $sent = sendUntilBlocked($sender, $payload, $target);
         $result->push([$sent, stream_get_meta_data($sender)['timed_out']]);
     });
     Assert::true(Coroutine::exists($cid));
@@ -111,8 +130,8 @@ Coroutine\run(function () {
         Event::defer(static function () use ($dispatched) {
             $dispatched->push(true);
         });
-        Assert::same(@stream_socket_sendto($sender, $payload, 0, $target), -1);
-        Assert::same(@stream_socket_sendto($sender, $payload), -1);
+        Assert::same(sendUntilBlocked($sender, $payload, $target), -1);
+        Assert::same(sendUntilBlocked($sender, $payload), -1);
         Assert::true($dispatched->isEmpty());
         Assert::false(stream_get_meta_data($sender)['timed_out']);
         fclose($sender);

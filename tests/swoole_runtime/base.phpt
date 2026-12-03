@@ -15,10 +15,15 @@ go(function () {
 echo '2' . PHP_EOL;
 go(function () use ($server) {
     $cli = stream_socket_client("tcp://127.0.0.1:{$server->getPort()}", $errno, $errstr, 1);
+    // A connected socket can be writable before its greeting has arrived.
+    $read = [$cli];
+    $write = $except = null;
+    Assert::same(stream_select($read, $write, $except, 1), 1);
     $read = $write = [$cli];
     $n = stream_select($read, $write, $except, 1);
     echo 'select' . PHP_EOL;
-    Assert::same($n, 1);
+    // Native select counts the descriptor once in each ready set.
+    Assert::same($n, 2);
     Assert::count($read, 1);
     Assert::count($write, 1);
     fread($cli, 8192);
