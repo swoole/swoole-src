@@ -303,17 +303,27 @@ TEST_F(MsgQueueTest, type_selection_preserves_other_binary_messages) {
     EXPECT_EQ(std::string(out.mdata, 3), binary);
 }
 
-TEST_F(MsgQueueTest, undersized_receive_keeps_message_for_retry) {
-    push(1, "retained");
+TEST_F(MsgQueueTest, oversized_receive_discards_only_selected_message) {
+    push(2, "other");
+    push(1, "oversized");
+    push(1, "next");
     QueueNode out{};
+    out.mtype = 1;
     EXPECT_EQ(queue->pop(&out, 3), -1);
-    EXPECT_EQ(swoole_get_last_error(), E2BIG);
+    // The worker retries after EINTR; retaining the oversized message would prevent progress.
+    EXPECT_EQ(swoole_get_last_error(), EINTR);
     size_t messages = 0, bytes = 0;
     ASSERT_TRUE(queue->stat(&messages, &bytes));
-    EXPECT_EQ(messages, 1u);
-    EXPECT_EQ(bytes, 8u);
-    ASSERT_EQ(queue->pop(&out, sizeof(out.mdata)), 8);
-    EXPECT_EQ(std::string(out.mdata, 8), "retained");
+    EXPECT_EQ(messages, 2u);
+    EXPECT_EQ(bytes, 9u);
+    ASSERT_EQ(queue->pop(&out, sizeof(out.mdata)), 4);
+    EXPECT_EQ(std::string(out.mdata, 4), "next");
+    out.mtype = 0;
+    ASSERT_EQ(queue->pop(&out, sizeof(out.mdata)), 5);
+    EXPECT_EQ(out.mtype, 2);
+    EXPECT_EQ(std::string(out.mdata, 5), "other");
+    EXPECT_EQ(queue->pop(&out, sizeof(out.mdata)), -1);
+    EXPECT_EQ(swoole_get_last_error(), ENOMSG);
 }
 
 TEST_F(MsgQueueTest, full_nonblocking_queue_can_be_drained_and_reused) {
