@@ -43,6 +43,20 @@ using namespace std;
 
 static const string test_data("hello world\n");
 
+TEST(base, system_random_range) {
+    for (int i = 0; i < 1000; i++) {
+        int v = swoole_system_random(5, 8);
+        ASSERT_GE(v, 5);
+        ASSERT_LE(v, 8);
+    }
+    // The full int range used to overflow to a zero modulus.
+    for (int i = 0; i < 100; i++) {
+        swoole_system_random(INT_MIN, INT_MAX);
+    }
+    ASSERT_EQ(swoole_system_random(INT_MAX - 1, INT_MAX) >= INT_MAX - 1, true);
+    ASSERT_EQ(swoole_system_random(INT_MIN, INT_MIN + 1) <= INT_MIN + 1, true);
+}
+
 TEST(base, clamp) {
     static_assert(swoole::clamp<int64_t>(-1, 1, UINT32_MAX) == 1, "clamp must support constant expressions");
     EXPECT_EQ(swoole::clamp<int64_t>(0, 1, UINT32_MAX), 1);

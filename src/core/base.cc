@@ -620,32 +620,21 @@ ulong_t swoole_hex2dec(const char *hex, size_t *parsed_bytes) {
 #endif
 
 int swoole_system_random(int min, int max) {
-    static int dev_random_fd = -1;
-    unsigned random_value;
-    unsigned range = max - min + 1;
-
     assert(max > min);
 
-    if (dev_random_fd == -1) {
-        dev_random_fd = open("/dev/urandom", O_RDONLY);
-        if (dev_random_fd < 0) {
-            return swoole_rand(min, max);
-        }
-    }
-
-    auto next_random_byte = (char *) &random_value;
-    constexpr int bytes_to_read = sizeof(random_value);
-
+    // 64-bit arithmetic: the range of (INT_MIN, INT_MAX) does not fit in 32 bits.
+    const uint64_t range = (uint64_t) ((int64_t) max - (int64_t) min) + 1;
     // rejection sampling to avoid modulo bias
-    unsigned limit = UINT_MAX - UINT_MAX % range;
+    const uint64_t limit = UINT64_MAX - UINT64_MAX % range;
+    uint64_t random_value;
     do {
-        if (read(dev_random_fd, next_random_byte, bytes_to_read) < bytes_to_read) {
-            swoole_sys_warning("read() from /dev/urandom failed");
-            return SW_ERR;
+        if (swoole_random_bytes((char *) &random_value, sizeof(random_value)) != sizeof(random_value)) {
+            swoole_sys_warning("getrandom() failed, fall back to the pseudo random generator");
+            return swoole_rand(min, max);
         }
     } while (random_value >= limit);
 
-    return min + (random_value % range);
+    return (int) (min + (int64_t) (random_value % range));
 }
 
 void swoole_redirect_stdout(int new_fd) {
