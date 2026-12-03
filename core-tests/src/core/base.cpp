@@ -231,6 +231,18 @@ TEST(base, dirname) {
     ASSERT_EQ(dirname("/"), "/");
 }
 
+TEST(base, mkdir_recursive_existing) {
+    char tpl[] = "/tmp/swoole_mkdir_XXXXXX";
+    ASSERT_NE(mkdtemp(tpl), nullptr);
+    const std::string root(tpl);
+    // An existing directory without read permission already satisfies the request.
+    ASSERT_EQ(mkdir((root + "/closed").c_str(), 0300), 0);
+    ASSERT_TRUE(swoole_mkdir_recursive(root + "/closed"));
+    chmod((root + "/closed").c_str(), 0700);
+    rmdir((root + "/closed").c_str());
+    rmdir(root.c_str());
+}
+
 TEST(base, mkdir_recursive) {
     String dir(PATH_MAX + 2);
     dir.append_random_bytes(PATH_MAX, true);

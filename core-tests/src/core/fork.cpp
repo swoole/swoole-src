@@ -54,4 +54,20 @@ TEST(fork_exec, child_runtime_cleanup) {
     });
     ASSERT_EQ(status, 0);
 }
+
+TEST(fork_exec, child_exception_does_not_escape) {
+    int status = swoole::test::spawn_exec_and_wait([] {
+        pid_t pid = swoole_fork_exec([] { throw std::runtime_error("boom"); });
+        if (pid <= 0) {
+            // A child that unwound here would report the wrong status.
+            exit(10);
+        }
+        int child_status;
+        if (swoole_waitpid(pid, &child_status, 0) != pid || !WIFEXITED(child_status)) {
+            exit(11);
+        }
+        exit(WEXITSTATUS(child_status) == 1 ? 0 : 12);
+    });
+    ASSERT_EQ(status, 0);
+}
 #endif

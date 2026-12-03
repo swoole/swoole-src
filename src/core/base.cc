@@ -337,7 +337,16 @@ pid_t swoole_fork_exec(const std::function<void(void)> &fn) {
     case -1:
         return -1;
     case 0:
-        fn();
+        try {
+            fn();
+        } catch (const std::exception &e) {
+            // Never let the child unwind into the parent's code path.
+            swoole_warning("uncaught exception in the forked child: %s", e.what());
+            _exit(1);
+        } catch (...) {
+            swoole_warning("uncaught exception in the forked child");
+            _exit(1);
+        }
         // Run bindings' loop-return handling before the native fallback; exit() itself stays VM-agnostic.
         swoole_call_hook(SW_GLOBAL_HOOK_BEFORE_CHILD_PROCESS_EXIT, nullptr);
         exit(0);
@@ -370,6 +379,8 @@ pid_t swoole_fork(int flags) {
         }
         if (pid < 0) {
             swoole_sys_warning("fork() failed");
+            // Deferred signal handlers may reap exited children and release the resources fork() needs.
+            swoole_signal_dispatch();
             sleep(1);
         } else {
             break;
@@ -483,6 +494,12 @@ void swoole_dump_hex(const uchar *data, size_t outlen) {
 /**
  * Recursive directory creation
  */
+// Another process may create the directory between the access() check and mkdir().
+static bool is_directory(const char *path) {
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISDIR(info.st_mode);
+}
+
 bool swoole_mkdir_recursive(const std::string &dir) {
     char tmp[PATH_MAX];
     size_t len = dir.length();
@@ -526,9 +543,9 @@ bool swoole_mkdir_recursive(const std::string &dir) {
             tmp[i] = 0;
             if (sw_access(tmp, R_OK) != 0) {
 #ifdef _WIN32
-                if (mkdir(tmp) == -1) {
+                if (mkdir(tmp) == -1 && !(errno == EEXIST && is_directory(tmp))) {
 #else
-                if (mkdir(tmp, 0755) == -1) {
+                if (mkdir(tmp, 0755) == -1 && !(errno == EEXIST && is_directory(tmp))) {
 #endif
                     swoole_sys_warning("mkdir('%s') failed", tmp);
                     return false;
