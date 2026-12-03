@@ -193,6 +193,8 @@ struct IOVector {
 
     IOVector(const iovec *_iov, int _iovcnt);
     ~IOVector();
+    IOVector(const IOVector &) = delete;
+    IOVector &operator=(const IOVector &) = delete;
 
     void update_iterator(ssize_t _n);
 
@@ -219,6 +221,12 @@ struct IOVector {
     size_t get_offset_bytes() const {
         return offset_bytes;
     }
+
+  private:
+    // Keep the original descriptors and the mutable cursor together. Most protocol writes
+    // contain only a header and body; larger vectors retain the dynamically allocated path.
+    static constexpr int inline_capacity = 4;
+    iovec inline_iov[inline_capacity * 2];
 };
 
 struct Socket {

@@ -29,6 +29,52 @@ using namespace swoole;
 
 const char test_data[] = "hello swoole, hello world, php is best";
 
+TEST(iovector, owned_descriptors_and_partial_progress) {
+    for (int count : {1, 4, 5, 64}) {
+        SCOPED_TRACE(count);
+        char data[] = "abc";
+        std::vector<iovec> source(count, iovec{data, 3});
+        network::IOVector vector(source.data(), count);
+        // Descriptor storage is owned even when the caller reuses its input array.
+        source[0].iov_len = 0;
+        EXPECT_EQ(vector.length(), static_cast<size_t>(count) * 3);
+        vector.update_iterator(1);
+        EXPECT_EQ(vector.get_index(), 0);
+        EXPECT_EQ(vector.get_offset_bytes(), 1u);
+        EXPECT_EQ(vector.get_iterator()->iov_base, data + 1);
+        EXPECT_EQ(vector.get_iterator()->iov_len, 2u);
+        EXPECT_EQ(vector.iov[0].iov_base, data);
+        EXPECT_EQ(vector.iov[0].iov_len, 3u);
+        vector.update_iterator(2);
+        EXPECT_EQ(vector.get_remain_count(), count - 1);
+        if (count > 1) {
+            EXPECT_EQ(vector.get_iterator()->iov_base, data);
+            EXPECT_EQ(vector.get_iterator()->iov_len, 3u);
+            vector.update_iterator((count - 1) * 3);
+        }
+        EXPECT_EQ(vector.get_remain_count(), 0);
+        vector.update_iterator(1);
+        EXPECT_EQ(vector.get_remain_count(), 0);
+    }
+}
+
+TEST(iovector, small_vectors_use_object_storage_and_large_vectors_fall_back) {
+    char data = 'x';
+    iovec descriptors[5];
+    for (auto &descriptor : descriptors) {
+        descriptor = {&data, 1};
+    }
+    for (int count : {0, 1, 4, 5}) {
+        network::IOVector vector(count ? descriptors : nullptr, count);
+        const auto begin = reinterpret_cast<uintptr_t>(&vector);
+        const auto storage = reinterpret_cast<uintptr_t>(vector.iov);
+        const bool inside_object = storage >= begin && storage < begin + sizeof(vector);
+        EXPECT_EQ(inside_object, count <= 4);
+        EXPECT_EQ(vector.get_remain_count(), count);
+        EXPECT_EQ(vector.length(), static_cast<size_t>(count));
+    }
+}
+
 TEST(socket, reset_kernel_timeout) {
     auto *socket = make_socket(SW_SOCK_TCP, SW_FD_STREAM_CLIENT, 0);
     ASSERT_NE(socket, nullptr);

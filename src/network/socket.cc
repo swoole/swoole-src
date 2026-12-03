@@ -28,6 +28,7 @@
 #include <limits>
 #include <utility>
 #include <memory>
+#include <stdexcept>
 
 namespace swoole {
 namespace network {
@@ -39,16 +40,23 @@ double Socket::default_write_timeout = SW_SOCKET_DEFAULT_WRITE_TIMEOUT;
 uint32_t Socket::default_buffer_size = SW_SOCKET_BUFFER_SIZE;
 
 IOVector::IOVector(const iovec *_iov, int _iovcnt) {
-    iov = new iovec[_iovcnt + _iovcnt];
+    if (sw_unlikely(_iovcnt < 0)) {
+        throw std::invalid_argument("iovec count must not be negative");
+    }
+    iov = _iovcnt <= inline_capacity ? inline_iov : new iovec[static_cast<size_t>(_iovcnt) * 2];
     iov_iterator = iov + _iovcnt;
     count = remain_count = _iovcnt;
 
-    memcpy(iov, _iov, sizeof(*_iov) * _iovcnt);
-    memcpy(iov_iterator, _iov, sizeof(*_iov) * _iovcnt);
+    if (_iovcnt > 0) {
+        memcpy(iov, _iov, sizeof(*_iov) * _iovcnt);
+        memcpy(iov_iterator, _iov, sizeof(*_iov) * _iovcnt);
+    }
 }
 
 IOVector::~IOVector() {
-    delete[] iov;
+    if (count > inline_capacity) {
+        delete[] iov;
+    }
 }
 
 void IOVector::update_iterator(ssize_t _n) {
