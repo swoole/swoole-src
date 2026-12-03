@@ -205,6 +205,25 @@ TEST(iovector, small_vectors_use_object_storage_and_large_vectors_fall_back) {
     }
 }
 
+TEST(iovector, gather_merges_leading_small_elements) {
+    char a[] = "HEAD", b[] = "-BODY", c[] = "!!";
+    iovec descriptors[] = {{a, 4}, {b, 5}, {c, 2}};
+    network::IOVector vector(descriptors, 3);
+    char buf[16];
+
+    EXPECT_EQ(vector.gather(buf, sizeof(buf)), 11u);
+    EXPECT_EQ(std::string(buf, 11), "HEAD-BODY!!");
+    // Only whole elements are taken, so the first two fit and the third does not.
+    EXPECT_EQ(vector.gather(buf, 9), 9u);
+    EXPECT_EQ(std::string(buf, 9), "HEAD-BODY");
+    // A single element that fits is not worth a copy.
+    EXPECT_EQ(vector.gather(buf, 5), 0u);
+
+    vector.update_iterator(6);
+    EXPECT_EQ(vector.gather(buf, sizeof(buf)), 5u);
+    EXPECT_EQ(std::string(buf, 5), "ODY!!");
+}
+
 TEST(socket, reset_kernel_timeout) {
     auto *socket = make_socket(SW_SOCK_TCP, SW_FD_STREAM_CLIENT, 0);
     ASSERT_NE(socket, nullptr);

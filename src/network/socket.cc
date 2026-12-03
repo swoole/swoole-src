@@ -59,6 +59,26 @@ IOVector::~IOVector() {
     }
 }
 
+size_t IOVector::gather(char *buf, size_t capacity) const {
+    size_t total = 0;
+    int n = 0;
+    while (n < remain_count && iov_iterator[n].iov_len <= capacity - total) {
+        total += iov_iterator[n].iov_len;
+        n++;
+    }
+    if (n < 2) {
+        return 0;
+    }
+    size_t offset = 0;
+    SW_LOOP_N(n) {
+        if (iov_iterator[i].iov_len > 0) {
+            memcpy(buf + offset, iov_iterator[i].iov_base, iov_iterator[i].iov_len);
+            offset += iov_iterator[i].iov_len;
+        }
+    }
+    return total;
+}
+
 void IOVector::update_iterator(ssize_t _n) {
     size_t total_bytes = 0;
     size_t _offset_bytes = 0;
@@ -918,14 +938,33 @@ int Socket::handle_send() {
     constexpr size_t max_batch_bytes = 64 * 1024;
     iovec vectors[max_batch_count];
     size_t count = 0;
-    // This queue can also contain datagram IPC records, and TLS retries must keep the same
-    // plaintext span. Only ordinary streams may gather several chunks into one write.
-    if (buffer->count() > 1 && !ssl && is_stream() && sendn < max_batch_bytes) {
-        count = buffer->peek_iov(vectors, max_batch_count, max_batch_bytes);
+    // This queue can also contain datagram IPC records. Only ordinary streams may gather several chunks into one write.
+    if (is_stream() && buffer->count() > 1) {
+        if (!ssl) {
+            if (sendn < max_batch_bytes) {
+                count = buffer->peek_iov(vectors, max_batch_count, max_batch_bytes);
+            }
+        } else {
+            // Small chunks go out as one TLS record instead of one record each. A retry after WANT_READ/WANT_WRITE
+            // must present the same plaintext length, so it gathers exactly the span that was attempted before.
+            const size_t limit = ssl_write_span ? ssl_write_span : SW_SSL_BUFFER_SIZE;
+            if (sendn < limit) {
+                count = buffer->peek_iov(vectors, max_batch_count, limit);
+            }
+        }
     }
 
     ssize_t ret;
-    if (count > 1) {
+    char tls_buffer[SW_SSL_BUFFER_SIZE];
+    if (count > 1 && ssl) {
+        size_t offset = 0;
+        for (size_t i = 0; i < count; ++i) {
+            memcpy(tls_buffer + offset, vectors[i].iov_base, vectors[i].iov_len);
+            offset += vectors[i].iov_len;
+        }
+        sendn = offset;
+        ret = send(tls_buffer, sendn, 0);
+    } else if (count > 1) {
         sendn = 0;
         for (size_t i = 0; i < count; ++i) {
             sendn += vectors[i].iov_len;
@@ -947,6 +986,7 @@ int Socket::handle_send() {
             return SW_ERR;
         case SW_WAIT:
             send_wait = 1;
+            ssl_write_span = ssl ? sendn : 0;
             return SW_ERR;
         default:
             if (error == EINTR) {
@@ -959,6 +999,7 @@ int Socket::handle_send() {
             return SW_ERR;
         }
     }
+    ssl_write_span = 0;
     // Consume the successful prefix once, preserving offsets when a short write ends
     // inside a chunk. Control chunks remain queued until all earlier bytes are sent.
     size_t remaining = ret;
@@ -1924,9 +1965,16 @@ ssize_t Socket::ssl_readv(IOVector *io_vector) {
 
 ssize_t Socket::ssl_writev(IOVector *io_vector) {
     ssize_t retval, total_bytes = 0;
+    char gathered[SW_SSL_BUFFER_SIZE];
 
     do {
-        retval = ssl_send(io_vector->get_iterator()->iov_base, io_vector->get_iterator()->iov_len);
+        // A retry after WANT_READ/WANT_WRITE gathers the same bytes again, because the iterator has not moved.
+        const size_t gathered_bytes = io_vector->gather(gathered, sizeof(gathered));
+        if (gathered_bytes > 0) {
+            retval = ssl_send(gathered, gathered_bytes);
+        } else {
+            retval = ssl_send(io_vector->get_iterator()->iov_base, io_vector->get_iterator()->iov_len);
+        }
         total_bytes += retval > 0 ? retval : 0;
         io_vector->update_iterator(retval);
     } while (retval > 0 && io_vector->get_remain_count() > 0);
@@ -1952,6 +2000,11 @@ int Socket::ssl_create(SSLContext *ssl_context, int _flags) {
     } else if (_flags & SW_SSL_SERVER) {
         SSL_set_accept_state(ssl);
     }
+#ifdef SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER
+    // Gathered writes are retried from a rebuilt buffer with the same content and length.
+    SSL_set_mode(ssl, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+#endif
+    ssl_write_span = 0;
     if (SSL_set_ex_data(ssl, swoole_ssl_get_ex_connection_index(), this) == 0) {
         swoole_warning("SSL_set_ex_data() failed");
         return SW_ERR;

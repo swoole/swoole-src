@@ -623,9 +623,15 @@ ssize_t IocpSocket::ssl_readv(network::IOVector *io_vector) {
 
 ssize_t IocpSocket::ssl_writev(network::IOVector *io_vector) {
     ssize_t retval, total_bytes = 0;
+    char gathered[SW_SSL_BUFFER_SIZE];
 
     do {
-        retval = ssl_send(io_vector->get_iterator()->iov_base, io_vector->get_iterator()->iov_len);
+        const size_t gathered_bytes = io_vector->gather(gathered, sizeof(gathered));
+        if (gathered_bytes > 0) {
+            retval = ssl_send(gathered, gathered_bytes);
+        } else {
+            retval = ssl_send(io_vector->get_iterator()->iov_base, io_vector->get_iterator()->iov_len);
+        }
         total_bytes += retval > 0 ? retval : 0;
         io_vector->update_iterator(retval);
     } while (retval > 0 && io_vector->get_remain_count() > 0);

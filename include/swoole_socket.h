@@ -198,6 +198,12 @@ struct IOVector {
 
     void update_iterator(ssize_t _n);
 
+    /**
+     * Copy the leading elements into buf as long as they fit completely, so that a small header and body can be
+     * written as one TLS record. Returns the copied length, or 0 if fewer than two elements fit.
+     */
+    size_t gather(char *buf, size_t capacity) const;
+
     iovec *get_iterator() const {
         return iov_iterator;
     }
@@ -245,6 +251,8 @@ struct Socket {
 
     uchar removed : 1;
     uchar silent_remove : 1;
+    // Plaintext length of an SSL_write() that returned WANT_READ/WANT_WRITE. The retry must present the same length.
+    uint32_t ssl_write_span = 0;
     uchar nonblock : 1;
     uchar cloexec : 1;
     uchar direct_send : 1;
