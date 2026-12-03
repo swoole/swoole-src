@@ -53,10 +53,10 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
                 ],
             ];
             foreach ($cases as [$request, $upload]) {
-                // A small receive buffer, so the response fills the server's output buffer while the client isn't
-                // reading.
+                // Keep the receive window much smaller than the response, so the output still fills without reading.
+                // A window below the loopback MSS can delay window updates on macOS and stall the later drain.
                 $socket = new Socket(AF_INET, SOCK_STREAM, 0);
-                Assert::true($socket->setOption(SOL_SOCKET, SO_RCVBUF, 4096));
+                Assert::true($socket->setOption(SOL_SOCKET, SO_RCVBUF, 64 * 1024));
                 Assert::true($socket->connect('127.0.0.1', $port, 2));
                 $request = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
                     . http2_frame(4, 0, 0, pack('nN', 4, 0x7FFFFFFF))
@@ -76,8 +76,9 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
                 do {
                     $data = $socket->recv(65536, 5);
                 } while (is_string($data) && $data !== '');
+                $error = $socket->errCode;
                 $socket->close();
-                Assert::same($data, '');
+                Assert::same($data, '', "recv failed with error $error");
             }
 
             Assert::same(worker_pid($port), $pid);
