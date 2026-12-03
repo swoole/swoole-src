@@ -35,10 +35,11 @@ struct Signal {
 /**
  * Handles the given signals with `handler` through sigaction until destroyed, then restores each signal's previous
  * registration, action, signalfd membership and blocked state. A forked child leaving the scope keeps its own state.
+ * With `safety`, the handler is not run in signal context but deferred to swoole_signal_dispatch().
  */
 class SignalGuard {
   public:
-    SignalGuard(const std::vector<int> &signal_numbers, SignalHandler handler);
+    SignalGuard(const std::vector<int> &signal_numbers, SignalHandler handler, bool safety = false);
     ~SignalGuard();
 
     SignalGuard(const SignalGuard &) = delete;

@@ -322,7 +322,7 @@ void swoole_signal_init_reactor(Reactor *reactor) {
 }
 
 namespace swoole {
-SignalGuard::SignalGuard(const std::vector<int> &signal_numbers, SignalHandler handler) : pid(getpid()) {
+SignalGuard::SignalGuard(const std::vector<int> &signal_numbers, SignalHandler handler, bool safety) : pid(getpid()) {
     // Allocate before changing signal state, then keep the whole set blocked until installation is complete.
     saved_signals.reserve(signal_numbers.size());
     sigset_t mask, previous, unblock;
@@ -349,7 +349,7 @@ SignalGuard::SignalGuard(const std::vector<int> &signal_numbers, SignalHandler h
         signals[signo].handler = handler;
         signals[signo].signo = signo;
         signals[signo].activated = true;
-        swoole_sigaction_set(signo, signal_handler_simple, false, true);
+        swoole_sigaction_set(signo, safety ? signal_handler_safety : signal_handler_simple, false, true);
 
 #ifdef HAVE_SIGNALFD
         saved.signalfd = sigismember(&signalfd_mask, signo);

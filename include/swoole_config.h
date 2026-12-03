@@ -47,6 +47,8 @@
 #define SW_SOCKET_DEFAULT_CONNECT_TIMEOUT 10
 #define SW_SOCKET_DEFAULT_READ_TIMEOUT 60
 #define SW_SOCKET_DEFAULT_WRITE_TIMEOUT 60
+// Time a stream-protocol process pool worker waits for the request of an accepted connection.
+#define SW_PROCESS_POOL_STREAM_RECV_TIMEOUT 5
 #define SW_SOCKET_CORK_MIN_SIZE 65536
 
 #define SW_SYSTEMD_FDS_START 3

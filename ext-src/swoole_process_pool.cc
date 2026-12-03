@@ -677,7 +677,8 @@ static PHP_METHOD(swoole_process_pool, start) {
 #ifdef SIGRTMIN
     signal_numbers.push_back(SIGRTMIN);
 #endif
-    SignalGuard signal_guard(signal_numbers, process_pool_signal_handler);
+    // reload() and reopen_logger() allocate and log, so they must not run in signal context.
+    SignalGuard signal_guard(signal_numbers, process_pool_signal_handler, true);
 
     if (pp->onMessage) {
         pool->onMessage = process_pool_onMessage;

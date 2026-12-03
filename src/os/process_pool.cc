@@ -565,6 +565,7 @@ pid_t ProcessPool::spawn(Worker *worker) {
         exit(ret_code);
     } else {
         worker->pid = pid;
+        worker->start_time = ::time(nullptr);
         // insert new process
         map_->emplace(std::make_pair(pid, worker));
     }
@@ -638,6 +639,8 @@ int ProcessPool::run_with_task_protocol(ProcessPool *pool, Worker *worker) {
                     goto _end;
                 }
             }
+            // The worker serves one connection at a time, a silent client must not hold it forever.
+            conn->set_timeout(SW_PROCESS_POOL_STREAM_RECV_TIMEOUT, SW_TIMEOUT_READ);
             n = Stream::recv_sync(conn, &out.buf, sizeof(out.buf));
             if (n <= 0) {
                 conn->free();
@@ -1067,6 +1070,15 @@ int ProcessPool::wait() {
                         if (onWorkerError) {
                             onWorkerError(this, exit_worker, exit_status);
                         }
+                    }
+
+                    // A worker that keeps failing right after its start would otherwise be forked in a tight loop.
+                    // The sleep is cut short by a signal, which is then dispatched by the next iteration.
+                    const bool failed = !exit_status.is_normal_exit() || exit_status.get_code() != 0;
+                    const bool crashed_at_start = failed && ::time(nullptr) - exit_worker->start_time < 1;
+                    if (crashed_at_start && running) {
+                        sleep(1);
+                        swoole_signal_dispatch();
                     }
 
                     // onWorkerError may have requested termination; never fork a replacement then.
