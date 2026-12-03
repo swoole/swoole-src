@@ -18,9 +18,26 @@
 #include "swoole_buffer.h"
 
 #include <memory>
+#include <new>
 #include <stdexcept>
 
 namespace swoole {
+
+namespace {
+struct BufferChunkDeleter {
+    void operator()(BufferChunk *chunk) const {
+        if (chunk->type == BufferChunk::TYPE_DATA && chunk->size > 0) {
+            // Buffer::alloc() owns the header and trailing bytes in one allocation. Standalone
+            // BufferChunk instances still use their constructor/destructor's separate array.
+            chunk->value.str = nullptr;
+            chunk->~BufferChunk();
+            ::operator delete(chunk);
+        } else {
+            delete chunk;
+        }
+    }
+};
+}  // namespace
 
 BufferChunk::BufferChunk(Type type, uint32_t size) : type(type), size(size) {
     if (type == TYPE_DATA && size > 0) {
@@ -42,7 +59,21 @@ Buffer::Buffer(uint32_t _chunk_size) {
 }
 
 BufferChunk *Buffer::alloc(BufferChunk::Type type, uint32_t size) {
-    auto chunk = std::make_unique<BufferChunk>(type, size);
+    std::unique_ptr<BufferChunk, BufferChunkDeleter> chunk;
+    if (type == BufferChunk::TYPE_DATA && size > 0) {
+        if (sw_unlikely(size > SIZE_MAX - sizeof(BufferChunk))) {
+            throw std::length_error("buffer chunk allocation overflows size_t");
+        }
+        const auto free_storage = [](void *ptr) { ::operator delete(ptr); };
+        std::unique_ptr<void, decltype(free_storage)> storage(::operator new(sizeof(BufferChunk) + size), free_storage);
+        // Construct with no separate payload. Both owners protect queue insertion failures,
+        // while the byte address remains stable until this chunk is popped or destroyed.
+        chunk.reset(::new (storage.get()) BufferChunk(type, 0));
+        chunk->size = size;
+        chunk->value.str = static_cast<char *>(storage.release()) + sizeof(BufferChunk);
+    } else {
+        chunk.reset(new BufferChunk(type, size));
+    }
     queue_.push(chunk.get());
     return chunk.release();
 }
@@ -50,7 +81,7 @@ BufferChunk *Buffer::alloc(BufferChunk::Type type, uint32_t size) {
 void Buffer::pop() {
     BufferChunk *chunk = queue_.front();
     total_length -= chunk->length;
-    delete chunk;
+    BufferChunkDeleter{}(chunk);
     queue_.pop();
 }
 

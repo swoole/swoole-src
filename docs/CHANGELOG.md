@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Allocate queued BufferChunk headers and their data together, reducing per-chunk allocations while retaining standalone chunk ownership and control-chunk cleanup.
 - Keep small coroutine I/O vectors in inline storage, avoiding descriptor-array allocations while preserving owned originals and independent partial-I/O cursors.
 - Drain queued Windows IOCP completions before timers and deferred callbacks consume readiness results, so hooked `stream_select()` includes every already-ready descriptor. Bound each drain pass to the current submission count to keep timers and deferred tasks progressing.
 - Revalidate borrowed sockets' IOCP association when registering reactor events, so native PHP socket closure and descriptor reuse cannot leave a new socket without completion notifications.

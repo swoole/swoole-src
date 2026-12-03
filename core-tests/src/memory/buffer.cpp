@@ -27,6 +27,34 @@
 using namespace std;
 using namespace swoole;
 
+TEST(buffer, coallocated_payload_survives_queue_growth_and_partial_consumption) {
+    Buffer buffer(17);
+    std::string expected;
+    for (int i = 0; i < 200; ++i) {
+        const std::string bytes(13, static_cast<char>(i));
+        buffer.append(bytes.data(), bytes.size());
+        expected += bytes;
+    }
+    size_t offset = 0;
+    while (!buffer.empty()) {
+        auto *chunk = buffer.front();
+        EXPECT_EQ(chunk->value.str, reinterpret_cast<char *>(chunk) + sizeof(BufferChunk));
+        chunk->offset = 1;
+        EXPECT_EQ(std::string(chunk->value.str + chunk->offset, chunk->length - chunk->offset),
+                  expected.substr(offset + 1, chunk->length - 1));
+        offset += chunk->length;
+        buffer.pop();
+    }
+    EXPECT_EQ(offset, expected.size());
+    EXPECT_EQ(buffer.length(), 0u);
+}
+
+TEST(buffer, standalone_data_chunks_keep_independent_payload_ownership) {
+    BufferChunk chunk(BufferChunk::TYPE_DATA, 32);
+    std::memset(chunk.value.str, 'x', chunk.size);
+    EXPECT_EQ(std::string(chunk.value.str, chunk.size), std::string(32, 'x'));
+}
+
 TEST(buffer, append_iov_boundaries_and_chunk_sizes) {
     const std::string segments[] = {"abc", std::string("d\0e", 3), "fghi"};
     iovec vectors[3];
