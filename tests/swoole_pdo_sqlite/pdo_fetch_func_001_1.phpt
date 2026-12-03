@@ -2,10 +2,7 @@
 swoole_pdo_sqlite:FETCH_FUNC
 --SKIPIF--
 <?php
-if (PHP_VERSION_ID < 80200) {
-    require __DIR__ . '/../include/skipif.inc';
-    skip('php version 8.2 or higher');
-}
+require __DIR__ . '/../include/skipif.inc';
 require __DIR__ . '/../include/bootstrap.php';
 require __DIR__ . '/pdo_sqlite.inc';
 PdoSqliteTest::skip();

@@ -2458,9 +2458,7 @@
             <file role="test" name="tests/swoole_pdo_sqlite/bug35336.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug38334.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug43831.phpt" />
-            <file role="test" name="tests/swoole_pdo_sqlite/bug44327_2_1.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug44327_2_2.phpt" />
-            <file role="test" name="tests/swoole_pdo_sqlite/bug44327_3_1.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug44327_3_2.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug46139.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug46542.phpt" />
@@ -2468,19 +2466,14 @@
             <file role="test" name="tests/swoole_pdo_sqlite/bug50728.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug52487.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug66033.phpt" />
-            <file role="test" name="tests/swoole_pdo_sqlite/bug70862.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug70862_1.phpt" />
-            <file role="test" name="tests/swoole_pdo_sqlite/bug78192_1.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug78192_2.phpt" />
-            <file role="test" name="tests/swoole_pdo_sqlite/bug79664_1.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug79664_2.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug81740.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug_42589.phpt" />
-            <file role="test" name="tests/swoole_pdo_sqlite/bug_44159_sqlite_version_1.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug_44159_sqlite_version_2.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug_47769.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug_63916-2.phpt" />
-            <file role="test" name="tests/swoole_pdo_sqlite/bug_63916_1.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug_63916_2.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug_64705.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/coroutine.phpt" />
@@ -2490,7 +2483,6 @@
             <file role="test" name="tests/swoole_pdo_sqlite/open_basedir.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_035.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_connect.phpt" />
-            <file role="test" name="tests/swoole_pdo_sqlite/pdo_fetch_func_001.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_fetch_func_001_1.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_sqlite.inc" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_sqlite_extendederror_attr.phpt" />
