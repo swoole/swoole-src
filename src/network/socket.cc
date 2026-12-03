@@ -1666,8 +1666,10 @@ bool Socket::ssl_shutdown() {
         SSL_set_quiet_shutdown(ssl, 1);
     }
 
+    // Without SSL_SENT_SHUTDOWN, SSL_shutdown() sends close_notify so that the peer can tell a complete close from a
+    // truncated stream. SSL_RECEIVED_SHUTDOWN keeps it from waiting for the peer's reply.
     int mode = SSL_get_shutdown(ssl);
-    SSL_set_shutdown(ssl, mode | SSL_RECEIVED_SHUTDOWN | SSL_SENT_SHUTDOWN);
+    SSL_set_shutdown(ssl, mode | SSL_RECEIVED_SHUTDOWN | (ssl_quiet_shutdown ? SSL_SENT_SHUTDOWN : 0));
 
     int n = SSL_shutdown(ssl);
     ssl_closed_ = 1;
@@ -1678,6 +1680,11 @@ bool Socket::ssl_shutdown() {
     if (n != 1 && ERR_peek_error()) {
         sslerr = SSL_get_error(ssl, n);
         swoole_trace("SSL_get_error: %d", sslerr);
+    }
+    // A close_notify that cannot be sent right now (full buffer, peer gone) is dropped, the connection is closing.
+    if (sslerr == SSL_ERROR_WANT_WRITE || sslerr == SSL_ERROR_WANT_READ || sslerr == SSL_ERROR_SYSCALL) {
+        ERR_clear_error();
+        return false;
     }
 
     if (!(n == 1 || sslerr == 0 || sslerr == SSL_ERROR_ZERO_RETURN)) {

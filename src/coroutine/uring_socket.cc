@@ -583,6 +583,21 @@ bool UringSocket::ssl_bio_perform(int rc, const char *fn) {
     }
 }
 
+void UringSocket::ssl_close() const {
+    // The alert produced by SSL_shutdown() only lands in the memory BIO, push it out before the SSL object is freed.
+    // This is best effort: if the peer cannot take it right now, the close_notify is dropped.
+    if (wbio && socket->ssl_shutdown()) {
+        char ciphertext[SW_BUFFER_SIZE_STD];
+        int nread;
+        while ((nread = BIO_read(wbio, ciphertext, sizeof(ciphertext))) > 0) {
+            if (::send(sock_fd, ciphertext, nread, MSG_DONTWAIT | MSG_NOSIGNAL) != nread) {
+                break;
+            }
+        }
+    }
+    Socket::ssl_close();
+}
+
 bool UringSocket::ssl_handshake() {
     if (!ssl_prepare_handshake()) {
         return false;

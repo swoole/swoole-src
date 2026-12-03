@@ -65,6 +65,8 @@ class UringSocket : public Socket {
     }
 
   public:
+    void ssl_close() const override;
+
     UringSocket(SocketType sock_type) : Socket(sock_type) {}
     UringSocket(int domain, int type, int protocol) : Socket(domain, type, protocol) {}
     UringSocket(int _fd, int _domain, int _type, int _protocol) : Socket(_fd, _domain, _type, _protocol) {}

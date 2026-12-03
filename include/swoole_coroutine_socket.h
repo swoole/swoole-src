@@ -440,7 +440,7 @@ class Socket {
         return socket ? socket->ssl : nullptr;
     }
 
-    void ssl_close() const;
+    virtual void ssl_close() const;
 
   private:
     struct CloseState;
