@@ -195,8 +195,8 @@ bool Reactor::isset_handler(const int fd_type, const int event) const {
 
 bool Reactor::if_exit() {
     size_t _event_num = get_event_num();
-    for (auto &kv : exit_conditions) {
-        if (kv.second(this, _event_num) == false) {
+    for (auto &condition : exit_conditions) {
+        if (condition && !condition(this, _event_num)) {
             return false;
         }
     }
@@ -438,7 +438,7 @@ void Reactor::set_end_callback(const EndCallback _id, const std::function<void(R
 }
 
 void Reactor::erase_end_callback(const EndCallback _id) {
-    end_callbacks.erase(_id);
+    end_callbacks[_id] = nullptr;
 }
 
 /**
@@ -478,8 +478,12 @@ int Reactor::wait() const {
 
 void Reactor::execute_end_callbacks(bool _timed_out) {
     timed_out = _timed_out;
-    for (auto &kv : end_callbacks) {
-        kv.second(this);
+    // Later registrations run this round; earlier priorities wait until the next round.
+    // Removing or replacing a later callback takes effect immediately.
+    for (auto &callback : end_callbacks) {
+        if (callback) {
+            callback(this);
+        }
     }
     round_++;
 }

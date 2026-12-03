@@ -19,8 +19,8 @@
 
 #include "swoole_socket.h"
 
+#include <array>
 #include <list>
-#include <map>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -150,8 +150,8 @@ class Reactor {
 
     enum EndCallback {
         // Collect the rest of an IOCP completion batch before timers or deferred consumers inspect readiness.
-        PRIORITY_IOCP_COMPLETION = -1,
-        PRIORITY_TIMER = 0,
+        PRIORITY_IOCP_COMPLETION = 0,
+        PRIORITY_TIMER,
         PRIORITY_DEFER_TASK,
         PRIORITY_IDLE_TASK,
         PRIORITY_SIGNAL_CALLBACK,
@@ -177,10 +177,10 @@ class Reactor {
         EXIT_CONDITION_SIGNALFD,
         EXIT_CONDITION_SERVER_TASK,
         EXIT_CONDITION_USER_BEFORE_DEFAULT,
-        EXIT_CONDITION_FORCED_TERMINATION,  // Deprecated. Retained to preserve exit condition values.
+        EXIT_CONDITION_FORCED_TERMINATION,  // Deprecated.
         EXIT_CONDITION_IOURING,
         EXIT_CONDITION_IOCP,
-        EXIT_CONDITION_DEFAULT = 999,
+        EXIT_CONDITION_DEFAULT,
         EXIT_CONDITION_USER_AFTER_DEFAULT,
     };
 
@@ -255,8 +255,11 @@ class Reactor {
     // Owner thread only. Worker shutdown may set destroyed before deletion; this flag is set
     // only at destructor entry, before any cleanup callback can reenter the event wrappers.
     bool destroying_ = false;
-    std::map<int, std::function<void(Reactor *)>> end_callbacks;
-    std::map<int, std::function<bool(Reactor *, size_t &)>> exit_conditions;
+    // Internal priorities are dense array indexes. Slots never move when a callback registers
+    // or removes another priority, including lazy Timer/IOCP registration during dispatch.
+    // An empty function denotes an unregistered slot.
+    std::array<std::function<void(Reactor *)>, PRIORITY_IOURING_SUBMIT + 1> end_callbacks;
+    std::array<std::function<bool(Reactor *, size_t &)>, EXIT_CONDITION_USER_AFTER_DEFAULT + 1> exit_conditions;
     std::unordered_map<int, network::Socket *> sockets_;
     void discard_defer_tasks();
 
@@ -297,11 +300,13 @@ class Reactor {
     }
 
     size_t remove_exit_condition(const ExitCondition _id) {
-        return exit_conditions.erase(_id);
+        const bool registered = static_cast<bool>(exit_conditions[_id]);
+        exit_conditions[_id] = nullptr;
+        return registered;
     }
 
     bool isset_exit_condition(const ExitCondition _id) {
-        return exit_conditions.find(_id) != exit_conditions.end();
+        return static_cast<bool>(exit_conditions[_id]);
     }
 
     int add_event(network::Socket *_socket, EventType event_type) const {

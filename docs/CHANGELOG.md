@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Store Reactor end-of-loop callbacks and exit conditions in fixed contiguous arrays, retaining priority order and avoiding per-entry tree allocations.
 - Update Server send-queue statistics after short vectored writes, including progress made before backpressure.
 - Preserve PHP's controlled worker shutdown through inherited manager frames in PROCESS mode, including delayed memory-limit errors and their exit status.
 - Mark epoll and kqueue reactor descriptors close-on-exec so an executed program does not retain them.

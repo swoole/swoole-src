@@ -243,6 +243,148 @@ TEST(reactor, begin_callback_exception_restores_wait_state) {
     EXPECT_EQ(reactor.wait(), SW_OK);
 }
 
+TEST(reactor, end_callbacks_run_in_priority_order) {
+    Reactor reactor(16, Reactor::TYPE_POLL);
+    std::vector<int> calls;
+    for (int i = Reactor::PRIORITY_IOURING_SUBMIT; i >= 0; --i) {
+        reactor.set_end_callback(static_cast<Reactor::EndCallback>(i), [&, i](Reactor *r) {
+            EXPECT_EQ(r, &reactor);
+            EXPECT_TRUE(r->timed_out);
+            EXPECT_EQ(r->get_round(), 0u);
+            calls.push_back(i);
+        });
+    }
+    reactor.execute_end_callbacks(true);
+    ASSERT_EQ(calls.size(), static_cast<size_t>(Reactor::PRIORITY_IOURING_SUBMIT + 1));
+    for (size_t i = 0; i < calls.size(); ++i) {
+        EXPECT_EQ(calls[i], static_cast<int>(i));
+    }
+    EXPECT_EQ(reactor.get_round(), 1u);
+}
+
+TEST(reactor, end_callback_changes_preserve_dispatch_order) {
+    Reactor reactor(16, Reactor::TYPE_POLL);
+    for (int i = 0; i <= Reactor::PRIORITY_IOURING_SUBMIT; ++i) {
+        reactor.erase_end_callback(static_cast<Reactor::EndCallback>(i));
+    }
+    std::vector<int> calls;
+    reactor.set_end_callback(Reactor::PRIORITY_TIMER, [&](Reactor *r) {
+        calls.push_back(1);
+        r->set_end_callback(Reactor::PRIORITY_IOCP_COMPLETION, [&](Reactor *) { calls.push_back(0); });
+        r->set_end_callback(Reactor::PRIORITY_IDLE_TASK, [&](Reactor *) { calls.push_back(2); });
+        r->set_end_callback(Reactor::PRIORITY_TRY_EXIT, [&](Reactor *) { calls.push_back(3); });
+        r->erase_end_callback(Reactor::PRIORITY_IOURING_SUBMIT);
+    });
+    reactor.set_end_callback(Reactor::PRIORITY_IDLE_TASK, [&](Reactor *) { calls.push_back(-1); });
+    reactor.set_end_callback(Reactor::PRIORITY_IOURING_SUBMIT, [&](Reactor *) { calls.push_back(-2); });
+    reactor.execute_end_callbacks();
+    EXPECT_EQ(calls, std::vector<int>({1, 2, 3}));
+    calls.clear();
+    reactor.execute_end_callbacks();
+    EXPECT_EQ(calls, std::vector<int>({0, 1, 2, 3}));
+}
+
+TEST(reactor, end_callback_exception_preserves_round_and_stops_dispatch) {
+    Reactor reactor(16, Reactor::TYPE_POLL);
+    bool later = false;
+    reactor.set_end_callback(Reactor::PRIORITY_TIMER, [](Reactor *) { throw std::runtime_error("timer failed"); });
+    reactor.set_end_callback(Reactor::PRIORITY_IOURING_SUBMIT, [&](Reactor *) { later = true; });
+    EXPECT_THROW(reactor.execute_end_callbacks(true), std::runtime_error);
+    EXPECT_TRUE(reactor.timed_out);
+    EXPECT_EQ(reactor.get_round(), 0u);
+    EXPECT_FALSE(later);
+    reactor.erase_end_callback(Reactor::PRIORITY_TIMER);
+    EXPECT_NO_THROW(reactor.execute_end_callbacks());
+    EXPECT_TRUE(later);
+    EXPECT_FALSE(reactor.timed_out);
+    EXPECT_EQ(reactor.get_round(), 1u);
+}
+
+TEST(reactor, empty_end_callback_disables_the_slot) {
+    Reactor reactor(16, Reactor::TYPE_POLL);
+    bool called = false;
+    reactor.set_end_callback(Reactor::PRIORITY_TIMER, [&](Reactor *) { called = true; });
+    reactor.set_end_callback(Reactor::PRIORITY_TIMER, {});
+    EXPECT_NO_THROW(reactor.execute_end_callbacks());
+    EXPECT_FALSE(called);
+}
+
+TEST(reactor, exit_conditions_run_in_order_and_share_event_count) {
+    Reactor reactor(16, Reactor::TYPE_POLL);
+    std::vector<int> calls;
+    for (int i = Reactor::EXIT_CONDITION_USER_AFTER_DEFAULT; i >= 0; --i) {
+        reactor.set_exit_condition(static_cast<Reactor::ExitCondition>(i), [&, i](Reactor *r, size_t &events) {
+            EXPECT_EQ(r, &reactor);
+            EXPECT_EQ(events, static_cast<size_t>(i));
+            events++;
+            calls.push_back(i);
+            return true;
+        });
+    }
+    EXPECT_TRUE(reactor.if_exit());
+    ASSERT_EQ(calls.size(), static_cast<size_t>(Reactor::EXIT_CONDITION_USER_AFTER_DEFAULT + 1));
+    for (size_t i = 0; i < calls.size(); ++i) {
+        EXPECT_EQ(calls[i], static_cast<int>(i));
+    }
+}
+
+TEST(reactor, default_exit_condition_precedes_user_after_default) {
+    Reactor reactor(16, Reactor::TYPE_POLL);
+    bool after = false;
+    reactor.set_exit_condition(Reactor::EXIT_CONDITION_USER_BEFORE_DEFAULT, [](Reactor *, size_t &events) {
+        events++;
+        return true;
+    });
+    reactor.set_exit_condition(Reactor::EXIT_CONDITION_USER_AFTER_DEFAULT, [&](Reactor *, size_t &) {
+        after = true;
+        return true;
+    });
+    EXPECT_FALSE(reactor.if_exit());
+    EXPECT_FALSE(after);
+    EXPECT_EQ(reactor.remove_exit_condition(Reactor::EXIT_CONDITION_USER_BEFORE_DEFAULT), 1u);
+    EXPECT_FALSE(reactor.isset_exit_condition(Reactor::EXIT_CONDITION_USER_BEFORE_DEFAULT));
+    EXPECT_EQ(reactor.remove_exit_condition(Reactor::EXIT_CONDITION_USER_BEFORE_DEFAULT), 0u);
+    EXPECT_TRUE(reactor.if_exit());
+    EXPECT_TRUE(after);
+}
+
+TEST(reactor, exit_condition_changes_preserve_dispatch_order) {
+    Reactor reactor(16, Reactor::TYPE_POLL);
+    std::vector<int> calls;
+    reactor.set_exit_condition(Reactor::EXIT_CONDITION_DEFER_TASK, [&](Reactor *r, size_t &) {
+        calls.push_back(1);
+        r->set_exit_condition(Reactor::EXIT_CONDITION_TIMER, [&](Reactor *, size_t &) {
+            calls.push_back(0);
+            return true;
+        });
+        r->remove_exit_condition(Reactor::EXIT_CONDITION_WAIT_PID);
+        r->set_exit_condition(Reactor::EXIT_CONDITION_USER_AFTER_DEFAULT, [&](Reactor *, size_t &) {
+            calls.push_back(2);
+            return true;
+        });
+        return true;
+    });
+    reactor.set_exit_condition(Reactor::EXIT_CONDITION_WAIT_PID, [](Reactor *, size_t &) {
+        ADD_FAILURE() << "removed exit condition ran";
+        return false;
+    });
+    EXPECT_TRUE(reactor.if_exit());
+    EXPECT_EQ(calls, std::vector<int>({1, 2}));
+    calls.clear();
+    EXPECT_TRUE(reactor.if_exit());
+    EXPECT_EQ(calls, std::vector<int>({0, 1, 2}));
+}
+
+TEST(reactor, empty_exit_condition_disables_the_slot) {
+    Reactor reactor(16, Reactor::TYPE_POLL);
+    reactor.set_exit_condition(Reactor::EXIT_CONDITION_TIMER, [](Reactor *, size_t &) { return false; });
+    EXPECT_TRUE(reactor.isset_exit_condition(Reactor::EXIT_CONDITION_TIMER));
+    reactor.set_exit_condition(Reactor::EXIT_CONDITION_TIMER, {});
+    EXPECT_FALSE(reactor.isset_exit_condition(Reactor::EXIT_CONDITION_TIMER));
+    EXPECT_EQ(reactor.remove_exit_condition(Reactor::EXIT_CONDITION_TIMER), 0u);
+    EXPECT_TRUE(reactor.if_exit());
+}
+
 TEST(reactor, deferred_resources_are_discarded_without_executing_callbacks) {
     struct Resource {
         int &destroyed;
