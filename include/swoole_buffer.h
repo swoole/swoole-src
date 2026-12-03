@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include <queue>
+#include <deque>
 #ifndef _WIN32
 #include <sys/uio.h>
 #endif
@@ -53,7 +53,7 @@ class Buffer {
     // 0: don't use chunk
     uint32_t chunk_size;
     uint32_t total_length = 0;
-    std::queue<BufferChunk *> queue_;
+    std::deque<BufferChunk *> queue_;
 
   public:
     explicit Buffer(uint32_t _chunk_size);
@@ -70,6 +70,10 @@ class Buffer {
     void pop();
     void append(const char *data, uint32_t size);
     void append(const struct iovec *iov, size_t iovcnt, off_t offset);
+
+    // Borrow consecutive data spans without crossing a sendfile/close boundary. The owner
+    // must not mutate the queue until the write using these descriptors has returned.
+    size_t peek_iov(struct iovec *iov, size_t max_count, size_t max_bytes) const;
 
     uint32_t length() const {
         return total_length;

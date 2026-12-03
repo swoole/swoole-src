@@ -890,6 +890,14 @@ int Socket::handle_sendfile() {
 /**
  * send buffer to client
  */
+static inline void record_sent_bytes(Socket *socket, size_t bytes) {
+    socket->total_send_bytes += bytes;
+    if (socket->send_timer || socket->recv_timer) {
+        // Server idle tracking also uses the receive timer for send-only traffic.
+        socket->last_sent_time = time<std::chrono::milliseconds>(true);
+    }
+}
+
 int Socket::handle_send() {
     Buffer *buffer = out_buffer;
     BufferChunk *chunk = buffer->front();
@@ -900,7 +908,31 @@ int Socket::handle_send() {
         return SW_OK;
     }
 
-    ssize_t ret = send(chunk->value.str + chunk->offset, sendn, 0);
+    constexpr size_t max_batch_count = 16;
+    constexpr size_t max_batch_bytes = 64 * 1024;
+    iovec vectors[max_batch_count];
+    size_t count = 0;
+    // This queue can also contain datagram IPC records, and TLS retries must keep the same
+    // plaintext span. Only ordinary streams may gather several chunks into one write.
+    if (buffer->count() > 1 && !ssl && is_stream() && sendn < max_batch_bytes) {
+        count = buffer->peek_iov(vectors, max_batch_count, max_batch_bytes);
+    }
+
+    ssize_t ret;
+    if (count > 1) {
+        sendn = 0;
+        for (size_t i = 0; i < count; ++i) {
+            sendn += vectors[i].iov_len;
+        }
+        do {
+            ret = writev(vectors, count);
+        } while (ret < 0 && sw_errno() == EINTR && !dont_restart);
+        if (ret > 0) {
+            record_sent_bytes(this, ret);
+        }
+    } else {
+        ret = send(chunk->value.str + chunk->offset, sendn, 0);
+    }
     if (ret < 0) {
         const int error = sw_errno();
         switch (catch_write_error(error)) {
@@ -921,16 +953,22 @@ int Socket::handle_send() {
             return SW_ERR;
         }
     }
-    // chunk full send
-    else if (ret == sendn) {
-        buffer->pop();
-    } else {
-        chunk->offset += ret;
-        // kernel is not fully processing and socket buffer is full
-        if (ret < sendn) {
-            send_wait = 1;
-            return SW_ERR;
+    // Consume the successful prefix once, preserving offsets when a short write ends
+    // inside a chunk. Control chunks remain queued until all earlier bytes are sent.
+    size_t remaining = ret;
+    while (remaining > 0) {
+        chunk = buffer->front();
+        const size_t available = chunk->length - chunk->offset;
+        if (remaining < available) {
+            chunk->offset += remaining;
+            break;
         }
+        remaining -= available;
+        buffer->pop();
+    }
+    if (ret < sendn) {
+        send_wait = 1;
+        return SW_ERR;
     }
     return SW_OK;
 }
@@ -1048,11 +1086,7 @@ ssize_t Socket::send(const void *_buf, size_t _n, int _flags) {
     } while (retval < 0 && (sw_errno() == EINTR && !dont_restart));
 
     if (retval > 0) {
-        total_send_bytes += retval;
-        if (send_timer || recv_timer) {
-            // Server idle tracking also uses the receive timer for send-only traffic.
-            last_sent_time = time<std::chrono::milliseconds>(true);
-        }
+        record_sent_bytes(this, retval);
     }
 
     swoole_trace_log(SW_TRACE_SOCKET, "send %ld/%ld bytes, errno=%d", retval, _n, sw_errno());

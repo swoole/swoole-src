@@ -74,7 +74,7 @@ BufferChunk *Buffer::alloc(BufferChunk::Type type, uint32_t size) {
     } else {
         chunk.reset(new BufferChunk(type, size));
     }
-    queue_.push(chunk.get());
+    queue_.push_back(chunk.get());
     return chunk.release();
 }
 
@@ -82,13 +82,31 @@ void Buffer::pop() {
     BufferChunk *chunk = queue_.front();
     total_length -= chunk->length;
     BufferChunkDeleter{}(chunk);
-    queue_.pop();
+    queue_.pop_front();
 }
 
 Buffer::~Buffer() {
     while (!queue_.empty()) {
         pop();
     }
+}
+
+size_t Buffer::peek_iov(iovec *iov, size_t max_count, size_t max_bytes) const {
+    size_t count = 0;
+    size_t bytes = 0;
+    for (const auto *chunk : queue_) {
+        if (count == max_count || bytes == max_bytes || chunk->type != BufferChunk::TYPE_DATA) {
+            break;
+        }
+        const auto remaining = chunk->length - chunk->offset;
+        if (remaining == 0) {
+            continue;
+        }
+        const auto length = std::min<size_t>(remaining, max_bytes - bytes);
+        iov[count++] = {chunk->value.str + chunk->offset, length};
+        bytes += length;
+    }
+    return count;
 }
 
 void Buffer::append(const char *data, uint32_t size) {

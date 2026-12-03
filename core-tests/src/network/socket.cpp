@@ -29,6 +29,131 @@ using namespace swoole;
 
 const char test_data[] = "hello swoole, hello world, php is best";
 
+namespace {
+struct BufferedSocketDeleter {
+    void operator()(network::Socket *socket) const {
+        socket->free();
+    }
+};
+using BufferedSocket = std::unique_ptr<network::Socket, BufferedSocketDeleter>;
+
+std::pair<BufferedSocket, BufferedSocket> buffered_tcp_pair() {
+    BufferedSocket listener(make_socket(SW_SOCK_TCP, SW_FD_STREAM, 0));
+    BufferedSocket client(make_socket(SW_SOCK_TCP, SW_FD_STREAM, 0));
+    if (!listener || !client || listener->bind("127.0.0.1", 0) < 0 || listener->listen(8) < 0 ||
+        listener->get_name() < 0) {
+        return {};
+    }
+    network::Address address;
+    address.assign(SW_SOCK_TCP, "127.0.0.1", listener->get_port());
+    client->connect_timeout = 1;
+    if (client->connect_sync(address) < 0) {
+        return {};
+    }
+    BufferedSocket peer(listener->accept());
+    return {std::move(client), std::move(peer)};
+}
+}  // namespace
+
+TEST(socket, buffered_tcp_gathers_data_without_crossing_close) {
+    auto sockets = buffered_tcp_pair();
+    ASSERT_NE(sockets.first, nullptr);
+    ASSERT_NE(sockets.second, nullptr);
+    auto *sender = sockets.first.get();
+    Timer timer(true);
+    sender->recv_timer = timer.add(60000, false, nullptr, [](Timer *, TimerNode *) {});
+    ON_SCOPE_EXIT {
+        sender->recv_timer = nullptr;
+    };
+    sender->out_buffer = new Buffer(0);
+    sender->out_buffer->append("abc", 3);
+    sender->out_buffer->front()->offset = 1;
+    sender->out_buffer->append("defg", 4);
+    sender->out_buffer->alloc(BufferChunk::TYPE_CLOSE, 0);
+    sender->out_buffer->append("last", 4);
+    ASSERT_EQ(sender->handle_send(), SW_OK);
+    ASSERT_EQ(sender->out_buffer->front()->type, BufferChunk::TYPE_CLOSE);
+    EXPECT_EQ(sender->out_buffer->count(), 2u);
+    EXPECT_EQ(sender->total_send_bytes, 6u);
+    EXPECT_GT(sender->last_sent_time, 0);
+    char bytes[6];
+    ASSERT_EQ(sockets.second->recv_sync(bytes, sizeof(bytes), MSG_WAITALL), sizeof(bytes));
+    EXPECT_EQ(std::string(bytes, sizeof(bytes)), "bcdefg");
+    sender->out_buffer->pop();
+    ASSERT_EQ(sender->handle_send(), SW_OK);
+    EXPECT_TRUE(sender->out_buffer->empty());
+    EXPECT_EQ(sender->total_send_bytes, 10u);
+}
+
+TEST(socket, buffered_tcp_flush_is_bounded) {
+    auto sockets = buffered_tcp_pair();
+    ASSERT_NE(sockets.first, nullptr);
+    ASSERT_NE(sockets.second, nullptr);
+    auto *sender = sockets.first.get();
+    sender->out_buffer = new Buffer(0);
+    for (int i = 0; i < 33; ++i) {
+        sender->out_buffer->append("ab", 2);
+    }
+    ASSERT_EQ(sender->handle_send(), SW_OK);
+    EXPECT_EQ(sender->out_buffer->count(), 17u);
+    EXPECT_EQ(sender->total_send_bytes, 32u);
+}
+
+TEST(socket, buffered_datagrams_keep_record_boundaries) {
+    UnixSocket sockets(true, SOCK_DGRAM);
+    ASSERT_TRUE(sockets.ready());
+    auto *sender = sockets.get_socket(true);
+    sender->socket_type = SW_SOCK_UNIX_DGRAM;
+    sender->out_buffer = new Buffer(0);
+    sender->out_buffer->append("first", 5);
+    sender->out_buffer->append("second", 6);
+    ASSERT_EQ(sender->handle_send(), SW_OK);
+    EXPECT_EQ(sender->out_buffer->count(), 1u);
+    char bytes[32];
+    ASSERT_EQ(sockets.get_socket(false)->recv(bytes, sizeof(bytes), 0), 5);
+    EXPECT_EQ(std::string(bytes, 5), "first");
+    ASSERT_EQ(sender->handle_send(), SW_OK);
+    ASSERT_EQ(sockets.get_socket(false)->recv(bytes, sizeof(bytes), 0), 6);
+    EXPECT_EQ(std::string(bytes, 6), "second");
+}
+
+TEST(socket, buffered_stream_short_writes_preserve_every_byte) {
+    UnixSocket sockets(false, SOCK_STREAM);
+    ASSERT_TRUE(sockets.ready());
+    auto *sender = sockets.get_socket(true);
+    auto *receiver = sockets.get_socket(false);
+    sender->socket_type = receiver->socket_type = SW_SOCK_UNIX_STREAM;
+    ASSERT_TRUE(sender->set_send_buffer_size(4096));
+    std::string input(256 * 1024, '\0');
+    for (size_t i = 0; i < input.size(); ++i) {
+        input[i] = static_cast<char>(i % 251);
+    }
+    sender->out_buffer = new Buffer(8192);
+    sender->out_buffer->append(input.data(), input.size());
+    ASSERT_EQ(sender->handle_send(), SW_ERR);
+    ASSERT_TRUE(sender->send_wait);
+    ASSERT_GT(sender->total_send_bytes, 0u);
+    ASSERT_LT(sender->total_send_bytes, input.size());
+    std::string received;
+    for (int attempt = 0; attempt < 2000 && received.size() < input.size(); ++attempt) {
+        char bytes[16384];
+        ssize_t n;
+        while ((n = receiver->recv(bytes, sizeof(bytes), 0)) > 0) {
+            received.append(bytes, n);
+        }
+        ASSERT_LT(n, 0);
+        ASSERT_EQ(receiver->catch_read_error(sw_errno()), SW_WAIT);
+        if (!sender->out_buffer->empty()) {
+            const int result = sender->handle_send();
+            ASSERT_TRUE(result == SW_OK || sender->send_wait);
+            ASSERT_FALSE(sender->close_wait);
+        }
+    }
+    EXPECT_EQ(received, input);
+    EXPECT_TRUE(sender->out_buffer->empty());
+    EXPECT_EQ(sender->total_send_bytes, input.size());
+}
+
 TEST(iovector, owned_descriptors_and_partial_progress) {
     for (int count : {1, 4, 5, 64}) {
         SCOPED_TRACE(count);

@@ -55,6 +55,30 @@ TEST(buffer, standalone_data_chunks_keep_independent_payload_ownership) {
     EXPECT_EQ(std::string(chunk.value.str, chunk.size), std::string(32, 'x'));
 }
 
+TEST(buffer, peek_iov_respects_offsets_limits_and_control_boundaries) {
+    for (auto type : {BufferChunk::TYPE_CLOSE, BufferChunk::TYPE_SENDFILE}) {
+        Buffer buffer(0);
+        buffer.append("abcd", 4);
+        buffer.front()->offset = 1;
+        buffer.append("efgh", 4);
+        buffer.alloc(type, 0);
+        buffer.append("later", 5);
+        iovec vectors[4]{};
+        EXPECT_EQ(buffer.peek_iov(vectors, 0, 100), 0u);
+        EXPECT_EQ(buffer.peek_iov(vectors, 4, 0), 0u);
+        ASSERT_EQ(buffer.peek_iov(vectors, 4, 100), 2u);
+        EXPECT_EQ(std::string(static_cast<char *>(vectors[0].iov_base), vectors[0].iov_len), "bcd");
+        EXPECT_EQ(std::string(static_cast<char *>(vectors[1].iov_base), vectors[1].iov_len), "efgh");
+        ASSERT_EQ(buffer.peek_iov(vectors, 4, 5), 2u);
+        EXPECT_EQ(vectors[0].iov_len, 3u);
+        EXPECT_EQ(vectors[1].iov_len, 2u);
+        EXPECT_EQ(buffer.peek_iov(vectors, 1, 100), 1u);
+        EXPECT_EQ(buffer.count(), 4u);
+        EXPECT_EQ(buffer.front()->offset, 1u);
+        EXPECT_EQ(buffer.length(), 13u);
+    }
+}
+
 TEST(buffer, append_iov_boundaries_and_chunk_sizes) {
     const std::string segments[] = {"abc", std::string("d\0e", 3), "fghi"};
     iovec vectors[3];
