@@ -7,7 +7,7 @@ namespace Swoole\Http {
 		public function redirect(string $location, int $http_code = 302): bool {}
 		public function cookie(\Swoole\Http\Cookie|string $name_or_object , string $value = '', int $expires = 0 , string $path = '/', string $domain  = '', bool $secure = false , bool $httponly = false, string $samesite = '', string $priority = '', bool $partitioned = false): bool {}
 		public function rawcookie(string $name, string $value = '', int $expires = 0 , string $path = '/', string $domain  = '', bool $secure = false , bool $httponly = false, string $samesite = '', string $priority = '', bool $partitioned = false): bool {}
-		public function header(string $key, string|array $value, bool $format = true): bool {}
+		public function header(string $key, string|array|\Stringable $value, bool $format = true): bool {}
 		public function initHeader(): bool {}
 		public function isWritable(): bool {}
 		public function detach(): bool {}
