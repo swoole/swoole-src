@@ -44,6 +44,7 @@ SW_EXTERN_C_END
 
 namespace zend {
 struct Function;
+class Callable;
 }
 
 namespace swoole {

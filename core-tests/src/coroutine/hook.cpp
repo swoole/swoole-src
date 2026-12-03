@@ -935,3 +935,23 @@ TEST(coroutine_hook, defer_runs_in_reverse_order_on_exit) {
         EXPECT_EQ(order, "21");
     });
 }
+
+TEST(coroutine_hook, defer_discard_skips_callbacks) {
+    int ran = 0, nested = 0;
+    coroutine::run([&](void *arg) {
+        Coroutine::create([&](void *) {
+            swoole_coroutine_defer([](void *p) { ++*static_cast<int *>(p); },
+                                   &ran,
+                                   [](void *p) { ++*static_cast<int *>(p); });
+            Coroutine::get_current()->discard_defers();
+        });
+        Coroutine::create([&](void *) {
+            // A task registered while the defers run is executed in the same round.
+            swoole_coroutine_defer([](void *p) { swoole_coroutine_defer([](void *q) { ++*static_cast<int *>(q); }, p); },
+                                   &nested);
+        });
+        System::sleep(0.05);
+    });
+    EXPECT_EQ(ran, 1);  // only the discard callback ran
+    EXPECT_EQ(nested, 1);
+}

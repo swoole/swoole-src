@@ -444,7 +444,7 @@ void Reactor::defer(const Callback &cb, void *data) {
     defer(cb, data, nullptr);
 }
 
-void Reactor::defer(const Callback &cb, void *data, CallbackManager::Cleanup discard) {
+void Reactor::defer(const Callback &cb, void *data, Cleanup discard) {
     if (defer_tasks == nullptr) {
         auto tasks = std::make_unique<CallbackManager>();
         tasks->append(cb, data, discard);

@@ -131,7 +131,7 @@ class Coroutine {
 
     // Registers a task to run when the coroutine exits, the latest registered one runs first.
     // discard is called instead of the callback if the task is dropped without running.
-    void defer(const Callback &cb, void *data = nullptr, CallbackManager::Cleanup discard = nullptr);
+    void defer(const Callback &cb, void *data = nullptr, Cleanup discard = nullptr);
     // Runs the pending defer tasks now, including those registered while running. close() calls it again as a fallback.
     void run_defers();
     // Drops the pending defer tasks without running them.
@@ -305,6 +305,12 @@ bool wait_for(const std::function<bool()> &fn);
 }  // namespace coroutine
 //-------------------------------------------------------------------------------
 }  // namespace swoole
+
+/**
+ * Runs cb when the current coroutine exits, the counterpart of swoole_event_defer().
+ * discard is called instead of cb if the task is dropped without running.
+ */
+void swoole_coroutine_defer(const swoole::Callback &cb, void *data, swoole::Cleanup discard = nullptr);
 
 /**
  * for gdb

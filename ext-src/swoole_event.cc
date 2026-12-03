@@ -674,7 +674,7 @@ static PHP_FUNCTION(swoole_event_defer) {
     if (!fn) {
         RETURN_FALSE;
     }
-    swoole_event_defer(event_defer_callback, fn);
+    swoole_event_defer(event_defer_callback, fn, sw_callable_free);
 
     RETURN_TRUE;
 }

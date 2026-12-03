@@ -108,8 +108,8 @@ int swoole_event_free() {
     return SW_OK;
 }
 
-void swoole_event_defer(const Callback &cb, void *private_data) {
-    SwooleTG.reactor->defer(cb, private_data);
+void swoole_event_defer(const Callback &cb, void *private_data, swoole::Cleanup discard) {
+    SwooleTG.reactor->defer(cb, private_data, discard);
 }
 
 ssize_t swoole_event_write(Socket *socket, const void *data, size_t len) {

@@ -586,9 +586,9 @@ hostent *swoole_coroutine_gethostbyname(const char *name) {
     h_errno = _tmp_h_errno;
 #endif
     // The result stays valid until the calling coroutine exits.
-    Coroutine::get_current_safe()->defer([](void *data) { delete static_cast<HostEntCopy *>(data); },
-                                         copy_ptr,
-                                         [](void *data) { delete static_cast<HostEntCopy *>(data); });
+    // The same function releases the result, whether the task runs or is dropped.
+    const swoole::Cleanup release = [](void *data) { delete static_cast<HostEntCopy *>(data); };
+    swoole_coroutine_defer(release, copy_ptr, release);
     return found ? &copy.ent : nullptr;
 }
 

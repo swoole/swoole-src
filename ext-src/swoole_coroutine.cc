@@ -919,7 +919,7 @@ static void coroutine_defer_callback(void *data) {
 }
 
 void PHPCoroutine::defer(zend::Callable *fn) {
-    get_context()->co->defer(coroutine_defer_callback, fn, sw_callable_free);
+    swoole_coroutine_defer(coroutine_defer_callback, fn, sw_callable_free);
 }
 
 void PHPCoroutine::fiber_context_init(PHPContext *ctx) {

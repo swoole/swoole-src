@@ -1375,3 +1375,125 @@ TEST(reactor, handle_fail) {
     ASSERT_EQ(ret, SW_OK);
     ASSERT_EQ(SwooleTG.reactor, nullptr);
 }
+
+TEST(reactor, callback_manager_survives_destroy_in_callback) {
+    int ran = 0, dropped = 0;
+    auto *manager = new CallbackManager();
+    manager->append(
+        [&](void *) {
+            ran++;
+            delete manager;
+        },
+        nullptr);
+    manager->append([&](void *) { ran++; }, &dropped, [](void *p) { ++*static_cast<int *>(p); });
+    manager->execute();
+    // The task after the destroying one is dropped with the manager, not executed.
+    EXPECT_EQ(ran, 1);
+    EXPECT_EQ(dropped, 1);
+}
+
+TEST(reactor, callback_manager_order_and_splice) {
+    std::string order;
+    CallbackManager manager, other;
+    manager.append([&](void *) { order += 'b'; }, nullptr);
+    manager.prepend([&](void *) { order += 'a'; }, nullptr);
+    manager.append([&](void *) { order += 'c'; }, nullptr);
+    other.append([&](void *) { order += 'x'; }, nullptr);
+    other.append([&](void *) { order += 'y'; }, nullptr);
+    manager.prepend(other);
+    EXPECT_TRUE(other.empty());
+    manager.execute();
+    EXPECT_EQ(order, "xyabc");
+    EXPECT_TRUE(manager.empty());
+    EXPECT_NO_THROW(manager.execute());
+}
+
+TEST(reactor, callback_manager_discard_semantics) {
+    int ran_discard = 0, unrun_discard = 0;
+    auto discard = [](void *p) { ++*static_cast<int *>(p); };
+    {
+        CallbackManager manager;
+        manager.append([](void *) {}, &ran_discard, discard);
+        manager.execute();
+        // a task that has run is owned by its callback, discard must not be called
+        EXPECT_EQ(ran_discard, 0);
+        manager.append([](void *) {}, &unrun_discard, discard);
+        manager.prepend([](void *) {}, &unrun_discard, discard);
+    }
+    // tasks dropped by the destructor are discarded exactly once each
+    EXPECT_EQ(unrun_discard, 2);
+}
+
+TEST(reactor, callback_manager_reentrant_execute) {
+    std::string order;
+    CallbackManager manager;
+    manager.append(
+        [&](void *) {
+            order += '1';
+            // appended during execution: runs in the same pass, after the existing tasks
+            manager.append([&](void *) { order += '4'; }, nullptr);
+            manager.prepend([&](void *) { order += '2'; }, nullptr);
+            manager.execute();
+            order += '3';
+        },
+        nullptr);
+    manager.append([&](void *) { order += 'b'; }, nullptr);
+    manager.execute();
+    EXPECT_EQ(order, "1" "2" "b" "4" "3");
+    EXPECT_TRUE(manager.empty());
+}
+
+TEST(reactor, callback_manager_exception_keeps_remaining) {
+    int ran = 0, discarded = 0;
+    CallbackManager manager;
+    manager.append([](void *) { throw std::runtime_error("x"); }, nullptr);
+    manager.append([&](void *) { ran++; }, &discarded, [](void *p) { ++*static_cast<int *>(p); });
+    EXPECT_THROW(manager.execute(), std::runtime_error);
+    EXPECT_FALSE(manager.empty());
+    // the guard must be reset: a later execute and destroy work normally
+    manager.execute();
+    EXPECT_EQ(ran, 1);
+    EXPECT_EQ(discarded, 0);
+}
+
+TEST(reactor, callback_manager_nested_destroy) {
+    int ran = 0, dropped = 0;
+    auto *manager = new CallbackManager();
+    manager->append(
+        [&](void *) {
+            ran++;
+            manager->append([&](void *) { ran++; }, &dropped, [](void *p) { ++*static_cast<int *>(p); });
+            // the inner execute destroys the manager, the outer one must stop without touching it
+            manager->prepend(
+                [&](void *) {
+                    ran++;
+                    delete manager;
+                },
+                nullptr);
+            manager->execute();
+            ran += 100;
+        },
+        nullptr);
+    manager->append([&](void *) { ran++; }, nullptr);
+    manager->execute();
+    EXPECT_EQ(dropped, 1);
+    EXPECT_EQ(ran, 102);
+}
+
+TEST(reactor, callback_manager_does_not_copy_callables) {
+    struct CopyCounter {
+        int *copies;
+        explicit CopyCounter(int *c) : copies(c) {}
+        CopyCounter(const CopyCounter &o) : copies(o.copies) {
+            ++*copies;
+        }
+        CopyCounter(CopyCounter &&o) noexcept : copies(o.copies) {}
+        void operator()(void *) const {}
+    };
+    int copies = 0;
+    CallbackManager manager;
+    manager.append(CopyCounter(&copies), nullptr);
+    manager.prepend(CopyCounter(&copies), nullptr);
+    manager.execute();
+    EXPECT_EQ(copies, 0);
+}

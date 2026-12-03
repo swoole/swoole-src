@@ -53,16 +53,14 @@ class ReactorImpl {
 
 class CallbackManager {
   public:
-    using Cleanup = void (*)(void *);
-
     class Task {
         Callback callback_;
         void *data_;
         Cleanup discard_;
 
       public:
-        Task(const Callback &callback, void *data, Cleanup discard)
-            : callback_(callback), data_(data), discard_(discard) {}
+        Task(Callback &&callback, void *data, Cleanup discard)
+            : callback_(std::move(callback)), data_(data), discard_(discard) {}
         Task(Task &&other) noexcept
             : callback_(std::move(other.callback_)),
               data_(std::exchange(other.data_, nullptr)),
@@ -86,11 +84,11 @@ class CallbackManager {
     CallbackManager(const CallbackManager &) = delete;
     CallbackManager &operator=(const CallbackManager &) = delete;
 
-    void append(const Callback &fn, void *private_data, Cleanup discard = nullptr) {
-        list_.emplace_back(fn, private_data, discard);
+    void append(Callback fn, void *private_data, Cleanup discard = nullptr) {
+        list_.emplace_back(std::move(fn), private_data, discard);
     }
-    void prepend(const Callback &fn, void *private_data, Cleanup discard = nullptr) {
-        list_.emplace_front(fn, private_data, discard);
+    void prepend(Callback fn, void *private_data, Cleanup discard = nullptr) {
+        list_.emplace_front(std::move(fn), private_data, discard);
     }
     void prepend(CallbackManager &callbacks) {
         list_.splice(list_.begin(), callbacks.list_);
@@ -101,23 +99,43 @@ class CallbackManager {
     void remove(const TaskList::iterator iter) {
         list_.erase(iter);
     }
-    // Executes the first task. The callback may destroy this manager, so it is not accessed afterwards.
-    bool execute_next() {
-        if (list_.empty()) {
-            return false;
-        }
-        auto task = std::move(list_.front());
-        list_.pop_front();
-        task.execute();
-        return true;
-    }
+    // Tasks run in list order, including those added by the callbacks. A callback may destroy this manager,
+    // then the remaining tasks are dropped and nothing of it is accessed afterwards.
     void execute() {
-        while (execute_next()) {
+        struct Guard {
+            CallbackManager *self;
+            bool *outer;
+            bool destroyed = false;
+            ~Guard() {
+                if (!destroyed) {
+                    // also on exceptions, the flag must not dangle
+                    self->destroyed_ = outer;
+                } else if (outer) {
+                    // let an enclosing execute() of this manager know as well
+                    *outer = true;
+                }
+            }
+        } guard{this, destroyed_};
+        destroyed_ = &guard.destroyed;
+        while (!list_.empty()) {
+            // relink the node instead of moving the task, no allocation or std::function move
+            TaskList running;
+            running.splice(running.begin(), list_, list_.begin());
+            running.front().execute();
+            if (guard.destroyed) {
+                return;
+            }
+        }
+    }
+    ~CallbackManager() {
+        if (destroyed_) {
+            *destroyed_ = true;
         }
     }
 
   protected:
     TaskList list_;
+    bool *destroyed_ = nullptr;
 };
 
 class Reactor {
@@ -255,7 +273,7 @@ class Reactor {
     bool if_exit();
     void defer(const Callback &cb, void *data = nullptr);
     // On successful enqueue, discard owns data if the task is dropped before execution; it must not throw.
-    void defer(const Callback &cb, void *data, CallbackManager::Cleanup discard);
+    void defer(const Callback &cb, void *data, Cleanup discard);
     void set_end_callback(EndCallback _id, const std::function<void(Reactor *)> &fn);
     void erase_end_callback(EndCallback _id);
     void set_exit_condition(ExitCondition _id, const std::function<bool(Reactor *, size_t &)> &fn);
