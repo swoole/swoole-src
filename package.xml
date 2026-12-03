@@ -3527,6 +3527,7 @@
             <file role="test" name="tests/swoole_windows/bootstrap.phpt" />
             <file role="test" name="tests/swoole_windows/iocp_cancel.phpt" />
             <file role="test" name="tests/swoole_windows/iocp_close.phpt" />
+            <file role="test" name="tests/swoole_windows/iocp_completion_batch.phpt" />
             <file role="test" name="tests/swoole_windows/iocp_connect_error.phpt" />
             <file role="test" name="tests/swoole_windows/iocp_curl.phpt" />
             <file role="test" name="tests/swoole_windows/iocp_curl_cancel.phpt" />

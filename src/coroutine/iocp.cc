@@ -159,6 +159,18 @@ void Iocp::attach(Reactor *reactor_) {
         return true;
     });
 
+    // wait() dequeues one completion. Drain the other queued completions before a deferred poll consumer
+    // resumes and cancels its remaining registrations; otherwise ready descriptors disappear from its result.
+    reactor->set_end_callback(Reactor::PRIORITY_IOCP_COMPLETION, [](Reactor *reactor) {
+        auto *iocp = SwooleTG.iocp;
+        // Readiness polls are nonblocking submissions. Skip the extra drain when only ordinary
+        // coroutine I/O remains; those completions do not need deferred readiness aggregation.
+        if (iocp && iocp->get_task_num() > iocp->get_blocking_task_num()) {
+            iocp->wakeup();
+        }
+    });
+    // Timers and deferred cleanup can cancel polls or submit I/O. Keep the final drain too,
+    // including cancellations of internal notification polls after the last coroutine returns.
     reactor->set_end_callback(Reactor::PRIORITY_IOCP_WAKEUP, [](Reactor *reactor) {
         if (SwooleTG.iocp) {
             SwooleTG.iocp->wakeup();
@@ -184,6 +196,7 @@ Iocp::~Iocp() {
     swoole_trace_log(SW_TRACE_EVENT, "IOCP destroyed: port=%p, pending=%" PRIu64, port, get_task_num());
     if (reactor && !reactor->destroyed) {
         reactor->remove_exit_condition(Reactor::EXIT_CONDITION_IOCP);
+        reactor->erase_end_callback(Reactor::PRIORITY_IOCP_COMPLETION);
         reactor->erase_end_callback(Reactor::PRIORITY_IOCP_WAKEUP);
     }
     if (ready()) {
@@ -321,6 +334,24 @@ bool Iocp::associate(swSocketFd fd) {
     associated_sockets.insert(fd);
     swoole_trace_log(SW_TRACE_EVENT, "IOCP associate fd=%d", (int) fd);
     return true;
+}
+
+bool Iocp::associate_socket(swSocketFd fd) {
+    // Reactor registrations can borrow native PHP sockets. Their owner may close them without
+    // calling Iocp::close(), so a cached descriptor can refer to a new, unassociated socket.
+    // Revalidate only on registration; ordinary coroutine I/O retains the cached fast path.
+    if (CreateIoCompletionPort(reinterpret_cast<HANDLE>(fd), port, static_cast<ULONG_PTR>(fd), 0) == port) {
+        associated_sockets.insert(fd);
+        return true;
+    }
+    const DWORD error = GetLastError();
+    // Winsock duplicates inherit their original socket's port and reject reassociation. The
+    // export path records these handles through associate_duplicate() before exposing them.
+    if (error == ERROR_INVALID_PARAMETER && associated_sockets.find(fd) != associated_sockets.end()) {
+        return true;
+    }
+    set_system_error(error);
+    return false;
 }
 
 bool Iocp::associate_duplicate(swSocketFd original, swSocketFd duplicate) {
@@ -464,7 +495,9 @@ bool Iocp::wakeup() {
     ULONG_PTR key = 0;
     OVERLAPPED *overlapped = nullptr;
 
-    while (true) {
+    // Completion callbacks can submit more immediately completed I/O. Bound this pass to the current
+    // submissions so those callbacks cannot keep timers and deferred consumers from running forever.
+    for (size_t remaining = submissions.size(); remaining > 0; --remaining) {
         BOOL ok = GetQueuedCompletionStatus(port, &transferred, &key, &overlapped, 0);
         if (!dispatch(transferred, key, overlapped, ok ? ERROR_SUCCESS : GetLastError())) {
             break;

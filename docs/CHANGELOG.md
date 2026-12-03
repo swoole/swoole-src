@@ -4,6 +4,8 @@
 
 ### Bug fixes
 
+- Drain queued Windows IOCP completions before timers and deferred callbacks consume readiness results, so hooked `stream_select()` includes every already-ready descriptor. Bound each drain pass to the current submission count to keep timers and deferred tasks progressing.
+- Revalidate borrowed sockets' IOCP association when registering reactor events, so native PHP socket closure and descriptor reuse cannot leave a new socket without completion notifications.
 - Close asynchronous Clients and report `onError` immediately when the initial SOCKS5 or HTTP proxy handshake send fails, instead of leaving the connection active until timeout or indefinitely.
 - Read generic spinlock contention state atomically with relaxed ordering, retaining CAS acquisition and release semantics without adding read-modify-write operations to the spin loop.
 - Return to the reactor when io_uring submission reports `EBUSY`, allowing completion queues to drain before retrying instead of blocking the event loop in a sleep/retry loop.

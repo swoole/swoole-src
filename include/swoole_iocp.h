@@ -134,9 +134,7 @@ class Iocp {
     int submit_poll(IocpEvent *event, afd::PollInfo *poll_info);
     static void cancel(IocpEvent *event);
 
-    bool associate_socket(swSocketFd fd) {
-        return associate(fd);
-    }
+    bool associate_socket(swSocketFd fd);
 
     void forget_socket(swSocketFd fd) {
         associated_sockets.erase(fd);

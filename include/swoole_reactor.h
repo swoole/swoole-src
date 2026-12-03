@@ -149,6 +149,8 @@ class Reactor {
     };
 
     enum EndCallback {
+        // Collect the rest of an IOCP completion batch before timers or deferred consumers inspect readiness.
+        PRIORITY_IOCP_COMPLETION = -1,
         PRIORITY_TIMER = 0,
         PRIORITY_DEFER_TASK,
         PRIORITY_IDLE_TASK,

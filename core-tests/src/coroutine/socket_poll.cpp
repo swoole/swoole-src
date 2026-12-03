@@ -1,5 +1,7 @@
 #include "test_coroutine.h"
 
+#include <array>
+
 #ifdef SW_USE_IOCP_SOCKET
 using PollTestSocket = swoole::coroutine::IocpSocket;
 #else
@@ -90,6 +92,35 @@ TEST(socket_poll, readiness_and_timeout) {
         EXPECT_TRUE(pair.first->poll(SW_EVENT_READ, 1));
         EXPECT_EQ(pair.first->errCode, 0);
         EXPECT_EQ(pair.first->get_bound_cid(SW_EVENT_READ), 0);
+    });
+}
+
+TEST(socket_poll, all_ready_descriptors_are_collected_before_resume) {
+    coroutine::run([](void *) {
+        std::array<decltype(poll_socket_pair()), 3> pairs;
+        std::unordered_map<swSocketFd, swoole::coroutine::PollSocket> fds;
+        for (auto &pair : pairs) {
+            pair = poll_socket_pair();
+            ASSERT_NE(pair.second, nullptr);
+            ASSERT_EQ(pair.second->send("x", 1), 1);
+            const auto fd = pair.first->get_fd();
+            // Establish TCP readability without consuming the byte before testing the combined result.
+            ASSERT_EQ(swoole::coroutine::System::wait_event(fd, SW_EVENT_READ, 1), SW_EVENT_READ);
+            fds.emplace(fd, swoole::coroutine::PollSocket(SW_EVENT_READ | SW_EVENT_WRITE, nullptr));
+        }
+
+        for (double timeout : {0.0, 1.0}) {
+            ASSERT_TRUE(swoole::coroutine::System::socket_poll(fds, timeout));
+            for (const auto &entry : fds) {
+                EXPECT_EQ(entry.second.revents, SW_EVENT_READ | SW_EVENT_WRITE);
+                EXPECT_EQ(entry.second.socket, nullptr);
+            }
+        }
+        for (auto &pair : pairs) {
+            char byte = 0;
+            EXPECT_EQ(pair.first->recv(&byte, 1), 1);
+            EXPECT_EQ(byte, 'x');
+        }
     });
 }
 
