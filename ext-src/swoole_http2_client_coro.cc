@@ -2238,8 +2238,20 @@ static void http2_client_coro_recv(INTERNAL_FUNCTION_PARAMETERS, bool pipeline_r
     auto *socket = h2c->socket_;
     SW_CLIENT_PRESERVE_SOCKET(&h2c->zsocket);
 
+    // One recv() call has one deadline, control frames must not restart the wait.
+    const double budget = timeout == 0 ? socket->get_timeout(SW_TIMEOUT_READ) : timeout;
+    const double deadline = budget > 0 ? http2_client_now() + budget : 0;
     while (true) {
-        ReturnCode ret = h2c->receive_frame(socket, timeout, return_value, pipeline_read);
+        double remaining = timeout;
+        if (deadline > 0) {
+            remaining = deadline - http2_client_now();
+            if (remaining <= 0) {
+                socket->set_err(ETIMEDOUT);
+                h2c->io_error();
+                RETURN_FALSE;
+            }
+        }
+        ReturnCode ret = h2c->receive_frame(socket, remaining, return_value, pipeline_read);
         if (ret == SW_CONTINUE) {
             continue;
         } else if (ret == SW_READY) {
