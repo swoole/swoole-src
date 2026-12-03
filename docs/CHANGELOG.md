@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Advance overdue periodic timers in constant time while preserving their original phase and callback count; release timers whose next deadline cannot be represented.
 - Avoid temporary callback allocations in Reactor scalar and vectored writes while preserving the existing C++ callback interface and partial-write buffering behavior.
 - Store timer priorities and pointers in a vector-backed indexed min-heap inside Timer, removing the standalone Heap abstraction and per-timer heap-node allocation while retaining timer ordering, cancellation and linear teardown.
 - Batch consecutive plain-stream output chunks into bounded vectored writes, preserving partial-write offsets, send accounting, datagram boundaries and sendfile/close ordering.

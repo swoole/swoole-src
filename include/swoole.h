@@ -69,13 +69,17 @@ typedef unsigned long ulong_t;
 #if defined(__GNUC__)
 #if __GNUC__ >= 3
 #define sw_inline inline __attribute__((always_inline))
+#define sw_noinline __attribute__((noinline))
 #else
 #define sw_inline inline
+#define sw_noinline
 #endif
 #elif defined(_MSC_VER)
 #define sw_inline __forceinline
+#define sw_noinline __declspec(noinline)
 #else
 #define sw_inline inline
+#define sw_noinline
 #endif
 
 #if defined(__GNUC__) && __GNUC__ >= 4

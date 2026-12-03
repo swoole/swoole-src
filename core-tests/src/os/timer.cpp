@@ -142,6 +142,162 @@ TEST(timer, callbacks_can_cancel_and_insert_during_selection) {
     EXPECT_EQ(timer.count(), 0u);
 }
 
+TEST(timer, periodic_catchup_preserves_phase_and_single_callback) {
+    struct Case {
+        int64_t interval;
+        int64_t deadline;
+    };
+    for (const auto &test : {Case{1, 0},
+                             Case{7, 0},
+                             Case{7, -6},
+                             Case{7, -7},
+                             Case{7, -8},
+                             Case{7, -70000001},
+                             Case{1, -3600000},
+                             Case{1000, -86400000}}) {
+        SCOPED_TRACE(test.interval);
+        SCOPED_TRACE(test.deadline);
+        Timer timer(true);
+        int callbacks = 0;
+        auto *node = timer.add(1, true, nullptr, [&](Timer *, TimerNode *) { ++callbacks; });
+        ASSERT_NE(node, nullptr);
+        node->interval = test.interval;
+        node->exec_msec = test.deadline;
+        timer.update(node);
+
+        const auto before = timer.get_relative_msec();
+        timer.select();
+        const auto after = timer.get_relative_msec();
+        EXPECT_EQ(callbacks, 1);
+        EXPECT_EQ(node->exec_count, 1u);
+        EXPECT_EQ(timer.count(), 1u);
+        EXPECT_EQ((node->exec_msec - test.deadline) % test.interval, 0);
+        // Bracket the select() snapshot instead of depending on wall-clock scheduling precision.
+        const auto earliest = before + test.interval - (before - test.deadline) % test.interval;
+        const auto latest = after + test.interval - (after - test.deadline) % test.interval;
+        EXPECT_GE(node->exec_msec, earliest);
+        EXPECT_LE(node->exec_msec, latest);
+        EXPECT_GE(timer.get_next_msec(), 1);
+    }
+}
+
+TEST(timer, periodic_catchup_handles_full_deadline_range) {
+    for (int64_t interval : {int64_t{1}, INT64_MAX}) {
+        Timer timer(true);
+        int callbacks = 0;
+        auto *node = timer.add(1, true, nullptr, [&](Timer *, TimerNode *) { ++callbacks; });
+        ASSERT_NE(node, nullptr);
+        node->interval = interval;
+        node->exec_msec = INT64_MIN;
+        timer.update(node);
+        const auto before = timer.get_relative_msec();
+        timer.select();
+        const auto after = timer.get_relative_msec();
+        EXPECT_EQ(callbacks, 1);
+        EXPECT_EQ(node->exec_count, 1u);
+        if (interval == 1) {
+            EXPECT_GE(node->exec_msec, before + 1);
+            EXPECT_LE(node->exec_msec, after + 1);
+        } else {
+            // INT64_MIN + 2 * INT64_MAX is representable, but the elapsed signed difference is not.
+            EXPECT_EQ(node->exec_msec, INT64_MAX - 1);
+        }
+        EXPECT_TRUE(timer.remove(node));
+    }
+}
+
+TEST(timer, periodic_reschedule_keeps_other_due_timers_visible) {
+    Timer timer(true);
+    int callbacks[64] = {};
+    std::vector<TimerNode *> nodes;
+    for (size_t i = 0; i < 64; ++i) {
+        auto *node = timer.add(60000, true, nullptr, [&, i](Timer *, TimerNode *) { ++callbacks[i]; });
+        ASSERT_NE(node, nullptr);
+        node->exec_msec = 0;
+        timer.update(node);
+        nodes.push_back(node);
+    }
+
+    const auto before = timer.get_relative_msec();
+    timer.select();
+    const auto after = timer.get_relative_msec();
+    EXPECT_EQ(timer.count(), nodes.size());
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        EXPECT_EQ(callbacks[i], 1);
+        EXPECT_EQ(nodes[i]->exec_count, 1u);
+        EXPECT_EQ(nodes[i]->exec_msec % 60000, 0);
+        EXPECT_GT(nodes[i]->exec_msec, before);
+        EXPECT_LE(nodes[i]->exec_msec, after + 60000);
+    }
+}
+
+TEST(timer, periodic_reschedule_overflow_releases_timer_once) {
+    Timer timer(true);
+    int callbacks = 0;
+    int destroyed = 0;
+    auto previous_destructor = Timer::set_user_destructor([](TimerNode *node) { ++*static_cast<int *>(node->data); });
+    ON_SCOPE_EXIT {
+        Timer::set_user_destructor(previous_destructor);
+    };
+    auto *node = timer.add(1, true, &destroyed, [&](Timer *, TimerNode *) { ++callbacks; });
+    ASSERT_NE(node, nullptr);
+    node->type = TimerNode::TYPE_USER;
+    while (timer.get_relative_msec() == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const auto id = node->id;
+    node->interval = INT64_MAX;
+    node->exec_msec = timer.get_relative_msec();
+    timer.update(node);
+    swoole_clear_last_error();
+    timer.select();
+    EXPECT_ERREQ(SW_ERROR_INVALID_PARAMS);
+    EXPECT_EQ(callbacks, 1);
+    EXPECT_EQ(destroyed, 1);
+    EXPECT_EQ(timer.get(id), nullptr);
+    EXPECT_EQ(timer.count(), 0u);
+    EXPECT_EQ(timer.get_next_msec(), -1);
+    timer.select();
+    EXPECT_EQ(callbacks, 1);
+    EXPECT_EQ(destroyed, 1);
+}
+
+TEST(timer, periodic_callbacks_can_postpone_cancel_or_disable_repetition) {
+    Timer timer(true);
+    int callbacks[3] = {};
+    auto *postponed = timer.add(1, true, nullptr, [&](Timer *, TimerNode *node) {
+        ++callbacks[0];
+        node->exec_msec = INT64_MAX;
+    });
+    auto *canceled = timer.add(1, true, nullptr, [&](Timer *timer, TimerNode *node) {
+        ++callbacks[1];
+        EXPECT_TRUE(timer->remove(node));
+    });
+    auto *one_shot = timer.add(1, true, nullptr, [&](Timer *, TimerNode *node) {
+        ++callbacks[2];
+        node->interval = 0;
+    });
+    ASSERT_NE(postponed, nullptr);
+    ASSERT_NE(canceled, nullptr);
+    ASSERT_NE(one_shot, nullptr);
+    const auto canceled_id = canceled->id;
+    const auto one_shot_id = one_shot->id;
+    for (auto *node : {postponed, canceled, one_shot}) {
+        node->exec_msec = 0;
+        timer.update(node);
+    }
+    timer.select();
+    for (int count : callbacks) {
+        EXPECT_EQ(count, 1);
+    }
+    EXPECT_EQ(postponed->exec_msec, INT64_MAX);
+    EXPECT_EQ(postponed->exec_count, 1u);
+    EXPECT_EQ(timer.get(canceled_id), nullptr);
+    EXPECT_EQ(timer.get(one_shot_id), nullptr);
+    EXPECT_EQ(timer.count(), 1u);
+    EXPECT_TRUE(timer.remove(postponed));
+}
+
 TEST(timer, deadline_overflow_preserves_existing_timers) {
     if (sizeof(long) < sizeof(int64_t)) {
         GTEST_SKIP() << "long cannot exceed the 64-bit deadline range on this platform";

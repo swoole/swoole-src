@@ -18,6 +18,8 @@
 #include "swoole_timer.h"
 #include "swoole_util.h"
 
+#include <cstring>
+
 namespace swoole {
 static void noop_user_timer_destructor(TimerNode *) {}
 
@@ -227,6 +229,53 @@ bool Timer::remove(TimerNode *tnode) {
     return true;
 }
 
+// Keep the exceptional arithmetic and diagnostics out of select()'s hot stack frame.
+static sw_noinline bool advance_overdue_timer(TimerNode *tnode, int64_t now_msec) {
+    const auto interval = static_cast<uint64_t>(tnode->interval);
+    // Unsigned subtraction also handles an overdue deadline below zero without signed overflow.
+    const auto elapsed = static_cast<uint64_t>(now_msec) - static_cast<uint64_t>(tnode->exec_msec);
+    // Preserve the original phase and choose the first deadline strictly after the
+    // select() snapshot, without replaying callbacks for the skipped periods.
+    const auto delay = static_cast<int64_t>(interval - elapsed % interval);
+    if (sw_unlikely(now_msec > INT64_MAX - delay)) {
+        swoole_error_log(
+            SW_LOG_WARNING, SW_ERROR_INVALID_PARAMS, "timer#%ld cannot be rescheduled: deadline overflow", tnode->id);
+        return false;
+    }
+    tnode->exec_msec = now_msec + delay;
+    return true;
+}
+
+static sw_inline bool advance_timer_deadline(TimerNode *tnode, int64_t now_msec) {
+    if (tnode->exec_msec > now_msec) {
+        // A callback may have postponed its own deadline.
+        return true;
+    }
+    const auto interval = static_cast<uint64_t>(tnode->interval);
+    const auto add_delay = [](int64_t deadline, uint64_t delay) {
+        const auto bits = static_cast<uint64_t>(deadline) + delay;
+        int64_t result;
+        // Copy the exact-width two's-complement representation instead of overflowing a signed addition.
+        std::memcpy(&result, &bits, sizeof(result));
+        return result;
+    };
+    auto next = add_delay(tnode->exec_msec, interval);
+    // Most ticks need one increment; a single missed period needs two. Try only these
+    // two candidates before the constant-time phase calculation. Their total advance
+    // is less than 2^64, so a wrapped candidate is below the original due deadline and
+    // cannot pass the comparison with now_msec. Check overflow explicitly in the slow path.
+    if (next > now_msec) {
+        tnode->exec_msec = next;
+        return true;
+    }
+    next = add_delay(next, interval);
+    if (next > now_msec) {
+        tnode->exec_msec = next;
+        return true;
+    }
+    return advance_overdue_timer(tnode, now_msec);
+}
+
 void Timer::select() {
     const int64_t now_msec = get_relative_msec();
     const uint64_t current_round = get_round();
@@ -258,12 +307,12 @@ void Timer::select() {
 
         // persistent timer
         if (tnode->interval > 0 && !tnode->removed) {
-            while (tnode->exec_msec <= now_msec) {
-                tnode->exec_msec += tnode->interval;
+            if (advance_timer_deadline(tnode, now_msec)) {
+                tnode->exec_count++;
+                update(tnode);
+                continue;
             }
-            tnode->exec_count++;
-            update(tnode);
-            continue;
+            // No representable future deadline remains; release through the ordinary expiry path.
         }
 
         heap_remove(tnode);
