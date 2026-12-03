@@ -81,7 +81,8 @@ void IOVector::update_iterator(ssize_t _n) {
             // update remain_count, index, offset_bytes
             remain_count -= _index;
             index += _index;
-            offset_bytes = i > 0 ? 0 : offset_bytes;
+            // The progress inside the current element only accumulates while the iterator stays on it.
+            offset_bytes = _index > 0 ? 0 : offset_bytes;
             offset_bytes += _offset_bytes;
             if (remain_count == 0) {
                 // iov should not be modified, prevent valgrind from checking for invalid read
@@ -244,19 +245,24 @@ int Socket::sendfile_sync(const char *filename, off_t offset, size_t length) {
 }
 
 ssize_t Socket::writev_sync(const struct iovec *iov, size_t iovcnt) {
-    ssize_t bytes = 0;
+    IOVector io_vector(iov, static_cast<int>(iovcnt));
+    size_t bytes = 0;
 
     auto rv = wait_for(
-        [this, &bytes, iov, iovcnt]() {
-            ssize_t n = writev(iov, iovcnt);
+        [this, &bytes, &io_vector]() {
+            if (io_vector.get_remain_count() == 0) {
+                return SW_READY;
+            }
+            ssize_t n = writev(&io_vector);
             CHECK_RETURN_VALUE(n, SW_READY);
-            bytes = n;
-            return SW_READY;
+            bytes += n;
+            // A short write must be completed, otherwise the peer receives a truncated record.
+            return io_vector.get_remain_count() > 0 ? SW_CONTINUE : SW_READY;
         },
         SW_EVENT_WRITE,
         sec2msec(write_timeout));
 
-    return rv ? bytes : -1;
+    return rv ? static_cast<ssize_t>(bytes) : -1;
 }
 
 swReturnCode Socket::connect_async(const Address &sa) {
@@ -1156,7 +1162,7 @@ ssize_t Socket::writev(IOVector *io_vector) {
         if (ssl) {
             retval = ssl_writev(io_vector);
         } else {
-            retval = ::sw_writev(fd, io_vector->get_iterator(), io_vector->get_remain_count());
+            retval = writev(io_vector->get_iterator(), io_vector->get_remain_count());
             io_vector->update_iterator(retval);
         }
     } while (retval < 0 && sw_errno() == EINTR);

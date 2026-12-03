@@ -1716,10 +1716,15 @@ static void socket_coro_read_vector(INTERNAL_FUNCTION_PARAMETERS, const bool all
             iov_index = io_vector.get_index();
             size_t offset_bytes = io_vector.get_offset_bytes();
 
-            real_count = iov_index + 1;
-            zend_string *str = zend::fetch_zend_string_by_val((char *) iov[iov_index].iov_base);
-            iov[iov_index].iov_base = sw_zend_string_recycle(str, iov[iov_index].iov_len, offset_bytes)->val;
-            iov[iov_index].iov_len = offset_bytes;
+            if (sw_unlikely(offset_bytes == 0)) {
+                // The data ended exactly on an element boundary, the next element received nothing.
+                real_count = iov_index;
+            } else {
+                real_count = iov_index + 1;
+                zend_string *str = zend::fetch_zend_string_by_val((char *) iov[iov_index].iov_base);
+                iov[iov_index].iov_base = sw_zend_string_recycle(str, iov[iov_index].iov_len, offset_bytes)->val;
+                iov[iov_index].iov_len = offset_bytes;
+            }
             free_func(iov.get(), real_count, iovcnt);
         } else {
             real_count = iovcnt;

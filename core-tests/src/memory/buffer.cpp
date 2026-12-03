@@ -191,26 +191,17 @@ TEST(buffer, zero_byte_append_throws_without_changing_buffer) {
         "");
 }
 
-TEST(buffer, zero_length_iov_entry_is_rejected_before_append) {
-    ASSERT_EXIT(
-        {
-            std::string input("input");
-            iovec vectors[2]{};
-            vectors[0].iov_base = &input[0];
-            vectors[0].iov_len = input.size();
-            Buffer buffer(4);
-            buffer.append("keep", 4);
-            try {
-                buffer.append(vectors, 2, 0);
-            } catch (const std::invalid_argument &) {
-                const bool unchanged = buffer.count() == 1 && buffer.length() == 4 &&
-                                       std::string(buffer.front()->value.str, buffer.front()->length) == "keep";
-                _exit(unchanged ? 0 : 2);
-            }
-            _exit(3);
-        },
-        ::testing::ExitedWithCode(0),
-        "");
+TEST(buffer, zero_length_iov_entry_is_skipped) {
+    std::string input("input");
+    iovec vectors[3]{};
+    vectors[0].iov_base = &input[0];
+    vectors[0].iov_len = 2;
+    vectors[2].iov_base = &input[2];
+    vectors[2].iov_len = input.size() - 2;
+    Buffer buffer(0);
+    buffer.append(vectors, 3, 0);
+    ASSERT_EQ(buffer.length(), input.size());
+    EXPECT_EQ(std::string(buffer.front()->value.str, buffer.front()->length), input);
 }
 
 TEST(buffer, length_overflow_is_rejected_before_reading_input) {

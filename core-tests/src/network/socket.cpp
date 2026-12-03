@@ -24,6 +24,11 @@
 #include "swoole_timer.h"
 #include "swoole_util.h"
 
+#include <thread>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
+
 using namespace std;
 using namespace swoole;
 
@@ -1346,3 +1351,60 @@ TEST(socket, recvfrom_sync_fills_peer_address) {
     EXPECT_EQ(peer.get_port(), sender->info.get_port());
     EXPECT_STREQ(peer.get_addr(), "127.0.0.1");
 }
+
+#ifndef _WIN32
+TEST(socket, writev_sync_completes_short_write) {
+    auto sockets = buffered_tcp_pair();
+    ASSERT_NE(sockets.first, nullptr);
+    ASSERT_NE(sockets.second, nullptr);
+    auto *sender = sockets.first.get();
+    auto *receiver = sockets.second.get();
+    sender->set_nonblock();
+    int sndbuf = 4096;
+    setsockopt(sender->get_fd(), SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+
+    constexpr size_t part_size = 1 << 20;
+    std::string part1(part_size, 'a');
+    std::string part2(part_size, 'b');
+    iovec iov[2] = {{&part1[0], part_size}, {&part2[0], part_size}};
+
+    std::string received;
+    std::thread reader([&] {
+        char buf[65536];
+        while (received.size() < part_size * 2) {
+            ssize_t n = ::recv(receiver->get_fd(), buf, sizeof(buf), 0);
+            if (n <= 0) {
+                break;
+            }
+            received.append(buf, n);
+        }
+    });
+
+    EXPECT_EQ(sender->writev_sync(iov, 2), static_cast<ssize_t>(part_size * 2));
+    reader.join();
+    EXPECT_EQ(received, part1 + part2);
+}
+
+TEST(socket, writev_does_not_raise_sigpipe) {
+    auto sockets = buffered_tcp_pair();
+    ASSERT_NE(sockets.first, nullptr);
+    ASSERT_NE(sockets.second, nullptr);
+    sockets.second->close_fd();
+
+    pid_t pid = fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0) {
+        signal(SIGPIPE, SIG_DFL);
+        iovec iov = {const_cast<char *>("data"), 4};
+        // The first write may be accepted by the kernel, the next one meets the reset.
+        for (int i = 0; i < 3; i++) {
+            sockets.first->writev(&iov, 1);
+            usleep(10000);
+        }
+        _exit(0);
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(pid, &status, 0), pid);
+    EXPECT_TRUE(WIFEXITED(status));
+}
+#endif

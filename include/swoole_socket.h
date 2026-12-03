@@ -434,7 +434,19 @@ struct Socket {
         }
         return static_cast<ssize_t>(bytes_sent);
 #else
+#ifdef MSG_NOSIGNAL
+        // Like send(), do not raise SIGPIPE when the peer is gone. Non-socket fds, such as pipes, fall back to writev().
+        msghdr msg = {};
+        msg.msg_iov = const_cast<iovec *>(iov);
+        msg.msg_iovlen = iovcnt;
+        ssize_t n = ::sendmsg(fd, &msg, MSG_NOSIGNAL);
+        if (n < 0 && errno == ENOTSOCK) {
+            n = ::writev(fd, iov, iovcnt);
+        }
+        return n;
+#else
         return ::writev(fd, iov, iovcnt);
+#endif
 #endif
     }
 

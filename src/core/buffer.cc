@@ -147,7 +147,7 @@ void Buffer::append(const iovec *iov, size_t iovcnt, off_t offset) {
     size_t length = 0;
     for (size_t i = 0; i < iovcnt; i++) {
         if (sw_unlikely(iov[i].iov_len == 0)) {
-            throw std::invalid_argument("iovec entry length must be positive");
+            continue;
         }
         assert(iov[i].iov_base != nullptr);
         if (sw_unlikely(iov[i].iov_len > SIZE_MAX - length)) {
