@@ -456,7 +456,12 @@ static void swoole_signalfd_close() {
     if (!swoole_signalfd_is_available()) {
         return;
     }
-    signal_socket->fd = SW_BAD_SOCKET;
+    // Unregister while the descriptor is still valid, otherwise the reactor keeps a stale entry for it.
+    auto reactor = sw_reactor();
+    if (reactor && signal_socket->events && !signal_socket->removed) {
+        reactor->del(signal_socket);
+    }
+    signal_socket->move_fd();
     signal_socket->free();
     close(signal_fd);
     signal_socket = nullptr;
@@ -492,7 +497,10 @@ bool swoole_signalfd_setup(Reactor *reactor) {
     if (!reactor->isset_handler(SW_FD_SIGNAL, SW_EVENT_READ)) {
         reactor->set_handler(SW_FD_SIGNAL, SW_EVENT_READ, swoole_signalfd_event_callback);
         reactor->set_exit_condition(Reactor::EXIT_CONDITION_SIGNALFD, [](Reactor *reactor, size_t &event_num) -> bool {
-            event_num--;
+            // the signalfd registration does not keep the reactor alive, unless it has been removed already
+            if (signal_socket && signal_socket->events && event_num > 0) {
+                event_num--;
+            }
             return true;
         });
         reactor->add_destroy_callback([reactor](void *) {

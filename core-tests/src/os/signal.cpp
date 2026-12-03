@@ -24,8 +24,13 @@ TEST(os_signal, signalfd) {
     ret = sigismember(&curset, SIGUSR1);
     ASSERT_EQ(ret, 1);
 
+    ASSERT_EQ(sw_reactor()->get_event_num(), 1);
+
     swoole_signal_set(SIGUSR1, NULL);
     swoole_signal_clear();
+
+    // clearing must unregister the descriptor from the active reactor
+    ASSERT_EQ(sw_reactor()->get_event_num(), 0);
 
     sigemptyset(&curset);
     sigprocmask(SIG_BLOCK, NULL, &curset);
