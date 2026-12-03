@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Preserve PHP's controlled worker shutdown through inherited manager frames in PROCESS mode, including delayed memory-limit errors and their exit status.
 - Mark epoll and kqueue reactor descriptors close-on-exec so an executed program does not retain them.
 - Advance overdue periodic timers in constant time while preserving their original phase and callback count; release timers whose next deadline cannot be represented.
 - Avoid temporary callback allocations in Reactor scalar and vectored writes while preserving the existing C++ callback interface and partial-write buffering behavior.

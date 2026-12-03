@@ -56,17 +56,58 @@ TEST(fork_exec, child_runtime_cleanup) {
 }
 
 TEST(fork_exec, child_exception_does_not_escape) {
+    for (bool standard_exception : {true, false}) {
+        SCOPED_TRACE(standard_exception);
+        int status = swoole::test::spawn_exec_and_wait([standard_exception] {
+            pid_t pid = swoole_fork_exec([standard_exception] {
+                if (standard_exception) {
+                    throw std::runtime_error("boom");
+                }
+                throw 42;
+            });
+            if (pid <= 0) {
+                // A child that unwound here would report the wrong status.
+                exit(10);
+            }
+            int child_status;
+            if (swoole_waitpid(pid, &child_status, 0) != pid || !WIFEXITED(child_status)) {
+                exit(11);
+            }
+            exit(WEXITSTATUS(child_status) == 1 ? 0 : 12);
+        });
+        ASSERT_EQ(status, 0);
+    }
+}
+
+TEST(fork_exec, binding_exit_unwinds_inherited_manager_wrapper) {
+    struct BindingExit : swoole::ProcessExitException {};
     int status = swoole::test::spawn_exec_and_wait([] {
-        pid_t pid = swoole_fork_exec([] { throw std::runtime_error("boom"); });
-        if (pid <= 0) {
-            // A child that unwound here would report the wrong status.
-            exit(10);
+        alarm(5);
+        try {
+            pid_t manager = swoole_fork_exec([] {
+                pid_t worker = swoole_fork_exec([] { throw BindingExit{}; });
+                if (worker <= 0) {
+                    _exit(10);
+                }
+                int worker_status;
+                if (swoole_waitpid(worker, &worker_status, 0) != worker || !WIFEXITED(worker_status) ||
+                    WEXITSTATUS(worker_status) != 42) {
+                    _exit(11);
+                }
+            });
+            if (manager <= 0) {
+                _exit(12);
+            }
+            int manager_status;
+            if (swoole_waitpid(manager, &manager_status, 0) != manager || !WIFEXITED(manager_status) ||
+                WEXITSTATUS(manager_status) != 0) {
+                _exit(13);
+            }
+            _exit(0);
+        } catch (const BindingExit &) {
+            // Only the worker reaches the binding's entry point through both wrappers.
+            _exit(42);
         }
-        int child_status;
-        if (swoole_waitpid(pid, &child_status, 0) != pid || !WIFEXITED(child_status)) {
-            exit(11);
-        }
-        exit(WEXITSTATUS(child_status) == 1 ? 0 : 12);
     });
     ASSERT_EQ(status, 0);
 }

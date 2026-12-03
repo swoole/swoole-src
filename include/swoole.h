@@ -220,6 +220,11 @@ void *sw_realloc(void *ptr, size_t size);
 
 /*-------------------------------Declare Struct--------------------------------*/
 namespace swoole {
+// Bindings may unwind a forked native loop back to their VM for orderly process shutdown.
+// This control-flow marker must pass through inherited fork_exec() wrappers, including
+// the manager's wrapper in a worker child. It does not own the VM's exception or exit state.
+struct ProcessExitException {};
+
 class MemoryPool;
 class Reactor;
 class String;

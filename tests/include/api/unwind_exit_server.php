@@ -161,7 +161,7 @@ try {
         } else {
             $errors = unwind_wait(fn() => @file_get_contents($errorsFile));
             if (!in_array([$oldPid, 255, 0], array_map(fn($line) => json_decode($line, true), explode("\n", trim($errors))), true)) {
-                throw new RuntimeException('Worker did not exit with status 255');
+                throw new RuntimeException('Worker did not exit with status 255: ' . trim($errors));
             }
         }
         $shutdown = unwind_wait(fn() => @file_get_contents($directory . '/shutdown-' . $oldPid));

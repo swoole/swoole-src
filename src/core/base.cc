@@ -339,6 +339,10 @@ pid_t swoole_fork_exec(const std::function<void(void)> &fn) {
     case 0:
         try {
             fn();
+        } catch (const swoole::ProcessExitException &) {
+            // A worker inherits the manager's wrapper after fork. Preserve the binding's
+            // controlled unwind so its outer VM entry point can finish shutdown.
+            throw;
         } catch (const std::exception &e) {
             // Never let the child unwind into the parent's code path.
             swoole_warning("uncaught exception in the forked child: %s", e.what());
