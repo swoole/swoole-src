@@ -350,6 +350,10 @@ bool Socket::http_proxy_handshake() {
     };
 
     size_t n = http_proxy->pack(send_buffer, target_host);
+    if (n == 0) {
+        set_err(SW_ERROR_HTTP_PROXY_HANDSHAKE_FAILED, "invalid HTTP proxy target");
+        return false;
+    }
     send_buffer->length = n;
     swoole_trace_log(SW_TRACE_HTTP_CLIENT, "proxy request: <<EOF\n%.*sEOF", (int) n, send_buffer->str);
 

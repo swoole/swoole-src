@@ -536,7 +536,7 @@ static int Client_tcp_connect_sync(Client *cli, const char *host, int port, doub
             auto send_buf = sw_tg_buffer();
             auto target_host = cli->get_http_proxy_host_name();
             const size_t n_write = cli->http_proxy->pack(send_buf, target_host);
-            if (cli->send(send_buf->str, n_write, 0) < 0) {
+            if (n_write == 0 || cli->send(send_buf->str, n_write, 0) < 0) {
                 return SW_ERR;
             }
 
@@ -1144,7 +1144,7 @@ static int Client_onWrite(Reactor *reactor, Event *event) {
             auto host_name = cli->get_http_proxy_host_name();
             size_t n = cli->http_proxy->pack(proxy_buf, host_name);
             swoole_trace_log(SW_TRACE_HTTP_CLIENT, "proxy request: <<EOF\n%.*sEOF", (int) n, proxy_buf->str);
-            if (cli->send(proxy_buf->str, n, 0) < 0) {
+            if (n == 0 || cli->send(proxy_buf->str, n, 0) < 0) {
                 goto _connect_fail;
             }
             return SW_OK;

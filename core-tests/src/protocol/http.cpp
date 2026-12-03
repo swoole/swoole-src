@@ -15,6 +15,7 @@
 */
 
 #include "test_core.h"
+#include "swoole_base64.h"
 #include "swoole_http.h"
 #include "swoole_proxy.h"
 
@@ -126,6 +127,46 @@ TEST(http_url, allocation_failure_returns_null) {
         },
         testing::ExitedWithCode(0),
         "");
+}
+
+TEST(http_proxy, pack_rejects_header_injection) {
+    std::unique_ptr<HttpProxy> proxy(HttpProxy::create("127.0.0.1", 8080, "", ""));
+    swoole::String buffer(SW_BUFFER_SIZE_STD);
+    proxy->target_host = "example.com";
+    proxy->target_port = 443;
+
+    size_t n = proxy->pack(&buffer, "example.com");
+    ASSERT_GT(n, 0u);
+    ASSERT_EQ(std::string(buffer.str, n).find("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n"), 0u);
+
+    for (const char *bad : {"a.com\r\nX-Evil: 1", "a.com\n", "a b", "a.com/x", "user@a.com", ""}) {
+        proxy->target_host = bad;
+        ASSERT_EQ(proxy->pack(&buffer, "example.com"), 0u) << bad;
+        proxy->target_host = "example.com";
+        ASSERT_EQ(proxy->pack(&buffer, bad), 0u) << bad;
+    }
+}
+
+TEST(http_proxy, pack_keeps_long_credentials_and_never_truncates) {
+    const std::string user(300, 'u');
+    const std::string pwd(400, 'p');
+    std::unique_ptr<HttpProxy> proxy(HttpProxy::create("127.0.0.1", 8080, user, pwd));
+    proxy->target_host = "example.com";
+    proxy->target_port = 443;
+
+    std::string decoded(1024, '\0');
+    auto auth = proxy->get_auth_str();
+    size_t n = swoole::base64_decode(auth.c_str(), auth.length(), &decoded[0]);
+    ASSERT_EQ(std::string(decoded.c_str(), n), user + ":" + pwd);
+
+    swoole::String large(SW_BUFFER_SIZE_BIG);
+    ASSERT_GT(proxy->pack(&large, "example.com"), 0u);
+
+    // A request that does not fit is refused instead of being sent cut off.
+    swoole::String small(128);
+    ASSERT_EQ(proxy->pack(&small, "example.com"), 0u);
+    proxy->target_host = std::string(SW_BUFFER_SIZE_BIG, 'h');
+    ASSERT_EQ(proxy->pack(&large, "example.com"), 0u);
 }
 
 TEST(http_proxy, parse_response) {

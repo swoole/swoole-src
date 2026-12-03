@@ -53,44 +53,51 @@ HttpProxy *HttpProxy::create(const std::string &host, int port, const std::strin
 }
 
 std::string HttpProxy::get_auth_str() const {
-    char auth_buf[256];
-    char encode_buf[512];
-    size_t n = sw_snprintf(auth_buf,
-                           sizeof(auth_buf),
-                           "%.*s:%.*s",
-                           (int) username.length(),
-                           username.c_str(),
-                           (int) password.length(),
-                           password.c_str());
-    base64_encode((unsigned char *) auth_buf, n, encode_buf);
-    return {encode_buf};
+    const std::string credentials = username + ":" + password;
+    // Base64 expands every 3 bytes to 4, plus room for padding and the terminator.
+    std::string encoded((credentials.length() + 2) / 3 * 4 + 4, '\0');
+    const size_t n = base64_encode(
+        reinterpret_cast<const unsigned char *>(credentials.c_str()), credentials.length(), &encoded[0]);
+    encoded.resize(n);
+    return encoded;
+}
+
+// The host is written into the request line and the Host header, it must not be able to end either of them.
+static bool is_valid_proxy_host(const std::string &host) {
+    if (host.empty()) {
+        return false;
+    }
+    for (unsigned char c : host) {
+        if (c <= 0x20 || c == 0x7f || c == '/' || c == '\\' || c == '@') {
+            return false;
+        }
+    }
+    return true;
 }
 
 size_t HttpProxy::pack(const String *send_buffer, const std::string &host_name) const {
-    if (!password.empty()) {
-        auto auth_str = get_auth_str();
-        return sw_snprintf(send_buffer->str,
-                           send_buffer->size,
-                           SW_HTTP_PROXY_FMT "Proxy-Authorization: Basic %.*s\r\n\r\n",
-                           (int) target_host.length(),
-                           target_host.c_str(),
-                           target_port,
-                           (int) host_name.length(),
-                           host_name.c_str(),
-                           target_port,
-                           (int) auth_str.length(),
-                           auth_str.c_str());
-    } else {
-        return sw_snprintf(send_buffer->str,
-                           send_buffer->size,
-                           SW_HTTP_PROXY_FMT "\r\n",
-                           (int) target_host.length(),
-                           target_host.c_str(),
-                           target_port,
-                           (int) host_name.length(),
-                           host_name.c_str(),
-                           target_port);
+    if (!is_valid_proxy_host(target_host) || !is_valid_proxy_host(host_name)) {
+        swoole_set_last_error(SW_ERROR_HTTP_PROXY_HANDSHAKE_FAILED);
+        return 0;
     }
+    std::string request = std_string::format(SW_HTTP_PROXY_FMT,
+                                             (int) target_host.length(),
+                                             target_host.c_str(),
+                                             target_port,
+                                             (int) host_name.length(),
+                                             host_name.c_str(),
+                                             target_port);
+    if (!password.empty()) {
+        request += "Proxy-Authorization: Basic " + get_auth_str() + "\r\n";
+    }
+    request += "\r\n";
+    // Never send a truncated request.
+    if (request.length() >= send_buffer->size) {
+        swoole_set_last_error(SW_ERROR_HTTP_PROXY_HANDSHAKE_FAILED);
+        return 0;
+    }
+    memcpy(send_buffer->str, request.c_str(), request.length() + 1);
+    return request.length();
 }
 
 swHttpProxyResponseStatus HttpProxy::parse_response(const char *buf, size_t len, size_t *response_length) {
