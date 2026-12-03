@@ -573,6 +573,74 @@ TEST(reactor, write_empty_data_ignores_stale_errno) {
     swoole_event_free();
 }
 
+TEST(reactor, writev_empty_data_ignores_stale_errno) {
+    UnixSocket sockets(true, SOCK_STREAM);
+    ASSERT_TRUE(sockets.ready());
+    ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
+    ON_SCOPE_EXIT {
+        swoole_event_free();
+    };
+    auto *sender = sockets.get_socket(true);
+    iovec empty{};
+    for (int error : {EAGAIN, EINTR}) {
+        sw_set_errno(error);
+        EXPECT_EQ(Reactor::_writev(sw_reactor(), sender, nullptr, 0), 0);
+        sw_set_errno(error);
+        EXPECT_EQ(Reactor::_writev(sw_reactor(), sender, &empty, 1), 0);
+    }
+    EXPECT_EQ(sender->out_buffer, nullptr);
+    EXPECT_FALSE(sender->isset_writable_event());
+}
+
+TEST(reactor, writev_partial_send_preserves_queued_bytes_and_following_writes) {
+    UnixSocket sockets(true, SOCK_STREAM);
+    ASSERT_TRUE(sockets.ready());
+    sockets.set_blocking(false);
+    sockets.set_buffer_size(4096);
+    ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
+    ON_SCOPE_EXIT {
+        swoole_event_free();
+    };
+    auto *sender = sockets.get_socket(true);
+    auto *receiver = sockets.get_socket(false);
+    sender->buffer_size = 2 * 1024 * 1024;
+
+    std::string payload(512 * 1024, '\0');
+    for (size_t i = 0; i < payload.size(); ++i) {
+        payload[i] = static_cast<char>(i % 251);
+    }
+    const std::string suffix = "following scalar write";
+    const std::string expected = payload + suffix;
+    iovec iov[] = {{&payload[0], 31}, {&payload[31], 196613}, {&payload[196644], payload.size() - 196644}};
+    ASSERT_EQ(Reactor::_writev(sw_reactor(), sender, iov, 3), static_cast<ssize_t>(payload.size()));
+    // The small kernel buffer forces a positive short write across descriptor boundaries.
+    ASSERT_GT(sender->get_out_buffer_length(), 0u);
+    ASSERT_LT(sender->get_out_buffer_length(), payload.size() - iov[0].iov_len);
+    ASSERT_TRUE(sender->isset_writable_event());
+    ASSERT_EQ(Reactor::_write(sw_reactor(), sender, suffix.data(), suffix.size()), static_cast<ssize_t>(suffix.size()));
+    // Queued tails must own their bytes after the synchronous write call returns.
+    payload.assign(payload.size(), '?');
+
+    Event event{};
+    event.fd = sender->fd;
+    event.socket = sender;
+    std::string received;
+    received.reserve(expected.size());
+    while (received.size() < expected.size()) {
+        if (!Buffer::empty(sender->out_buffer)) {
+            ASSERT_EQ(Reactor::_writable_callback(sw_reactor(), &event), SW_OK);
+        }
+        ASSERT_EQ(receiver->wait_event(1000, SW_EVENT_READ), SW_OK);
+        char buffer[8192];
+        const auto n = receiver->recv(buffer, sizeof(buffer), 0);
+        ASSERT_GT(n, 0);
+        received.append(buffer, n);
+    }
+    EXPECT_EQ(received, expected);
+    EXPECT_EQ(sender->get_out_buffer_length(), 0u);
+    EXPECT_FALSE(sender->isset_writable_event());
+}
+
 TEST(reactor, write_uses_socket_error_for_backpressure_and_failure) {
     ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
     ON_SCOPE_EXIT {

@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Avoid temporary callback allocations in Reactor scalar and vectored writes while preserving the existing C++ callback interface and partial-write buffering behavior.
 - Store timer priorities and pointers in a vector-backed indexed min-heap inside Timer, removing the standalone Heap abstraction and per-timer heap-node allocation while retaining timer ordering, cancellation and linear teardown.
 - Batch consecutive plain-stream output chunks into bounded vectored writes, preserving partial-write offsets, send accounting, datagram boundaries and sendfile/close ordering.
 - Allocate queued BufferChunk headers and their data together, reducing per-chunk allocations while retaining standalone chunk ownership and control-chunk cleanup.

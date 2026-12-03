@@ -239,11 +239,11 @@ int Reactor::_close(Reactor *reactor, Socket *socket) {
     return SW_OK;
 }
 
-ssize_t Reactor::write_func(const Reactor *reactor,
-                            Socket *socket,
-                            const size_t _len,
-                            const std::function<ssize_t()> &send_fn,
-                            const std::function<void(Buffer *buffer)> &append_fn) {
+// These callbacks run synchronously and never escape this call. Keep their concrete
+// types so ordinary writes do not allocate temporary std::function targets.
+template <typename SendFn, typename AppendFn>
+static ssize_t reactor_write_impl(
+    const Reactor *reactor, Socket *socket, const size_t _len, const SendFn &send_fn, const AppendFn &append_fn) {
     Buffer *buffer = socket->out_buffer;
 
     // Nothing to write. A zero-byte send would otherwise be judged by a stale errno, and Buffer rejects empty chunks.
@@ -322,6 +322,15 @@ ssize_t Reactor::write_func(const Reactor *reactor,
     return _len;
 }
 
+// Retain the existing C++ entry point for callers that already use type-erased callbacks.
+ssize_t Reactor::write_func(const Reactor *reactor,
+                            Socket *socket,
+                            const size_t _len,
+                            const std::function<ssize_t()> &send_fn,
+                            const std::function<void(Buffer *buffer)> &append_fn) {
+    return reactor_write_impl(reactor, socket, _len, send_fn, append_fn);
+}
+
 ssize_t Reactor::_write(Reactor *reactor, Socket *socket, const void *buf, size_t n) {
     ssize_t send_bytes = 0;
     auto send_fn = [&send_bytes, socket, buf, n]() -> ssize_t {
@@ -332,7 +341,7 @@ ssize_t Reactor::_write(Reactor *reactor, Socket *socket, const void *buf, size_
         ssize_t offset = send_bytes > 0 ? send_bytes : 0;
         buffer->append(static_cast<const char *>(buf) + offset, n - offset);
     };
-    return write_func(reactor, socket, n, send_fn, append_fn);
+    return reactor_write_impl(reactor, socket, n, send_fn, append_fn);
 }
 
 ssize_t Reactor::_writev(Reactor *reactor, Socket *socket, const iovec *iov, size_t iovcnt) {
@@ -354,7 +363,7 @@ ssize_t Reactor::_writev(Reactor *reactor, Socket *socket, const iovec *iov, siz
         ssize_t offset = send_bytes > 0 ? send_bytes : 0;
         buffer->append(iov, iovcnt, offset);
     };
-    return write_func(reactor, socket, n, send_fn, append_fn);
+    return reactor_write_impl(reactor, socket, n, send_fn, append_fn);
 }
 
 int Reactor::_writable_callback(Reactor *reactor, Event *ev) {
