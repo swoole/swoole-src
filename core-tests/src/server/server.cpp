@@ -3115,37 +3115,40 @@ TEST(server, task_worker2) {
 
     serv.onTask = [](Server *serv, EventData *task) -> int { return 0; };
 
+    serv.onManagerStart = [](Server *serv) {
+        swoole_timer_after(5000, [serv](TIMER_PARAMS) {
+            test::counter_set(31, 1);
+            serv->shutdown();
+        });
+    };
+
     serv.onPipeMessage = [](Server *serv, EventData *task) {
         EXPECT_MEMEQ(task->data, TEST_STR, strlen(TEST_STR));
-        test::counter_incr(7);
+        if (serv->is_task_worker()) {
+            test::counter_incr(7);
+            EXPECT_TRUE(serv->send_pipe_message(0, SW_STRL(TEST_STR)));
+        } else if (test::counter_incr(8) == 2) {
+            // Both the replacement worker and the pipe-message receiver have acknowledged completion.
+            serv->shutdown();
+        }
     };
 
     serv.onWorkerStart = [](Server *serv, Worker *worker) {
+        test::counter_incr(1);
+        if (worker->id == 1 && test::counter_incr(2) == 2) {
+            EXPECT_TRUE(serv->send_pipe_message(0, SW_STRL(TEST_STR)));
+        }
         if (worker->id == 0) {
             swoole_timer_after(50, [serv](TIMER_PARAMS) {
-                EventData ev;
-                ev.info = {};
-                ev.info.type = SW_SERVER_EVENT_SHUTDOWN;
-                ev.info.len = 0;
-                DEBUG() << "send SW_SERVER_EVENT_SHUTDOWN packet\n";
-                ASSERT_GT(serv->send_to_worker_from_worker(1, &ev, SW_PIPE_MASTER | SW_PIPE_NONBLOCK), 0);
-            });
-
-            swoole_timer_after(60,
-                               [serv](TIMER_PARAMS) { ASSERT_TRUE(serv->send_pipe_message(2, SW_STRL(TEST_STR))); });
-
-            swoole_timer_after(70, [serv](TIMER_PARAMS) {
-                EventData ev;
-                ev.info = {};
+                // Queue the invalid event before either acknowledgement can reach this worker.
+                EventData ev{};
                 ev.info.type = SW_SERVER_EVENT_SHUTDOWN + 99;
-                ev.info.len = 0;
-                DEBUG() << "send error type packet\n";
                 ASSERT_GT(serv->send_to_worker_from_worker(0, &ev, SW_PIPE_MASTER | SW_PIPE_NONBLOCK), 0);
+                ev.info.type = SW_SERVER_EVENT_SHUTDOWN;
+                ASSERT_GT(serv->send_to_worker_from_worker(1, &ev, SW_PIPE_MASTER | SW_PIPE_NONBLOCK), 0);
+                ASSERT_TRUE(serv->send_pipe_message(2, SW_STRL(TEST_STR)));
             });
-
-            swoole_timer_after(100, [serv](TIMER_PARAMS) { serv->shutdown(); });
         }
-        test::counter_incr(1);
         DEBUG() << "onWorkerStart: id=" << worker->id << "\n";
     };
 
@@ -3154,8 +3157,11 @@ TEST(server, task_worker2) {
     ASSERT_EQ(serv.create(), SW_OK);
     ASSERT_EQ(serv.start(), SW_OK);
 
-    ASSERT_EQ(test::counter_get(1), 4);  // onWorkerStart
-    ASSERT_EQ(test::counter_get(7), 1);  // onPipeMessage
+    ASSERT_EQ(test::counter_get(1), 4);   // onWorkerStart
+    ASSERT_EQ(test::counter_get(2), 2);   // task worker 1 was restarted
+    ASSERT_EQ(test::counter_get(7), 1);   // onPipeMessage
+    ASSERT_EQ(test::counter_get(8), 2);   // completion acknowledgements
+    ASSERT_EQ(test::counter_get(31), 0);  // no watchdog timeout
 }
 
 TEST(server, task_worker_3) {
@@ -3412,6 +3418,7 @@ TEST(server, task_worker4) {
     serv.worker_num = 2;
     serv.task_worker_num = 3;
     serv.task_enable_coroutine = 1;
+    test::counter_init();
 
     ListenPort *port = serv.add_port(SW_SOCK_TCP, TEST_HOST, 0);
     if (!port) {
@@ -3422,44 +3429,51 @@ TEST(server, task_worker4) {
     serv.onReceive = [](Server *server, RecvData *req) -> int { return SW_OK; };
 
     serv.onTask = [](Server *serv, EventData *task) -> int {
-        EXPECT_EQ(string(task->data, task->info.len), string(packet));
-        EXPECT_TRUE(serv->finish(task->data, task->info.len, 0, task));
+        const bool valid = string(task->data, task->info.len) == packet;
+        EXPECT_TRUE(valid);
+        const bool finished = serv->finish(task->data, task->info.len, 0, task);
+        EXPECT_TRUE(finished);
+        if (valid && finished) {
+            test::counter_incr(1);
+        }
         return 0;
     };
 
-    serv.onFinish = [](Server *serv, EventData *task) -> int {
-        EXPECT_EQ(string(task->data, task->info.len), string(packet));
-        return 0;
+    serv.onManagerStart = [](Server *serv) {
+        swoole_timer_after(5000, [serv](TIMER_PARAMS) {
+            test::counter_set(31, 1);
+            serv->shutdown();
+        });
     };
 
     ASSERT_EQ(serv.create(), SW_OK);
 
     serv.onWorkerStart = [&](Server *serv, Worker *worker) {
         if (worker->id == 1) {
-            int _dst_worker_id = 0;
-
+            int dst_worker_id = 0;
             EventData buf{};
-            memset(&buf.info, 0, sizeof(buf.info));
-            buf.info.len = strlen(packet);
-            memcpy(buf.data, packet, strlen(packet));
-            buf.info.ext_flags |= (SW_TASK_NONBLOCK | SW_TASK_COROUTINE);
-            buf.info.reactor_id = worker->id;
-            serv->get_task_worker_pool()->dispatch(&buf, &_dst_worker_id);
-            sleep(1);
-
-            EventData *task_result = serv->get_task_result();
-            sw_memset_zero(task_result, sizeof(*task_result));
-            memset(&buf.info, 0, sizeof(buf.info));
-            buf.info.len = strlen(packet);
-            memcpy(buf.data, packet, strlen(packet));
-            buf.info.reactor_id = worker->id;
-            serv->increment_tasking_num();
-            serv->get_task_worker_pool()->dispatch(&buf, &_dst_worker_id);
-            kill(serv->get_master_pid(), SIGTERM);
+            ASSERT_TRUE(Server::task_pack(&buf, packet, strlen(packet)));
+            // task_sync publishes the pending result slot before dispatching and waits for finish().
+            // A raw pool dispatch leaves the slot unclaimed, so finish() correctly rejects the result.
+            const bool received = serv->task_sync(&buf, &dst_worker_id, 2);
+            EXPECT_TRUE(received);
+            if (received) {
+                auto result = serv->get_task_result();
+                const bool valid = string(result->data, result->info.len) == packet;
+                EXPECT_TRUE(valid);
+                if (valid) {
+                    test::counter_incr(2);
+                }
+            }
+            serv->shutdown();
         }
     };
 
     ASSERT_EQ(serv.start(), 0);
+    // Child-process GoogleTest failures do not propagate to the parent test result.
+    EXPECT_EQ(test::counter_get(1), 1);
+    EXPECT_EQ(test::counter_get(2), 1);
+    EXPECT_EQ(test::counter_get(31), 0);
 }
 
 TEST(server, task_sync_multi_task) {
