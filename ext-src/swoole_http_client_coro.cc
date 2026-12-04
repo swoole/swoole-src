@@ -249,6 +249,18 @@ class Client {
         return true;
     }
 
+    // These fields are written verbatim into the request line or a header, including multipart headers.
+    static bool field_is_safe(const char *what, const char *value, size_t length) {
+        if (sw_unlikely(memchr(value, '\r', length) || memchr(value, '\n', length) || memchr(value, '\0', length))) {
+            zend_throw_exception_ex(swoole_http_client_coro_exception_ce,
+                                    SW_ERROR_INVALID_PARAMS,
+                                    "HTTP %s must not contain CR, LF or NUL bytes",
+                                    what);
+            return false;
+        }
+        return true;
+    }
+
     bool header_too_large(String *buffer) {
         if (sw_unlikely(buffer->length > SW_HTTP_HEADER_MAX_SIZE)) {
             zend_throw_exception_ex(
@@ -1456,6 +1468,9 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
             str_method = zmethod;
             _method = str_method.val();
             method_len = str_method.len();
+            if (!field_is_safe("request method", _method, method_len)) {
+                return false;
+            }
         } else {
             _method = zbody ? "POST" : "GET";
             method_len = strlen(_method);
@@ -1465,21 +1480,22 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
     }
 
     // ============ path & proxy ============
+    // The proxy URI and the Host header must use the same validated value.
+    const char *request_host = str_host.get() ? str_host.val() : host.c_str();
+    const size_t request_host_len = str_host.get() ? str_host.len() : host.length();
+    if (!field_is_safe("request path", path.c_str(), path.length()) ||
+        !field_is_safe("Host header", request_host, request_host_len)) {
+        return false;
+    }
     bool require_proxy_authentication = false;
     if (socket->http_proxy && !socket->ssl_is_enable()) {
         const static char *pre = "http://";
-        char *_host = (char *) host.c_str();
-        size_t _host_len = host.length();
-        if (str_host.get()) {
-            _host = str_host.val();
-            _host_len = str_host.len();
-        }
-        size_t proxy_uri_len = path.length() + _host_len + strlen(pre) + 10;
+        size_t proxy_uri_len = path.length() + request_host_len + strlen(pre) + 10;
         char *proxy_uri = (char *) emalloc(proxy_uri_len);
-        if (nullptr == memchr(_host, ':', _host_len)) {
-            proxy_uri_len = sw_snprintf(proxy_uri, proxy_uri_len, "%s%s:%u%s", pre, _host, port, path.c_str());
+        if (nullptr == memchr(request_host, ':', request_host_len)) {
+            proxy_uri_len = sw_snprintf(proxy_uri, proxy_uri_len, "%s%s:%u%s", pre, request_host, port, path.c_str());
         } else {
-            proxy_uri_len = sw_snprintf(proxy_uri, proxy_uri_len, "%s%s%s", pre, _host, path.c_str());
+            proxy_uri_len = sw_snprintf(proxy_uri, proxy_uri_len, "%s%s%s", pre, request_host, path.c_str());
         }
         buffer->append({{proxy_uri, proxy_uri_len}, " HTTP/1.1\r\n"});
         if (!socket->http_proxy->password.empty()) {
@@ -1495,21 +1511,12 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
     uint32_t keylen;
     int keytype;
 
-    // As much as possible to ensure that Host is the first header.
-    // See: http://tools.ietf.org/html/rfc7230#section-5.4
-    if (str_host.get()) {
-        add_headers(buffer, ZEND_STRL("Host"), str_host.val(), str_host.len());
+    // Keep Host first. Only the implicit Host needs a non-default port appended.
+    if (!str_host.get() && port != (ssl ? 443 : 80)) {
+        const auto host_with_port = std_string::format("%s:%u", request_host, port);
+        add_headers(buffer, ZEND_STRL("Host"), host_with_port.c_str(), host_with_port.length());
     } else {
-        // See: https://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.23
-        const std::string *_host;
-        std::string real_host;
-        if (!ssl ? port != 80 : port != 443) {
-            real_host = std_string::format("%s:%u", host.c_str(), port);
-            _host = &real_host;
-        } else {
-            _host = &host;
-        }
-        add_headers(buffer, ZEND_STRL("Host"), _host->c_str(), _host->length());
+        add_headers(buffer, ZEND_STRL("Host"), request_host, request_host_len);
     }
 
     if (ZVAL_IS_ARRAY(zheaders)) {
@@ -1540,6 +1547,10 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
             }
 
             zend::String str_value(zvalue);
+            if (!field_is_safe("header name", key, keylen) ||
+                !field_is_safe("header value", str_value.val(), str_value.len())) {
+                return false;
+            }
             add_headers(buffer, key, keylen, str_value.val(), str_value.len());
 
             if (SW_STRCASEEQ(key, keylen, "Connection")) {
@@ -1591,6 +1602,9 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
                     swoole_http_client_coro_exception_ce, SW_ERROR_INVALID_PARAMS, "HTTP cookie header is too large");
                 return false;
             }
+            if (!field_is_safe("cookie name", key, keylen)) {
+                return false;
+            }
             size_t encoded_value_len;
             zend::MemoryPtr<char> encoded_value(
                 php_swoole_url_encode(str_value.val(), str_value.len(), &encoded_value_len));
@@ -1622,11 +1636,14 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
         // ============ content-length ============
         size_t content_length = 0;
 
-        // calculate length before encode array
+        // Validate every part while computing Content-Length, before sending any request bytes.
         if (zbody && ZVAL_IS_ARRAY(zbody)) {
             SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zbody), key, keylen, keytype, zvalue)
             if (UNEXPECTED(HASH_KEY_IS_STRING != keytype || ZVAL_IS_NULL(zvalue))) {
                 continue;
+            }
+            if (!field_is_safe("multipart field name", key, keylen)) {
+                return false;
             }
             zend::String str_value(zvalue);
             // strlen("%.*s")*2 = 8
@@ -1663,6 +1680,11 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
                 }
                 if (!((ztype = zend::array_get(zvalue, known_strings.Type)))) {
                     continue;
+                }
+                if (!field_is_safe("multipart field name", Z_STRVAL_P(zname), Z_STRLEN_P(zname)) ||
+                    !field_is_safe("multipart filename", Z_STRVAL_P(zfilename), Z_STRLEN_P(zfilename)) ||
+                    !field_is_safe("multipart content type", Z_STRVAL_P(ztype), Z_STRLEN_P(ztype))) {
+                    return false;
                 }
                 // strlen("%.*s")*4 = 16
                 // header + body + CRLF(2)
