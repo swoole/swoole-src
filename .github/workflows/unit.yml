@@ -2,6 +2,13 @@ name: Unit Tests
 
 on:
   workflow_call:
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        description: 'AWS credentials exported to the Linux test run'
+      AWS_SECRET_ACCESS_KEY:
+        description: 'AWS credentials exported to the Linux test run'
+      AWS_REGION:
+        description: 'AWS region exported to the Linux test run'
 
 jobs:
   linux:

@@ -5,40 +5,39 @@ on: [push, pull_request]
 jobs:
   core:
     uses: ./.github/workflows/core.yml
-    secrets: inherit
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   compile:
     needs: core
     if: always()
     uses: ./.github/workflows/ext.yml
-    secrets: inherit
 
   unit:
     needs: compile
     if: always()
     uses: ./.github/workflows/unit.yml
-    secrets: inherit
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: ${{ secrets.AWS_REGION }}
 
   thread:
     needs: unit
     if: always()
     uses: ./.github/workflows/thread.yml
-    secrets: inherit
 
   iouring:
     needs: thread
     if: always()
     uses: ./.github/workflows/iouring.yml
-    secrets: inherit
 
   framework:
     needs: iouring
     if: always()
     uses: ./.github/workflows/framework.yml
-    secrets: inherit
 
   windows:
     needs: framework
     if: always()
     uses: ./.github/workflows/windows.yml
-    secrets: inherit
