@@ -51,6 +51,10 @@ static zend_object_handlers swoole_socket_coro_exception_handlers;
 
 struct SocketObject {
     SocketImpl *socket;
+    // The owner (e.g. HTTP client) releases the connection through its own close routine,
+    // so closing the Socket object directly stays symmetric with closing the owner.
+    bool (*owner_close)(void *ctx);
+    void *owner_close_ctx;
     zval zstream;
     zend_object std;
 };
@@ -879,6 +883,12 @@ SW_API SocketImpl *php_swoole_get_socket(const zval *zobject) {
     SW_ASSERT(Z_OBJCE_P(zobject) == swoole_socket_coro_ce);
     auto *sock = socket_coro_fetch_object(Z_OBJ_P(zobject));
     return sock->socket;
+}
+
+SW_API void php_swoole_socket_set_owner_close(zval *zsocket, bool (*owner_close)(void *), void *ctx) {
+    auto *sock = socket_coro_fetch_object(Z_OBJ_P(zsocket));
+    sock->owner_close = owner_close;
+    sock->owner_close_ctx = ctx;
 }
 
 SW_API bool php_swoole_socket_is_closed(const zval *zobject) {
@@ -1869,7 +1879,11 @@ static PHP_METHOD(swoole_socket_coro, close) {
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "must call constructor first");
     }
     bool closed;
-    if (!Z_ISUNDEF(sock->zstream)) {
+    if (sock->owner_close) {
+        // The owner's close may defer the native close (e.g. while its callback is running);
+        // it owns the release path, so do not close the descriptor here.
+        closed = sock->owner_close(sock->owner_close_ctx);
+    } else if (!Z_ISUNDEF(sock->zstream)) {
         closed = sock->socket->close([sock](CoSocket *closing) {
             php_stream *stream = nullptr;
             php_stream_from_zval_no_verify(stream, &sock->zstream);

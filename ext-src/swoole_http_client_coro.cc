@@ -1141,6 +1141,7 @@ bool Client::connect() {
     ZVAL_OBJ(&zsocket, object);
     socket = php_swoole_get_socket(&zsocket);
     socket->set_dtor([this](Socket *_socket) { socket_dtor(); });
+    php_swoole_socket_set_owner_close(&zsocket, [](void *ctx) { return static_cast<Client *>(ctx)->close(); }, this);
 
     if (ssl && !socket->enable_ssl_encrypt()) {
         set_error(socket->errCode, socket->errMsg, HTTP_ESTATUS_CONNECT_FAILED);
@@ -2106,6 +2107,8 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
                          completed);
 
         if (sw_unlikely(socket->get_socket()->close_wait)) {
+            // The owner requested close from a callback; surface it as a canceled request.
+            socket->set_err(ECANCELED);
             success = false;
             break;
         }
@@ -2326,6 +2329,8 @@ void Client::socket_dtor() {
     socket = nullptr;
     zend_update_property_bool(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("connected"), 0);
     zend_update_property_null(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("socket"));
+    // The Socket object may outlive this client in userland; never leave a dangling owner behind.
+    php_swoole_socket_set_owner_close(&zsocket, nullptr, nullptr);
     zval_ptr_dtor(&zsocket);
     ZVAL_NULL(&zsocket);
 }
