@@ -2138,7 +2138,14 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
             ctx->set_compression_method((char *) nv.value, nv.valuelen);
         }
 #endif
-        add_assoc_stringl_ex(zheader, (char *) nv.name, nv.namelen, (char *) nv.value, nv.valuelen);
+        // Preserve repeated custom fields just as the HTTP/1 request parser does.
+        if (nv.namelen > 2 && nv.name[0] == 'x' && nv.name[1] == '-') {
+            zval value;
+            ZVAL_STRINGL(&value, (const char *) nv.value, nv.valuelen);
+            zend::array_add_or_merge(zheader, (const char *) nv.name, nv.namelen, &value);
+        } else {
+            add_assoc_stringl_ex(zheader, (char *) nv.name, nv.namelen, (char *) nv.value, nv.valuelen);
+        }
     }
     return SW_OK;
 }
