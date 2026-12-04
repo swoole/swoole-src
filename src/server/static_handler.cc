@@ -264,6 +264,11 @@ bool StaticHandler::try_serve() {
         params = (char *) memchr(url, '#', url_length);
     }
     size_t n = params ? params - url : url_length;
+    // The path is appended to document_root verbatim: without a leading '/' it would name a sibling of the
+    // document root ("/var/www" + "2/x" == "/var/www2/x"). Only origin-form targets are served as files.
+    if (n == 0 || url[0] != '/') {
+        return false;
+    }
 
     const std::string &document_root = serv->get_document_root();
     const size_t l_document_root = document_root.length();
