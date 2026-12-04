@@ -176,6 +176,14 @@ streams still update the HPACK decoder and consume connection receive credit,
 so they cannot desynchronize existing requests. The connection closes after
 its existing responses finish, or when a send deadline expires.
 
+`Response::reset()` sends RST_STREAM for one response and leaves the connection
+open for other streams. Within the send deadline, it waits for output buffer
+space and for header blocks already waiting to be sent. Outside a coroutine, the
+asynchronous server can't wait: if the output buffer is full or an earlier
+header block is still waiting, it returns false and the response stays
+writable. After `goaway()`, a successful reset of the last stream closes the
+connection.
+
 A coroutine HTTP server applies its `write_timeout` setting to accepted sockets.
 One `write()`, `end()` or `sendfile()` operation shares a deadline across waiting
 for the write lock, window credit and socket capacity. The asynchronous server
