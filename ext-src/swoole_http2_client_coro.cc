@@ -161,6 +161,11 @@ class Client {
         update_error_properties(socket_->errCode, socket_->errMsg);
     }
 
+    // I/O can resume after a concurrent close has detached socket_; report from the staged socket.
+    void io_error(const SocketImpl *socket) const {
+        update_error_properties(socket->errCode, socket->errMsg);
+    }
+
     void nghttp2_error(int code, const char *msg) const {
         update_error_properties(code, std_string::format("%s with error: %s", msg, nghttp2_strerror(code)).c_str());
     }
@@ -230,13 +235,20 @@ class Client {
     bool has_deferred_disconnect_error() const {
         return preserve_disconnect_error;
     }
-    bool close() const;
+    bool close();
     bool request_close();
     void socket_dtor();
 
     ~Client() {
         cancel_drain_timer();
         close();
+        // close() failed: the hooks capture this dying client, and the socket may outlive it in userland.
+        if (sw_unlikely(socket_)) {
+            socket_->set_dtor(nullptr);
+            php_swoole_socket_set_owner_close(&zsocket, nullptr, nullptr);
+            zval_ptr_dtor(&zsocket);
+            ZVAL_NULL(&zsocket);
+        }
     }
 
   private:
@@ -586,6 +598,8 @@ void Client::socket_dtor() {
     }
     zend_update_property_bool(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("connected"), 0);
     zend_update_property_null(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("socket"));
+    // The Socket object may outlive this client in userland; never leave a dangling owner behind.
+    php_swoole_socket_set_owner_close(&zsocket, nullptr, nullptr);
     zval_ptr_dtor(&zsocket);
     ZVAL_NULL(&zsocket);
 }
@@ -608,6 +622,8 @@ bool Client::connect() {
     ZVAL_OBJ(&zsocket, object);
     socket_ = php_swoole_get_socket(&zsocket);
     socket_->set_dtor([this](Socket *_socket) { socket_dtor(); });
+    php_swoole_socket_set_owner_close(
+        &zsocket, [](void *ctx) { return static_cast<Client *>(ctx)->request_close(); }, this);
     socket_->set_zero_copy(true);
     if (open_ssl && !socket_->enable_ssl_encrypt()) {
         io_error();
@@ -682,19 +698,16 @@ bool Client::connect() {
     return true;
 }
 
-bool Client::close() const {
-    /*
-     * The socket_ pointer MUST be staged,
-     * when client close the member variable may be set to nullptr in socket dtor
-     */
+bool Client::close() {
+    // Retain the PHP Socket until the close barrier and error-property updates have completed.
+    zend::Variable socket_guard(&zsocket);
+
     SocketImpl *_socket = socket_;
     if (_socket == nullptr) {
         update_error_properties(EBADF, strerror(EBADF));
         return false;
     }
-    // Retain the PHP Socket until the close barrier and error-property updates have completed.
-    zend::Variable socket_guard;
-    ZVAL_COPY(socket_guard.ptr(), &zsocket);
+
     zend_update_property_bool(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("connected"), 0);
     if (!_socket->close()) {
         update_error_properties(_socket->errCode, _socket->errMsg);
@@ -899,7 +912,7 @@ ReturnCode Client::receive_frame(
             return SW_CLOSE;
         }
         socket->set_err(read_lock->get_error() == Channel::ERROR_CANCELED ? ECANCELED : ETIMEDOUT);
-        io_error();
+        io_error(socket);
         return SW_ERROR;
     }
     ON_SCOPE_EXIT {
@@ -931,7 +944,7 @@ ReturnCode Client::receive_frame(
         timeout = deadline - http2_client_now();
         if (timeout <= 0) {
             socket->set_err(ETIMEDOUT);
-            io_error();
+            io_error(socket);
             return SW_ERROR;
         }
     }
@@ -945,7 +958,7 @@ ReturnCode Client::receive_frame(
         if (upload != 0 && socket->errCode == 0) {
             socket->set_err(ECONNRESET);
         }
-        io_error();
+        io_error(socket);
         if (socket->get_socket()->close_wait || (is_draining() && (received == 0 || socket->errCode != ECANCELED))) {
             close();
             return SW_CLOSE;
@@ -2251,7 +2264,7 @@ static void http2_client_coro_recv(INTERNAL_FUNCTION_PARAMETERS, bool pipeline_r
             remaining = deadline - http2_client_now();
             if (remaining <= 0) {
                 socket->set_err(ETIMEDOUT);
-                h2c->io_error();
+                h2c->io_error(socket);
                 RETURN_FALSE;
             }
         }

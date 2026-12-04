@@ -1141,6 +1141,7 @@ bool Client::connect() {
     ZVAL_OBJ(&zsocket, object);
     socket = php_swoole_get_socket(&zsocket);
     socket->set_dtor([this](Socket *_socket) { socket_dtor(); });
+    php_swoole_socket_set_owner_close(&zsocket, [](void *ctx) { return static_cast<Client *>(ctx)->close(); }, this);
 
     if (ssl && !socket->enable_ssl_encrypt()) {
         set_error(socket->errCode, socket->errMsg, HTTP_ESTATUS_CONNECT_FAILED);
@@ -2106,6 +2107,8 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
                          completed);
 
         if (sw_unlikely(socket->get_socket()->close_wait)) {
+            // The owner requested close from a callback; surface it as a canceled request.
+            socket->set_err(ECANCELED);
             success = false;
             break;
         }
@@ -2326,6 +2329,8 @@ void Client::socket_dtor() {
     socket = nullptr;
     zend_update_property_bool(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("connected"), 0);
     zend_update_property_null(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("socket"));
+    // The Socket object may outlive this client in userland; never leave a dangling owner behind.
+    php_swoole_socket_set_owner_close(&zsocket, nullptr, nullptr);
     zval_ptr_dtor(&zsocket);
     ZVAL_NULL(&zsocket);
 }
@@ -2336,7 +2341,10 @@ void Client::socket_dtor() {
  * The client, mysql client, http2 client also need to follow this coding convention.
  */
 bool Client::close(const bool should_be_reset) {
-    SW_CLIENT_GET_SOCKET_SAFE(_socket, &zsocket);
+    // socket_dtor() drops zsocket, but other close callers can still be returning through this frame.
+    zend::Variable socket_guard(&zsocket);
+
+    SocketImpl *_socket = socket;
     if (!_socket) {
         return false;
     }
@@ -2345,8 +2353,6 @@ bool Client::close(const bool should_be_reset) {
         return true;
     }
 
-    // socket_dtor() drops zsocket, but other close callers can still be returning through this frame.
-    zend::Variable socket_guard(&zsocket);
     zend_update_property_bool(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("connected"), 0);
     if (!_socket->close()) {
         php_swoole_socket_set_error_properties(zobject, _socket);
@@ -2360,6 +2366,13 @@ bool Client::close(const bool should_be_reset) {
 
 Client::~Client() {
     close();
+    // close() failed or was deferred: the hooks capture this dying client, and the socket may outlive it in userland.
+    if (sw_unlikely(socket)) {
+        socket->set_dtor(nullptr);
+        php_swoole_socket_set_owner_close(&zsocket, nullptr, nullptr);
+        zval_ptr_dtor(&zsocket);
+        ZVAL_NULL(&zsocket);
+    }
     delete body;
     delete tmp_write_buffer;
     delete write_func;

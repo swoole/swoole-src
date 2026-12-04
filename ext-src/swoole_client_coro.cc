@@ -102,6 +102,13 @@ static void client_coro_free_object(zend_object *object) {
     if (client->socket) {
         zend::Variable socket_guard(&client->zsocket);
         client->socket->close();
+        // close() failed: the hooks capture this dying client, and the socket may outlive it in userland.
+        if (sw_unlikely(client->socket)) {
+            client->socket->set_dtor(nullptr);
+            php_swoole_socket_set_owner_close(&client->zsocket, nullptr, nullptr);
+            zval_ptr_dtor(&client->zsocket);
+            ZVAL_NULL(&client->zsocket);
+        }
     }
     zend_object_std_dtor(&client->std);
 }
@@ -132,8 +139,29 @@ static void client_coro_socket_dtor(ClientCoroObject *client) {
     client->socket = nullptr;
     zend_update_property_null(Z_OBJCE_P(&client->zobject), Z_OBJ_P(&client->zobject), ZEND_STRL("socket"));
     zend_update_property_bool(Z_OBJCE_P(&client->zobject), Z_OBJ_P(&client->zobject), ZEND_STRL("connected"), 0);
+    // The Socket object may outlive this client in userland; never leave a dangling owner behind.
+    php_swoole_socket_set_owner_close(&client->zsocket, nullptr, nullptr);
     zval_ptr_dtor(&client->zsocket);
     ZVAL_NULL(&client->zsocket);
+}
+
+static bool client_coro_close(ClientCoroObject *client) {
+    // The release hook clears the Client's Socket reference; retain it through the close barrier.
+    zend::Variable socket_guard(&client->zsocket);
+    
+    SocketImpl *_socket = client->socket;
+    if (!_socket) {
+        php_swoole_socket_set_error_properties(
+            &client->zobject, SW_ERROR_CLIENT_NO_CONNECTION, swoole_strerror(SW_ERROR_CLIENT_NO_CONNECTION));
+        return false;
+    }
+
+    zend_update_property_bool(Z_OBJCE_P(&client->zobject), Z_OBJ_P(&client->zobject), ZEND_STRL("connected"), 0);
+    if (!_socket->close()) {
+        php_swoole_socket_set_error_properties(&client->zobject, _socket);
+        return false;
+    }
+    return true;
 }
 
 static SocketImpl *client_coro_create_socket(zval *zobject, zend_long type) {
@@ -148,6 +176,8 @@ static SocketImpl *client_coro_create_socket(zval *zobject, zend_long type) {
     auto *socket = php_swoole_get_socket(&client->zsocket);
 
     socket->set_dtor([client](CoSocket *_socket) { client_coro_socket_dtor(client); });
+    php_swoole_socket_set_owner_close(
+        &client->zsocket, [](void *ctx) { return client_coro_close(static_cast<ClientCoroObject *>(ctx)); }, client);
 
     zend_update_property_long(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("fd"), socket->get_fd());
     zend_update_property(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("socket"), &client->zsocket);
@@ -576,15 +606,7 @@ static PHP_METHOD(swoole_client_coro, getpeername) {
 }
 
 static PHP_METHOD(swoole_client_coro, close) {
-    CLIENT_CORO_GET_SOCKET_SAFE(_socket);
-    // The release hook clears the Client's Socket reference; retain it through the close barrier.
-    zend::Variable socket_guard(&client_coro_get_client(ZEND_THIS)->zsocket);
-    zend_update_property_bool(Z_OBJCE_P(ZEND_THIS), Z_OBJ_P(ZEND_THIS), ZEND_STRL("connected"), 0);
-    if (!_socket->close()) {
-        php_swoole_socket_set_error_properties(ZEND_THIS, _socket);
-        RETURN_FALSE;
-    }
-    RETURN_TRUE;
+    RETURN_BOOL(client_coro_close(client_coro_get_client(ZEND_THIS)));
 }
 
 static PHP_METHOD(swoole_client_coro, enableSSL) {
