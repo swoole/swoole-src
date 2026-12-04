@@ -2,6 +2,9 @@ name: Core Tests
 
 on:
   workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        description: 'Codecov upload token for the coverage step'
 
 env:
   CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
