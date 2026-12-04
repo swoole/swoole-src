@@ -52,7 +52,11 @@ unsigned long php_ssh2_parse_fopen_modes(char *openmode) {
     unsigned long flags = 0;
 
     if (strchr(openmode, 'a')) {
-        flags |= LIBSSH2_FXF_APPEND;
+        flags |= LIBSSH2_FXF_WRITE | LIBSSH2_FXF_APPEND | LIBSSH2_FXF_CREAT;
+    }
+
+    if (strchr(openmode, 'c')) {
+        flags |= LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT;
     }
 
     if (strchr(openmode, 'w')) {
