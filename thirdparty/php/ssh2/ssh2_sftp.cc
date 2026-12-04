@@ -21,6 +21,7 @@
 #include "php_swoole_ssh2_hook.h"
 
 BEGIN_EXTERN_C()
+#include "ext/standard/php_filestat.h"
 #include "ext/standard/php_string.h"
 END_EXTERN_C()
 
@@ -739,6 +740,39 @@ PHP_FUNCTION(ssh2_sftp_rename) {
         LIBSSH2_SFTP_RENAME_OVERWRITE | LIBSSH2_SFTP_RENAME_ATOMIC | LIBSSH2_SFTP_RENAME_NATIVE));
 }
 /* }}} */
+
+#ifdef PHP_SSH2_SFTP_POSIX_RENAME
+/* {{{ proto bool ssh2_sftp_posix_rename(resource sftp, string from, string to)
+ */
+PHP_FUNCTION(ssh2_sftp_posix_rename) {
+    php_ssh2_sftp_data *data;
+    zval *zsftp;
+    zend_string *src, *dst;
+
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "rSS", &zsftp, &src, &dst) == FAILURE) {
+        return;
+    }
+
+    if ((data = (php_ssh2_sftp_data *) zend_fetch_resource(Z_RES_P(zsftp), PHP_SSH2_SFTP_RES_NAME, le_ssh2_sftp)) ==
+        NULL) {
+        RETURN_FALSE;
+    }
+
+    if (!php_ssh2_session_is_open(data->session_rsrc)) {
+        RETURN_FALSE;
+    }
+
+    auto session = data->session;
+
+    // A server without the extension makes libssh2 return a positive LIBSSH2_FX_OP_UNSUPPORTED
+    if (libssh2_sftp_posix_rename_ex(data->sftp, src->val, src->len, dst->val, dst->len) != 0) {
+        RETURN_FALSE;
+    }
+    php_clear_stat_cache(0, NULL, 0);
+    RETURN_TRUE;
+}
+/* }}} */
+#endif
 
 /* {{{ proto bool ssh2_sftp_unlink(resource sftp, string filename)
  */
