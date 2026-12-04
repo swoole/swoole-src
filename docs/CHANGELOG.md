@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Unregister Timer callbacks when detaching from a Reactor or freeing the Timer, and prevent an old Reactor from freeing a detached or rebound Timer.
 - Preserve the parent's signalfd registration when cleaning up a fork child, avoiding lost child-exit notifications and warnings from another thread's reactor.
 - Store Reactor end-of-loop callbacks and exit conditions in fixed contiguous arrays, retaining priority order and avoiding per-entry tree allocations.
 - Update Server send-queue statistics after short vectored writes, including progress made before backpressure.
