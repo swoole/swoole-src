@@ -1299,6 +1299,11 @@ static PHP_METHOD(swoole_http_response, status) {
         RETURN_FALSE;
     }
 
+    // The reason phrase is written into the status line verbatim: CR, LF or NUL would split the response.
+    if (reason && swoole_http_has_crlf(ZSTR_VAL(reason), ZSTR_LEN(reason))) {
+        RETURN_FALSE;
+    }
+
     ctx->response.status = http_status;
     zend_string *new_reason = reason && ZSTR_LEN(reason) > 0 ? zend_string_copy(reason) : nullptr;
     if (ctx->response.reason) {
