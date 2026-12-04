@@ -196,3 +196,47 @@ TEST(http_proxy, parse_response) {
               SW_HTTP_PROXY_RESPONSE_READY);
     ASSERT_EQ(response_length, sizeof(response_without_reason) - 1);
 }
+
+TEST(http_request, content_length_is_strict) {
+    using swoole::String;
+    auto parse = [](const char *headers, swoole::http_server::Request &request) {
+        request.buffer_ = new String("POST / HTTP/1.1\r\nHost: localhost\r\n");
+        request.buffer_->append(headers, strlen(headers));
+        request.buffer_->append(SW_STRL("\r\n"));
+        ASSERT_EQ(request.get_protocol(), SW_OK);
+        ASSERT_EQ(request.get_header_length(), SW_OK);
+        request.parse_header_info();
+    };
+    auto cleanup = [](swoole::http_server::Request &request) {
+        delete request.buffer_;
+        request.buffer_ = nullptr;
+    };
+
+    // Valid: digits with optional surrounding whitespace, or the same value repeated.
+    for (const char *headers : {"Content-Length: 42\r\n",
+                                "Content-Length:\t42 \r\n",
+                                "content-length: 42\r\nContent-Length: 42\r\n"}) {
+        swoole::http_server::Request request;
+        parse(headers, request);
+        EXPECT_FALSE(request.excepted) << headers;
+        EXPECT_TRUE(request.known_length) << headers;
+        EXPECT_EQ(request.content_length_, 42u) << headers;
+        cleanup(request);
+    }
+
+    // Any of these would let a front proxy and Swoole frame the body differently (request smuggling).
+    for (const char *headers : {"Content-Length: 42abc\r\n",
+                                "Content-Length: 0x2a\r\n",
+                                "Content-Length: -1\r\n",
+                                "Content-Length: +42\r\n",
+                                "Content-Length: 4 2\r\n",
+                                "Content-Length: 42, 42\r\n",
+                                "Content-Length:\r\n",
+                                "Content-Length: 99999999999999999999\r\n",
+                                "Content-Length: 42\r\nContent-Length: 43\r\n"}) {
+        swoole::http_server::Request request;
+        parse(headers, request);
+        EXPECT_TRUE(request.excepted) << headers;
+        cleanup(request);
+    }
+}
