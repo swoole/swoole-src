@@ -6,6 +6,9 @@ on:
       CODECOV_TOKEN:
         description: 'Codecov upload token for the coverage step'
 
+permissions:
+  contents: read
+
 env:
   CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 

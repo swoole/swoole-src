@@ -3,6 +3,9 @@ name: Framework Tests
 on:
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
   linux:
     runs-on: ubuntu-latest

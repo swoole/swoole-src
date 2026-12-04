@@ -2,6 +2,9 @@ name: Windows tests
 on:
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
   windows-tests:
     name: Unit Test on Windows
