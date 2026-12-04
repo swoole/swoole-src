@@ -19,7 +19,7 @@ jobs:
         ts: [ 'ts' ]
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -30,7 +30,7 @@ jobs:
           git config --global core.eol lf
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@2.40.0
         with:
           php-version: '8.4'
           coverage: none
@@ -40,7 +40,7 @@ jobs:
 
       - name: Cache PHP deps and devpack
         id: cache-php
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         with:
           path: |
             C:\tools\phpdev\deps
