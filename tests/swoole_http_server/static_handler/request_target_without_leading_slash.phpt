@@ -11,8 +11,8 @@ use Swoole\Http\Request;
 use Swoole\Http\Response;
 use Swoole\Http\Server;
 
-$doc1_root = __DIR__ . '/docroot';
-$doc2_root = __DIR__ . '/docroot2';
+$doc1_root = sys_get_temp_dir() . '/swoole-static-target-' . bin2hex(random_bytes(8));
+$doc2_root = $doc1_root . '2';
 mkdir($doc1_root);
 mkdir($doc2_root);
 file_put_contents($doc1_root . '/public.txt', 'public');
