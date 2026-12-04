@@ -32,8 +32,10 @@ function worker_pid(int $port): string
 
 foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
     $pm             = new ProcessManager();
-    $pm->parentFunc = function () use ($pm) {
-        Co\run(function () use ($pm) {
+    $full           = new Swoole\Atomic();
+    $closed         = new Swoole\Atomic();
+    $pm->parentFunc = function () use ($pm, $full, $closed) {
+        Co\run(function () use ($pm, $full, $closed) {
             $port = $pm->getFreePort();
             $pid  = worker_pid($port);
 
@@ -53,23 +55,28 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
                 ],
             ];
             foreach ($cases as [$request, $upload]) {
-                // Keep the receive window much smaller than the response, so the output still fills without reading.
-                // A window below the loopback MSS can delay window updates on macOS and stall the later drain.
+                // Keep a tiny receive window until rejection: a larger window can drain the server's queue between
+                // BufferFull and the upload, allowing a normal 413 instead of exercising the failed-send branch.
                 $socket = new Socket(AF_INET, SOCK_STREAM, 0);
-                Assert::true($socket->setOption(SOL_SOCKET, SO_RCVBUF, 64 * 1024));
+                Assert::true($socket->setOption(SOL_SOCKET, SO_RCVBUF, 4096));
                 Assert::true($socket->connect('127.0.0.1', $port, 2));
+                // One DATA frame must exceed the receive window by enough that kernel buffering cannot clear
+                // overflow between BufferFull and the rejected upload, even with macOS loopback autotuning.
                 $request = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
-                    . http2_frame(4, 0, 0, pack('nN', 4, 0x7FFFFFFF))
+                    . http2_frame(4, 0, 0, pack('nNnN', 4, 0x7FFFFFFF, 5, 1024 * 1024))
                     . http2_frame(8, 0, 0, pack('N', 0x7FFF0000))
                     . $request;
                 Assert::same($socket->sendAll($request), strlen($request));
                 // Wait for actual backpressure instead of assuming a fixed delay filled the output buffer.
-                Assert::true($pm->wait());
+                Assert::true($full->wait(10));
                 Assert::same($socket->sendAll($upload), strlen($upload));
 
                 // Keep the receive buffer full until the worker has processed the rejected upload and closed it.
                 // Draining it immediately can make room for a valid 413 response instead of exercising send failure.
-                Assert::true($pm->wait());
+                // BufferFull may be rearmed while output progresses. Only onClose can satisfy this wait.
+                Assert::true($closed->wait(10));
+                // Enlarge only after rejection, so draining on macOS does not retain a sub-MSS receive window.
+                Assert::true($socket->setOption(SOL_SOCKET, SO_RCVBUF, 256 * 1024));
 
                 // The server can't queue the 413 and RST_STREAM, so it closes the connection rather than leave the
                 // upload unanswered.
@@ -85,8 +92,9 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
         });
         $pm->kill();
     };
-    $pm->childFunc = function () use ($pm, $mode) {
+    $pm->childFunc = function () use ($pm, $mode, $full, $closed) {
         $blockedFd = null;
+        $fullNotified = false;
         $server = new Swoole\Http\Server('127.0.0.1', $pm->getFreePort(), $mode);
         $server->set([
             'worker_num'          => 1,
@@ -99,16 +107,37 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
         $server->on($mode === SWOOLE_PROCESS ? 'Start' : 'WorkerStart', function () use ($pm) {
             $pm->wakeup();
         });
-        $server->on('BufferFull', fn () => $pm->wakeup());
-        $server->on('Close', function ($server, $fd) use ($pm, &$blockedFd) {
-            if ($fd === $blockedFd) {
-                $blockedFd = null;
-                $pm->wakeup();
+        $server->on('BufferFull', function ($server, $fd) use ($full, &$blockedFd, &$fullNotified) {
+            if ($fd === $blockedFd && !$fullNotified) {
+                $fullNotified = true;
+                // Full is an early high-water notification. Wait until kernel buffering has stopped making
+                // progress and the remaining queue is still above the send limit before injecting the upload.
+                $previous = null;
+                Swoole\Timer::tick(1, function ($timer) use ($server, $fd, $full, &$previous) {
+                    $info = $server->getClientInfo($fd);
+                    if ($info === false) {
+                        Swoole\Timer::clear($timer);
+                        return;
+                    }
+                    $queued = $info['send_queued_bytes'];
+                    if ($queued > 64 * 1024 && $queued === $previous) {
+                        Swoole\Timer::clear($timer);
+                        $full->wakeup();
+                    }
+                    $previous = $queued;
+                });
             }
         });
-        $server->on('Request', function ($request, $response) use (&$blockedFd) {
+        $server->on('Close', function ($server, $fd) use ($closed, &$blockedFd) {
+            if ($fd === $blockedFd) {
+                $blockedFd = null;
+                $closed->wakeup();
+            }
+        });
+        $server->on('Request', function ($request, $response) use (&$blockedFd, &$fullNotified) {
             if ($request->server['request_uri'] === '/large') {
                 $blockedFd = $request->fd;
+                $fullNotified = false;
             }
             $response->end($request->server['request_uri'] === '/pid' ? (string) getmypid() : str_repeat('a', RESPONSE_SIZE));
         });
