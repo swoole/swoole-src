@@ -10,6 +10,9 @@ on:
       AWS_REGION:
         description: 'AWS region exported to the Linux test run'
 
+permissions:
+  contents: read
+
 jobs:
   linux:
     if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[unit]')"
