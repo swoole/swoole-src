@@ -35,6 +35,7 @@ ZEND_FUNCTION(ssh2_sftp_rmdir);
 ZEND_FUNCTION(ssh2_sftp_chmod);
 ZEND_FUNCTION(ssh2_sftp_stat);
 ZEND_FUNCTION(ssh2_sftp_lstat);
+ZEND_FUNCTION(ssh2_sftp_scandir);
 ZEND_FUNCTION(ssh2_sftp_symlink);
 ZEND_FUNCTION(ssh2_sftp_readlink);
 ZEND_FUNCTION(ssh2_sftp_realpath);
