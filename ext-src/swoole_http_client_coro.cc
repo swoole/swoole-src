@@ -2105,7 +2105,8 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
                          total_bytes,
                          completed);
 
-        if (sw_unlikely(socket->get_socket()->close_wait)) {
+        // A parser callback (write_func) may have closed $client->socket directly, which runs socket_dtor().
+        if (sw_unlikely(!socket || socket->get_socket()->close_wait)) {
             success = false;
             break;
         }
@@ -2144,6 +2145,11 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
     }
 
     if (!success) {
+        if (!socket) {
+            php_swoole_socket_set_error_properties(zobject, ECANCELED);
+            zend::object_set(zobject, ZEND_STRL("statusCode"), HTTP_ESTATUS_SERVER_RESET);
+            return false;
+        }
         if (write_func_aborted) {
             socket->set_err(ECANCELED);
         }
