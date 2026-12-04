@@ -81,6 +81,10 @@ static Signal signals[SW_SIGNO_MAX];
 static bool triggered_signals[SW_SIGNO_MAX];
 static struct sigaction origin_actions[SW_SIGNO_MAX];
 
+bool swoole_signal_is_valid(int64_t signo) {
+    return signo > 0 && signo < SW_SIGNO_MAX && signo != SIGKILL && signo != SIGSTOP;
+}
+
 char *swoole_signal_to_str(int sig) {
     static char buf[64];
     snprintf(buf, sizeof(buf), "%s", strsignal(sig));

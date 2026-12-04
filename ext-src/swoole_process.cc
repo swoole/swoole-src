@@ -489,13 +489,12 @@ static PHP_METHOD(swoole_process, signal) {
         RETURN_FALSE;
     }
 
-    if (signo <= 0 || signo >= SW_SIGNO_MAX) {
-        php_swoole_fatal_error(E_WARNING, "invalid signal number [" ZEND_LONG_FMT "]", signo);
-        RETURN_FALSE;
-    }
-
-    if (signo == SIGKILL || signo == SIGSTOP) {
-        php_swoole_fatal_error(E_WARNING, "signal [" ZEND_LONG_FMT "] cannot be caught or ignored", signo);
+    if (!swoole_signal_is_valid(signo)) {
+        if (signo == SIGKILL || signo == SIGSTOP) {
+            php_swoole_fatal_error(E_WARNING, "signal [" ZEND_LONG_FMT "] cannot be caught or ignored", signo);
+        } else {
+            php_swoole_fatal_error(E_WARNING, "invalid signal number [" ZEND_LONG_FMT "]", signo);
+        }
         RETURN_FALSE;
     }
 
