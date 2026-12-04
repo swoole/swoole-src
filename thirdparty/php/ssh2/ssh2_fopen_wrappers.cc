@@ -344,7 +344,9 @@ php_url *php_ssh2_parse_url(const char *path) {
         /* Starting with 5.6.28, 7.0.13 need to be clean, else php_url_parse will fail */
         char *tmp = estrdup(path);
 
-        strcpy(tmp + (h - path), h + sizeof("Resource id #") - 1);
+        // The regions overlap, so strcpy() is not allowed here
+        const char *rest = h + sizeof("Resource id #") - 1;
+        memmove(tmp + (h - path), rest, strlen(rest) + 1);
         resource = php_url_parse(tmp);
         efree(tmp);
     } else {

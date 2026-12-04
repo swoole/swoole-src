@@ -512,15 +512,29 @@ static int php_ssh2_sftp_rename(
         return 0;
     }
 
-    // A resource ID destination must name the source's SSH session or an SFTP handle on it
+    // The rename always runs on the source's session, so the destination must not name another endpoint.
+    // A resource ID destination must name the source's SSH session or an SFTP handle on it.
+    // A host name destination must match the source's host name and port when the source is not a resource ID.
     bool same_session = true;
-    if (resource_to->host &&
-        is_numeric_string(ZSTR_VAL(resource_to->host), ZSTR_LEN(resource_to->host), &resource_id, NULL, 0) == IS_LONG &&
-        resource_id != rsrc->handle) {
-        zval *zresource = zend_hash_index_find(&EG(regular_list), resource_id);
-        php_ssh2_sftp_data *sftp_data =
-            zresource ? (php_ssh2_sftp_data *) zend_fetch_resource(Z_RES_P(zresource), NULL, le_ssh2_sftp) : NULL;
-        same_session = sftp_data && sftp_data->session_rsrc == rsrc;
+    if (resource_to->host) {
+        if (is_numeric_string(ZSTR_VAL(resource_to->host), ZSTR_LEN(resource_to->host), &resource_id, NULL, 0) ==
+            IS_LONG) {
+            if (resource_id != rsrc->handle) {
+                zval *zresource = zend_hash_index_find(&EG(regular_list), resource_id);
+                php_ssh2_sftp_data *sftp_data =
+                    zresource ? (php_ssh2_sftp_data *) zend_fetch_resource(Z_RES_P(zresource), NULL, le_ssh2_sftp)
+                              : NULL;
+                same_session = sftp_data && sftp_data->session_rsrc == rsrc;
+            }
+        } else if (resource->host &&
+                   is_numeric_string(ZSTR_VAL(resource->host), ZSTR_LEN(resource->host), &resource_id, NULL, 0) !=
+                       IS_LONG) {
+            same_session = zend_string_equals_ci(resource->host, resource_to->host) &&
+                           (resource_to->port ? resource_to->port : 22) == (resource->port ? resource->port : 22);
+        }
+    }
+    if (!same_session) {
+        php_error_docref(NULL, E_WARNING, "Cannot rename to a different SSH connection");
     }
 
     if (same_session) {

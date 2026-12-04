@@ -41,7 +41,7 @@ Co\run(function (): void {
     }
     $other   = ssh2_sftp($otherSession);
     $otherId = (int) $other;
-    var_dump(rename("ssh2.sftp://{$id}{$path}-f", "ssh2.sftp://{$otherId}{$path}-g"));
+    var_dump(@rename("ssh2.sftp://{$id}{$path}-f", "ssh2.sftp://{$otherId}{$path}-g"));
     var_dump($exists("{$path}-f"), $exists("{$path}-g"));
 
     ssh2_sftp_unlink($sftp, "{$path}-f");
