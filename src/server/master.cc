@@ -1641,7 +1641,7 @@ bool Server::send(SessionId session_id, const void *data, uint32_t length) const
 }
 
 bool Server::has_kernel_nobufs_error(SessionId session_id) const {
-    auto conn = get_connection(session_id);
+    auto conn = get_connection_verify_no_ssl(session_id);
     if (!conn || !conn->socket) {
         return false;
     }
