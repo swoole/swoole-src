@@ -741,27 +741,15 @@ static php_stream *php_ssh2_fopen_wrapper_shell(php_stream_wrapper *wrapper,
     }
 
     if (context && (tmpzval = php_stream_context_get_option(context, "ssh2", "term_width")) != NULL) {
-        zval copyval;
-        copyval = *tmpzval;
-        convert_to_long(&copyval);
-        width = Z_LVAL_P(&copyval);
-        zval_ptr_dtor(&copyval);
+        width = zval_get_long(tmpzval);
     }
 
     if (context && (tmpzval = php_stream_context_get_option(context, "ssh2", "term_height")) != NULL) {
-        zval copyval;
-        copyval = *tmpzval;
-        convert_to_long(&copyval);
-        height = Z_LVAL_P(&copyval);
-        zval_ptr_dtor(&copyval);
+        height = zval_get_long(tmpzval);
     }
 
     if (context && (tmpzval = php_stream_context_get_option(context, "ssh2", "term_units")) != NULL) {
-        zval copyval;
-        copyval = *tmpzval;
-        convert_to_long(&copyval);
-        type = Z_LVAL_P(&copyval);
-        zval_ptr_dtor(&copyval);
+        type = zval_get_long(tmpzval);
     }
 
     s = resource->path ? ZSTR_VAL(resource->path) : NULL;
@@ -784,7 +772,7 @@ static php_stream *php_ssh2_fopen_wrapper_shell(php_stream_wrapper *wrapper,
         } else {
             int len;
 
-            if ((len = strlen(path + 1))) {
+            if ((len = strlen(s))) {
                 terminal = s;
                 terminal_len = len;
                 s += len;
@@ -1009,27 +997,15 @@ static php_stream *php_ssh2_fopen_wrapper_exec(php_stream_wrapper *wrapper,
     }
 
     if (context && (tmpzval = php_stream_context_get_option(context, "ssh2", "term_width")) != NULL) {
-        zval copyval;
-        copyval = *tmpzval;
-        convert_to_long(&copyval);
-        width = Z_LVAL_P(&copyval);
-        zval_ptr_dtor(&copyval);
+        width = zval_get_long(tmpzval);
     }
 
     if (context && (tmpzval = php_stream_context_get_option(context, "ssh2", "term_height")) != NULL) {
-        zval copyval;
-        copyval = *tmpzval;
-        convert_to_long(&copyval);
-        height = Z_LVAL_P(&copyval);
-        zval_ptr_dtor(&copyval);
+        height = zval_get_long(tmpzval);
     }
 
     if (context && (tmpzval = php_stream_context_get_option(context, "ssh2", "term_units")) != NULL) {
-        zval *copyval;
-        copyval = tmpzval;
-        convert_to_long(copyval);
-        type = Z_LVAL_P(copyval);
-        zval_ptr_dtor(copyval);
+        type = zval_get_long(tmpzval);
     }
 
     stream = php_ssh2_exec_command(
