@@ -400,6 +400,7 @@ bool WebSocket::message_uncompress(String *buffer, const char *in, size_t in_len
     zstream.next_in = (Bytef *) in;
     zstream.avail_in = in_len;
     zstream.total_in = 0;
+    bool output_was_full = false;
 
     while (true) {
         zstream.avail_out = buffer->size - buffer->length;
@@ -414,13 +415,17 @@ bool WebSocket::message_uncompress(String *buffer, const char *in, size_t in_len
                 return false;
             }
         }
-        if (status == Z_STREAM_END || (status == Z_OK && zstream.avail_in == 0)) {
+        // Consumed input is not finished output: inflate() may still hold a pending match when avail_out ran out,
+        // so only stop when there was room left, or when the retry after growing the buffer makes no progress.
+        if (status == Z_STREAM_END || (status == Z_OK && zstream.avail_in == 0 && zstream.avail_out != 0) ||
+            (status == Z_BUF_ERROR && zstream.avail_in == 0 && output_was_full)) {
             ret = true;
             break;
         }
         if (status != Z_OK) {
             break;
         }
+        output_was_full = zstream.avail_out == 0;
         if (buffer->length + (SW_BUFFER_SIZE_STD / 2) >= buffer->size) {
             buffer->extend();
         }
