@@ -330,7 +330,7 @@ PHP_METHOD(swoole_coroutine_system, waitPid) {
 
     // pid_t is int; a larger value would wrap to another process's id.
     if (pid < INT_MIN || pid > INT_MAX) {
-        php_swoole_error(E_WARNING, "invalid pid[" ZEND_LONG_FMT "]", pid);
+        php_swoole_fatal_error(E_WARNING, "invalid pid[" ZEND_LONG_FMT "]", pid);
         RETURN_FALSE;
     }
 
@@ -356,8 +356,6 @@ PHP_METHOD(swoole_coroutine_system, waitSignal) {
         }
         // Check the original PHP integer: narrowing first can turn an oversized value into a valid signal.
         if (!swoole_signal_is_valid(signo)) {
-            swoole_set_last_error(EINVAL);
-            errno = EINVAL;
             php_swoole_fatal_error(E_WARNING, "Invalid signal in the given list");
             return false;
         }
@@ -387,12 +385,11 @@ PHP_METHOD(swoole_coroutine_system, waitSignal) {
     int signo = System::wait_signal(signals, timeout);
     if (signo == -1) {
         if (swoole_get_last_error() == EBUSY) {
-            // Preserve EBUSY so callers can distinguish a conflicting wait from a timeout.
+            // Conflicting listeners are API misuse at the PHP boundary.
             php_swoole_fatal_error(E_WARNING, "Unable to wait signal, async signal listener has been registered");
         } else if (swoole_get_last_error() == EINVAL) {
             php_swoole_fatal_error(E_WARNING, "Invalid signal in the given list");
         }
-        errno = swoole_get_last_error();
         RETURN_FALSE;
     }
 

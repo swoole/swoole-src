@@ -27,7 +27,7 @@ Coroutine\run(static function () {
     foreach ($invalid as $signo) {
         foreach ([$signo, [SIGUSR1, $signo]] as $signals) {
             Assert::false(@System::waitSignal($signals, 0.01));
-            Assert::same(swoole_last_error(), SOCKET_EINVAL);
+            Assert::same(swoole_last_error(), SWOOLE_ERROR_PHP_FATAL_ERROR);
             Assert::same(Coroutine::stats()['signal_listener_num'], 0);
         }
     }
