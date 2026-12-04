@@ -184,6 +184,10 @@ static int php_ssh2_sftp_stream_seek(php_stream *stream, zend_off_t offset, int 
         if ((attrs.flags & LIBSSH2_SFTP_ATTR_SIZE) == 0) {
             return -1;
         }
+        // The remote size is 64-bit, so the resulting position may not fit in zend_off_t
+        if (attrs.filesize > (libssh2_uint64_t) ZEND_LONG_MAX - (libssh2_uint64_t) offset) {
+            return -1;
+        }
         offset += attrs.filesize;
         break;
     }
@@ -197,7 +201,13 @@ static int php_ssh2_sftp_stream_seek(php_stream *stream, zend_off_t offset, int 
         offset += current_offset;
         break;
     }
+    case SEEK_SET:
+        break;
     default:
+        return -1;
+    }
+
+    if (offset < 0) {
         return -1;
     }
 
