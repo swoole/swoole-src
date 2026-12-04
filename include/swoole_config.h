@@ -219,7 +219,10 @@ a { color: #0969da; } \
  * HTTP2 Protocol
  */
 #define SW_HTTP2_DATA_BUFFER_SIZE 8192
+// The protocol's initial SETTINGS_HEADER_TABLE_SIZE, before peer settings are received.
 #define SW_HTTP2_DEFAULT_HEADER_TABLE_SIZE (1 << 12)
+// Swoole's per-connection HPACK encoder capacity limit, independent of the protocol default.
+#define SW_HTTP2_MAX_HEADER_TABLE_SIZE (1 << 16)
 #define SW_HTTP2_DEFAULT_MAX_CONCURRENT_STREAMS 128
 #define SW_HTTP2_DEFAULT_ENABLE_PUSH 0
 // SETTINGS_MAX_FRAME_SIZE uses the initial value as its minimum.
