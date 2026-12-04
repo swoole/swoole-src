@@ -704,7 +704,10 @@ PHP_FUNCTION(ssh2_auth_none) {
     s = methods = libssh2_userauth_list(session, username, username_len);
     if (!methods) {
         /* Either bad failure, or unexpected success */
-        RETURN_BOOL(libssh2_userauth_authenticated(session));
+        // An abandoned session refuses the request and must not report its earlier authentication. The wait
+        // can also end because the session was disconnected and freed.
+        RETURN_BOOL(php_ssh2_session_is_open(Z_RES_P(zsession)) && ssh2_get_socket(session)->is_connected() &&
+                    libssh2_userauth_authenticated(session));
     }
 
     array_init(return_value);

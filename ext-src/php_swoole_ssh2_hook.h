@@ -1,8 +1,13 @@
+// Refuse calls on a session abandoned mid-wait, before libssh2 can return the old request's reply
 #define SSH2_ASYNC_CALL(session, libssh2_func, ...)                                                                    \
-    ssh2_async_call(session, [&](void) { return libssh2_func(__VA_ARGS__); })
+    (ssh2_get_socket(session)->is_connected()                                                                          \
+         ? ssh2_async_call(session, [&](void) { return libssh2_func(__VA_ARGS__); })                                   \
+         : LIBSSH2_ERROR_SOCKET_NONE)
 
 #define SSH2_ASYNC_CALL_EX(T, session, libssh2_func, ...)                                                              \
-    ssh2_async_call_ex<T>(session, [&](void) -> T * { return libssh2_func(__VA_ARGS__); })
+    (ssh2_get_socket(session)->is_connected()                                                                          \
+         ? ssh2_async_call_ex<T>(session, [&](void) -> T * { return libssh2_func(__VA_ARGS__); })                      \
+         : (T *) nullptr)
 
 #define libssh2_session_handshake(session, sockfd) SSH2_ASYNC_CALL(session, libssh2_session_handshake, session, sockfd)
 
@@ -72,9 +77,6 @@
 #undef libssh2_channel_write
 #define libssh2_channel_write(channel, buf, buflen) libssh2_channel_write_ex((channel), 0, (buf), (buflen))
 
-#undef libssh2_channel_eof
-#define libssh2_channel_eof(channel) SSH2_ASYNC_CALL(session, libssh2_channel_eof, channel)
-
 #undef libssh2_channel_close
 #define libssh2_channel_close(channel) SSH2_ASYNC_CALL(session, libssh2_channel_close, channel)
 
@@ -93,9 +95,13 @@
     SSH2_ASYNC_CALL_EX(                                                                                                \
         LIBSSH2_LISTENER, session, libssh2_channel_forward_listen_ex, session, host, port, addr, num_connections)
 
+// Waiting for a forwarded connection leaves no request behind, so it can time out and be retried
 #undef libssh2_channel_forward_accept
 #define libssh2_channel_forward_accept(listener)                                                                       \
-    SSH2_ASYNC_CALL_EX(LIBSSH2_CHANNEL, session, libssh2_channel_forward_accept, listener)
+    (ssh2_get_socket(session)->is_connected()                                                                          \
+         ? ssh2_async_call_ex<LIBSSH2_CHANNEL>(                                                                        \
+               session, [&](void) -> LIBSSH2_CHANNEL * { return libssh2_channel_forward_accept(listener); }, true)     \
+         : (LIBSSH2_CHANNEL *) nullptr)
 
 #undef libssh2_channel_forward_cancel
 #define libssh2_channel_forward_cancel(listener) SSH2_ASYNC_CALL(session, libssh2_channel_forward_cancel, listener)
@@ -135,9 +141,6 @@
 #define libssh2_sftp_readdir(handle, buffer, buffer_maxlen, attrs)                                                     \
     SSH2_ASYNC_CALL(session, libssh2_sftp_readdir_ex, (handle), (buffer), (buffer_maxlen), NULL, 0, (attrs))
 
-#undef libssh2_sftp_tell
-#define libssh2_sftp_tell(handle) SSH2_ASYNC_CALL(session, libssh2_sftp_tell, handle)
-
 #undef libssh2_sftp_read
 #define libssh2_sftp_read(handle, buffer, count)                                                                       \
     SSH2_ASYNC_CALL(session, libssh2_sftp_read, (handle), (buffer), (count))
@@ -156,8 +159,9 @@
 #define libssh2_scp_send_ex(session, path, mode, size, atime, mtime)                                                   \
     SSH2_ASYNC_CALL_EX(LIBSSH2_CHANNEL, session, libssh2_scp_send_ex, session, path, mode, size, atime, mtime)
 
+// Closing must still reach libssh2 on an abandoned session, since only close frees the handle
 #undef libssh2_sftp_close
-#define libssh2_sftp_close(handle) SSH2_ASYNC_CALL(session, libssh2_sftp_close_handle, handle)
+#define libssh2_sftp_close(handle) ssh2_async_call(session, [&](void) { return libssh2_sftp_close_handle(handle); })
 
 #define libssh2_sftp_unlink_ex(sftp, filename, filename_len)                                                           \
     SSH2_ASYNC_CALL(session, libssh2_sftp_unlink_ex, (sftp), (filename), filename_len)
@@ -288,6 +292,3 @@
                     (username),                                                                                        \
                     (unsigned int) strlen(username),                                                                   \
                     (response_callback))
-
-#undef libssh2_userauth_authenticated
-#define libssh2_userauth_authenticated(session) SSH2_ASYNC_CALL(session, libssh2_userauth_authenticated, session)
