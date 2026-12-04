@@ -107,6 +107,7 @@ typedef struct _php_ssh2_sftp_handle_data {
     LIBSSH2_SESSION *session;
     LIBSSH2_SFTP *sftp;
     zend_resource *sftp_rsrc;
+    bool read_ahead;
 } php_ssh2_sftp_handle_data;
 
 static inline bool php_ssh2_sftp_handle_session_is_open(php_ssh2_sftp_handle_data *data) {
@@ -126,6 +127,12 @@ static ssize_t php_ssh2_sftp_stream_write(php_stream *stream, const char *buf, s
     }
 
     auto session = data->session;
+    // libssh2 counts read-ahead requests as data already sent by the next write,
+    // so drop them by seeking to the consumed position before writing after a read
+    if (data->read_ahead) {
+        libssh2_sftp_seek64(data->handle, libssh2_sftp_tell64(data->handle));
+        data->read_ahead = false;
+    }
     bytes_written = libssh2_sftp_write(data->handle, buf, count);
 
     return bytes_written;
@@ -144,6 +151,7 @@ static ssize_t php_ssh2_sftp_stream_read(php_stream *stream, char *buf, size_t c
 
     auto session = data->session;
     bytes_read = libssh2_sftp_read(data->handle, buf, count);
+    data->read_ahead = true;
 
     stream->eof = (bytes_read == 0);
 
@@ -308,6 +316,7 @@ static php_stream *php_ssh2_sftp_stream_opener(php_stream_wrapper *wrapper,
     data->session = session;
     data->sftp = sftp;
     data->sftp_rsrc = sftp_rsrc;
+    data->read_ahead = false;
 
     stream = php_stream_alloc(&php_ssh2_sftp_stream_ops, data, 0, mode);
     if (!stream) {
