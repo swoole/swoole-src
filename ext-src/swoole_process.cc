@@ -456,6 +456,11 @@ static PHP_METHOD(swoole_process, kill) {
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "l|l", &pid, &sig) == FAILURE) {
         RETURN_FALSE;
     }
+    // pid_t is int; a larger value would wrap to another process's id (or to a process group).
+    if (pid < INT_MIN || pid > INT_MAX || sig < 0 || sig > INT_MAX) {
+        php_swoole_error(E_WARNING, "invalid pid[" ZEND_LONG_FMT "] or signal[" ZEND_LONG_FMT "]", pid, sig);
+        RETURN_FALSE;
+    }
 
     int ret = swoole_kill((int) pid, (int) sig);
     if (ret < 0) {
