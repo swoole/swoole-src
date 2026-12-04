@@ -90,6 +90,10 @@ static std::string handle_get_all_unix_sockets(Server *_server, const std::strin
 
 #ifndef _WIN32
     SW_LOOP_N(worker_num) {
+        // Only SW_IPC_UNIXSOCK pools own pipe objects; task pools using msgqueue or stream IPC have none.
+        if (!workers[i].pipe_object) {
+            continue;
+        }
         auto master_socket = workers[i].pipe_object->get_socket(true);
         json master_socket_info = json::object({
             {"fd", master_socket->fd},
@@ -601,7 +605,8 @@ ZEND_FUNCTION(swoole_get_object_by_handle) {
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     zend_objects_store *objects = &EG(objects_store);
-    if (objects->top <= 1 || handle >= objects->top) {
+    // Handle 0 is reserved and a negative handle would index before object_buckets.
+    if (handle <= 0 || objects->top <= 1 || handle >= objects->top) {
         RETURN_FALSE;
     }
 
