@@ -258,7 +258,7 @@ PHP_METHOD(swoole_coroutine_system, exec) {
     zend_bool get_error_stream = false;
 
     ZEND_PARSE_PARAMETERS_START(1, 2)
-    Z_PARAM_STRING(command, command_len)
+    Z_PARAM_PATH(command, command_len)
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(get_error_stream)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
@@ -326,6 +326,12 @@ PHP_METHOD(swoole_coroutine_system, waitPid) {
     Z_PARAM_OPTIONAL
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    // pid_t is int; a larger value would wrap to another process's id.
+    if (pid < INT_MIN || pid > INT_MAX) {
+        php_swoole_error(E_WARNING, "invalid pid[" ZEND_LONG_FMT "]", pid);
+        RETURN_FALSE;
+    }
 
     swoole_coroutine_system_wait(INTERNAL_FUNCTION_PARAM_PASSTHRU, pid, timeout);
 }
