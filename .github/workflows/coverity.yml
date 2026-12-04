@@ -22,11 +22,11 @@ jobs:
     if: "github.repository_owner == 'swoole' && (!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[coverity]'))"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@2.40.0
         with:
           php-version: "8.4"
 
