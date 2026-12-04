@@ -26,6 +26,7 @@ services:
       TEST_SSH2_TRUNCATED_SCP_USER: swoole_ssh2_truncated_scp_user
       TEST_SSH2_TRUNCATED_SCP_PASS: swoole_ssh2_truncated_scp_pass
       TEST_SSH2_AUTH: password
+      TEST_SSH2_FSYNC_ERROR_PATH: /dev/null
     command: tail -f /etc/group
   mysql:
     container_name: "mysql"
