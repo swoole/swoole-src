@@ -490,6 +490,7 @@ static int php_ssh2_sftp_rename(
     LIBSSH2_SFTP *sftp = NULL;
     zend_resource *rsrc = NULL, *sftp_rsrc = NULL;
     php_url *resource, *resource_to;
+    zend_long resource_id;
     int result;
 
     if (strncmp(url_from, "ssh2.sftp://", sizeof("ssh2.sftp://") - 1) ||
@@ -497,11 +498,8 @@ static int php_ssh2_sftp_rename(
         return 0;
     }
 
-    resource_to = php_url_parse(url_to);
-    if (!resource_to || !resource_to->path) {
-        if (resource_to) {
-            php_url_free(resource_to);
-        }
+    resource_to = php_ssh2_parse_url(url_to);
+    if (!resource_to) {
         return 0;
     }
 
@@ -514,7 +512,22 @@ static int php_ssh2_sftp_rename(
         return 0;
     }
 
-    result = libssh2_sftp_rename(sftp, ZSTR_VAL(resource->path), ZSTR_VAL(resource_to->path));
+    // A resource ID destination must name the source's SSH session or an SFTP handle on it
+    bool same_session = true;
+    if (resource_to->host &&
+        is_numeric_string(ZSTR_VAL(resource_to->host), ZSTR_LEN(resource_to->host), &resource_id, NULL, 0) == IS_LONG &&
+        resource_id != rsrc->handle) {
+        zval *zresource = zend_hash_index_find(&EG(regular_list), resource_id);
+        php_ssh2_sftp_data *sftp_data =
+            zresource ? (php_ssh2_sftp_data *) zend_fetch_resource(Z_RES_P(zresource), NULL, le_ssh2_sftp) : NULL;
+        same_session = sftp_data && sftp_data->session_rsrc == rsrc;
+    }
+
+    if (same_session) {
+        result = libssh2_sftp_rename(sftp, ZSTR_VAL(resource->path), ZSTR_VAL(resource_to->path));
+    } else {
+        result = -1;
+    }
     php_url_free(resource);
     php_url_free(resource_to);
     zend_list_delete(sftp_rsrc);
