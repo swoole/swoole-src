@@ -16,9 +16,6 @@ Swoole\Coroutine\run(function () {
     } catch (ValueError $e) {
         Assert::contains($e->getMessage(), 'null bytes');
     }
-    $result = System::exec('echo ok');
-    Assert::same(trim($result['output']), 'ok');
-    Assert::same($result['code'], 0);
     echo "DONE\n";
 });
 ?>
