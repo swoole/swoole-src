@@ -511,6 +511,12 @@ static zval *http2_server_response_fields(const HttpContext *ctx, bool trailers)
                                     0);
 }
 
+
+// The peer's SETTINGS_HEADER_TABLE_SIZE is an upper bound it will accept, not a size we must use. Passing it to
+// nghttp2 unclamped lets a client raise our encoder's dynamic table to 4 GiB and grow it with every response.
+static inline size_t http2_server_deflate_table_limit(const std::shared_ptr<Http2Session> &client) {
+    return SW_MIN(client->remote_settings.header_table_size, SW_HTTP2_DEFAULT_HEADER_TABLE_SIZE);
+}
 static ssize_t http2_server_build_trailer(const HttpContext *ctx, String *buffer) {
     zval *ztrailer = http2_server_response_fields(ctx, true);
     uint32_t size = php_swoole_array_length_safe(ztrailer);
@@ -537,7 +543,7 @@ static ssize_t http2_server_build_trailer(const HttpContext *ctx, String *buffer
         auto deflater = client->deflater;
 
         if (!deflater) {
-            int ret = nghttp2_hd_deflate_new2(&deflater, client->remote_settings.header_table_size, php_nghttp2_mem());
+            int ret = nghttp2_hd_deflate_new2(&deflater, http2_server_deflate_table_limit(client), php_nghttp2_mem());
             if (ret != 0) {
                 swoole_warning("nghttp2_hd_deflate_new2() failed with error: %s", nghttp2_strerror(ret));
                 return -1;
@@ -949,7 +955,7 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
     auto &client = session->second;
     auto deflater = client->deflater;
     if (!deflater) {
-        ret = nghttp2_hd_deflate_new2(&deflater, client->remote_settings.header_table_size, php_nghttp2_mem());
+        ret = nghttp2_hd_deflate_new2(&deflater, http2_server_deflate_table_limit(client), php_nghttp2_mem());
         if (ret != 0) {
             swoole_warning("nghttp2_hd_deflate_new2() failed with error: %s", nghttp2_strerror(ret));
             return -1;
