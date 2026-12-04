@@ -797,7 +797,8 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
             worker->msgqueue_mode = SW_MSGQUEUE_BALANCE;
             worker->shared = true;
         }
-        php_swoole_process_set_worker(zprocess, worker, PIPE_TYPE_STREAM, current_pool->async);
+        // Pool pipes are SOCK_DGRAM unix sockets; the arguments used to be swapped (always coroutine, pipe type = async).
+        php_swoole_process_set_worker(zprocess, worker, current_pool->async, PIPE_TYPE_DGRAM);
         (void) add_index_zval(zworkers, worker_id, zprocess);
     } else {
         auto _worker = php_swoole_process_get_worker(zprocess);
