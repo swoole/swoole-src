@@ -23,6 +23,8 @@ $pm->parentFunc = function () use ($pm) {
         'window_update 0 byte' => $frame(8, ''),
         'rst_stream 1 byte' => $frame(3, "\x00", 0, 1),
         'goaway 3 bytes' => $frame(7, "\x00\x00\x00"),
+        // One byte over the advertised SETTINGS_MAX_FRAME_SIZE, well below package_max_length.
+        'unknown type 16385 bytes' => $frame(0xff, str_repeat("\x00", 16385)),
     ];
     foreach ($cases as $name => $data) {
         $fp = stream_socket_client('tcp://127.0.0.1:' . $pm->getFreePort(), $errno, $errstr, 3);
@@ -42,7 +44,7 @@ $pm->parentFunc = function () use ($pm) {
     }
     // The server must still serve a well-formed frame after the malformed ones.
     $fp = stream_socket_client('tcp://127.0.0.1:' . $pm->getFreePort(), $errno, $errstr, 3);
-    fwrite($fp, $preface . $frame(4, '') . $frame(8, pack('N', 1)));
+    fwrite($fp, $preface . $frame(4, '') . $frame(0xff, str_repeat("\x00", 16384)) . $frame(8, pack('N', 1)));
     usleep(200000);
     var_dump(!feof($fp));
     fclose($fp);
@@ -65,4 +67,5 @@ window_update 1 byte: closed
 window_update 0 byte: closed
 rst_stream 1 byte: closed
 goaway 3 bytes: closed
+unknown type 16385 bytes: closed
 bool(true)
