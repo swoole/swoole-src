@@ -93,6 +93,20 @@ static php_ssh2_channel_completion_state php_ssh2_channel_complete(php_ssh2_chan
     return PHP_SSH2_CHANNEL_COMPLETION_ERROR;
 }
 
+static void php_ssh2_channel_track_write(php_ssh2_channel_data *abstract,
+                                         ssize_t writestate,
+                                         const char *buf,
+                                         size_t length) {
+    if (writestate == LIBSSH2_ERROR_EAGAIN) {
+        if (!abstract->pending_write) {
+            abstract->pending_write = zend_string_init(buf, length, 0);
+        }
+    } else if (abstract->pending_write) {
+        zend_string_release(abstract->pending_write);
+        abstract->pending_write = NULL;
+    }
+}
+
 static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf, size_t count) {
     php_ssh2_channel_data *abstract = (php_ssh2_channel_data *) stream->abstract;
     ssize_t writestate;
@@ -103,8 +117,21 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
         return -1;
     }
 
+    // libssh2 sends at most 32700 bytes per call, so this bounds the bytes kept for a retry
+    size_t length = MIN(count, 32768);
+    // After EAGAIN, libssh2 finishes the earlier write and reports its length whatever buffer it is given next, so
+    // a shorter buffer would be over-read and different bytes would be reported as written
+    if (abstract->pending_write) {
+        zend_string *pending = abstract->pending_write;
+        if (count < ZSTR_LEN(pending) || memcmp(buf, ZSTR_VAL(pending), ZSTR_LEN(pending)) != 0) {
+            return -1;
+        }
+        length = ZSTR_LEN(pending);
+    }
+
     if (!abstract->is_blocking) {
-        writestate = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, count);
+        writestate = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, length);
+        php_ssh2_channel_track_write(abstract, writestate, buf, length);
         if (writestate == LIBSSH2_ERROR_EAGAIN) {
             return 0;
         }
@@ -121,13 +148,15 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
 #endif
 
     // Channel timeouts are stream-local; pass them to the poll instead of mutating the shared session socket.
-    writestate = ssh2_async_call(session,
-                                 [&]() {
-                                     return (libssh2_channel_write_ex)(
-                                         abstract->channel, abstract->streamid, buf, count);
-                                 },
-                                 timeout,
-                                 &abstract->timeout_event);
+    writestate = ssh2_async_call(
+        session,
+        [&]() {
+            ssize_t rc = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, length);
+            php_ssh2_channel_track_write(abstract, rc, buf, length);
+            return rc;
+        },
+        timeout,
+        &abstract->timeout_event);
 
     return writestate;
 }
@@ -209,6 +238,9 @@ static int php_ssh2_channel_stream_close(php_stream *stream, int close_handle) {
         }
 
         zend_list_delete(abstract->session_rsrc);
+    }
+    if (abstract->pending_write) {
+        zend_string_release(abstract->pending_write);
     }
     efree(abstract);
 
@@ -1550,6 +1582,7 @@ PHP_FUNCTION(ssh2_fetch_stream) {
     memcpy(stream_data, data, sizeof(php_ssh2_channel_data));
     stream_data->streamid = streamid;
     stream_data->timeout_event = false;
+    stream_data->pending_write = NULL;
 
     stream = php_stream_alloc(&php_ssh2_channel_stream_ops, stream_data, 0, "r+");
     if (!stream) {
