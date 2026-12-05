@@ -2215,6 +2215,12 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
     ssize_t length = Http2::get_length(buf);
     buf += SW_HTTP2_FRAME_HEADER_SIZE;
 
+    // RFC 9113 §4.2: the peer must honour the frame size we advertised, which is far below the package limit.
+    if (length > client->local_settings.max_frame_size) {
+        http2_server_abort(client, SW_HTTP2_ERROR_FRAME_SIZE_ERROR, "frame exceeds SETTINGS_MAX_FRAME_SIZE");
+        return SW_ERR;
+    }
+
     uint32_t value = 0;
 
     if (client->continuation_stream_id != 0 &&
