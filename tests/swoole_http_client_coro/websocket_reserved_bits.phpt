@@ -37,6 +37,8 @@ function fake_server(string $frames, bool $accept_compression): int
     return $listener->getsockname()['port'];
 }
 
+// Malformed frames are logged as warnings; keep them out of the test output.
+Co::set(['log_level' => SWOOLE_LOG_NONE]);
 Co\run(function () {
     // [frames, client offers compression, server accepts compression]
     $cases = [
@@ -46,6 +48,8 @@ Co\run(function () {
         'rsv1 without offer' => ["\xc1\x02ab", false, false],
         'rsv1 with declined offer' => ["\xc1\x02ab", true, false],
         'rsv1 on continuation' => ["\x01\x02ab\xc0\x02cd", true, true],
+        'lone continuation' => ["\x80\x02ab", false, false],
+        'text frame inside a fragmented message' => ["\x01\x02ab\x81\x02cd", false, false],
     ];
     foreach ($cases as $name => [$frames, $offer, $accept]) {
         // The invalid frame is followed by a valid one, which must never be delivered.

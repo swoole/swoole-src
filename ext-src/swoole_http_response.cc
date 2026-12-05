@@ -1576,8 +1576,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
         // fragment of a message, and only when permessage-deflate was negotiated during the handshake (RFC 7692 §6).
         if (sw_unlikely((opcode > WebSocket::OPCODE_BINARY && !WebSocket::is_control_frame(opcode)) ||
                         frame.header.RSV2 || frame.header.RSV3 ||
-                        (frame.header.RSV1 &&
-                         (!compression_negotiated || opcode == WebSocket::OPCODE_CONTINUATION)))) {
+                        (frame.header.RSV1 && (!compression_negotiated || opcode == WebSocket::OPCODE_CONTINUATION)))) {
             swoole_set_last_error(SW_ERROR_PROTOCOL_ERROR);
             RETURN_NULL();
         }
@@ -1632,6 +1631,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
             if (sw_unlikely(!continue_frame_buffer)) {
                 swoole_warning("A continuation frame cannot stand alone and MUST be preceded by an initial frame whose "
                                "opcode indicates either text or binary data.");
+                swoole_set_last_error(SW_ERROR_PROTOCOL_ERROR);
                 RETURN_NULL();
             }
 
@@ -1677,6 +1677,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
             if (sw_unlikely(continue_frame_buffer)) {
                 swoole_warning("All fragments of a message, except for the initial frame, must use the continuation "
                                "frame opcode(0).");
+                swoole_set_last_error(SW_ERROR_PROTOCOL_ERROR);
                 RETURN_NULL();
             }
             if (frame.header.FIN) {

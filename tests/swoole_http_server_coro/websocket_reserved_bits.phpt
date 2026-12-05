@@ -20,6 +20,10 @@ function echo_server(bool $compression): Server
             while ($frame = $ws->recv()) {
                 $ws->push($frame->data);
             }
+            // '' is a normal peer close; false is the protocol error from the cases below.
+            if ($frame === false) {
+                Assert::same(swoole_last_error(), SWOOLE_ERROR_PROTOCOL_ERROR);
+            }
         }
     });
     go(fn () => $server->start());
@@ -40,6 +44,8 @@ function ws_handshake(int $port, bool $offer_compression, bool $negotiated): Cli
     return $cli;
 }
 
+// Malformed frames are logged as warnings; keep them out of the test output.
+Co::set(['log_level' => SWOOLE_LOG_NONE]);
 Co\run(function () {
     $plain = echo_server(false);
     $deflate = echo_server(true);
@@ -52,6 +58,8 @@ Co\run(function () {
         'rsv1 without offer' => ["\xc1\x02ab", $plain, false, false],
         'rsv1 with declined offer' => ["\xc1\x02ab", $plain, true, false],
         'rsv1 on continuation' => ["\x01\x02ab\xc0\x02cd", $deflate, true, true],
+        'lone continuation' => ["\x80\x02ab", $plain, false, false],
+        'text frame inside a fragmented message' => ["\x01\x02ab\x81\x02cd", $plain, false, false],
     ];
     foreach ($cases as $name => [$frames, $server, $offer, $negotiated]) {
         $cli = ws_handshake($server->port, $offer, $negotiated);
