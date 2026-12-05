@@ -864,11 +864,30 @@ void Request::parse_header_info() {
             if (SW_STR_ISTARTS_WITH(p, pe - p, "Content-Length:")) {
                 // strlen("Content-Length:")
                 p += (sizeof("Content-Length:") - 1);
-                // skip spaces
-                while (*p == ' ') {
+                // RFC 9110 8.6: 1*DIGIT, surrounded by optional whitespace. strtoull() would accept signs,
+                // hex prefixes and trailing garbage, letting a front proxy and this server frame the body
+                // differently (request smuggling). Repeated identical values are allowed, conflicting ones are not.
+                while (*p == ' ' || *p == '\t') {
                     p++;
                 }
-                content_length_ = strtoull(p, nullptr, 10);
+                uint64_t value = 0;
+                const char *digits = p;
+                while (*p >= '0' && *p <= '9') {
+                    if (value > (UINT64_MAX - (*p - '0')) / 10) {
+                        excepted = 1;
+                        return;
+                    }
+                    value = value * 10 + (*p - '0');
+                    p++;
+                }
+                while (*p == ' ' || *p == '\t') {
+                    p++;
+                }
+                if (p == digits || *p != '\r' || (known_length && content_length_ != value)) {
+                    excepted = 1;
+                    return;
+                }
+                content_length_ = value;
                 known_length = 1;
             } else if (SW_STR_ISTARTS_WITH(p, pe - p, "Connection:")) {
                 // strlen("Connection:")
