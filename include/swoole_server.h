@@ -2019,6 +2019,10 @@ class Server {
     // instantaneous identity check, not a lifetime pin. Worker mutations or multi-field snapshots
     // must take conn->lock and revalidate; only the owner reactor may dereference conn->socket.
     Connection *get_connection_verify_no_ssl(SessionId session_id) const {
+        // Session ids start at 1; a negative id would index session_list before its start.
+        if (sw_unlikely(session_id <= 0)) {
+            return nullptr;
+        }
         Session *session = get_session(session_id);
         int fd = session->fd;
         Connection *conn = get_connection(fd);
@@ -2062,6 +2066,9 @@ class Server {
      * Unlike get_connection_verify(), a connection that is closing but not yet cleaned is still returned.
      */
     Connection *get_connection_by_session_id(SessionId session_id) const {
+        if (sw_unlikely(session_id <= 0)) {
+            return nullptr;
+        }
         Connection *conn = get_connection(get_connection_fd(session_id));
         return sw_likely(conn->session_id == session_id) ? conn : nullptr;
     }

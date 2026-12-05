@@ -263,8 +263,8 @@ bool BaseFactory::end(SessionId session_id, int flags) {
     _send.info.type = SW_SERVER_EVENT_CLOSE;
     _send.info.reactor_id = swoole_get_worker_id();
 
-    Session *session = server_->get_session(session_id);
-    if (!session->fd) {
+    Session *session = session_id > 0 ? server_->get_session(session_id) : nullptr;
+    if (!session || !session->fd) {
         swoole_error_log(SW_LOG_TRACE,
                          SW_ERROR_SESSION_NOT_EXIST,
                          "failed to close connection, session#%ld does not exist",
@@ -288,6 +288,10 @@ bool BaseFactory::end(SessionId session_id, int flags) {
 
 bool BaseFactory::finish(SendData *data) {
     SessionId session_id = data->info.fd;
+    if (sw_unlikely(session_id <= 0)) {
+        swoole_set_last_error(SW_ERROR_SESSION_NOT_EXIST);
+        return false;
+    }
 
     Session *session = server_->get_session(session_id);
     if (server_->if_forward_message(session)) {
