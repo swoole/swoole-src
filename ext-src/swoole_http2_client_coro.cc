@@ -1673,8 +1673,9 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
                 }
             } else {
 #ifdef SW_HAVE_ZLIB
-                // A repeated field must not re-run inflateInit2(): the previous z_stream would leak.
-                if (!stream->gzip && SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-encoding") &&
+                // A repeated field must not re-initialise the inflater, and trailers cannot change the encoding.
+                if (!stream->gzip && !stream->header_block_is_trailers &&
+                    SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-encoding") &&
                     SW_STR_ISTARTS_WITH((char *) nv.value, nv.valuelen, "gzip")) {
                     /**
                      * init zlib stream
