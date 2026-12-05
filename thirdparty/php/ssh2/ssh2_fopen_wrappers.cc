@@ -54,6 +54,12 @@ static inline int php_ssh2_channel_eof_raw(LIBSSH2_CHANNEL *channel) {
     return (libssh2_channel_eof)(channel);
 }
 
+// A session abandoned mid-wait has its socket shut down; its channels behave as if it were closed
+static inline bool php_ssh2_channel_session_is_usable(php_ssh2_channel_data *abstract) {
+    return php_ssh2_session_is_open(abstract->session_rsrc) &&
+           ssh2_get_socket(ssh2_get_session(abstract))->is_connected();
+}
+
 enum php_ssh2_channel_completion_state {
     PHP_SSH2_CHANNEL_COMPLETION_COMPLETE,
     PHP_SSH2_CHANNEL_COMPLETION_INCOMPLETE,
@@ -99,7 +105,7 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
 
     abstract->timeout_event = false;
 
-    if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
+    if (!php_ssh2_channel_session_is_usable(abstract)) {
         return -1;
     }
 
@@ -138,7 +144,7 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
 
     abstract->timeout_event = false;
 
-    if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
+    if (!php_ssh2_channel_session_is_usable(abstract)) {
         stream->eof = 1;
         return -1;
     }
@@ -299,7 +305,7 @@ static int php_ssh2_channel_stream_set_option(php_stream *stream, int option, in
 #endif
     }
     case PHP_STREAM_OPTION_CHECK_LIVENESS: {
-        if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
+        if (!php_ssh2_channel_session_is_usable(abstract)) {
             stream->eof = 1;
             return PHP_STREAM_OPTION_RETURN_ERR;
         }
