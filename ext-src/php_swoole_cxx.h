@@ -137,6 +137,7 @@ SW_API zend_object *php_swoole_create_socket_from_fd(swSocketFd fd, int _domain,
 SW_API zend_object *php_swoole_dup_socket(swSocketFd fd, enum swSocketType type);
 SW_API void php_swoole_init_socket_object(zval *zobject, SocketImpl *socket);
 SW_API SocketImpl *php_swoole_get_socket(const zval *zobject);
+SW_API void php_swoole_socket_set_owner_close(zval *zsocket, bool (*owner_close)(void *), void *ctx);
 SW_API bool php_swoole_socket_is_closed(const zval *zobject);
 SW_API bool php_swoole_socket_set_ssl(SocketImpl *sock, const zval *zset);
 SW_API bool php_swoole_socket_set_protocol(SocketImpl *sock, const zval *zset);
