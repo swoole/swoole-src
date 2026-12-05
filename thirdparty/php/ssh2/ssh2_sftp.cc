@@ -869,6 +869,33 @@ PHP_FUNCTION(ssh2_sftp_chmod) {
 }
 /* }}} */
 
+static void php_ssh2_sftp_attr2array(zval *zarray, LIBSSH2_SFTP_ATTRIBUTES *attrs) {
+    array_init(zarray);
+
+    if (attrs->flags & LIBSSH2_SFTP_ATTR_SIZE) {
+        add_index_long(zarray, 7, attrs->filesize);
+        add_assoc_long(zarray, "size", attrs->filesize);
+    }
+    if (attrs->flags & LIBSSH2_SFTP_ATTR_UIDGID) {
+        add_index_long(zarray, 4, attrs->uid);
+        add_assoc_long(zarray, "uid", attrs->uid);
+
+        add_index_long(zarray, 5, attrs->gid);
+        add_assoc_long(zarray, "gid", attrs->gid);
+    }
+    if (attrs->flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) {
+        add_index_long(zarray, 2, attrs->permissions);
+        add_assoc_long(zarray, "mode", attrs->permissions);
+    }
+    if (attrs->flags & LIBSSH2_SFTP_ATTR_ACMODTIME) {
+        add_index_long(zarray, 8, attrs->atime);
+        add_assoc_long(zarray, "atime", attrs->atime);
+
+        add_index_long(zarray, 9, attrs->mtime);
+        add_assoc_long(zarray, "mtime", attrs->mtime);
+    }
+}
+
 /* {{{ php_ssh2_sftp_stat_func
  * In PHP4.3 this is the only way to request stat into, in PHP >= 5 you can use the fopen wrapper approach
  * Both methods will return identical structures
@@ -900,30 +927,7 @@ static void php_ssh2_sftp_stat_func(INTERNAL_FUNCTION_PARAMETERS, int stat_type)
         RETURN_FALSE;
     }
 
-    array_init(return_value);
-
-    if (attrs.flags & LIBSSH2_SFTP_ATTR_SIZE) {
-        add_index_long(return_value, 7, attrs.filesize);
-        add_assoc_long(return_value, "size", attrs.filesize);
-    }
-    if (attrs.flags & LIBSSH2_SFTP_ATTR_UIDGID) {
-        add_index_long(return_value, 4, attrs.uid);
-        add_assoc_long(return_value, "uid", attrs.uid);
-
-        add_index_long(return_value, 5, attrs.gid);
-        add_assoc_long(return_value, "gid", attrs.gid);
-    }
-    if (attrs.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) {
-        add_index_long(return_value, 2, attrs.permissions);
-        add_assoc_long(return_value, "mode", attrs.permissions);
-    }
-    if (attrs.flags & LIBSSH2_SFTP_ATTR_ACMODTIME) {
-        add_index_long(return_value, 8, attrs.atime);
-        add_assoc_long(return_value, "atime", attrs.atime);
-
-        add_index_long(return_value, 9, attrs.mtime);
-        add_assoc_long(return_value, "mtime", attrs.mtime);
-    }
+    php_ssh2_sftp_attr2array(return_value, &attrs);
 }
 /* }}} */
 
@@ -938,6 +942,56 @@ PHP_FUNCTION(ssh2_sftp_stat) {
  */
 PHP_FUNCTION(ssh2_sftp_lstat) {
     php_ssh2_sftp_stat_func(INTERNAL_FUNCTION_PARAM_PASSTHRU, LIBSSH2_SFTP_LSTAT);
+}
+/* }}} */
+
+/* {{{ proto array ssh2_sftp_scandir(resource sftp, string dirname)
+ */
+PHP_FUNCTION(ssh2_sftp_scandir) {
+    php_ssh2_sftp_data *data;
+    LIBSSH2_SFTP_HANDLE *handle;
+    LIBSSH2_SFTP_ATTRIBUTES attrs;
+    zval *zsftp, entry;
+    zend_string *dirname;
+    char name[MAXPATHLEN];
+    int length;
+
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "rP", &zsftp, &dirname) == FAILURE) {
+        return;
+    }
+
+    if ((data = (php_ssh2_sftp_data *) zend_fetch_resource(Z_RES_P(zsftp), PHP_SSH2_SFTP_RES_NAME, le_ssh2_sftp)) ==
+        NULL) {
+        RETURN_FALSE;
+    }
+
+    if (!php_ssh2_session_is_open(data->session_rsrc)) {
+        RETURN_FALSE;
+    }
+
+    auto session = data->session;
+
+    handle = libssh2_sftp_opendir(data->sftp, ZSTR_VAL(dirname));
+    if (!handle) {
+        php_error_docref(NULL, E_WARNING, "Failed to read remote directory");
+        RETURN_FALSE;
+    }
+
+    array_init(return_value);
+    while ((length = libssh2_sftp_readdir(handle, name, sizeof(name), &attrs)) > 0) {
+        php_ssh2_sftp_attr2array(&entry, &attrs);
+        add_assoc_zval_ex(return_value, name, length, &entry);
+    }
+
+    if (php_ssh2_session_is_open(data->session_rsrc)) {
+        libssh2_sftp_close(handle);
+    }
+
+    if (length < 0) {
+        zval_ptr_dtor(return_value);
+        php_error_docref(NULL, E_WARNING, "Failed to read remote directory");
+        RETURN_FALSE;
+    }
 }
 /* }}} */
 
