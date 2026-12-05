@@ -72,12 +72,18 @@ $pm->parentFunc = function () use ($pm, $pathLength) {
     Assert::same($client->send($preface), strlen($preface));
     $settings = http2_frame(SWOOLE_HTTP2_TYPE_SETTINGS, 0, 0);
     Assert::same($client->send($settings), strlen($settings));
-    $headers = http2_frame(
-        SWOOLE_HTTP2_TYPE_HEADERS,
-        HTTP2_FLAG_END_HEADERS | HTTP2_FLAG_END_STREAM,
-        1,
-        http2_request_headers($pathLength)
-    );
+    // The block is larger than SETTINGS_MAX_FRAME_SIZE, so it spans HEADERS and CONTINUATION frames.
+    $chunks = str_split(http2_request_headers($pathLength), 16384);
+    $headers = '';
+    foreach ($chunks as $index => $chunk) {
+        $last = $index === count($chunks) - 1;
+        $headers .= http2_frame(
+            $index === 0 ? SWOOLE_HTTP2_TYPE_HEADERS : SWOOLE_HTTP2_TYPE_CONTINUATION,
+            ($index === 0 ? HTTP2_FLAG_END_STREAM : 0) | ($last ? HTTP2_FLAG_END_HEADERS : 0),
+            1,
+            $chunk
+        );
+    }
     Assert::same($client->send($headers), strlen($headers));
 
     $response = '';
