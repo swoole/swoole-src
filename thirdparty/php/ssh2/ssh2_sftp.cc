@@ -265,6 +265,34 @@ static int php_ssh2_sftp_stream_fstat(php_stream *stream, php_stream_statbuf *ss
 }
 /* }}} */
 
+/* {{{ php_ssh2_sftp_stream_set_option
+ */
+static int php_ssh2_sftp_stream_set_option(php_stream *stream, int option, int value, void *ptrparam) {
+    php_ssh2_sftp_handle_data *data = (php_ssh2_sftp_handle_data *) stream->abstract;
+
+    if (option != PHP_STREAM_OPTION_SYNC_API) {
+        return PHP_STREAM_OPTION_RETURN_NOTIMPL;
+    }
+
+    switch (value) {
+    case PHP_STREAM_SYNC_SUPPORTED:
+        return PHP_STREAM_OPTION_RETURN_OK;
+    case PHP_STREAM_SYNC_FSYNC:
+    case PHP_STREAM_SYNC_FDSYNC: {
+        if (!php_ssh2_sftp_handle_session_is_open(data)) {
+            return PHP_STREAM_OPTION_RETURN_ERR;
+        }
+
+        auto session = data->session;
+        // fsync@openssh.com flushes data and metadata, which also covers fdatasync()
+        return libssh2_sftp_fsync(data->handle) == 0 ? PHP_STREAM_OPTION_RETURN_OK : PHP_STREAM_OPTION_RETURN_ERR;
+    }
+    default:
+        return PHP_STREAM_OPTION_RETURN_ERR;
+    }
+}
+/* }}} */
+
 static php_stream_ops php_ssh2_sftp_stream_ops = {
     php_ssh2_sftp_stream_write,
     php_ssh2_sftp_stream_read,
@@ -274,7 +302,7 @@ static php_stream_ops php_ssh2_sftp_stream_ops = {
     php_ssh2_sftp_stream_seek,
     NULL, /* cast */
     php_ssh2_sftp_stream_fstat,
-    NULL, /* set_option */
+    php_ssh2_sftp_stream_set_option,
 };
 
 /* {{{ php_ssh2_sftp_stream_opener
