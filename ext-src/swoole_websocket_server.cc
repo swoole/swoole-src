@@ -944,7 +944,8 @@ static PHP_METHOD(swoole_websocket_server, unpack) {
             payload = Z_STRVAL(zmasked_payload);
         }
 
-        bool result = FrameObject::uncompress(&zpayload, payload, frame.payload_length);
+        // No port is involved here, so bound the inflated size by the default package_max_length.
+        bool result = FrameObject::uncompress(&zpayload, payload, frame.payload_length, SW_INPUT_BUFFER_SIZE);
         if (masked) {
             zval_ptr_dtor(&zmasked_payload);
         }
