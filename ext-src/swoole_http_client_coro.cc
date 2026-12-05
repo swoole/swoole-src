@@ -1476,6 +1476,13 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
     // ============ download ============
     if (z_download_file) {
         download_file_name = z_download_file;
+        // The name is passed to open() as a C string; a NUL byte would silently truncate the path.
+        if (memchr(download_file_name.val(), '\0', download_file_name.len())) {
+            zend_throw_exception_ex(swoole_http_client_coro_exception_ce,
+                                    SW_ERROR_INVALID_PARAMS,
+                                    "download file name must not contain NUL bytes");
+            return false;
+        }
         download_offset = zval_get_long(sw_zend_read_property_ex(
             swoole_http_client_coro_ce, zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_DOWNLOAD_OFFSET), 0));
     }
@@ -2621,7 +2628,7 @@ static PHP_METHOD(swoole_http_client_coro, addFile) {
     zend_long length = 0;
 
     ZEND_PARSE_PARAMETERS_START(2, 6)
-    Z_PARAM_STRING(path, l_path)
+    Z_PARAM_PATH(path, l_path)
     Z_PARAM_STRING(name, l_name)
     Z_PARAM_OPTIONAL
     Z_PARAM_STRING(type, l_type)
