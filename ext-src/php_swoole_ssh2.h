@@ -99,6 +99,8 @@ static inline T *ssh2_async_call_ex(LIBSSH2_SESSION *session, const std::functio
             return handle;
         }
         if (libssh2_session_last_errno(session) == LIBSSH2_ERROR_EAGAIN && socket->poll(ssh2_get_event_type(session))) {
+            // A retry can return NULL without setting an error, so clear the EAGAIN first as libssh2's own wait does
+            libssh2_session_set_last_error(session, LIBSSH2_ERROR_NONE, NULL);
             continue;
         }
         break;
