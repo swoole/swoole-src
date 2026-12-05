@@ -1997,6 +1997,20 @@ static void http2_server_complete_request(const std::shared_ptr<Http2Session> &c
     client->handle(client, stream);
 }
 
+// RFC 9113 §8.3.1: a request needs :method and, except for CONNECT, a non-empty :path.
+static bool http2_server_has_request_target(HttpContext *ctx) {
+    HashTable *zserver = Z_ARR(ctx->request.zserver);
+    zval *method = zend_hash_str_find(zserver, ZEND_STRL("request_method"));
+    if (!method) {
+        return false;
+    }
+    if (SW_STRCASEEQ(Z_STRVAL_P(method), Z_STRLEN_P(method), "CONNECT")) {
+        return true;
+    }
+    zval *uri = zend_hash_str_find(zserver, ZEND_STRL("request_uri"));
+    return uri && Z_STRLEN_P(uri) > 0;
+}
+
 static int http2_server_on_headers_complete(HttpContext *ctx) {
     zval *content_type = zend_hash_find(Z_ARR(ctx->request.zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE));
     if (!content_type) {
@@ -2396,9 +2410,16 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
             }
             break;
         }
-        if (stream->receive_phase == Http2Stream::ReceivePhase::HEADERS &&
-            http2_server_on_headers_complete(stream->ctx) < 0) {
-            return SW_ERR;
+        if (stream->receive_phase == Http2Stream::ReceivePhase::HEADERS) {
+            if (!http2_server_has_request_target(stream->ctx)) {
+                if (!http2_server_reject_request(client, stream, SW_HTTP2_ERROR_PROTOCOL_ERROR)) {
+                    return SW_ERR;
+                }
+                break;
+            }
+            if (http2_server_on_headers_complete(stream->ctx) < 0) {
+                return SW_ERR;
+            }
         }
         if (stream->header_end_stream) {
             http2_server_complete_request(client, stream);
