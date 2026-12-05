@@ -1032,6 +1032,258 @@ PHP_FUNCTION(ssh2_forward_accept) {
 }
 /* }}} */
 
+/* {{{ proto int ssh2_poll(array &polldes[, int timeout])
+ * Poll the channels/listeners in polldes for activity
+ * polldes is an array of arrays, each with 'resource' and 'events' elements
+ * Each subarray will be populated with an revents element on return
+ */
+PHP_FUNCTION(ssh2_poll) {
+    zval *zdesc, *subarray;
+    zend_long timeout = PHP_SSH2_DEFAULT_POLL_TIMEOUT;
+    zend_ulong index;
+    zend_string *key;
+    zend_resource *session_rsrc = nullptr;
+    int le_stream = php_file_le_stream();
+    int le_pstream = php_file_le_pstream();
+    bool mixed_sessions = false;
+
+    struct PollEntry {
+        zval key;
+        zval resource;
+    };
+    std::vector<PollEntry> entries;
+    std::vector<LIBSSH2_POLLFD> pollfds;
+
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "a/|l", &zdesc, &timeout) == FAILURE) {
+        return;
+    }
+
+    // A warning handler can replace $polldes; keep the array being walked alive.
+    HashTable *descriptors = Z_ARRVAL_P(zdesc);
+    GC_ADDREF(descriptors);
+    ZEND_HASH_FOREACH_KEY_VAL(descriptors, index, key, subarray) {
+        zval *zevents, *zresource;
+        zend_resource *entry_session_rsrc;
+        LIBSSH2_POLLFD pollfd{};
+
+        ZVAL_DEREF(subarray);
+        if (Z_TYPE_P(subarray) != IS_ARRAY) {
+            php_error_docref(NULL, E_WARNING, "Invalid element in poll array, not a sub array");
+            continue;
+        }
+
+        zevents = zend_hash_str_find_deref(Z_ARRVAL_P(subarray), ZEND_STRL("events"));
+        if (zevents == NULL || Z_TYPE_P(zevents) != IS_LONG) {
+            php_error_docref(NULL, E_WARNING, "Invalid data in subarray, no events element, or not a bitmask");
+            continue;
+        }
+
+        zresource = zend_hash_str_find_deref(Z_ARRVAL_P(subarray), ZEND_STRL("resource"));
+        if (zresource == NULL || Z_TYPE_P(zresource) != IS_RESOURCE) {
+            php_error_docref(NULL, E_WARNING, "Invalid data in subarray, no resource element, or not of type resource");
+            continue;
+        }
+
+        pollfd.events = Z_LVAL_P(zevents);
+        auto res = Z_RES_P(zresource);
+        if (res->type == le_ssh2_listener) {
+            auto listener_data = (php_ssh2_listener_data *) res->ptr;
+            if (!php_ssh2_session_is_open(listener_data->session_rsrc)) {
+                php_error_docref(NULL, E_WARNING, "Cannot poll a listener after its session is closed");
+                continue;
+            }
+            pollfd.type = LIBSSH2_POLLFD_LISTENER;
+            pollfd.fd.listener = listener_data->listener;
+            entry_session_rsrc = listener_data->session_rsrc;
+        } else if ((res->type == le_stream || res->type == le_pstream) &&
+                   ((php_stream *) res->ptr)->ops == &php_ssh2_channel_stream_ops) {
+            auto channel_data = (php_ssh2_channel_data *) ((php_stream *) res->ptr)->abstract;
+            if (!php_ssh2_session_is_open(channel_data->session_rsrc)) {
+                php_error_docref(NULL, E_WARNING, "Cannot poll a channel after its session is closed");
+                continue;
+            }
+            pollfd.type = LIBSSH2_POLLFD_CHANNEL;
+            pollfd.fd.channel = channel_data->channel;
+            entry_session_rsrc = channel_data->session_rsrc;
+        } else {
+            php_error_docref(
+                NULL, E_WARNING, "Invalid resource type in subarray: %s", zend_rsrc_list_get_rsrc_type(res));
+            continue;
+        }
+
+        // A coroutine can wait on only one session socket at a time.
+        if (session_rsrc && entry_session_rsrc != session_rsrc) {
+            php_error_docref(NULL, E_WARNING, "Cannot poll resources from more than one session");
+            mixed_sessions = true;
+            break;
+        }
+        if (!session_rsrc) {
+            session_rsrc = entry_session_rsrc;
+            GC_ADDREF(session_rsrc);
+        }
+
+        PollEntry entry;
+        if (key) {
+            ZVAL_STR_COPY(&entry.key, key);
+        } else {
+            ZVAL_LONG(&entry.key, index);
+        }
+        ZVAL_COPY(&entry.resource, zresource);
+        entries.push_back(entry);
+        pollfds.push_back(pollfd);
+    }
+    ZEND_HASH_FOREACH_END();
+    zend_array_release(descriptors);
+
+    if (EG(exception)) {
+        // A warning handler threw; don't wait with the exception pending
+    } else if (mixed_sessions) {
+        RETVAL_LONG(-1);
+    } else if (entries.empty()) {
+        // Like libssh2_poll() without descriptors, wait for the timeout
+        RETVAL_LONG(0);
+        if (timeout != 0) {
+            auto co = swoole::Coroutine::get_current_safe();
+            co->yield_ex(timeout);
+            if (co->is_canceled()) {
+                RETVAL_LONG(-1);
+            }
+        }
+    } else {
+        size_t count = entries.size();
+        auto count_events = [&]() {
+            return std::count_if(pollfds.begin(), pollfds.begin() + count, [](const LIBSSH2_POLLFD &pollfd) {
+                return pollfd.revents != 0;
+            });
+        };
+        // A warning handler may have disconnected the session
+        bool session_closed = !php_ssh2_session_is_open(session_rsrc);
+        bool failed = false;
+        SocketImpl *socket = nullptr;
+
+        if (!session_closed) {
+            auto session =
+                (LIBSSH2_SESSION *) zend_fetch_resource(session_rsrc, PHP_SSH2_SESSION_RES_NAME, le_ssh2_session);
+            socket = ssh2_get_socket(session);
+            socket->check_bound_co(SW_EVENT_READ);
+            socket->check_bound_co(SW_EVENT_WRITE);
+
+            // libssh2_poll() checks the requested events before reading the session socket. This entry
+            // shows that it read the socket afterwards, so newly buffered events need another check.
+            LIBSSH2_POLLFD socket_pollfd{};
+            socket_pollfd.type = LIBSSH2_POLLFD_SOCKET;
+            socket_pollfd.fd.socket = socket->get_fd();
+            socket_pollfd.events = LIBSSH2_POLLFD_POLLIN;
+            pollfds.push_back(socket_pollfd);
+        }
+
+        long started = swoole::time<std::chrono::milliseconds>(true);
+        bool rescanned = false;
+        while (!session_closed) {
+            // Another coroutine may have disconnected the session or closed a stream during the wait
+            if (!php_ssh2_session_is_open(session_rsrc)) {
+                session_closed = true;
+                break;
+            }
+            for (size_t i = 0; i < count; i++) {
+                if (Z_RES(entries[i].resource)->type == -1) {
+                    pollfds[i].revents = LIBSSH2_POLLFD_POLLNVAL;
+                }
+            }
+            if (count_events() > 0) {
+                break;
+            }
+
+            if (libssh2_poll(pollfds.data(), count + 1, 0) < 0) {
+                failed = true;
+                break;
+            }
+            if (count_events() > 0) {
+                break;
+            }
+
+            if (pollfds[count].revents) {
+                if (!rescanned) {
+                    rescanned = true;
+                    continue;
+                }
+                // libssh2 does not mark the session closed when the peer closes the connection,
+                // so the socket stays readable without making progress.
+                if (!socket->check_liveness()) {
+                    libssh2_poll(pollfds.data(), count + 1, 0);
+                    session_closed = true;
+                    break;
+                }
+            }
+
+            if (timeout == 0) {
+                break;
+            }
+            double remaining = -1;
+            if (timeout > 0) {
+                remaining = timeout - (swoole::time<std::chrono::milliseconds>(true) - started) / 1000.0;
+                if (remaining <= 0) {
+                    break;
+                }
+            }
+            if (pollfds[count].revents) {
+                continue;
+            }
+            // After a timeout or disconnect, the checks above report the final state
+            if (!socket->poll(SW_EVENT_READ, remaining) && php_ssh2_session_is_open(session_rsrc) &&
+                !socket->is_timedout()) {
+                failed = true;
+                break;
+            }
+            rescanned = false;
+        }
+
+        if (session_closed) {
+            for (size_t i = 0; i < count; i++) {
+                pollfds[i].revents |= LIBSSH2_POLLFD_SESSION_CLOSED |
+                                      (pollfds[i].type == LIBSSH2_POLLFD_CHANNEL ? LIBSSH2_POLLFD_CHANNEL_CLOSED
+                                                                                 : LIBSSH2_POLLFD_LISTENER_CLOSED);
+            }
+        }
+
+        // Other coroutines, or a destructor run by replacing revents, can change $polldes; write back by key,
+        // and only to entries that still name the polled resource.
+        for (size_t i = 0; i < count && Z_TYPE_P(zdesc) == IS_ARRAY; i++) {
+            SEPARATE_ARRAY(zdesc);
+            if (Z_TYPE(entries[i].key) == IS_STRING) {
+                subarray = zend_hash_find(Z_ARRVAL_P(zdesc), Z_STR(entries[i].key));
+            } else {
+                subarray = zend_hash_index_find(Z_ARRVAL_P(zdesc), Z_LVAL(entries[i].key));
+            }
+            if (subarray == NULL) {
+                continue;
+            }
+            ZVAL_DEREF(subarray);
+            if (Z_TYPE_P(subarray) != IS_ARRAY) {
+                continue;
+            }
+            zval *zresource = zend_hash_str_find_deref(Z_ARRVAL_P(subarray), ZEND_STRL("resource"));
+            if (zresource == NULL || Z_TYPE_P(zresource) != IS_RESOURCE ||
+                Z_RES_P(zresource) != Z_RES(entries[i].resource)) {
+                continue;
+            }
+            SEPARATE_ARRAY(subarray);
+            add_assoc_long(subarray, "revents", pollfds[i].revents);
+        }
+
+        RETVAL_LONG(failed ? -1 : count_events());
+    }
+
+    for (auto &entry : entries) {
+        zval_ptr_dtor(&entry.key);
+        zval_ptr_dtor(&entry.resource);
+    }
+    if (session_rsrc) {
+        zend_list_delete(session_rsrc);
+    }
+}
+/* }}} */
+
 /* ***********************
  * Publickey Subsystem *
  *********************** */
