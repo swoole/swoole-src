@@ -120,6 +120,11 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
     const double timeout = 0;
 #endif
 
+    abstract->in_use = true;
+    ON_SCOPE_EXIT {
+        abstract->in_use = false;
+    };
+
     // Channel timeouts are stream-local; pass them to the poll instead of mutating the shared session socket.
     writestate = ssh2_async_call(session,
                                  [&]() {
@@ -169,6 +174,11 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
     const double timeout = 0;
 #endif
 
+    abstract->in_use = true;
+    ON_SCOPE_EXIT {
+        abstract->in_use = false;
+    };
+
     // Channel timeouts are stream-local; pass them to the poll instead of mutating the shared session socket.
     readstate = ssh2_async_call(session,
                                 [&]() {
@@ -192,6 +202,14 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
 
 static int php_ssh2_channel_stream_close(php_stream *stream, int close_handle) {
     php_ssh2_channel_data *abstract = (php_ssh2_channel_data *) stream->abstract;
+
+    // Another coroutine is waiting on this stream: resume it before releasing the channel it still uses.
+    if (abstract->in_use && php_ssh2_session_is_open(abstract->session_rsrc)) {
+        auto socket = ssh2_get_socket(ssh2_get_session(abstract));
+        if (!socket->cancel(SW_EVENT_READ)) {
+            socket->cancel(SW_EVENT_WRITE);
+        }
+    }
 
     if (!abstract->refcount || (--(*(abstract->refcount)) == 0)) {
         /* Last one out, turn off the lights */
@@ -217,6 +235,11 @@ static int php_ssh2_channel_stream_close(php_stream *stream, int close_handle) {
 
 static int php_ssh2_channel_stream_flush(php_stream *stream) {
     php_ssh2_channel_data *abstract = (php_ssh2_channel_data *) stream->abstract;
+
+    // PHP flushes a written stream before closing it; let close cancel the other coroutine's wait first.
+    if (stream->in_free && abstract->in_use) {
+        return 0;
+    }
 
     if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
         return -1;
@@ -1550,6 +1573,7 @@ PHP_FUNCTION(ssh2_fetch_stream) {
     memcpy(stream_data, data, sizeof(php_ssh2_channel_data));
     stream_data->streamid = streamid;
     stream_data->timeout_event = false;
+    stream_data->in_use = false;
 
     stream = php_stream_alloc(&php_ssh2_channel_stream_ops, stream_data, 0, "r+");
     if (!stream) {
