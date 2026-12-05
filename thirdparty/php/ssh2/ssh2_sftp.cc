@@ -295,13 +295,22 @@ static php_stream *php_ssh2_sftp_stream_opener(php_stream_wrapper *wrapper,
     php_url *resource;
     unsigned long flags;
     long perms = 0644;
+    zval *tmpzval;
+
+    flags = php_ssh2_parse_fopen_modes((char *) mode);
+    if ((flags & LIBSSH2_FXF_CREAT) && context &&
+        (tmpzval = php_stream_context_get_option(context, "ssh2", "create_mode")) != NULL) {
+        if (Z_TYPE_P(tmpzval) != IS_LONG || Z_LVAL_P(tmpzval) < 0 || Z_LVAL_P(tmpzval) > 07777) {
+            php_error_docref(NULL, E_WARNING, "The create_mode context option must be an integer from 0 to 07777");
+            return NULL;
+        }
+        perms = Z_LVAL_P(tmpzval);
+    }
 
     resource = php_ssh2_fopen_wraper_parse_path(filename, "sftp", context, &session, &rsrc, &sftp, &sftp_rsrc);
     if (!resource || !session || !sftp || !sftp_rsrc) {
         return NULL;
     }
-
-    flags = php_ssh2_parse_fopen_modes((char *) mode);
 
     handle = libssh2_sftp_open(sftp, ZSTR_VAL(resource->path), flags, perms);
     if (!handle) {
