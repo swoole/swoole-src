@@ -81,6 +81,10 @@ static Signal signals[SW_SIGNO_MAX];
 static bool triggered_signals[SW_SIGNO_MAX];
 static struct sigaction origin_actions[SW_SIGNO_MAX];
 
+bool swoole_signal_is_valid(int64_t signo) {
+    return signo > 0 && signo < SW_SIGNO_MAX && signo != SIGKILL && signo != SIGSTOP;
+}
+
 char *swoole_signal_to_str(int sig) {
     static char buf[64];
     snprintf(buf, sizeof(buf), "%s", strsignal(sig));
@@ -456,9 +460,12 @@ static void swoole_signalfd_close() {
     if (!swoole_signalfd_is_available()) {
         return;
     }
-    // Unregister while the descriptor is still valid, otherwise the reactor keeps a stale entry for it.
+    // A fork child shares the parent's epoll instance. Removing an inherited registration would also disable
+    // signal delivery in the parent; only close the child's descriptor copy. Another PHP thread may also have
+    // a different current reactor, so only unregister a socket that this reactor actually owns.
     auto reactor = sw_reactor();
-    if (reactor && signal_socket->events && !signal_socket->removed) {
+    if (signalfd_create_pid == getpid() && reactor && reactor->get_socket(signal_fd) == signal_socket &&
+        signal_socket->events && !signal_socket->removed) {
         reactor->del(signal_socket);
     }
     signal_socket->move_fd();

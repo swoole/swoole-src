@@ -29,6 +29,7 @@
 #include <thread>
 #include <type_traits>
 
+using swoole::Reactor;
 using swoole::Timer;
 using swoole::TimerNode;
 
@@ -669,9 +670,91 @@ TEST(timer, reactor_reinit_manual_round) {
     sw_timer()->reinit(true);
     EXPECT_EQ(sw_timer()->get_round(), 0);
     EXPECT_EQ(sw_timer()->get_reactor(), nullptr);
+    EXPECT_FALSE(sw_reactor()->isset_exit_condition(Reactor::EXIT_CONDITION_TIMER));
+    // A manual timer must not be selected by its former reactor, even when already due.
+    sw_reactor()->execute_end_callbacks();
+    EXPECT_EQ(count, 0);
+    EXPECT_TRUE(sw_reactor()->if_exit());
     sw_timer()->select();
     EXPECT_EQ(count, 1);
     EXPECT_EQ(sw_timer()->get_round(), 0);
-    EXPECT_EQ(sw_reactor()->get_round(), 1);
+    EXPECT_EQ(sw_reactor()->get_round(), 2);
+    auto *timer = sw_timer();
     swoole_event_free();
+    ASSERT_EQ(sw_timer(), timer);
+    swoole_timer_free();
+}
+
+TEST(timer, free_unregisters_live_reactor_callbacks) {
+    ASSERT_EQ(swoole_event_init(0), SW_OK);
+    ASSERT_NE(swoole_timer_add(60000L, false, [](TIMER_PARAMS) {}), nullptr);
+    EXPECT_FALSE(sw_reactor()->if_exit());
+
+    swoole_timer_free();
+    EXPECT_FALSE(sw_reactor()->isset_exit_condition(Reactor::EXIT_CONDITION_TIMER));
+    // Dispatch after independent release used to enter callbacks with a freed Timer pointer.
+    sw_reactor()->execute_end_callbacks();
+    EXPECT_TRUE(sw_reactor()->if_exit());
+
+    int count = 0;
+    auto *node = swoole_timer_add(1L, false, [&](TIMER_PARAMS) { ++count; });
+    ASSERT_NE(node, nullptr);
+    node->exec_msec = 0;
+    sw_timer()->update(node);
+    sw_reactor()->execute_end_callbacks();
+    sw_reactor()->execute_end_callbacks();
+    EXPECT_EQ(count, 1);
+    EXPECT_TRUE(sw_reactor()->if_exit());
+    swoole_event_free();
+    EXPECT_EQ(sw_timer(), nullptr);
+}
+
+TEST(timer, native_timer_destruction_unregisters_live_reactor_callbacks) {
+    ASSERT_EQ(swoole_event_init(0), SW_OK);
+    do {
+        Timer timer(false);
+        ASSERT_EQ(timer.get_reactor(), sw_reactor());
+        ASSERT_NE(timer.add(60000L, false, nullptr, [](TIMER_PARAMS) {}), nullptr);
+        EXPECT_FALSE(sw_reactor()->if_exit());
+    } while (0);
+
+    EXPECT_FALSE(sw_reactor()->isset_exit_condition(Reactor::EXIT_CONDITION_TIMER));
+    sw_reactor()->execute_end_callbacks();
+    EXPECT_TRUE(sw_reactor()->if_exit());
+    swoole_event_free();
+}
+
+TEST(timer, old_reactor_destruction_preserves_rebound_timer) {
+    ASSERT_EQ(swoole_event_init(0), SW_OK);
+    ASSERT_NE(swoole_timer_add(60000L, false, [](TIMER_PARAMS) {}), nullptr);
+    auto *timer = sw_timer();
+    timer->reinit(true);
+
+    // Keep the old reactor alive while the same Timer moves to a new event loop on this thread.
+    std::unique_ptr<Reactor> old_reactor(sw_reactor());
+    SwooleTG.reactor = nullptr;
+    ASSERT_EQ(swoole_event_init(0), SW_OK);
+    timer->reinit();
+    EXPECT_EQ(timer->get_reactor(), sw_reactor());
+    old_reactor.reset();
+
+    ASSERT_EQ(sw_timer(), timer);
+    EXPECT_EQ(timer->get_reactor(), sw_reactor());
+    EXPECT_FALSE(sw_reactor()->if_exit());
+    swoole_event_free();
+    EXPECT_EQ(sw_timer(), nullptr);
+}
+
+TEST(timer, old_reactor_destruction_preserves_manual_replacement) {
+    ASSERT_EQ(swoole_event_init(0), SW_OK);
+    ASSERT_NE(swoole_timer_add(60000L, false, [](TIMER_PARAMS) {}), nullptr);
+    swoole_timer_free();
+    auto *replacement = swoole_timer_create(true);
+    ASSERT_NE(replacement->add(60000L, false, nullptr, [](TIMER_PARAMS) {}), nullptr);
+
+    swoole_event_free();
+    ASSERT_EQ(sw_timer(), replacement);
+    EXPECT_EQ(replacement->get_reactor(), nullptr);
+    EXPECT_EQ(replacement->count(), 1u);
+    swoole_timer_free();
 }

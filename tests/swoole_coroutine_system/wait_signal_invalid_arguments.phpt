@@ -1,5 +1,5 @@
 --TEST--
-swoole_coroutine_system: waitSignal rejects empty lists and propagates conversion exceptions
+swoole_coroutine_system: waitSignal rejects invalid numbers and empty lists, and propagates conversion exceptions
 --SKIPIF--
 <?php
 require __DIR__ . '/../include/skipif.inc';
@@ -20,11 +20,23 @@ Coroutine\run(static function () {
         Assert::contains($exception->getMessage(), 'must not be empty');
     }
 
+    $invalid = [-1, 0, SIGKILL, SIGSTOP, 128, PHP_INT_MIN, PHP_INT_MAX];
+    if (PHP_INT_SIZE === 8) {
+        $invalid[] = (1 << 32) + SIGUSR1;
+    }
+    foreach ($invalid as $signo) {
+        foreach ([$signo, [SIGUSR1, $signo]] as $signals) {
+            Assert::false(@System::waitSignal($signals, 0.01));
+            Assert::same(swoole_last_error(), SWOOLE_ERROR_PHP_FATAL_ERROR);
+            Assert::same(Coroutine::stats()['signal_listener_num'], 0);
+        }
+    }
+
     set_error_handler(static function ($severity, $message) {
         throw new ErrorException($message, 0, $severity);
     });
     try {
-        foreach ([new stdClass, [SIGUSR1, new stdClass]] as $signals) {
+        foreach ([new stdClass(), [SIGUSR1, new stdClass()]] as $signals) {
             try {
                 System::waitSignal($signals, 0.01);
                 Assert::true(false, 'Signal conversion must propagate the error handler exception');

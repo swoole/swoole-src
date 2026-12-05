@@ -14,15 +14,16 @@ use Swoole\Coroutine;
 use Swoole\Event;
 use Swoole\Timer;
 
-const BUFFER_SIZE = 64 * 1024;
+const BUFFER_SIZE = 1024 * 1024;
+const READ_SIZE = 128 * 1024;
 
 // Stream 1's HEADERS wait for output buffer space. The client then reads until the server accepts new sends again
 // while stream 1's HEADERS still wait. Returns the client and the bytes it has read.
-function wait_with_headers_pending(ProcessManager $pm): array
+function wait_with_headers_pending(ProcessManager $pm, Swoole\Atomic $pending): array
 {
-    // Small buffers, so the server's output fills while the client isn't reading
+    // Keep the receive window smaller than the output queue, but large enough to drain without tiny-window delays.
     $socket = socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
-    Assert::true(socket_set_option($socket, SOL_SOCKET, SO_RCVBUF, 4096));
+    Assert::true(socket_set_option($socket, SOL_SOCKET, SO_RCVBUF, 64 * 1024));
     Assert::true(socket_connect($socket, '127.0.0.1', $pm->getFreePort()));
     $client = socket_export_stream($socket);
     stream_set_timeout($client, 5);
@@ -30,8 +31,11 @@ function wait_with_headers_pending(ProcessManager $pm): array
         . http2_test_request_headers(1, '/a');
     Assert::same(fwrite($client, $data), strlen($data));
     Assert::true($pm->wait());
-    $read = http2_test_read_exact($client, BUFFER_SIZE);
-    Assert::true($pm->wait());
+    // Free enough space for new sends while leaving most of the output queue blocked. Reading a whole queue could
+    // drain it in one writable callback, making the timer miss the nonempty state after vectored writes.
+    $read = http2_test_read_exact($client, READ_SIZE);
+    Assert::same(strlen($read), READ_SIZE);
+    Assert::true($pending->wait(10));
     return [$client, $read];
 }
 
@@ -65,10 +69,11 @@ function read_header_order($client, string $buffer): array
 }
 
 $pm = new ProcessManager();
-$pm->parentFunc = function () use ($pm) {
+$pending = new Swoole\Atomic();
+$pm->parentFunc = function () use ($pm, $pending) {
     try {
         // Stream 1's trailers follow stream 3's HEADERS without another full buffer
-        [$client, $read] = wait_with_headers_pending($pm);
+        [$client, $read] = wait_with_headers_pending($pm, $pending);
         $request = http2_test_request_headers(3, '/b');
         Assert::same(fwrite($client, $request), strlen($request));
         Assert::true($pm->wait());
@@ -77,7 +82,7 @@ $pm->parentFunc = function () use ($pm) {
         Assert::true($pm->wait());
 
         // A 413 from the request parser can't wait for its turn, so the connection closes
-        [$client, $read] = wait_with_headers_pending($pm);
+        [$client, $read] = wait_with_headers_pending($pm, $pending);
         $upload = http2_test_frame(SWOOLE_HTTP2_TYPE_HEADERS, 0x4, 3, "\x83\x86\x01\x09localhost\x04\x07/upload\x5c\x06131072");
         Assert::same(fwrite($client, $upload), strlen($upload));
         // Reading before the server closes could empty the buffer and let stream 1's HEADERS go first
@@ -86,7 +91,7 @@ $pm->parentFunc = function () use ($pm) {
         fclose($client);
 
         // Canceling a header block that waits for its turn closes the connection
-        [$client, $read] = wait_with_headers_pending($pm);
+        [$client, $read] = wait_with_headers_pending($pm, $pending);
         $request = http2_test_request_headers(3, '/canceled');
         Assert::same(fwrite($client, $request), strlen($request));
         Assert::true($pm->wait());
@@ -96,7 +101,7 @@ $pm->parentFunc = function () use ($pm) {
         $pm->kill();
     }
 };
-$pm->childFunc = function () use ($pm) {
+$pm->childFunc = function () use ($pm, $pending) {
     $server = new Swoole\Http\Server('127.0.0.1', $pm->getFreePort(), SWOOLE_BASE);
     $server->set([
         'worker_num' => 1,
@@ -110,18 +115,19 @@ $pm->childFunc = function () use ($pm) {
     ]);
     $server->on('WorkerStart', fn () => $pm->wakeup());
     $server->on('Close', fn () => $pm->wakeup());
-    $server->on('Request', function ($request, $response) use ($pm, $server) {
+    $server->on('Request', function ($request, $response) use ($pm, $server, $pending) {
         switch ($request->server['request_uri']) {
             case '/a':
                 http2_test_fill_send_buffer($server, $request->fd);
-                Event::defer(function () use ($pm, $server, $request) {
+                Event::defer(function () use ($pm, $server, $request, $pending) {
                     $pm->wakeup();
                     // New sends are accepted below the limit, while HEADERS waiting for space resume only once empty
-                    Timer::tick(1, function ($timer) use ($pm, $server, $request) {
+                    // Separate signals prevent this notification from coalescing with the preceding wakeup.
+                    Timer::tick(1, function ($timer) use ($pending, $server, $request) {
                         $queued = $server->getClientInfo($request->fd)['send_queued_bytes'] ?? 0;
                         if ($queued > 0 && $queued < BUFFER_SIZE) {
                             Timer::clear($timer);
-                            $pm->wakeup();
+                            $pending->wakeup();
                         }
                     });
                 });

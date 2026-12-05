@@ -9,7 +9,7 @@ require __DIR__ . '/../include/bootstrap.php';
 use Swoole\Process;
 
 Co\run(function () {
-    foreach ([0, SIGKILL, SIGSTOP] as $signo) {
+    foreach ([-1, 0, SIGKILL, SIGSTOP, 128, PHP_INT_MIN, PHP_INT_MAX] as $signo) {
         Assert::false(@Process::signal($signo, function () {}));
     }
 
@@ -22,7 +22,7 @@ Co\run(function () {
         $got = true;
     }));
     posix_kill(getmypid(), SIGUSR1);
-    Co::sleep(0.05);
+    co::sleep(0.05);
     Assert::true($got);
     Process::signal(SIGUSR1, null);
 });

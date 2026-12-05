@@ -1,7 +1,10 @@
 --TEST--
 swoole_server: get_all_unix_sockets survives task pools without unix socket pipes
 --SKIPIF--
-<?php require __DIR__ . '/../include/skipif.inc'; ?>
+<?php
+require __DIR__ . '/../include/skipif.inc';
+skip_if_win();
+?>
 --FILE--
 <?php
 require __DIR__ . '/../include/bootstrap.php';

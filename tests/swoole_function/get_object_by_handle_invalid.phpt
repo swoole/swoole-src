@@ -1,7 +1,10 @@
 --TEST--
 swoole_function: swoole_get_object_by_handle() rejects non-positive and out-of-range handles
 --SKIPIF--
-<?php require __DIR__ . '/../include/skipif.inc'; ?>
+<?php
+require __DIR__ . '/../include/skipif.inc';
+skip_if_win();
+?>
 --FILE--
 <?php
 require __DIR__ . '/../include/bootstrap.php';
