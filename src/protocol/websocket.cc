@@ -310,6 +310,21 @@ int dispatch_frame(const Protocol *proto, Socket *_socket, const RecvData *rdata
         return SW_ERR;
     }
 
+    // RFC 6455 §5.2: a reserved opcode or RSV bit fails the connection. RSV1 is only valid on the first fragment
+    // of a message, and only when permessage-deflate was negotiated during the handshake (RFC 7692 §6).
+    if ((ws.header.OPCODE > OPCODE_BINARY && !is_control_frame(ws.header.OPCODE)) || ws.header.RSV2 ||
+        ws.header.RSV3 ||
+        (ws.header.RSV1 && (!conn->websocket_compression || ws.header.OPCODE == OPCODE_CONTINUATION))) {
+        swoole_warning("invalid websocket frame[opcode=%u, rsv1=%u, rsv2=%u, rsv3=%u]. remote_addr=%s:%d",
+                       ws.header.OPCODE,
+                       ws.header.RSV1,
+                       ws.header.RSV2,
+                       ws.header.RSV3,
+                       conn->info.get_addr(),
+                       conn->info.get_port());
+        return SW_ERR;
+    }
+
     String *frame_buffer;
     int frame_length;
     ListenPort *port;

@@ -1537,11 +1537,12 @@ ssize_t WebSocket::send_frame(const swoole::WebSocketFrameSettings &settings,
 /**
  * return_value is object means success.
  * return_value is false means socket.read() method returning -1.
- * return_value is null means other error.
+ * return_value is null means a protocol error: the caller must fail the connection (RFC 6455 §7.1.7).
  * return_value is empry string means socket is closed.
  * the opcode is returned so the caller can decide when to release the continue_frame_buffer.
  */
 void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
+                           bool compression_negotiated,
                            std::unique_ptr<String> &continue_frame_buffer,
                            SocketImpl *sock,
                            zval *return_value,
@@ -1571,6 +1572,15 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
         }
 
         uchar opcode = frame.header.OPCODE;
+        // RFC 6455 §5.2: reserved opcodes and RSV2/RSV3 fail the connection. RSV1 is only valid on the first
+        // fragment of a message, and only when permessage-deflate was negotiated during the handshake (RFC 7692 §6).
+        if (sw_unlikely((opcode > WebSocket::OPCODE_BINARY && !WebSocket::is_control_frame(opcode)) ||
+                        frame.header.RSV2 || frame.header.RSV3 ||
+                        (frame.header.RSV1 &&
+                         (!compression_negotiated || opcode == WebSocket::OPCODE_CONTINUATION)))) {
+            swoole_set_last_error(SW_ERROR_PROTOCOL_ERROR);
+            RETURN_NULL();
+        }
         bool should_respond = false;
         if (opcode == WebSocket::OPCODE_PING) {
             if (!settings.open_ping_frame) {
@@ -1718,13 +1728,22 @@ static PHP_METHOD(swoole_http_response, recv) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    WebSocket::recv_frame(
-        ctx->websocket_settings, ctx->continue_frame_buffer, ctx->get_co_socket(), return_value, timeout);
+    WebSocket::recv_frame(ctx->websocket_settings,
+                          ctx->websocket_compression,
+                          ctx->continue_frame_buffer,
+                          ctx->get_co_socket(),
+                          return_value,
+                          timeout);
     if (ZVAL_IS_EMPTY_STRING(return_value)) {
         ctx->close(ctx);
         return;
     }
     if (sw_unlikely(ZVAL_IS_NULL(return_value))) {
+        // Protocol error: fail the connection so no later frame is processed. close() clears the last error.
+        const int error = swoole_get_last_error();
+        ctx->continue_frame_buffer.reset();
+        ctx->close(ctx);
+        swoole_set_last_error(error);
         ZVAL_FALSE(return_value);
     }
 }

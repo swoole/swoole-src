@@ -2179,7 +2179,8 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
 }
 
 void Client::recv_websocket_frame(zval *return_value, double timeout) {
-    WebSocket::recv_frame(websocket_settings, continue_frame_buffer, socket, return_value, timeout);
+    WebSocket::recv_frame(
+        websocket_settings, accept_websocket_compression, continue_frame_buffer, socket, return_value, timeout);
     if (ZVAL_IS_EMPTY_STRING(return_value)) {
         close();
         return;
@@ -2193,6 +2194,11 @@ void Client::recv_websocket_frame(zval *return_value, double timeout) {
         return;
     }
     if (sw_unlikely(ZVAL_IS_NULL(return_value))) {
+        // Protocol error: fail the connection so no later frame is processed. close() clears the last error.
+        const int error = swoole_get_last_error();
+        continue_frame_buffer.reset();
+        close();
+        swoole_set_last_error(error);
         ZVAL_FALSE(return_value);
     }
 }
