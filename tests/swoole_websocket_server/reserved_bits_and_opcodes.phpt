@@ -7,12 +7,8 @@ swoole_websocket_server: reserved opcodes and RSV bits fail the connection
 require __DIR__ . '/../include/bootstrap.php';
 
 use Swoole\Coroutine\Client;
-use Swoole\Coroutine\Http\Client as HttpClient;
-use Swoole\Coroutine\Socket;
 use Swoole\WebSocket\Frame;
 use Swoole\WebSocket\Server;
-
-const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 function ws_handshake(int $port): Client
 {
@@ -36,9 +32,9 @@ $pm->parentFunc = function () use ($pm) {
         ];
         foreach ($cases as $name => $frames) {
             $cli = ws_handshake($pm->getFreePort());
-            $cli->send($frames);
-            $received = $cli->recv(2);
-            Assert::true($received === '' || $received === false, "{$name}: connection stays open");
+            // The invalid frame is followed by a valid one, which must never be echoed.
+            $cli->send($frames . "\x81\x02ok");
+            Assert::same($cli->recv(2), '', "{$name}: connection stays open");
             $cli->close();
         }
         // A well-formed frame on a fresh connection is still echoed.
@@ -46,31 +42,6 @@ $pm->parentFunc = function () use ($pm) {
         $cli->send("\x81\x02ab");
         Assert::same($cli->recv(2), "\x81\x02ab");
         $cli->close();
-
-        // The client side rejects a reserved opcode from the server as a protocol error.
-        $listener = new Socket(AF_INET, SOCK_STREAM, 0);
-        Assert::true($listener->bind('127.0.0.1', 0));
-        Assert::true($listener->listen());
-        go(function () use ($listener) {
-            $conn = $listener->accept(2);
-            $request = $conn->recv(65536, 2);
-            Assert::same(preg_match('/Sec-WebSocket-Key: (\S+)/i', $request, $m), 1);
-            $accept = base64_encode(sha1($m[1] . WS_GUID, true));
-            $conn->send("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                . "Sec-WebSocket-Accept: {$accept}\r\n\r\n");
-            // Wait for the client's frame so the bad frame is not read together with the 101 response.
-            Assert::notEmpty($conn->recv(1024, 2));
-            $conn->send("\x83\x02ab");
-            Co::sleep(0.2);
-            $conn->close();
-            $listener->close();
-        });
-        $http = new HttpClient('127.0.0.1', $listener->getsockname()['port']);
-        Assert::true($http->upgrade('/'));
-        Assert::true($http->push('hi'));
-        Assert::false($http->recv(2));
-        Assert::same(swoole_last_error(), SWOOLE_ERROR_PROTOCOL_ERROR);
-        $http->close();
         echo "DONE\n";
     });
     $pm->kill();

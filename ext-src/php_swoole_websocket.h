@@ -28,6 +28,7 @@ namespace swoole {
 namespace websocket {
 void apply_setting(WebSocketSettings &settings, zend_array *vht, bool in_server);
 void recv_frame(const WebSocketFrameSettings &settings,
+                bool compression_negotiated,
                 std::unique_ptr<String> &frame_buffer,
                 SocketImpl *sock,
                 zval *return_value,
