@@ -1584,6 +1584,12 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
         }
 
         uchar opcode = frame.header.OPCODE;
+        // RFC 6455 §5.2: reserved opcodes and RSV2/RSV3 fail the connection.
+        if (sw_unlikely((opcode > WebSocket::OPCODE_BINARY && !WebSocket::is_control_frame(opcode)) ||
+                        frame.header.RSV2 || frame.header.RSV3)) {
+            swoole_set_last_error(SW_ERROR_PROTOCOL_ERROR);
+            RETURN_NULL();
+        }
         bool should_respond = false;
         if (opcode == WebSocket::OPCODE_PING) {
             if (!settings.open_ping_frame) {
