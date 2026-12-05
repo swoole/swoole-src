@@ -65,6 +65,32 @@ enum swHttpHeaderFlag {
     HTTP_HEADER_CONTENT_ENCODING = 1u << 8,
 };
 
+enum swHttp2RequestHeaderType {
+    INVALID,
+    REGULAR,
+    AUTHORITY,
+    METHOD,
+    PATH,
+    SCHEME,
+    HOST,
+};
+
+enum swHttp2Flags {
+    HTTP2_HTTP_FLAG__AUTHORITY = 1,
+    HTTP2_HTTP_FLAG__PATH = 1 << 1,
+    HTTP2_HTTP_FLAG__METHOD = 1 << 2,
+    HTTP2_HTTP_FLAG__SCHEME = 1 << 3,
+    HTTP2_HTTP_FLAG_HOST = 1 << 4,
+    HTTP2_HTTP_FLAG_REQ_HEADERS = HTTP2_HTTP_FLAG__METHOD | HTTP2_HTTP_FLAG__PATH | HTTP2_HTTP_FLAG__SCHEME,
+    HTTP2_HTTP_FLAG_PSEUDO_HEADER_DISALLOWED = 1 << 6,
+    HTTP2_HTTP_FLAG_METH_CONNECT = 1 << 7,
+    HTTP2_HTTP_FLAG_METH_HEAD = 1 << 8,
+    HTTP2_HTTP_FLAG_METH_OPTIONS = 1 << 9,
+    HTTP2_HTTP_FLAG_PATH_REGULAR = 1 << 11,
+    HTTP2_HTTP_FLAG_PATH_ASTERISK = 1 << 12,
+    HTTP2_HTTP_FLAG_SCHEME_HTTP = 1 << 13,
+};
+
 enum swHttpCompressMethod {
     HTTP_COMPRESS_NONE,
     HTTP_COMPRESS_GZIP,
@@ -355,6 +381,8 @@ class Stream {
     ReceivePhase receive_phase = ReceivePhase::HEADERS;
     uint32_t header_count = 0;
     uint32_t header_error = SW_HTTP2_ERROR_NO_ERROR;
+    // RFC 9113 §8.3 pseudo-header state, see HTTP2_HTTP_FLAG_* above
+    uint32_t http_flags = 0;
     bool header_end_stream = false;
     // CID of the opted-in Request coroutine, recorded when it yields to its worker.
     long request_cid = 0;

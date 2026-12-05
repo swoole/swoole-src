@@ -20,10 +20,15 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
             foreach ([
                 ['initial', 'te', 'gzip'],
                 ['initial', 'te', 'trailers, gzip'],
+                ['initial', 'TE', 'trailers'],
+                ['initial', 'X-Upper', 'value'],
+                ['initial', "x\0invalid", 'value'],
                 ['trailer', ':method', 'GET'],
                 ['trailer', ':path', '/other'],
                 ['trailer', 'te', 'gzip'],
+                ['trailer', 'TE', 'trailers'],
                 ['trailer', 'X-Upper', 'value'],
+                ['trailer', "x\0invalid", 'value'],
                 ['trailer', 'x-invalid', "bad\r\nvalue"],
             ] as [$phase, $name, $value]) {
                 $socket = http2_trailer_connect($pm->getFreePort());
