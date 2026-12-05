@@ -394,7 +394,8 @@ int dispatch_frame(const Protocol *proto, Socket *_socket, const RecvData *rdata
             dispatch_data.data = nullptr;
             dispatch_data.info.len = 0;
         } else {
-            offset = ws.header.MASK ? SW_WEBSOCKET_HEADER_LEN + SW_WEBSOCKET_MASK_LEN : SW_WEBSOCKET_HEADER_LEN;
+            // The header may carry a non-minimal extended length, so derive the offset from the parsed payload.
+            offset = length - ws.payload_length;
             dispatch_data.info.len = length - offset;
             dispatch_data.data = dispatch_data.info.len == 0 ? nullptr : data + offset;
         }
