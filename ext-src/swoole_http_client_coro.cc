@@ -1952,7 +1952,7 @@ bool Client::exec(const std::string &_path) {
             add_assoc_double(stats(), "total_time", microtime() - stats_begin);
         }
     };
-    // bzero when make a new reqeust
+    // bzero when make a new request
     resolve_context_.reset();
     resolve_context_.with_port = false;
     if (use_default_port) {
