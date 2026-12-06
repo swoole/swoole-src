@@ -67,8 +67,8 @@ struct Stream {
 #ifdef SW_HAVE_ZLIB
     // Z_STREAM_END completes one gzip member, not necessarily the HTTP response.
     bool gzip_finished;
-    bool request_is_head;
 #endif
+    bool request_is_head;
 
     // State of the current received header block, shared by its HEADERS and CONTINUATION frames.
     bool header_block_end_stream;
@@ -83,6 +83,8 @@ struct Stream {
 #endif
     zval zresponse;
     size_t response_bytes;
+    int64_t content_length;  // -1 when the final response declares none.
+    uint64_t body_length;
 
     // flow control
     int32_t remote_window_size;  // A SETTINGS reduction may leave this stream in debt.
@@ -1309,6 +1311,7 @@ ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read, size_t *p
             data_length -= 1 + (uint8_t) buf[0];
             data++;
         }
+        stream->body_length += data_length;
         if (data_length > 0) {
 #ifdef SW_HAVE_ZLIB
             if (stream->gzip) {
@@ -1356,6 +1359,15 @@ ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read, size_t *p
         type == SW_HTTP2_TYPE_CONTINUATION ? stream->header_block_end_stream : (flags & SW_HTTP2_FLAG_END_STREAM);
     pipeline_read = ((pipeline_read || (stream->flags & SW_HTTP2_STREAM_USE_PIPELINE_READ)) &&
                      (stream->flags & SW_HTTP2_STREAM_PIPELINE_RESPONSE));
+    if (end && stream->content_length >= 0 && stream->body_length != (uint64_t) stream->content_length) {
+        // Reset first, so a concurrent write() cannot queue DATA behind this best-effort RST_STREAM.
+        const auto ret = reset_stream(_stream_id, SW_HTTP2_ERROR_PROTOCOL_ERROR, return_value, pending_bytes);
+        const uint32_t error = htonl(SW_HTTP2_ERROR_PROTOCOL_ERROR);
+        Http2::set_frame_header(frame, SW_HTTP2_TYPE_RST_STREAM, SW_HTTP2_RST_STREAM_SIZE, 0, _stream_id);
+        memcpy(frame + SW_HTTP2_FRAME_HEADER_SIZE, &error, sizeof(error));
+        send(frame, SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_RST_STREAM_SIZE);
+        return ret;
+    }
 #ifdef SW_HAVE_ZLIB
     if (end && stream->gzip && !stream->gzip_finished && !stream->request_is_head) {
         const auto status = zend::object_get_long(&stream->zresponse, ZEND_STRL("statusCode"));
@@ -1695,6 +1707,16 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
 #endif
                     if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "set-cookie")) {
                     php_swoole_http_parse_set_cookies((char *) nv.value, nv.valuelen, zcookies, zset_cookie_headers);
+                } else if (!stream->header_block_is_trailers &&
+                           SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-length")) {
+                    // HEAD, 204 and 304 responses have no content, whatever length they declare.
+                    const auto status = zend::object_get_long(zresponse, ZEND_STRL("statusCode"));
+                    uint64_t value;
+                    if (status >= 200 && status != SW_HTTP_NO_CONTENT && status != SW_HTTP_NOT_MODIFIED &&
+                        !stream->request_is_head &&
+                        Http2::parse_content_length((char *) nv.value, nv.valuelen, INT64_MAX, &value)) {
+                        stream->content_length = value;
+                    }
                 }
                 add_assoc_stringl_ex(zheaders, (char *) nv.name, nv.namelen, (char *) nv.value, nv.valuelen);
 
@@ -1863,6 +1885,7 @@ Stream *Client::create_stream(uint32_t _stream_id, uint8_t flags) {
     stream->flags = flags;
     stream->remote_window_size = remote_settings.init_window_size;
     stream->local_window_size = local_settings.init_window_size;
+    stream->content_length = -1;
     streams.emplace(_stream_id, stream);
     // create response object
     object_init_ex(&stream->zresponse, swoole_http2_response_ce);
@@ -2033,11 +2056,9 @@ uint32_t Client::send_request(zval *zrequest) {
         flags |= SW_HTTP2_STREAM_USE_PIPELINE_READ;
     }
 
-#ifdef SW_HAVE_ZLIB
     // Capture the method before header value conversions can run PHP code and mutate the request.
     zval *zmethod = sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_METHOD), 0);
     const bool request_is_head = ZVAL_IS_STRING(zmethod) && SW_STREQ(Z_STRVAL_P(zmethod), Z_STRLEN_P(zmethod), "HEAD");
-#endif
     String *buffer;
     ssize_t bytes = build_header(zrequest, socket, buffer);
     if (sw_unlikely(bytes < 0)) {
@@ -2049,9 +2070,7 @@ uint32_t Client::send_request(zval *zrequest) {
     uint32_t _stream_id = stream_id;
     bool pipeline = flags & SW_HTTP2_STREAM_PIPELINE_REQUEST;
     auto *stream = create_stream(_stream_id, flags);
-#ifdef SW_HAVE_ZLIB
     stream->request_is_head = request_is_head;
-#endif
     Upload upload(*this, stream);
     stream_id += 2;
 
