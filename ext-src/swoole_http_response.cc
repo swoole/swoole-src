@@ -1538,7 +1538,7 @@ ssize_t WebSocket::send_frame(const swoole::WebSocketFrameSettings &settings,
  * return_value is object means success.
  * return_value is false means socket.read() method returning -1.
  * return_value is null means other error.
- * return_value is empry string means socket is closed.
+ * return_value is empty string means socket is closed.
  * the opcode is returned so the caller can decide when to release the continue_frame_buffer.
  */
 void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
