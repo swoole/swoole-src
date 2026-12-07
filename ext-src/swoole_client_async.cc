@@ -431,12 +431,22 @@ static PHP_METHOD(swoole_client_async, isConnected) {
 }
 
 static PHP_METHOD(swoole_client_async, close) {
-    auto cli = php_swoole_client_get_cli(ZEND_THIS);
+    auto *client_obj = php_swoole_client_fetch_object(Z_OBJ_P(ZEND_THIS));
+    auto cli = client_obj->cli;
     if (!cli) {
         php_swoole_fatal_error(E_WARNING, "client is not connected to the server");
         RETURN_FALSE;
     }
-    SW_CHECK_RETURN(cli->close());
+    const uint32_t generation = client_obj->generation;
+    const int retval = cli->close();
+    // network::Client delivers onClose only for an established connection and stays silent when the owner closes
+    // a client that is still connecting. The reference connect() took for the connection must then be dropped here,
+    // as the connect() failure path already does.
+    if (client_obj->generation == generation && client_obj->cli == cli) {
+        client_release(ZEND_THIS, cli);
+        zval_delref_p(ZEND_THIS);
+    }
+    SW_CHECK_RETURN(retval);
 }
 
 static PHP_METHOD(swoole_client_async, on) {
