@@ -9,6 +9,7 @@ skip('64-bit Windows only', PHP_OS_FAMILY !== 'Windows' || PHP_INT_SIZE !== 8);
 --FILE--
 <?php
 require __DIR__ . '/../include/bootstrap.php';
+require __DIR__ . '/../include/api/wait_event_test.php';
 
 use Swoole\Coroutine;
 use Swoole\Coroutine\System;
@@ -25,7 +26,7 @@ Coroutine\run(function () {
         foreach ([0, 0.01] as $timeout) {
             // These positive values must reach Winsock, rather than becoming signed -1 in PHP's FD conversion.
             Assert::false(System::waitEvent($invalid, SWOOLE_EVENT_WRITE, $timeout));
-            Assert::oneOf(swoole_last_error(), [SOCKET_EBADF, SOCKET_ENOTSOCK]);
+            wait_event_test_error('EBADF', 'ENOTSOCK');
         }
     }
     Assert::same($client->send('x'), 1);

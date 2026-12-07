@@ -19,19 +19,19 @@ Assert::same(System::waitEvent($client, SWOOLE_EVENT_WRITE, 0), SWOOLE_EVENT_WRI
 Assert::same(System::waitEvent($client, SWOOLE_EVENT_WRITE, 1), SWOOLE_EVENT_WRITE);
 // An unavailable descriptor cannot suspend a caller that has no coroutine/reactor.
 Assert::false(System::waitEvent($client, SWOOLE_EVENT_READ, 0.01));
-Assert::same(swoole_last_error(), SOCKET_EINVAL);
+wait_event_test_error('EINVAL');
 
 Coroutine\run(function () use ($client, $peer) {
     Assert::false(System::waitEvent($client, 0, 1));
-    Assert::same(swoole_last_error(), SOCKET_EINVAL);
+    wait_event_test_error('EINVAL');
     foreach ([NAN, INF, -INF, PHP_FLOAT_MAX] as $timeout) {
         Assert::false(System::waitEvent($client, SWOOLE_EVENT_READ, $timeout));
-        Assert::same(swoole_last_error(), SOCKET_EINVAL);
+        wait_event_test_error('EINVAL');
     }
     Assert::false(System::waitEvent($client, SWOOLE_EVENT_READ, 0));
-    Assert::same(swoole_last_error(), SOCKET_ETIMEDOUT);
+    wait_event_test_error('ETIMEDOUT');
     Assert::false(System::waitEvent($client, SWOOLE_EVENT_READ, 0.005));
-    Assert::same(swoole_last_error(), SOCKET_ETIMEDOUT);
+    wait_event_test_error('ETIMEDOUT');
 
     Swoole\Timer::after(5, function () use ($peer) {
         Assert::same(fwrite($peer, 'x'), 1);
@@ -64,7 +64,7 @@ Coroutine\run(function () use ($client, $peer) {
     $socket->close();
     foreach ([0, 1] as $timeout) {
         Assert::false(System::waitEvent($fd, SWOOLE_EVENT_WRITE, $timeout));
-        Assert::oneOf(swoole_last_error(), [SOCKET_EBADF, SOCKET_ENOTSOCK]);
+        wait_event_test_error('EBADF', 'ENOTSOCK');
     }
 });
 echo "DONE\n";

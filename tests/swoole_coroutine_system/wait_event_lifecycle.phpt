@@ -22,7 +22,7 @@ Coroutine\run(function () {
             try {
                 Assert::false(System::waitEvent($client, SWOOLE_EVENT_READ, -1));
                 Assert::false($throw, 'throwing cancellation returned normally');
-                Assert::same(swoole_last_error(), SOCKET_ECANCELED);
+                wait_event_test_error('ECANCELED');
                 Assert::true(Coroutine::isCanceled());
             } catch (Swoole\Coroutine\CanceledException $e) {
                 Assert::true($throw);
@@ -31,14 +31,14 @@ Coroutine\run(function () {
         });
         // A positive wait is exclusive even if the new request is immediately writable.
         Assert::false(System::waitEvent($client, SWOOLE_EVENT_WRITE, 1));
-        Assert::same(swoole_last_error(), SOCKET_EBUSY);
+        wait_event_test_error('EBUSY');
         // A zero-timeout probe never replaces the pending registration.
         Assert::same(System::waitEvent($client, SWOOLE_EVENT_WRITE, 0), SWOOLE_EVENT_WRITE);
         Assert::true(Coroutine::cancel($cid, $throw));
         Assert::true($finished);
 
         Assert::false(System::waitEvent($client, SWOOLE_EVENT_READ, 0.005));
-        Assert::same(swoole_last_error(), SOCKET_ETIMEDOUT);
+        wait_event_test_error('ETIMEDOUT');
         Swoole\Timer::after(5, function () use ($peer) {
             Assert::same(fwrite($peer, 'x'), 1);
         });
