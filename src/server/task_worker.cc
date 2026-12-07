@@ -82,12 +82,7 @@ struct Server::TaskResultChannel {
     }
 
     static void discard(const EventData *result) {
-        if ((result->info.ext_flags & SW_TASK_TMPFILE) && result->info.len == sizeof(PacketTask)) {
-            PacketTask packet{};
-            memcpy(&packet, result->data, sizeof(packet));
-            packet.tmpfile[sizeof(packet.tmpfile) - 1] = '\0';
-            unlink(packet.tmpfile);
-        }
+        Server::discard_task_tmpfile(result);
     }
 
     void discard_queue(Forwarder &forwarder) {
@@ -530,6 +525,15 @@ static bool TaskWorker_pack(EventData *task, const void *_data, size_t _length, 
     return true;
 }
 
+void Server::discard_task_tmpfile(const EventData *task) {
+    if ((task->info.ext_flags & SW_TASK_TMPFILE) && task->info.len == sizeof(PacketTask)) {
+        PacketTask packet{};
+        memcpy(&packet, task->data, sizeof(packet));
+        packet.tmpfile[sizeof(packet.tmpfile) - 1] = '\0';
+        unlink(packet.tmpfile);
+    }
+}
+
 bool Server::task_pack(EventData *task, const void *data, size_t length) {
     assert(SwooleG.task_id_counter != nullptr);
     auto &counter = *SwooleG.task_id_counter;
@@ -571,6 +575,8 @@ bool Server::task(EventData *_task, int *dst_worker_id, bool blocking) {
     if (wait_for_result) {
         complete_task();
     }
+    // No task worker will read the packet, so its spilled payload has no owner left.
+    discard_task_tmpfile(_task);
     return false;
 }
 

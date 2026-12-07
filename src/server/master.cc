@@ -2124,7 +2124,11 @@ bool Server::close(SessionId session_id, bool reset) const {
 bool Server::send_pipe_message(WorkerId worker_id, EventData *msg) {
     msg->info.type = SW_SERVER_EVENT_PIPE_MESSAGE;
 
-    return send_to_worker_from_worker(get_worker(worker_id), msg, msg->size(), SW_PIPE_MASTER | SW_PIPE_NONBLOCK) > 0;
+    if (send_to_worker_from_worker(get_worker(worker_id), msg, msg->size(), SW_PIPE_MASTER | SW_PIPE_NONBLOCK) > 0) {
+        return true;
+    }
+    discard_task_tmpfile(msg);
+    return false;
 }
 
 bool Server::send_pipe_message(WorkerId worker_id, const char *data, size_t len) {

@@ -2272,6 +2272,8 @@ class Server {
     static int reactor_process_main_loop(ProcessPool *pool, Worker *worker);
     static void reactor_thread_main_loop(Server *serv, int reactor_id);
     static bool task_pack(EventData *task, const void *data, size_t data_len);
+    // Remove the tmpfile a large payload was spilled into when the packet will never be consumed.
+    static void discard_task_tmpfile(const EventData *task);
     static void task_dump(EventData *task);
     static bool task_unpack(EventData *task, String *buffer, PacketPtr *packet);
     static void master_signal_handler(int signo);
