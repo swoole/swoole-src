@@ -67,8 +67,8 @@ foreach (['receive', 'send', 'complete-in', 'complete-out'] as $mode) {
                 // Keep the sender in its flush wait until the parent cancels it.
                 usleep(300000);
             }
-            // Drain any already-sent COPY input until cancellation closes the interrupted connection.
-            while (fread($client, 65536) !== '') {
+            // Drain queued input until cancellation closes or resets the connection.
+            while (($data = fread($client, 65536)) !== false && $data !== '') {
             }
             fclose($client);
             $replacement = pgsql_test_accept($server);

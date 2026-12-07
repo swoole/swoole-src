@@ -427,6 +427,25 @@ zend_result php_swoole_pgsql_check_liveness(pdo_dbh_t *dbh) {
     return PQstatus(handle->server) == CONNECTION_OK ? SUCCESS : FAILURE;
 }
 
+#if PHP_VERSION_ID >= 80400
+// PHP handlers use ZEND_FASTCALL, while the shared driver helpers use the C calling convention.
+static PHP_FUNCTION(swoole_pgsql_copy_from_array) {
+    pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+static PHP_FUNCTION(swoole_pgsql_copy_from_file) {
+    pgsqlCopyFromFile_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+static PHP_FUNCTION(swoole_pgsql_copy_to_array) {
+    pgsqlCopyToArray_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+static PHP_FUNCTION(swoole_pgsql_copy_to_file) {
+    pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+#endif
+
 void php_swoole_pgsql_minit(int module_id) {
     if (zend_hash_str_find(&php_pdo_get_dbh_ce()->constants_table, ZEND_STRL("PGSQL_ATTR_DISABLE_PREPARES")) ==
         nullptr) {
@@ -453,6 +472,20 @@ void php_swoole_pgsql_minit(int module_id) {
     auto *ce = static_cast<zend_class_entry *>(zend_hash_str_find_ptr(CG(class_table), ZEND_STRL("pdo\\pgsql")));
     if (ce) {
         php_pdo_register_driver_specific_ce(&swoole_pdo_pgsql_driver, ce);
+        // Native pdo_pgsql may have registered the class first. Reuse our COPY helpers while retaining its signatures.
+        const std::pair<const char *, zif_handler> copy_methods[] = {
+            {"copyfromarray", ZEND_FN(swoole_pgsql_copy_from_array)},
+            {"copyfromfile", ZEND_FN(swoole_pgsql_copy_from_file)},
+            {"copytoarray", ZEND_FN(swoole_pgsql_copy_to_array)},
+            {"copytofile", ZEND_FN(swoole_pgsql_copy_to_file)},
+        };
+        for (const auto &method : copy_methods) {
+            auto *fn = static_cast<zend_function *>(
+                zend_hash_str_find_ptr(&ce->function_table, method.first, strlen(method.first)));
+            if (fn && fn->type == ZEND_INTERNAL_FUNCTION) {
+                fn->internal_function.handler = method.second;
+            }
+        }
     }
 #endif
 }
