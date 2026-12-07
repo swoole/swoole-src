@@ -30,6 +30,29 @@ run(function () {
     // Releasing in this order used to free the context while the second response still pointed at it.
     unset($response);
     unset($request);
+
+    // Opposite release order.
+    $request = Request::create();
+    Assert::eq($request->parse($raw), strlen($raw));
+    $response = Response::create([$socket, $request]);
+    try {
+        Response::create([$socket, $request]);
+        Assert::true(false, 'a second response must not bind to the same request');
+    } catch (Swoole\Exception $e) {
+        Assert::same($e->getCode(), SWOOLE_ERROR_INVALID_PARAMS);
+    }
+    unset($request);
+    unset($response);
+
+    // Once the first response is released, the request may be bound again.
+    $request = Request::create();
+    Assert::eq($request->parse($raw), strlen($raw));
+    $response = Response::create([$socket, $request]);
+    unset($response);
+    $response = Response::create([$socket, $request]);
+    Assert::isInstanceOf($response, Response::class);
+    unset($response);
+    unset($request);
     echo "DONE\n";
 });
 ?>

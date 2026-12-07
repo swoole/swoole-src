@@ -334,6 +334,8 @@ void HttpContext::init(zval *zsock) {
 }
 
 void HttpContext::bind(zval *zsock) {
+    // A request can be bound again after its previous response was released; drop the old reference.
+    zval_ptr_dtor(&zsocket);
     zsocket = *zsock;
     Z_TRY_ADDREF(zsocket);
     private_data = php_swoole_get_socket(zsock);
