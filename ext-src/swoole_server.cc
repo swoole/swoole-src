@@ -245,6 +245,13 @@ static void server_free_object(zend_object *object) {
     for (auto callback : command_callbacks) {
         sw_callable_free(callback);
     }
+    // task() callbacks whose onFinish never arrived, and sender lists of connections that never drained.
+    for (const auto &entry : property->task_callbacks) {
+        sw_callable_free(entry.second);
+    }
+    for (const auto &entry : property->send_coroutine_map) {
+        delete entry.second;
+    }
 
     delete property;
     server_object->property = nullptr;
