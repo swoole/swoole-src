@@ -238,8 +238,9 @@ static int coro_exit_handler(zend_execute_data *execute_data) {
         zend_object *obj = zend_throw_exception(swoole_exit_exception_ce, "swoole exit", 0);
         ZVAL_OBJ(&ex, obj);
         zend_update_property_long(swoole_exit_exception_ce, Z_OBJ_P(&ex), ZEND_STRL("flags"), flags);
-        Z_TRY_ADDREF_P(exit_status);
+        // zend_update_property() takes its own reference; release the duplicate made above.
         zend_update_property(swoole_exit_exception_ce, Z_OBJ_P(&ex), ZEND_STRL("status"), exit_status);
+        zval_ptr_dtor(&_exit_status);
     }
 
     return ZEND_USER_OPCODE_DISPATCH;
