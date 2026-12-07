@@ -427,6 +427,24 @@ zend_result php_swoole_pgsql_check_liveness(pdo_dbh_t *dbh) {
     return PQstatus(handle->server) == CONNECTION_OK ? SUCCESS : FAILURE;
 }
 
+#if PHP_VERSION_ID >= 80400
+static PHP_METHOD(swoole_pdo_pgsql, copyFromArray) {
+    swoole_pgsql_copy_from_array(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+static PHP_METHOD(swoole_pdo_pgsql, copyFromFile) {
+    swoole_pgsql_copy_from_file(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+static PHP_METHOD(swoole_pdo_pgsql, copyToArray) {
+    swoole_pgsql_copy_to_array(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+static PHP_METHOD(swoole_pdo_pgsql, copyToFile) {
+    swoole_pgsql_copy_to_file(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+#endif
+
 void php_swoole_pgsql_minit(int module_id) {
     if (zend_hash_str_find(&php_pdo_get_dbh_ce()->constants_table, ZEND_STRL("PGSQL_ATTR_DISABLE_PREPARES")) ==
         nullptr) {
@@ -453,6 +471,18 @@ void php_swoole_pgsql_minit(int module_id) {
     auto *ce = static_cast<zend_class_entry *>(zend_hash_str_find_ptr(CG(class_table), ZEND_STRL("pdo\\pgsql")));
     if (ce) {
         php_pdo_register_driver_specific_ce(&swoole_pdo_pgsql_driver, ce);
+        // Native pdo_pgsql's COPY methods would block the process on Swoole's connections
+        const std::pair<const char *, zif_handler> copy_methods[] = {
+            {"copyfromarray", ZEND_MN(swoole_pdo_pgsql_copyFromArray)},
+            {"copyfromfile", ZEND_MN(swoole_pdo_pgsql_copyFromFile)},
+            {"copytoarray", ZEND_MN(swoole_pdo_pgsql_copyToArray)},
+            {"copytofile", ZEND_MN(swoole_pdo_pgsql_copyToFile)},
+        };
+        for (const auto &method : copy_methods) {
+            auto *fn = static_cast<zend_function *>(
+                zend_hash_str_find_ptr(&ce->function_table, method.first, strlen(method.first)));
+            fn->internal_function.handler = method.second;
+        }
     }
 #endif
 }
