@@ -20,8 +20,6 @@
 #include "php_swoole_private.h"
 #include "php_swoole_coroutine.h"
 
-#include "swoole_socket_impl.h"
-
 #include <algorithm>
 #include <unordered_map>
 
@@ -61,7 +59,7 @@ void swoole_libpq_version(char *buf, size_t len) {
 }
 
 static int swoole_pgsql_socket_poll(PGconn *conn, EventType event) {
-    if (swoole_pgsql_blocking) {
+    if (swoole_pgsql_blocking || !Coroutine::get_current()) {
         struct pollfd fds[1];
         fds[0].fd = PQsocket(conn);
         fds[0].events = translate_events_to_poll(event);
@@ -71,18 +69,17 @@ static int swoole_pgsql_socket_poll(PGconn *conn, EventType event) {
         return result < 0 && errno == EINTR ? 0 : result;
     }
 
-    SocketImpl sock(PQsocket(conn), SW_SOCK_RAW);
-    sock.get_socket()->nonblock = 1;
-
-    bool retval = sock.poll(event, swoole_pgsql_poll_timeout);
-    int error = sock.errCode;
-
-    sock.move_fd();
-    if (retval) {
-        return 1;
+    // libpq owns the descriptor. Wait directly on its readiness, including combined read/write waits.
+    int events = swoole::coroutine::System::wait_event(PQsocket(conn), event, swoole_pgsql_poll_timeout);
+    if (events >= 0) {
+        return events;
     }
-    if (error == ETIMEDOUT) {
+    int error = errno;
+    if (error == ETIMEDOUT || error == SW_ERROR_CO_TIMEDOUT) {
         return 0;
+    }
+    if (error == SW_ERROR_CO_CANCELED) {
+        error = ECANCELED;
     }
     pgsql_io_errors.emplace(conn, PgsqlIoError{error ? error : EIO, false});
     return -1;
@@ -271,6 +268,96 @@ PGresult *swoole_pgsql_exec_params(PGconn *conn,
         conn,
         PQsendQueryParams(
             conn, command, n_params, param_types, param_values, param_lengths, param_formats, result_format));
+}
+
+int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async) {
+    if (swoole_pgsql_blocking || !Coroutine::get_current() || async) {
+        return PQgetCopyData(conn, buffer, async);
+    }
+
+    *buffer = nullptr;
+    while (!pgsql_io_errors.count(conn)) {
+        int result = PQgetCopyData(conn, buffer, 1);
+        if (result != 0) {
+            return result;
+        }
+        int ready = swoole_pgsql_socket_poll(conn, SW_EVENT_READ);
+        if (ready < 0 || (ready > 0 && !PQconsumeInput(conn))) {
+            return -2;
+        }
+    }
+    return -2;
+}
+
+static int swoole_pgsql_copy_flush(PGconn *conn) {
+    int result;
+    while ((result = PQflush(conn)) == 1) {
+        // PostgreSQL may stop reading COPY input while its NOTICE output is blocked.
+        int events = swoole_pgsql_socket_poll(conn, SW_EVENT_RDWR);
+        if (events < 0) {
+            return -1;
+        }
+        if ((events & SW_EVENT_READ) && !PQconsumeInput(conn)) {
+            return -1;
+        }
+    }
+    return result;
+}
+
+int swoole_pgsql_put_copy_data(PGconn *conn, const char *buffer, int length) {
+    if (swoole_pgsql_blocking || !Coroutine::get_current()) {
+        return PQputCopyData(conn, buffer, length);
+    }
+    // A connection created before enabling the hook can still be in blocking mode.
+    if (pgsql_io_errors.count(conn) || PQsetnonblocking(conn, 1) != 0) {
+        return -1;
+    }
+    int result;
+    do {
+        result = PQputCopyData(conn, buffer, length);
+        if (result < 0 || swoole_pgsql_copy_flush(conn) < 0) {
+            return -1;
+        }
+    } while (result == 0);
+    return result;
+}
+
+int swoole_pgsql_put_copy_end(PGconn *conn, const char *error) {
+    if (swoole_pgsql_blocking || !Coroutine::get_current()) {
+        return PQputCopyEnd(conn, error);
+    }
+    if (pgsql_io_errors.count(conn) || PQsetnonblocking(conn, 1) != 0) {
+        return -1;
+    }
+    int result;
+    do {
+        result = PQputCopyEnd(conn, error);
+        if (result < 0 || swoole_pgsql_copy_flush(conn) < 0) {
+            return -1;
+        }
+    } while (result == 0);
+    return result;
+}
+
+bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh) {
+    auto *handle = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data);
+    bool success = true;
+    for (;;) {
+        if (pgsql_io_errors.count(handle->server) ||
+            (!swoole_pgsql_blocking && Coroutine::get_current() && !swoole_pgsql_wait_result(handle->server))) {
+            pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
+            return false;
+        }
+        PGresult *result = PQgetResult(handle->server);
+        if (!result) {
+            return success;
+        }
+        if (PQresultStatus(result) != PGRES_COMMAND_OK) {
+            pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(result));
+            success = false;
+        }
+        PQclear(result);
+    }
 }
 
 #ifdef HAVE_PQCLOSEPREPARED

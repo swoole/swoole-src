@@ -31,6 +31,12 @@
 #include "php_pdo_pgsql_int.h"
 #include "zend_exceptions.h"
 #include "zend_smart_str.h"
+// Declare COPY entry points before arginfo so its declarations inherit internal linkage.
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray);
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile);
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray);
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile);
+
 #include "pgsql_driver_arginfo.h"
 
 static bool pgsql_handle_in_transaction(pdo_dbh_t *dbh);
@@ -714,13 +720,7 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS) {
             RETURN_FALSE;
         }
 
-        while ((pgsql_result = PQgetResult(H->server))) {
-            if (PGRES_COMMAND_OK != PQresultStatus(pgsql_result)) {
-                pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(pgsql_result));
-                command_failed = 1;
-            }
-            PQclear(pgsql_result);
-        }
+        command_failed = !php_swoole_pgsql_copy_complete(dbh);
 
         PDO_HANDLE_DBH_ERR();
         RETURN_BOOL(!command_failed);
@@ -733,7 +733,7 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS) {
 }
 
 /* {{{ Returns true if the copy worked fine or false if error */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray) {
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray) {
     pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
 /* }}} */
@@ -833,13 +833,7 @@ void pgsqlCopyFromFile_internal(INTERNAL_FUNCTION_PARAMETERS) {
             RETURN_FALSE;
         }
 
-        while ((pgsql_result = PQgetResult(H->server))) {
-            if (PGRES_COMMAND_OK != PQresultStatus(pgsql_result)) {
-                pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(pgsql_result));
-                command_failed = 1;
-            }
-            PQclear(pgsql_result);
-        }
+        command_failed = !php_swoole_pgsql_copy_complete(dbh);
 
         PDO_HANDLE_DBH_ERR();
         RETURN_BOOL(!command_failed);
@@ -853,7 +847,7 @@ void pgsqlCopyFromFile_internal(INTERNAL_FUNCTION_PARAMETERS) {
 }
 
 /* {{{ Returns true if the copy worked fine or false if error */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile) {
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile) {
     pgsqlCopyFromFile_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
 /* }}} */
@@ -956,8 +950,9 @@ void pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAMETERS) {
         }
         php_stream_close(stream);
 
-        while ((pgsql_result = PQgetResult(H->server))) {
-            PQclear(pgsql_result);
+        if (!php_swoole_pgsql_copy_complete(dbh)) {
+            PDO_HANDLE_DBH_ERR();
+            RETURN_FALSE;
         }
         RETURN_TRUE;
     } else {
@@ -970,7 +965,7 @@ void pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAMETERS) {
 }
 
 /* {{{ Returns true if the copy worked fine or false if error */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile) {
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile) {
     pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
 /* }}} */
@@ -1048,14 +1043,17 @@ void pgsqlCopyToArray_internal(INTERNAL_FUNCTION_PARAMETERS) {
                 add_next_index_stringl(return_value, csv, ret);
                 PQfreemem(csv);
             } else {
+                zval_ptr_dtor(return_value);
                 pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
                 PDO_HANDLE_DBH_ERR();
                 RETURN_FALSE;
             }
         }
 
-        while ((pgsql_result = PQgetResult(H->server))) {
-            PQclear(pgsql_result);
+        if (!php_swoole_pgsql_copy_complete(dbh)) {
+            zval_ptr_dtor(return_value);
+            PDO_HANDLE_DBH_ERR();
+            RETURN_FALSE;
         }
     } else {
         pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(pgsql_result));
@@ -1066,7 +1064,7 @@ void pgsqlCopyToArray_internal(INTERNAL_FUNCTION_PARAMETERS) {
 }
 
 /* {{{ Returns true if the copy worked fine or false if error */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray) {
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray) {
     pgsqlCopyToArray_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
 /* }}} */
