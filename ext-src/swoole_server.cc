@@ -789,12 +789,17 @@ static bool php_swoole_server_task_unpack(zval *zresult, EventData *task_result)
         char *p = packet.data;
         size_t l = packet.length;
         PHP_VAR_UNSERIALIZE_INIT(var_hash);
+        ZVAL_UNDEF(zresult);
         zend_bool unserialized = php_var_unserialize(zresult, (const uchar **) &p, (const uchar *) (p + l), &var_hash);
         PHP_VAR_UNSERIALIZE_DESTROY(var_hash);
         if (!unserialized) {
             swoole_warning("unserialize() failed, Error at offset " ZEND_LONG_FMT " of %zd bytes",
                            (zend_long) ((char *) p - packet.data),
                            l);
+            // php_var_unserialize() leaves the partially built value in zresult, like PHP's unserialize() it must
+            // be destroyed here so no caller has to know about it.
+            zval_ptr_dtor(zresult);
+            ZVAL_UNDEF(zresult);
             return false;
         }
     } else {
