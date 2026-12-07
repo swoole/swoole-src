@@ -162,7 +162,9 @@ void Server::worker_accept_event(DataHead *info) {
         if (conn->active && conn->session_id == info->fd && !conn->is_close_worker_started()) {
             claimed = !conn->connect_callback_claimed;
             conn->connect_callback_claimed = true;
-            if (claimed && certificate) {
+            // Under disable_notify a close requested before this point was retired without consulting
+            // this worker, so a certificate stored now would never be released.
+            if (claimed && certificate && !(disable_notify && conn->is_close_requested())) {
                 conn->ssl_client_cert = certificate.release();
                 conn->ssl_client_cert_pid = swoole_get_worker_pid();
             }

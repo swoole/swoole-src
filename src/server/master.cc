@@ -1010,6 +1010,24 @@ Worker *Server::get_worker(uint16_t worker_id) const {
     return nullptr;
 }
 
+Worker *Server::get_ssl_client_cert_owner(Connection *conn) const {
+    // Read under the slot lock so a worker storing the certificate concurrently either publishes it
+    // before this read or observes the close request and drops it.
+    sw_spinlock(&conn->lock);
+    const pid_t owner_pid = conn->ssl_client_cert ? conn->ssl_client_cert_pid : 0;
+    sw_spinlock_release(&conn->lock);
+    if (owner_pid <= 0) {
+        return nullptr;
+    }
+    SW_LOOP_N(worker_num) {
+        Worker *worker = get_worker(i);
+        if (worker->pid == owner_pid) {
+            return worker;
+        }
+    }
+    return nullptr;
+}
+
 Worker *Server::get_worker_by_pid(pid_t worker_pid) const {
     SW_LOOP_N(worker_num) {
         Worker *worker = get_worker(i);

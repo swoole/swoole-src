@@ -1867,6 +1867,8 @@ class Server {
 
     Worker *get_worker(uint16_t worker_id) const;
     Worker *get_worker_by_pid(pid_t worker_pid) const;
+    // The live event worker whose heap holds this connection's peer certificate, or nullptr.
+    Worker *get_ssl_client_cert_owner(Connection *conn) const;
     bool kill_worker(int worker_id);
     void stop_async_worker(Worker *worker);
 

@@ -488,7 +488,10 @@ int Server::request_close(Reactor *reactor, Connection *conn, ConnectionCloseRea
         conn->timer = nullptr;
         conn->recv_throttled = 0;
     }
-    if (disable_notify || !conn->is_ssl_ready() || conn->close_worker_received) {
+    // Without callbacks the reactor retires the slot itself, unless a worker still holds the peer
+    // certificate in its own heap: only that worker can release it, so run the close handshake.
+    if ((disable_notify && !get_ssl_client_cert_owner(conn)) || !conn->is_ssl_ready() ||
+        conn->close_worker_received) {
         return close_connection(reactor, socket);
     }
     conn->close_waiting_worker = 1;

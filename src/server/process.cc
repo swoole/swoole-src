@@ -302,6 +302,13 @@ bool ProcessFactory::dispatch(SendData *task) {
     }
 
     Worker *worker = server_->get_worker(target_worker_id);
+    if (conn && task->info.type == SW_SERVER_EVENT_CLOSE && server_->disable_notify) {
+        // With callbacks disabled this CLOSE is pure cleanup; deliver it to the worker whose heap
+        // holds the peer certificate, since no other worker can release it.
+        if (Worker *owner = server_->get_ssl_client_cert_owner(conn)) {
+            worker = owner;
+        }
+    }
 
     const bool receive_data = task->info.type == SW_SERVER_EVENT_RECV_DATA;
     if (receive_data) {
