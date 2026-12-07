@@ -2365,6 +2365,9 @@ bool Client::close(const bool should_be_reset) {
 
 Client::~Client() {
     close();
+    // close() returns early when the socket was already closed directly (socket_dtor()); the
+    // response decompressor state of the interrupted request still has to be released.
+    reset();
     delete body;
     delete tmp_write_buffer;
     delete write_func;
