@@ -25,6 +25,14 @@
 
 #ifdef SW_USE_PGSQL
 
+BEGIN_EXTERN_C()
+#if PHP_VERSION_ID >= 80400 && PHP_VERSION_ID < 80500
+#include "thirdparty/php84/pdo_pgsql/pdo_pgsql_arginfo.h"
+#elif PHP_VERSION_ID >= 80500
+#include "thirdparty/php85/pdo_pgsql/pdo_pgsql_arginfo.h"
+#endif
+END_EXTERN_C()
+
 using swoole::Coroutine;
 using swoole::EventType;
 using swoole::Reactor;
@@ -471,7 +479,6 @@ void php_swoole_pgsql_minit(int module_id) {
 #if PHP_VERSION_ID >= 80400
     auto *ce = static_cast<zend_class_entry *>(zend_hash_str_find_ptr(CG(class_table), ZEND_STRL("pdo\\pgsql")));
     if (ce) {
-        php_pdo_register_driver_specific_ce(&swoole_pdo_pgsql_driver, ce);
         // Native pdo_pgsql may have registered the class first. Reuse our COPY helpers while retaining its signatures.
         const std::pair<const char *, zif_handler> copy_methods[] = {
             {"copyfromarray", ZEND_FN(swoole_pgsql_copy_from_array)},
@@ -486,7 +493,11 @@ void php_swoole_pgsql_minit(int module_id) {
                 fn->internal_function.handler = method.second;
             }
         }
+    } else {
+        ce = register_class_Pdo_Pgsql(php_pdo_get_dbh_ce());
+        ce->create_object = pdo_dbh_new;
     }
+    php_pdo_register_driver_specific_ce(&swoole_pdo_pgsql_driver, ce);
 #endif
 }
 
