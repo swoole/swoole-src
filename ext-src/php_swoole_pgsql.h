@@ -25,6 +25,9 @@ BEGIN_EXTERN_C()
 
 #include "ext/pdo/php_pdo_driver.h"
 
+/* Keep native pdo_pgsql from overriding Swoole's coroutine I/O error handler. */
+#define _pdo_pgsql_error swoole_pdo_pgsql_error
+
 #if PHP_VERSION_ID < 80300
 #include "thirdparty/php82/pdo_pgsql/php_pdo_pgsql_int.h"
 #elif PHP_VERSION_ID >= 80300 && PHP_VERSION_ID < 80400
