@@ -1789,6 +1789,13 @@ static PHP_METHOD(swoole_http_response, create) {
                                         "parameter $1.second has no valid Http\\Request context");
                 RETURN_FALSE;
             }
+            // A context frees itself when its single response is released; a second one would keep a dangling pointer.
+            if (!Z_ISUNDEF(ctx->response.zobject)) {
+                zend_throw_exception_ex(swoole_exception_ce,
+                                        SW_ERROR_INVALID_PARAMS,
+                                        "parameter $1.second is already bound to an Http\\Response");
+                RETURN_FALSE;
+            }
             goto _type_detect;
         }
     } else {
