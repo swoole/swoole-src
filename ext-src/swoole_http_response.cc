@@ -402,7 +402,9 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
                 }
                 // https://github.com/swoole/swoole-src/issues/4857
                 // https://github.com/swoole/swoole-src/issues/5026
-                if (key_header == HTTP_HEADER_CONTENT_LENGTH && accept_compression) {
+                // A HEAD response without a body is never compressed, so its explicit length stays valid.
+                if (key_header == HTTP_HEADER_CONTENT_LENGTH && accept_compression &&
+                    (length > 0 || parser.method != HTTP_HEAD)) {
                     swoole_error_log(SW_LOG_WARNING,
                                      SW_ERROR_HTTP_CONFLICT_HEADER,
                                      "The client has set 'Accept-Encoding', 'Content-Length' will be ignored");
