@@ -1,0 +1,38 @@
+--TEST--
+swoole_event: descriptors and cycle callbacks left on a finished event loop are released
+--SKIPIF--
+<?php require __DIR__ . '/../include/skipif.inc'; ?>
+--FILE--
+<?php
+require __DIR__ . '/../include/bootstrap.php';
+
+use Swoole\Event;
+
+[$a, $b] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+
+$read = function () {};
+$cycle = function () {};
+$readRef = WeakReference::create($read);
+$cycleRef = WeakReference::create($cycle);
+Assert::notSame(Event::add($a, $read), false);
+Assert::true(Event::cycle($cycle));
+unset($read, $cycle);
+
+// Leave the loop without Event::del(); the reactor is freed when wait() returns.
+Event::defer(function () {
+    Event::exit();
+});
+Event::wait();
+
+Assert::null($readRef->get(), 'read callback must be released with the event loop');
+Assert::null($cycleRef->get(), 'cycle callback must be released with the event loop');
+
+// The same descriptor can be registered with the next event loop.
+Assert::notSame(Event::add($a, function () {}), false);
+Assert::true(Event::isset($a));
+Assert::true(Event::del($a));
+Event::wait();
+echo "DONE\n";
+?>
+--EXPECT--
+DONE

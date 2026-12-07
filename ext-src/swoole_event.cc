@@ -54,6 +54,7 @@ static int event_writable_callback(Reactor *reactor, Event *event);
 static int event_error_callback(Reactor *reactor, Event *event);
 static void event_defer_callback(void *data);
 static void event_cycle_callback(void *data);
+static void event_release_reactor_resources(void *data);
 
 SW_EXTERN_C_BEGIN
 static PHP_FUNCTION(swoole_event_add);
@@ -88,6 +89,7 @@ static const zend_function_entry swoole_event_methods[] =
 // clang-format on
 
 void php_swoole_event_minit(int module_number) {
+    swoole_add_hook(SW_GLOBAL_HOOK_ON_REACTOR_DESTROY, event_release_reactor_resources, 0);
     SW_INIT_CLASS_ENTRY(swoole_event, "Swoole\\Event", nullptr, swoole_event_methods);
     SW_SET_CLASS_CREATE(swoole_event, sw_zend_create_object_deny);
 
@@ -140,6 +142,32 @@ static void event_object_free(void *data) {
     delete peo->writable_callback;
     zval_ptr_dtor((&peo->zsocket));
     efree(peo);
+}
+
+// The reactor can be freed while user descriptors are still registered (Event::wait() returned after
+// Event::exit()) or while a cycle callback is installed. Both belong to this layer, so release them with it;
+// otherwise they leak and the stale map entry makes Event::add() on the same descriptor fail later.
+static void event_release_reactor_resources(void *data) {
+    auto *reactor = static_cast<Reactor *>(data);
+    for (const auto &entry : event_socket_map) {
+        Socket *socket = entry.second;
+        auto *peo = static_cast<EventObject *>(socket->object);
+        socket->object = nullptr;
+        if (peo) {
+            event_object_free(peo);
+        }
+        // The descriptor belongs to the user's stream or socket object.
+        socket->fd = SW_BAD_SOCKET;
+        socket->free();
+    }
+    event_socket_map.clear();
+    for (auto *task : {&reactor->idle_task, &reactor->future_task}) {
+        auto *fn = task->callback.target<void (*)(void *)>();
+        if (fn && *fn == event_cycle_callback) {
+            sw_callable_free(task->data);
+            *task = {};
+        }
+    }
 }
 
 static int event_remove_socket(Socket *socket, bool defer_object_free) {
