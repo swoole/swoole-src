@@ -790,7 +790,9 @@ void Server::destroy_task_workers() {
 
 bool Server::create_event_workers() {
     SW_LOOP_N(worker_num) {
-        create_worker(get_worker(i));
+        if (!create_worker(get_worker(i))) {
+            return false;
+        }
     }
     return true;
 }
@@ -811,7 +813,9 @@ bool Server::create_user_workers() {
     int i = 0;
     for (const auto worker : user_worker_list) {
         memcpy(&user_workers[i], worker, sizeof(user_workers[i]));
-        create_worker(worker);
+        if (!create_worker(worker)) {
+            return false;
+        }
         worker->type = SW_USER_WORKER;
         i++;
     }
@@ -822,11 +826,12 @@ bool Server::create_user_workers() {
 /**
  * [Master]
  */
-void Server::create_worker(Worker *worker) {
+bool Server::create_worker(Worker *worker) {
     worker->lock = new Mutex(true);
-    if (worker->pipe_object) {
-        store_pipe_fd(worker->pipe_object);
+    if (worker->pipe_object && !store_pipe_fd(worker->pipe_object)) {
+        return false;
     }
+    return true;
 }
 
 void Server::destroy_worker(Worker *worker) {
@@ -1073,8 +1078,9 @@ int Server::create() {
 
     // Max Connections
     uint32_t minimum_connection = (worker_num + task_worker_num) * 2 + 32;
-    if (!ports.empty()) {
-        minimum_connection += ports.back()->get_fd();
+    // Listen fds are stored in connection_list by fd, so max_connection must exceed the largest one.
+    for (const auto port : ports) {
+        minimum_connection = SW_MAX(minimum_connection, (worker_num + task_worker_num) * 2 + 32 + port->get_fd());
     }
     if (max_connection < minimum_connection) {
         auto real_max_connection = SW_MAX(minimum_connection + 1, SwooleG.max_sockets);
@@ -1600,9 +1606,22 @@ bool Server::command(WorkerId process_id,
     return true;
 }
 
-void Server::store_pipe_fd(UnixSocket *p) {
+bool Server::store_pipe_fd(UnixSocket *p) {
     Socket *master_socket = p->get_socket(true);
     Socket *worker_socket = p->get_socket(false);
+
+    // Pipes are created before any client connects, so their fds are small. Check once here so the
+    // connection_list lookups on the hot paths need no bounds check.
+    if (static_cast<uint32_t>(master_socket->fd) >= max_connection ||
+        static_cast<uint32_t>(worker_socket->fd) >= max_connection) {
+        swoole_error_log(SW_LOG_WARNING,
+                         SW_ERROR_SERVER_TOO_MANY_SOCKET,
+                         "pipe fd [%d, %d] exceeds max_connection=%u",
+                         master_socket->fd,
+                         worker_socket->fd,
+                         max_connection);
+        return false;
+    }
 
     connection_list[master_socket->fd].object = p;
     connection_list[worker_socket->fd].object = p;
@@ -1613,6 +1632,7 @@ void Server::store_pipe_fd(UnixSocket *p) {
     if (worker_socket->fd > get_maxfd()) {
         set_maxfd(worker_socket->fd);
     }
+    return true;
 }
 
 /**
