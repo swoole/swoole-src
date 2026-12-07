@@ -164,8 +164,9 @@ void php_swoole_oracle_minit(int module_id) {
 void php_swoole_oracle_mshutdown(void) {
     php_pdo_unregister_driver(&swoole_pdo_oci_driver);
 
-    if (!swoole_pdo_oci_Env) {
+    if (swoole_pdo_oci_Env) {
         OCIHandleFree((dvoid *) swoole_pdo_oci_Env, OCI_HTYPE_ENV);
+        swoole_pdo_oci_Env = NULL;
     }
 }
 #endif
