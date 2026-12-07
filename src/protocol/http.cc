@@ -848,6 +848,37 @@ _end:
 }
 
 /**
+ * RFC 9110 8.6: 1*DIGIT surrounded by optional whitespace. Unlike strtoull(), signs, hex prefixes,
+ * trailing garbage and overflow are rejected, so a front proxy and this server cannot frame the body differently.
+ */
+bool parse_decimal_u64(const char *p, const char *pe, uint64_t *out) {
+    while (p < pe && (*p == ' ' || *p == '\t')) {
+        p++;
+    }
+    const char *digits = p;
+    uint64_t value = 0;
+    while (p < pe && *p >= '0' && *p <= '9') {
+        const unsigned digit = *p - '0';
+        if (value > (UINT64_MAX - digit) / 10) {
+            return false;
+        }
+        value = value * 10 + digit;
+        p++;
+    }
+    if (p == digits) {
+        return false;
+    }
+    while (p < pe && (*p == ' ' || *p == '\t')) {
+        p++;
+    }
+    if (p != pe) {
+        return false;
+    }
+    *out = value;
+    return true;
+}
+
+/**
  * simple get headers info
  */
 void Request::parse_header_info() {
@@ -864,11 +895,15 @@ void Request::parse_header_info() {
             if (SW_STR_ISTARTS_WITH(p, pe - p, "Content-Length:")) {
                 // strlen("Content-Length:")
                 p += (sizeof("Content-Length:") - 1);
-                // skip spaces
-                while (*p == ' ') {
-                    p++;
+                // Repeated identical values are allowed, conflicting ones are not.
+                const char *line_end = static_cast<const char *>(memchr(p, '\r', pe - p));
+                uint64_t value;
+                if (!parse_decimal_u64(p, line_end ? line_end : pe, &value) ||
+                    (known_length && content_length_ != value)) {
+                    excepted = 1;
+                    return;
                 }
-                content_length_ = strtoull(p, nullptr, 10);
+                content_length_ = value;
                 known_length = 1;
             } else if (SW_STR_ISTARTS_WITH(p, pe - p, "Connection:")) {
                 // strlen("Connection:")

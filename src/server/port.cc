@@ -625,7 +625,7 @@ _parse:
         if (request->excepted) {
             swoole_error_log(SW_LOG_TRACE,
                              SW_ERROR_HTTP_INVALID_PROTOCOL,
-                             "Bad Request: invalid Transfer-Encoding" CLIENT_INFO_FMT,
+                             "Bad Request: invalid Transfer-Encoding or Content-Length" CLIENT_INFO_FMT,
                              CLIENT_INFO_ARGS);
             goto _bad_request;
         }
