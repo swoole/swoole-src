@@ -317,7 +317,7 @@ void HttpCookie::reset() {
 
 #define HTTP_COOKIE_ADD_STR_TO_ARRAY(field)                                                                            \
     if (field) {                                                                                                       \
-        add_assoc_str(return_value, #field, field);                                                                    \
+        add_assoc_str(return_value, #field, zend_string_copy(field)); /* add_assoc_str takes ownership */             \
     } else {                                                                                                           \
         add_assoc_string(return_value, #field, "");                                                                    \
     }
