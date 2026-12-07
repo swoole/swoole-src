@@ -533,8 +533,9 @@ class HeaderSet {
         return nvs;
     }
 
+    // A rejected add() still advances index; never expose more entries than were allocated.
     size_t len() const {
-        return index;
+        return index < size ? index : size;
     }
 
     void reserve_one() {
