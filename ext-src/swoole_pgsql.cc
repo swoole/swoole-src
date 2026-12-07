@@ -130,6 +130,11 @@ static PGresult *swoole_pgsql_get_result(PGconn *conn) {
         }
         PQclear(last_result);
         last_result = result;
+        // Like PQexec(), stop at COPY: PQgetResult() keeps returning this result until the transfer is done
+        ExecStatusType status = PQresultStatus(result);
+        if (status == PGRES_COPY_IN || status == PGRES_COPY_OUT || status == PGRES_COPY_BOTH) {
+            return result;
+        }
     }
 
     PQclear(last_result);
