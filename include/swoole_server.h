@@ -2012,7 +2012,7 @@ class Server {
     }
 
     int get_connection_fd(SessionId session_id) const {
-        return session_list[session_id % SW_SESSION_LIST_SIZE].fd;
+        return get_session(session_id)->fd;
     }
 
     // Lookup available to master/worker processes and reactor/worker threads. This is only an
@@ -2063,11 +2063,13 @@ class Server {
      */
     Connection *get_connection_by_session_id(SessionId session_id) const {
         Connection *conn = get_connection(get_connection_fd(session_id));
-        return sw_likely(conn->session_id == session_id) ? conn : nullptr;
+        return sw_likely(conn && conn->session_id == session_id) ? conn : nullptr;
     }
 
+    // The id is converted to unsigned so a negative value maps to a valid slot instead of indexing before
+    // session_list. Callers must still compare session->id with the requested id.
     Session *get_session(SessionId session_id) const {
-        return &session_list[session_id % SW_SESSION_LIST_SIZE];
+        return &session_list[static_cast<uint64_t>(session_id) % SW_SESSION_LIST_SIZE];
     }
 
     void clear_timer();
