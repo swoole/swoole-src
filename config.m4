@@ -966,6 +966,10 @@ EOF
             AC_DEFINE(HAVE_SW_SQLITE3_COLUMN_TABLE_NAME, 1, [have sqlite3_column_table_name])
         ], [], [$SWOOLE_SHARED_LIBADD])
 
+        PHP_CHECK_LIBRARY(sqlite3, sqlite3_load_extension, [], [
+            AC_DEFINE(PDO_SQLITE_OMIT_LOAD_EXTENSION, 1, [sqlite3_load_extension is not available])
+        ], [$SWOOLE_SHARED_LIBADD])
+
         AC_DEFINE(SW_USE_SQLITE, 1, [do we enable sqlite coro support])
     fi
     dnl sqlite stop
@@ -1453,7 +1457,8 @@ EOF
             thirdparty/pdo_sqlite/sqlite_statement.c"
         if test "$SW_PHP_VERSION_ID" -ge "84"; then
             swoole_source_file="$swoole_source_file \
-                thirdparty/pdo_sqlite/sqlite_sql_parser.c"
+                thirdparty/pdo_sqlite/sqlite_sql_parser.c \
+                thirdparty/pdo_sqlite/pdo_sqlite.c"
         fi
     fi
 
