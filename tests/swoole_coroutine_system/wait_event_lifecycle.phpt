@@ -22,9 +22,8 @@ Coroutine\run(function () {
             try {
                 Assert::false(System::waitEvent($client, SWOOLE_EVENT_READ, -1));
                 Assert::false($throw, 'throwing cancellation returned normally');
-                // ext/sockets does not expose ECANCELED on every supported PHP build.
-                Assert::greaterThan(swoole_last_error(), 0);
-                Assert::notEq(swoole_last_error(), SOCKET_ETIMEDOUT);
+                Assert::same(swoole_last_error(), SOCKET_ECANCELED);
+                Assert::true(Coroutine::isCanceled());
             } catch (Swoole\Coroutine\CanceledException $e) {
                 Assert::true($throw);
             }
