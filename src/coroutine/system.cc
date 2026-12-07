@@ -26,6 +26,7 @@
 
 #ifndef _WIN32
 #include <pthread.h>
+#include <sys/stat.h>
 #endif
 
 namespace swoole {
@@ -539,7 +540,7 @@ struct EventWaiter {
         }
 
         if (!co->yield_ex(timeout)) {
-            error_ = swoole_get_last_error();
+            error_ = swoole_get_last_error() == SW_ERROR_CO_CANCELED ? ECANCELED : ETIMEDOUT;
         }
         *waiting = false;
 
@@ -577,49 +578,80 @@ static int event_waiter_error_callback(Reactor *reactor, Event *event) {
     return SW_OK;
 }
 
+static int wait_event_fail(int error) {
+    errno = error;
+    swoole_set_last_error(error);
+    return SW_ERR;
+}
+
+// Non-blocking readiness check. Also used for regular files and directories, which epoll rejects with EPERM.
+static int poll_event_now(int fd, int events) {
+    pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = translate_events_to_poll(events);
+    pfd.revents = 0;
+
+    int retval = ::poll(&pfd, 1, 0);
+    if (retval == 1) {
+        if (pfd.revents & POLLNVAL) {
+            return wait_event_fail(EBADF);
+        }
+        int revents = translate_events_from_poll(pfd.revents);
+        // Same mapping as the waiting path: an error or hangup wakes whatever the caller asked for.
+        if (revents & SW_EVENT_ERROR) {
+            revents = (revents ^ SW_EVENT_ERROR) | events;
+        }
+        return revents;
+    }
+    // WSAPoll reports failures through WSAGetLastError(), which sw_errno() translates.
+    return wait_event_fail(retval < 0 ? sw_errno() : ETIMEDOUT);
+}
+
+#ifndef _WIN32
+static bool is_pollable_only(int fd) {
+    struct stat st;
+    return fstat(fd, &st) == 0 && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode));
+}
+#endif
+
 /**
- * @errror: errno & swoole_get_last_error()
+ * @error: errno & swoole_get_last_error(), both set to the same errno value:
+ * EINVAL (no READ/WRITE), EBADF (invalid fd), ETIMEDOUT, ECANCELED,
+ * EBUSY (fd is already watched by the reactor, e.g. by another waiter).
  */
 int System::wait_event(int fd, int events, double timeout) {
     events &= SW_EVENT_READ | SW_EVENT_WRITE;
     if (events == 0) {
-        swoole_set_last_error(EINVAL);
-        return -1;
+        return wait_event_fail(EINVAL);
+    }
+    if (fd < 0) {
+        return wait_event_fail(EBADF);
     }
 
     if (timeout == 0) {
-        pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = translate_events_to_poll(events);
-        pfd.revents = 0;
+        return poll_event_now(fd, events);
+    }
 
-        int retval = ::poll(&pfd, 1, 0);
-        if (retval == 1) {
-            if (pfd.revents & POLLNVAL) {
-                swoole_set_last_error(EBADF);
-                return -1;
-            }
-            return translate_events_from_poll(pfd.revents);
-        }
-        swoole_set_last_error(retval < 0 ? errno : ETIMEDOUT);
-        return -1;
+#ifndef _WIN32
+    // epoll cannot watch them and they are always ready, so waiting would only fail.
+    if (is_pollable_only(fd)) {
+        return poll_event_now(fd, events);
+    }
+#endif
+
+    // The reactor allows one registration per fd. Refuse here rather than failing inside epoll_ctl() with a warning.
+    if (sw_reactor()->exists(fd)) {
+        return wait_event_fail(EBUSY);
     }
 
     EventWaiter waiter(fd, events, timeout);
     if (waiter.error_) {
-        errno = waiter.error_;
-        return SW_ERR;
+        return wait_event_fail(waiter.error_);
     }
 
     int revents = waiter.revents;
     if (revents & SW_EVENT_ERROR) {
-        revents ^= SW_EVENT_ERROR;
-        if (events & SW_EVENT_READ) {
-            revents |= SW_EVENT_READ;
-        }
-        if (events & SW_EVENT_WRITE) {
-            revents |= SW_EVENT_WRITE;
-        }
+        revents = (revents ^ SW_EVENT_ERROR) | events;
     }
 
     return revents;

@@ -30,6 +30,7 @@ using swoole::EventType;
 using swoole::Reactor;
 using swoole::Timer;
 using swoole::translate_events_to_poll;
+using swoole::coroutine::System;
 
 static bool swoole_pgsql_blocking = true;
 struct PgsqlIoError {
@@ -70,7 +71,7 @@ static int swoole_pgsql_socket_poll(PGconn *conn, EventType event) {
     }
 
     // libpq owns the descriptor. Wait directly on its readiness, including combined read/write waits.
-    int events = swoole::coroutine::System::wait_event(PQsocket(conn), event, swoole_pgsql_poll_timeout);
+    int events = System::wait_event(PQsocket(conn), event, swoole_pgsql_poll_timeout);
     if (events >= 0) {
         return events;
     }
