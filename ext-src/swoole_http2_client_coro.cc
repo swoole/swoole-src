@@ -946,7 +946,7 @@ ReturnCode Client::receive_frame(
             socket->set_err(ECONNRESET);
         }
         io_error();
-        if (socket->get_socket()->close_wait || (is_draining() && (received == 0 || socket->errCode != ECANCELED))) {
+        if (socket->has_close_wait() || (is_draining() && (received == 0 || socket->errCode != ECANCELED))) {
             close();
             return SW_CLOSE;
         }

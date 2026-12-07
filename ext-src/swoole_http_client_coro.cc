@@ -2110,7 +2110,7 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
                          total_bytes,
                          completed);
 
-        if (sw_unlikely(this->socket == nullptr || socket->get_socket()->close_wait)) {
+        if (sw_unlikely(this->socket == nullptr || socket->has_close_wait())) {
             success = false;
             break;
         }
@@ -2346,7 +2346,7 @@ bool Client::close(const bool should_be_reset) {
         return false;
     }
     if (in_callback) {
-        _socket->get_socket()->close_wait = 1;
+        _socket->set_close_wait();
         return true;
     }
 

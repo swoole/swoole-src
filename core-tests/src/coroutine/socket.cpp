@@ -1666,7 +1666,7 @@ static void test_failed_close_wakes_joiners(bool retry_before_notification) {
                 EXPECT_FALSE(socket->is_closed());
                 EXPECT_TRUE(socket->has_bound());
                 EXPECT_EQ(joined, 0);
-                EXPECT_TRUE(socket->get_socket()->close_wait);
+                EXPECT_TRUE(socket->has_close_wait());
                 if (retry_before_notification) {
                     Coroutine::get_by_cid(lookup_cid)->resume();
                     EXPECT_TRUE(lookup_finished);
