@@ -164,3 +164,28 @@ TEST(ssl, failed_create) {
     ASSERT_FALSE(ctx.create(SW_SSL_CLIENT));
     ASSERT_FALSE(ctx.ready());
 }
+
+static void ssl_free_witness(void *, void *ptr, CRYPTO_EX_DATA *, int, long, void *) {
+    *static_cast<bool *>(ptr) = true;
+}
+
+TEST(ssl, socket_free_releases_ssl) {
+    swoole_ssl_init();
+    SSLContext ctx{};
+    ASSERT_TRUE(ctx.create(SW_SSL_SERVER));
+
+    auto *sock = swoole::make_socket(SW_SOCK_TCP, SW_FD_SESSION, 0);
+    ASSERT_NE(sock, nullptr);
+    ASSERT_EQ(sock->ssl_create(&ctx, SW_SSL_SERVER), SW_OK);
+    ASSERT_NE(sock->ssl, nullptr);
+
+    // OpenSSL runs the ex_data free callback exactly when the SSL object is freed.
+    bool freed = false;
+    int index = SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, ssl_free_witness);
+    ASSERT_GE(index, 0);
+    ASSERT_EQ(SSL_set_ex_data(sock->ssl, index, &freed), 1);
+
+    // Server::abort_connection() frees a socket this way without calling ssl_close() first.
+    sock->free();
+    ASSERT_TRUE(freed);
+}

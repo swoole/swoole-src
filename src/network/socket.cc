@@ -510,6 +510,11 @@ void Socket::close_fd() {
 
 static void socket_free_defer(void *ptr) {
     auto *sock = static_cast<Socket *>(ptr);
+    // A connection aborted before it was published is freed without ssl_close(); the SSL object is still ours.
+    if (sock->ssl) {
+        SSL_free(sock->ssl);
+        sock->ssl = nullptr;
+    }
     sock->close_fd();
     delete sock;
 }
