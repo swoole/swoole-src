@@ -1353,6 +1353,15 @@ void Server::destroy() {
         Worker *worker = &workers[i];
         destroy_worker(worker);
     }
+    // create_worker() also ran for task workers and for the registered user workers.
+    if (task_worker_num > 0 && get_task_worker_pool()->workers) {
+        SW_LOOP_N(task_worker_num) {
+            destroy_worker(&get_task_worker_pool()->workers[i]);
+        }
+    }
+    for (auto worker : user_worker_list) {
+        destroy_worker(worker);
+    }
 
     release_pipe_buffers();
 
