@@ -142,10 +142,11 @@ TEST(PhpPrivate, ReadPropertyExUndeclaredDoesNotCrash) {
     make_object(obj.ptr());
     zend_string *name = zend_string_init("undeclared_property", 19, false);
 
+    // sw_zend_read_property_ex() now shares sw_zend_read_property_ptr()'s
+    // contract: a missing property yields NULL (no stable slot), instead of a
+    // pointer to EG(uninitialized_zval) whose UNDEF value could crash callers.
     zval *property = sw_zend_read_property_ex(Z_OBJCE_P(obj.ptr()), obj.ptr(), name, 1);
-    ASSERT_NE(property, nullptr);
-    // The fallback returns EG(uninitialized_zval); it must be a valid zval.
-    EXPECT_TRUE(Z_TYPE_P(property) == IS_UNDEF || Z_TYPE_P(property) == IS_NULL);
+    EXPECT_EQ(property, nullptr);
 
     zend_string_release(name);
 }
@@ -290,12 +291,12 @@ TEST(PhpPrivate, ReadPropertyPtrDeclaredAndDynamic) {
     zend::object_set(obj.ptr(), ZEND_STRL("dyn"), static_cast<zend_long>(3));
 
     zend_string *name = zend_string_init("dyn", 3, false);
-    zval *property = sw_zend_read_property_ptr(Z_OBJCE_P(obj.ptr()), obj.ptr(), name);
+    zval *property = sw_zend_read_property_ptr(Z_OBJCE_P(obj.ptr()), obj.ptr(), name, 1);
     ASSERT_NE(property, nullptr);
     EXPECT_EQ(Z_LVAL_P(property), 3);
     zend_string_release(name);
 
     zend_string *missing = zend_string_init("no_such", 7, false);
-    EXPECT_EQ(sw_zend_read_property_ptr(Z_OBJCE_P(obj.ptr()), obj.ptr(), missing), nullptr);
+    EXPECT_EQ(sw_zend_read_property_ptr(Z_OBJCE_P(obj.ptr()), obj.ptr(), missing, 1), nullptr);
     zend_string_release(missing);
 }

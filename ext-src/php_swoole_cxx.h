@@ -953,27 +953,33 @@ void array_add_or_merge_borrow(zval *zarray, const char *key, size_t key_len, zv
 void array_add_or_merge_borrow(zval *zarray, zend_string *key, zval *new_element);
 
 // @ownership BORROW  Returns the property converted to zend_long (0 when it is
-// missing). Reads through sw_zend_read_property_ptr(), so no static/shared rv
-// scratch buffer is involved -- safe in ZTS builds.
+// missing). A value-only read needs no persistent pointer, so use the engine
+// API with a local rv (never static/shared -- safe in ZTS builds). Release the
+// rv when the engine copied the value into it instead of returning a slot.
 static inline zend_long object_get_long(zval *obj, zend_string *key) {
-    zval *property = sw_zend_read_property_ptr(Z_OBJCE_P(obj), obj, key);
-    return property ? zval_get_long(property) : 0;
+    zval rv;
+    zval *property = zend_read_property_ex(Z_OBJCE_P(obj), Z_OBJ_P(obj), key, true, &rv);
+    zend_long value = (property && Z_TYPE_P(property) != IS_UNDEF) ? zval_get_long(property) : 0;
+    if (property == &rv) {
+        zval_ptr_dtor(&rv);
+    }
+    return value;
 }
 
 static inline zend_long object_get_long(zval *obj, const char *key, size_t l_key) {
     zend_string *name = zend_string_init(key, l_key, 0);
-    zval *property = sw_zend_read_property_ptr(Z_OBJCE_P(obj), obj, name);
+    zend_long value = object_get_long(obj, name);
     zend_string_release(name);
-    return property ? zval_get_long(property) : 0;
+    return value;
 }
 
 static inline zend_long object_get_long(zend_object *obj, const char *key, size_t l_key) {
     zval zobject;
     ZVAL_OBJ(&zobject, obj);
     zend_string *name = zend_string_init(key, l_key, 0);
-    zval *property = sw_zend_read_property_ptr(obj->ce, &zobject, name);
+    zend_long value = object_get_long(&zobject, name);
     zend_string_release(name);
-    return property ? zval_get_long(property) : 0;
+    return value;
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,7 +1037,7 @@ static inline void object_set(zend_object *obj, zend_string *name, zend_long val
 // No shared static rv is used, so the pointer never dangles in ZTS builds.
 static inline zval *object_get(zval *obj, const char *name, size_t l_name) {
     zend_string *key = zend_string_init(name, l_name, 0);
-    zval *property = sw_zend_read_property_ptr(Z_OBJCE_P(obj), obj, key);
+    zval *property = sw_zend_read_property_ptr(Z_OBJCE_P(obj), obj, key, 1);
     zend_string_release(key);
     return property ? property : &EG(uninitialized_zval);
 }

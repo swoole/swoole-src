@@ -845,38 +845,45 @@ static sw_inline void sw_zend_class_unset_property_deny(zend_object *object, zen
     std_object_handlers.unset_property(object, member, cache_slot);
 }
 
-// @ownership BORROW  Returns a persistent pointer into the object's declared
-// property slot or its dynamic property table, or NULL when absent.
-// Unlike zend_read_property(), it never returns a pointer to a temporary rv,
-// so inline helpers can safely return it and ZTS builds share no state.
-static sw_inline zval *sw_zend_read_property_ptr(zend_class_entry *ce, zval *obj, zend_string *name) {
-    zend_class_entry *scope = ce ? ce : Z_OBJCE_P(obj);
-    zval *zv = zend_hash_find(&scope->properties_info, name);
-    if (UNEXPECTED(zv == nullptr) && scope != Z_OBJCE_P(obj)) {
-        // ce may be a base class while the property is declared in the actual
-        // object class (e.g. Swoole\WebSocket\CloseFrame::code/reason). The
-        // engine resolves this via zend_get_property_offset(); retry with the
-        // real class so the fast OBJ_PROP path still returns a persistent
-        // property slot instead of a dangling rv or EG(uninitialized_zval).
-        zv = zend_hash_find(&Z_OBJCE_P(obj)->properties_info, name);
+// @ownership BORROW  Returns a persistent pointer into the object's property
+// table (declared or dynamic), or NULL when absent or when the value only
+// exists as a temporary produced by the engine.
+//
+// Go through the engine's zend_read_property_ex() so visibility, inheritance
+// and magic accessors (__get / property hooks) are resolved exactly as PHP
+// would -- do not hand-roll zend_get_property_offset(). The caller-supplied rv
+// is the discriminator: when the engine returns &rv, the value was copied into
+// our stack temporary and no stable slot exists, so returning that address
+// would dangle once this inline function returns. Release it and return NULL.
+// EG(uninitialized_zval) likewise means "no such property" under this contract.
+// silent is forwarded to the engine (BP_VAR_IS vs BP_VAR_R) so callers keep
+// control over whether an undefined property emits a notice.
+static sw_inline zval *sw_zend_read_property_ptr(zend_class_entry *ce,
+                                                zval *obj,
+                                                zend_string *name,
+                                                int silent) {
+    zval rv;
+    ZVAL_UNDEF(&rv);
+    zval *property = zend_read_property_ex(ce ? ce : Z_OBJCE_P(obj), Z_OBJ_P(obj), name, silent, &rv);
+    if (UNEXPECTED(property == &rv)) {
+        zval_ptr_dtor(&rv);
+        return nullptr;
     }
-    if (zv) {
-        auto *property_info = (zend_property_info *) Z_PTR_P(zv);
-        return OBJ_PROP(Z_OBJ_P(obj), property_info->offset);
+    if (UNEXPECTED(property == &EG(uninitialized_zval))) {
+        return nullptr;
     }
-    return zend_hash_find(Z_OBJPROP_P(obj), name);
+    return property;
 }
 
 static sw_inline zval *sw_zend_read_property(zend_class_entry *ce, zval *obj, const char *s, size_t len, int silent) {
     zend_string *name = zend_string_init(s, len, 0);
-    zval *property = sw_zend_read_property_ptr(ce, obj, name);
+    zval *property = sw_zend_read_property_ptr(ce, obj, name, silent);
     if (UNEXPECTED(property == nullptr || Z_TYPE_P(property) == IS_UNDEF)) {
         // Initialise a missing/uninitialised property to NULL, then re-read.
         zend_update_property_null(ce, Z_OBJ_P(obj), s, len);
-        property = sw_zend_read_property_ptr(ce, obj, name);
+        property = sw_zend_read_property_ptr(ce, obj, name, silent);
     }
     zend_string_release(name);
-    (void) silent;
     return property;
 }
 
@@ -891,21 +898,10 @@ static sw_inline zval *sw_zend_read_property_ex(zend_class_entry *ce,
                                                 const zval *zobject,
                                                 zend_string *name,
                                                 int silent) {
-    zval *zv = zend_hash_find(&ce->properties_info, name);
-    if (UNEXPECTED(zv == nullptr)) {
-        // Undeclared property: the fast OBJ_PROP offset path does not apply.
-        // Return the engine's uninitialized zval instead of dereferencing NULL.
-        // zend_read_property_ex() is not used here because its rv is a
-        // caller-owned temporary whose address would dangle on return.
-        (void) silent;
-        return &EG(uninitialized_zval);
-    }
-    auto *property_info = (zend_property_info *) Z_PTR_P(zv);
-    zval *property = OBJ_PROP(Z_OBJ_P(zobject), property_info->offset);
-    if (UNEXPECTED(property == &EG(uninitialized_zval))) {
-        ZVAL_NULL(property);
-    }
-    return property;
+    // Same contract as sw_zend_read_property_ptr(): a stable slot or NULL.
+    // The old hand-rolled properties_info lookup could not resolve properties
+    // declared in a subclass (e.g. CloseFrame::code read via the Frame scope).
+    return sw_zend_read_property_ptr(ce, const_cast<zval *>(zobject), name, silent);
 }
 
 // @ownership BORROW  Returns NULL for missing/NULL/UNDEF properties. Uses the
@@ -913,9 +909,8 @@ static sw_inline zval *sw_zend_read_property_ex(zend_class_entry *ce,
 static sw_inline zval *sw_zend_read_property_not_null(
     zend_class_entry *ce, zval *obj, const char *s, size_t len, int silent) {
     zend_string *name = zend_string_init(s, len, 0);
-    zval *property = sw_zend_read_property_ptr(ce, obj, name);
+    zval *property = sw_zend_read_property_ptr(ce, obj, name, silent);
     zend_string_release(name);
-    (void) silent;
     if (!property) {
         return nullptr;
     }
@@ -924,8 +919,7 @@ static sw_inline zval *sw_zend_read_property_not_null(
 }
 
 static sw_inline zval *sw_zend_read_property_not_null_ex(zend_class_entry *ce, zval *obj, zend_string *s, int silent) {
-    zval *property = sw_zend_read_property_ptr(ce, obj, s);
-    (void) silent;
+    zval *property = sw_zend_read_property_ptr(ce, obj, s, silent);
     if (!property) {
         return nullptr;
     }
