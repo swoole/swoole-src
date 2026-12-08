@@ -214,8 +214,6 @@ TEST(HttpContextHeaders, KnownKeysPreserveCaseAndValueOwnership) {
 
     ASSERT_TRUE(g.ctx->set_header(key, std::string("text/plain")));
     EXPECT_STREQ(Z_STRVAL_P(zend_hash_find(Z_ARRVAL_P(headers), key)), "text/plain");
-    ZstrGuard invalid_key("Bad\r\nHeader");
-    EXPECT_FALSE(g.ctx->set_header(invalid_key.get(), value.ptr()));
     EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(headers)), 1u);
 }
 

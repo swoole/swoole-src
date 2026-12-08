@@ -1806,8 +1806,8 @@ static PHP_METHOD(swoole_socket_coro, recvfrom) {
 
     zval_dtor(peername);
     array_init(peername);
-    add_assoc_string(peername, "address", (char *) sock->socket->get_addr());
-    add_assoc_long(peername, "port", sock->socket->get_port());
+    zend::array_set(peername, SW_ZSTR_KNOWN(SW_ZEND_STR_ADDRESS), (char *) sock->socket->get_addr());
+    zend::array_set(peername, SW_ZSTR_KNOWN(SW_ZEND_STR_PORT), static_cast<zend_long>(sock->socket->get_port()));
 
     if (bytes == 0) {
         zend_string_free(buf);

@@ -1203,7 +1203,8 @@ static void php_swoole_server_onPipeMessage(Server *serv, EventData *req) {
                                   (zend_long) serv->get_task_src_worker_id(req));
         zend_update_property_double(
             swoole_server_pipe_message_ce, Z_OBJ_P(object), ZEND_STRL("dispatch_time"), req->info.time);
-        zend_update_property_ex(swoole_server_pipe_message_ce, Z_OBJ_P(object), SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), zresult.ptr());
+        zend_update_property_ex(
+            swoole_server_pipe_message_ce, Z_OBJ_P(object), SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), zresult.ptr());
         argc = 2;
     } else {
         ZVAL_LONG(&args[1], (zend_long) serv->get_task_src_worker_id(req));
@@ -1290,11 +1291,13 @@ int php_swoole_server_onPacket(Server *serv, RecvData *req) {
         if (packet->socket_type == SW_SOCK_UDP) {
             inet_ntop(AF_INET, &packet->socket_addr.addr.inet_v4.sin_addr, address, sizeof(address));
             zend_update_property_string(swoole_server_packet_ce, Z_OBJ_P(&zobject), ZEND_STRL("address"), address);
-            zend::object_set(&zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_PORT), ntohs(packet->socket_addr.addr.inet_v4.sin_port));
+            zend::object_set(
+                &zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_PORT), ntohs(packet->socket_addr.addr.inet_v4.sin_port));
         } else if (packet->socket_type == SW_SOCK_UDP6) {
             inet_ntop(AF_INET6, &packet->socket_addr.addr.inet_v6.sin6_addr, address, sizeof(address));
             zend_update_property_string(swoole_server_packet_ce, Z_OBJ_P(&zobject), ZEND_STRL("address"), address);
-            zend::object_set(&zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_PORT), ntohs(packet->socket_addr.addr.inet_v6.sin6_port));
+            zend::object_set(
+                &zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_PORT), ntohs(packet->socket_addr.addr.inet_v6.sin6_port));
         } else if (packet->socket_type == SW_SOCK_UNIX_DGRAM) {
             zend_update_property_string(
                 swoole_server_packet_ce, Z_OBJ_P(&zobject), ZEND_STRL("address"), packet->socket_addr.addr.un.sun_path);
@@ -1305,24 +1308,29 @@ int php_swoole_server_onPacket(Server *serv, RecvData *req) {
     } else {
         zval zaddr;
         array_init(&zaddr);
-        add_assoc_long(&zaddr, "server_socket", req->info.server_fd);
-        add_assoc_double(&zaddr, "dispatch_time", req->info.time);
+        zend::array_set(&zaddr, SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER_SOCKET), static_cast<zend_long>(req->info.server_fd));
+        zend::array_set(&zaddr, SW_ZSTR_KNOWN(SW_ZEND_STR_DISPATCH_TIME), static_cast<double>(req->info.time));
         Connection *server_sock = serv->get_connection(req->info.server_fd);
         if (server_sock) {
-            add_assoc_long(&zaddr, "server_port", server_sock->info.get_port());
+            zend::array_set(
+                &zaddr, SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER_PORT), static_cast<zend_long>(server_sock->info.get_port()));
         }
 
         char address[INET6_ADDRSTRLEN];
         if (packet->socket_type == SW_SOCK_UDP) {
             inet_ntop(AF_INET, &packet->socket_addr.addr.inet_v4.sin_addr, address, sizeof(address));
-            add_assoc_string(&zaddr, "address", address);
-            add_assoc_long(&zaddr, "port", ntohs(packet->socket_addr.addr.inet_v4.sin_port));
+            zend::array_set(&zaddr, SW_ZSTR_KNOWN(SW_ZEND_STR_ADDRESS), address);
+            zend::array_set(&zaddr,
+                            SW_ZSTR_KNOWN(SW_ZEND_STR_PORT),
+                            static_cast<zend_long>(ntohs(packet->socket_addr.addr.inet_v4.sin_port)));
         } else if (packet->socket_type == SW_SOCK_UDP6) {
             inet_ntop(AF_INET6, &packet->socket_addr.addr.inet_v6.sin6_addr, address, sizeof(address));
-            add_assoc_string(&zaddr, "address", address);
-            add_assoc_long(&zaddr, "port", ntohs(packet->socket_addr.addr.inet_v6.sin6_port));
+            zend::array_set(&zaddr, SW_ZSTR_KNOWN(SW_ZEND_STR_ADDRESS), address);
+            zend::array_set(&zaddr,
+                            SW_ZSTR_KNOWN(SW_ZEND_STR_PORT),
+                            static_cast<zend_long>(ntohs(packet->socket_addr.addr.inet_v6.sin6_port)));
         } else if (packet->socket_type == SW_SOCK_UNIX_DGRAM) {
-            add_assoc_string(&zaddr, "address", packet->socket_addr.addr.un.sun_path);
+            zend::array_set(&zaddr, SW_ZSTR_KNOWN(SW_ZEND_STR_ADDRESS), packet->socket_addr.addr.un.sun_path);
         }
 
         ZVAL_STRINGL(&args[1], packet->data, packet->length);
@@ -1513,7 +1521,8 @@ static int php_swoole_server_onFinish(Server *serv, EventData *req) {
                                   (zend_long) serv->get_task_src_worker_id(req));
         zend_update_property_double(
             swoole_server_task_result_ce, Z_OBJ_P(object), ZEND_STRL("dispatch_time"), req->info.time);
-        zend_update_property_ex(swoole_server_task_result_ce, Z_OBJ_P(object), SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), zresult.ptr());
+        zend_update_property_ex(
+            swoole_server_task_result_ce, Z_OBJ_P(object), SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), zresult.ptr());
         argc = 2;
     } else {
         ZVAL_LONG(&args[1], (zend_long) task_id);

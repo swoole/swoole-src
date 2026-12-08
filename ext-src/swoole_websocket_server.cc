@@ -95,7 +95,10 @@ void WebSocket::construct_frame(zval *zframe, zend_long opcode, zval *zpayload, 
             zend::object_set(zframe, SW_ZSTR_KNOWN(SW_ZEND_STR_CODE), WebSocket::parse_close_code(payload));
             if (payload_length > SW_WEBSOCKET_CLOSE_CODE_LEN) {
                 // WebSocket Close reason message
-                zend::object_set(zframe, SW_ZSTR_KNOWN(SW_ZEND_STR_REASON), payload + SW_WEBSOCKET_CLOSE_CODE_LEN, payload_length - SW_WEBSOCKET_CLOSE_CODE_LEN);
+                zend::object_set(zframe,
+                                 SW_ZSTR_KNOWN(SW_ZEND_STR_REASON),
+                                 payload + SW_WEBSOCKET_CLOSE_CODE_LEN,
+                                 payload_length - SW_WEBSOCKET_CLOSE_CODE_LEN);
             }
         }
     } else {
@@ -296,7 +299,7 @@ bool swoole_websocket_handshake(HttpContext *ctx) {
     zval *zprotocol;
     zval retval;
 
-    if (!((pData = zend_hash_str_find(ht, ZEND_STRL("sec-websocket-key"))))) {
+    if (!((pData = zend_hash_find(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_KEY))))) {
     _bad_request:
         ctx->response.status = SW_HTTP_BAD_REQUEST;
         ctx->end(nullptr, &retval);
@@ -318,10 +321,10 @@ bool swoole_websocket_handshake(HttpContext *ctx) {
     // base64 encode
     int sec_len = swoole::base64_encode((unsigned char *) sha1_str, sizeof(sha1_str), sec_buf);
 
-    ctx->set_header(ZEND_STRL("Upgrade"), ZEND_STRL("websocket"), false);
-    ctx->set_header(ZEND_STRL("Connection"), ZEND_STRL("Upgrade"), false);
-    ctx->set_header(ZEND_STRL("Sec-WebSocket-Accept"), sec_buf, sec_len, false);
-    ctx->set_header(ZEND_STRL("Sec-WebSocket-Version"), ZEND_STRL(SW_WEBSOCKET_VERSION), false);
+    ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_UPGRADE_CAPITALIZED), ZEND_STRL("websocket"));
+    ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_CONNECTION_CAPITALIZED), ZEND_STRL("Upgrade"));
+    ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_ACCEPT_CAPITALIZED), sec_buf, sec_len);
+    ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_VERSION_CAPITALIZED), ZEND_STRL(SW_WEBSOCKET_VERSION));
 
 #ifndef _WIN32
     Server *serv = nullptr;
@@ -341,12 +344,13 @@ bool swoole_websocket_handshake(HttpContext *ctx) {
         conn->websocket_status = WebSocket::STATUS_HANDSHAKE;
         ListenPort *port = serv->get_port_by_server_fd(conn->server_fd);
         if (port && !port->websocket_settings.protocol.empty()) {
-            zprotocol = zend_hash_str_find(ht, ZEND_STRL("sec-websocket-protocol"));
+            zprotocol = zend_hash_find(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_PROTOCOL));
             if (zprotocol) {
                 zend::String client_protocols(zprotocol);
                 if (swoole_http_token_list_contains_value(
                         client_protocols.val(), client_protocols.len(), port->websocket_settings.protocol.c_str())) {
-                    ctx->set_header(ZEND_STRL("Sec-WebSocket-Protocol"), port->websocket_settings.protocol, false);
+                    ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_PROTOCOL_CAPITALIZED),
+                                    port->websocket_settings.protocol);
                 }
             }
         }
@@ -535,7 +539,8 @@ int swoole_websocket_onMessage(Server *serv, RecvData *req) {
     // See https://datatracker.ietf.org/doc/html/rfc7692
     if (flags & WebSocket::FLAG_RSV1) {
         zval zpayload;
-        auto rs = FrameObject::uncompress(&zpayload, Z_STRVAL(zdata), Z_STRLEN(zdata), port->protocol.package_max_length);
+        auto rs =
+            FrameObject::uncompress(&zpayload, Z_STRVAL(zdata), Z_STRLEN(zdata), port->protocol.package_max_length);
         zval_ptr_dtor(&zdata);
         if (!rs) {
             return SW_OK;

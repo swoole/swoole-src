@@ -345,10 +345,9 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
 #ifdef SW_HAVE_COMPRESSION
     // Identity responses need the same cache key as their compressed counterparts, even without Accept-Encoding.
     // HEAD/304 describe a negotiated representation without sending a body.
-    bool vary_accept_encoding =
-        enable_compression && !send_chunked && !upgrade &&
-        (parser.method == HTTP_HEAD || response.status == SW_HTTP_NOT_MODIFIED ||
-         (body && length >= compression_min_length));
+    bool vary_accept_encoding = enable_compression && !send_chunked && !upgrade &&
+                                (parser.method == HTTP_HEAD || response.status == SW_HTTP_NOT_MODIFIED ||
+                                 (body && length >= compression_min_length));
     bool vary_contains_encoding = false;
 #endif
     zval *zheader = zend::object_get(&response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
@@ -726,12 +725,9 @@ static PHP_METHOD(swoole_http_response, initHeader) {
         RETURN_FALSE;
     }
     zval *zresponse_object = &ctx->response.zobject;
-    zend::object_array_cached(
-        zresponse_object, &ctx->response.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
-    zend::object_array_cached(
-        zresponse_object, &ctx->response.zcookie, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE));
-    zend::object_array_cached(
-        zresponse_object, &ctx->response.ztrailer, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
+    zend::object_array_cached(zresponse_object, &ctx->response.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
+    zend::object_array_cached(zresponse_object, &ctx->response.zcookie, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE));
+    zend::object_array_cached(zresponse_object, &ctx->response.ztrailer, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
     RETURN_TRUE;
 }
 
@@ -793,9 +789,10 @@ bool HttpContext::send_file(zend_string *file, off_t offset, size_t length, bool
     }
 
     zval *zheader = zend::object_array(&response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
-    if (!zend_hash_str_exists(Z_ARRVAL_P(zheader), ZEND_STRL("Content-Type"))) {
+    if (!zend_hash_exists(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE_CAPITALIZED))) {
         auto mime_type = swoole::mime_type::get({file->val, file->len});
-        add_assoc_stringl(zheader, "Content-Type", mime_type.c_str(), mime_type.length());
+        zend::array_set(
+            zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE_CAPITALIZED), mime_type.c_str(), mime_type.length());
     }
 
     if (!send_header_) {
@@ -957,11 +954,13 @@ void HttpContext::end(zend_string *sdata, zval *return_value) {
             bool accept_websocket_compression = false;
             zval *pData;
             if (enable_websocket_compression && !Z_ISUNDEF(request.zobject) && Z_TYPE(request.zheader) == IS_ARRAY &&
-                ((pData = zend_hash_str_find(Z_ARRVAL(request.zheader), ZEND_STRL("sec-websocket-extensions")))) &&
+                ((pData = zend_hash_find(Z_ARRVAL(request.zheader),
+                                         SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_EXTENSIONS)))) &&
                 Z_TYPE_P(pData) == IS_STRING) {
                 if (http_response_offers_websocket_compression(Z_STRVAL_P(pData), Z_STRLEN_P(pData))) {
                     accept_websocket_compression = true;
-                    set_header(ZEND_STRL("Sec-Websocket-Extensions"), ZEND_STRL(SW_WEBSOCKET_EXTENSION_DEFLATE), false);
+                    set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_EXTENSIONS_CAPITALIZED),
+                               ZEND_STRL(SW_WEBSOCKET_EXTENSION_DEFLATE));
                 }
             }
             websocket_compression = accept_websocket_compression;
@@ -1061,8 +1060,7 @@ bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool form
         return false;
     }
 
-    zval *zheader = zend::object_array_cached(
-        &response.zobject, &response.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
+    zval *zheader = zend::object_array_cached(&response.zobject, &response.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
     if (format) {
         swoole_strlcpy(sw_tg_buffer()->str, k, SW_HTTP_HEADER_KEY_SIZE);
         if (http2) {
@@ -1074,6 +1072,29 @@ bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool form
     }
     zend::array_set(zheader, k, klen, zvalue);
     return true;
+}
+
+bool HttpContext::set_header(zend_string *key, zval *value) {
+    if (UNEXPECTED(ZSTR_LEN(key) > SW_HTTP_HEADER_KEY_SIZE - 1)) {
+        php_swoole_error(E_WARNING, "header key is too long");
+        return false;
+    }
+    if (swoole_http_has_crlf(ZSTR_VAL(key), ZSTR_LEN(key))) {
+        return false;
+    }
+    zval *headers = zend::object_array_cached(&response.zobject, &response.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
+    zend::array_set(headers, key, value);
+    return true;
+}
+
+bool HttpContext::set_header(zend_string *key, const char *value, size_t length) {
+    zend::Variable tmp(value, length);
+    return set_header(key, tmp.ptr());
+}
+
+bool HttpContext::set_header(zend_string *key, const std::string &value) {
+    zend::Variable tmp(value);
+    return set_header(key, tmp.ptr());
 }
 
 static PHP_METHOD(swoole_http_response, sendStaticFile) {
@@ -1217,8 +1238,7 @@ static bool inline http_response_create_cookie(HttpCookie *cookie, zval *zobject
     }
 
     add_next_index_str(
-        zend::object_array_cached(
-            &ctx->response.zobject, &ctx->response.zcookie, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE)),
+        zend::object_array_cached(&ctx->response.zobject, &ctx->response.zcookie, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE)),
         cookie_str);
 
     return true;
@@ -1381,8 +1401,8 @@ static PHP_METHOD(swoole_http_response, trailer) {
         php_swoole_error(E_WARNING, "trailer key is too long");
         RETURN_FALSE;
     }
-    zval *ztrailer = zend::object_array_cached(
-        &ctx->response.zobject, &ctx->response.ztrailer, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
+    zval *ztrailer =
+        zend::object_array_cached(&ctx->response.zobject, &ctx->response.ztrailer, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
     swoole_strlcpy(key_buf, k, sizeof(key_buf));
     swoole_strtolower(key_buf, klen);
     if (UNEXPECTED(!v)) {
@@ -1880,6 +1900,6 @@ static PHP_METHOD(swoole_http_response, redirect) {
         ctx->response.status = 302;
     }
     // header
-    ctx->set_header(ZEND_STRL("Location"), zurl, false);
+    ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_LOCATION_CAPITALIZED), zurl);
     ctx->end(nullptr, return_value);
 }

@@ -770,7 +770,7 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
             }
             // This block runs once per request, so the interim response is not repeated while the body arrives.
             if (!ctx->completed && ctx->request.version == 101) {
-                zval *zexpect = zend_hash_str_find(Z_ARRVAL(ctx->request.zheader), ZEND_STRL("expect"));
+                zval *zexpect = zend_hash_find(Z_ARRVAL(ctx->request.zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_EXPECT));
                 if (zexpect && Z_TYPE_P(zexpect) == IS_STRING &&
                     SW_STRCASEEQ(Z_STRVAL_P(zexpect), Z_STRLEN_P(zexpect), "100-continue")) {
                     sock->send_all(SW_STRL(SW_HTTP_100_CONTINUE_PACKET));

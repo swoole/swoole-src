@@ -618,7 +618,7 @@ static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
     const auto respond = [&](int status, String &body) {
         ctx->response.status = status;
         if (status != SW_HTTP_NOT_MODIFIED) {
-            ctx->set_header(ZEND_STRL("Content-Length"), std::to_string(body.length), false);
+            ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_LENGTH_CAPITALIZED), std::to_string(body.length));
         }
         String empty;
         return http2_server_respond(ctx, head ? &empty : &body, operation);
@@ -628,26 +628,26 @@ static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
         if (handler.status_code == SW_HTTP_NOT_FOUND) {
             body.append(SW_STRL(SW_HTTP_PAGE_404));
         }
-        ctx->set_header(ZEND_STRL("Content-Type"), SW_STRL("text/html"), false);
+        ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE_CAPITALIZED), SW_STRL("text/html"));
         respond(handler.status_code, body);
         return true;
     }
     if (!redirect.empty()) {
-        ctx->set_header(ZEND_STRL("Location"), redirect, false);
+        ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_LOCATION_CAPITALIZED), redirect);
         String empty;
         respond(SW_HTTP_MOVED_PERMANENTLY, empty);
         return true;
     }
-    ctx->set_header(ZEND_STRL("Last-Modified"), handler.get_date_last_modified(), false);
-    ctx->set_header(ZEND_STRL("ETag"), handler.get_etag(), false);
-    const auto header = [&](const char *name, size_t length) -> const char * {
-        zval *value = zend_hash_str_find(Z_ARR_P(&ctx->request.zheader), name, length);
+    ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_LAST_MODIFIED_CAPITALIZED), handler.get_date_last_modified());
+    ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_ETAG_CAPITALIZED), handler.get_etag());
+    const auto header = [&](zend_string *name) -> const char * {
+        zval *value = zend_hash_find(Z_ARR_P(&ctx->request.zheader), name);
         return value && Z_TYPE_P(value) == IS_STRING ? Z_STRVAL_P(value) : "";
     };
-    const int condition = handler.evaluate_preconditions(header(ZEND_STRL("if-match")),
-                                                         header(ZEND_STRL("if-unmodified-since")),
-                                                         header(ZEND_STRL("if-none-match")),
-                                                         header(ZEND_STRL("if-modified-since")));
+    const int condition = handler.evaluate_preconditions(header(SW_ZSTR_KNOWN(SW_ZEND_STR_IF_MATCH)),
+                                                         header(SW_ZSTR_KNOWN(SW_ZEND_STR_IF_UNMODIFIED_SINCE)),
+                                                         header(SW_ZSTR_KNOWN(SW_ZEND_STR_IF_NONE_MATCH)),
+                                                         header(SW_ZSTR_KNOWN(SW_ZEND_STR_IF_MODIFIED_SINCE)));
     if (condition != SW_HTTP_OK) {
         String empty;
         respond(condition, empty);
@@ -656,15 +656,16 @@ static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
     if (!handler.has_index_file() && handler.is_enabled_auto_index() && handler.is_dir()) {
         String body(1024);
         handler.make_index_page(&body);
-        ctx->set_header(ZEND_STRL("Content-Type"), SW_STRL("text/html"), false);
+        ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE_CAPITALIZED), SW_STRL("text/html"));
         respond(SW_HTTP_OK, body);
         return true;
     }
-    handler.parse_range(header(ZEND_STRL("range")), header(ZEND_STRL("if-range")));
+    handler.parse_range(header(SW_ZSTR_KNOWN(SW_ZEND_STR_RANGE)), header(SW_ZSTR_KNOWN(SW_ZEND_STR_IF_RANGE)));
     ctx->response.status = handler.status_code;
     const auto &tasks = handler.get_tasks();
     if (handler.status_code == SW_HTTP_RANGE_NOT_SATISFIABLE) {
-        ctx->set_header(ZEND_STRL("Content-Range"), "bytes */" + std::to_string(handler.get_filesize()), false);
+        ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_RANGE_CAPITALIZED),
+                        "bytes */" + std::to_string(handler.get_filesize()));
         String empty;
         respond(handler.status_code, empty);
         return true;
@@ -674,13 +675,14 @@ static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
         const std::string value = "bytes " + std::to_string(part.offset) + "-" +
                                   std::to_string(part.offset + part.length - 1) + "/" +
                                   std::to_string(handler.get_filesize());
-        ctx->set_header(ZEND_STRL("Content-Range"), value, false);
+        ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_RANGE_CAPITALIZED), value);
     } else if (handler.status_code == SW_HTTP_OK) {
-        ctx->set_header(ZEND_STRL("Accept-Ranges"), SW_STRL("bytes"), false);
+        ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_ACCEPT_RANGES_CAPITALIZED), SW_STRL("bytes"));
     }
     if (head) {
-        ctx->set_header(ZEND_STRL("Content-Length"), std::to_string(handler.get_content_length()), false);
-        ctx->set_header(ZEND_STRL("Content-Type"), handler.get_content_type(), false);
+        ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_LENGTH_CAPITALIZED),
+                        std::to_string(handler.get_content_length()));
+        ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE_CAPITALIZED), handler.get_content_type());
         String empty;
         http2_server_respond(ctx, &empty, operation);
     } else {
@@ -806,10 +808,9 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
     bool vary_contains_encoding = false;
 #ifdef SW_HAVE_COMPRESSION
     // HEAD/304 carry no body but still describe a negotiated representation.
-    vary_accept_encoding =
-        ctx->enable_compression && !ctx->send_chunked &&
-        (ctx->parser.method == HTTP_HEAD || ctx->response.status == SW_HTTP_NOT_MODIFIED ||
-         (body && body->length >= ctx->compression_min_length));
+    vary_accept_encoding = ctx->enable_compression && !ctx->send_chunked &&
+                           (ctx->parser.method == HTTP_HEAD || ctx->response.status == SW_HTTP_NOT_MODIFIED ||
+                            (body && body->length >= ctx->compression_min_length));
 #endif
 
     // headers
@@ -820,7 +821,8 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
         int type;
 
         zend_string *content_type = nullptr;
-        auto add_header = [ctx, &content_type, &content_lengths, &vary_accept_encoding, &vary_contains_encoding](
+        auto add_header =
+            [ctx, &content_type, &content_lengths, &vary_accept_encoding, &vary_contains_encoding](
                 Http2::HeaderSet &headers, const char *key, size_t l_key, zval *value, uint32_t &header_flags) {
                 if (ZVAL_IS_NULL(value)) {
                     return;
@@ -857,7 +859,8 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
                     }
 #ifdef SW_HAVE_COMPRESSION
                     if (vary_accept_encoding) {
-                        vary_contains_encoding |= http_response_vary_contains_encoding(str_value.val(), str_value.len());
+                        vary_contains_encoding |=
+                            http_response_vary_contains_encoding(str_value.val(), str_value.len());
                     }
 #endif
                 } else if (SW_STRCASEEQ(key, l_key, "date")) {
@@ -1439,12 +1442,9 @@ static bool http2_server_schedule_response(
     }
     auto snapshot = std::make_shared<swoole::http::Http2HeaderSnapshot>();
     {
-        zval *headers = file_response
-                            ? zend::object_array(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER))
-                            : zend::object_get(&ctx->response.zobject,
-                                               SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
-        zval *trailers =
-            zend::object_get(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
+        zval *headers = file_response ? zend::object_array(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER))
+                                      : zend::object_get(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
+        zval *trailers = zend::object_get(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
         ZVAL_DEREF(headers);
         ZVAL_DEREF(trailers);
         zend::Variable owned_headers(headers), owned_trailers(trailers);
@@ -1724,7 +1724,7 @@ static bool http2_server_send_range_file(HttpContext *ctx,
     }
     zval *zheader = zend::object_array(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
     if (!zend_hash_exists(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE))) {
-        ctx->set_header(ZEND_STRL("content-type"), handler->get_content_type(), false);
+        ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE), handler->get_content_type());
     }
 
     bool end_stream = (ztrailer == nullptr);
@@ -1859,7 +1859,7 @@ bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, off_t of
                         : zend::object_array(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
     if (!zend_hash_exists(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE))) {
         auto content_type = swoole::mime_type::get({ZSTR_VAL(file), ZSTR_LEN(file)});
-        ctx->set_header(ZEND_STRL("content-type"), content_type, false);
+        ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE), content_type);
         if (ctx->http2_header_snapshot) {
             {
                 zval _known_tmp;
@@ -1986,8 +1986,8 @@ static void http2_server_complete_request(const std::shared_ptr<Http2Session> &c
     if (ctx->get_http2_data_length() > 0) {
         auto buffer = ctx->get_http2_data_buffer();
         if (ctx->parse_body && ctx->request.post_form_urlencoded) {
-            auto post_prop = zend::object_array_cached(
-                &ctx->request.zobject, &ctx->request.zpost, SW_ZSTR_KNOWN(SW_ZEND_STR_POST));
+            auto post_prop =
+                zend::object_array_cached(&ctx->request.zobject, &ctx->request.zpost, SW_ZSTR_KNOWN(SW_ZEND_STR_POST));
             // treat_data takes ownership of the copied body.
             sapi_module.treat_data(PARSE_STRING, estrndup(buffer->str, buffer->length), post_prop);
         } else if (ctx->mt_parser != nullptr) {
@@ -2093,11 +2093,10 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
                 }
                 zstr_path = zend_string_init((char *) nv.value, k_len, false);
                 // parse url params
-                sapi_module.treat_data(
-                    PARSE_STRING,
-                    estrndup(v_str, v_len),  // it will be freed by treat_data
-                    zend::object_array_cached(
-                        &ctx->request.zobject, &ctx->request.zget, SW_ZSTR_KNOWN(SW_ZEND_STR_GET)));
+                sapi_module.treat_data(PARSE_STRING,
+                                       estrndup(v_str, v_len),  // it will be freed by treat_data
+                                       zend::object_array_cached(
+                                           &ctx->request.zobject, &ctx->request.zget, SW_ZSTR_KNOWN(SW_ZEND_STR_GET)));
             } else {
                 zstr_path = zend_string_init((char *) nv.value, nv.valuelen, false);
             }
@@ -2367,9 +2366,8 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
                 // requests beyond GOAWAY's last stream ID, which must never reach the application.
             } else if (stream->receive_phase == Http2Stream::ReceivePhase::BODY) {
                 stream->receive_phase = Http2Stream::ReceivePhase::TRAILERS;
-                zend::object_array_cached(&stream->ctx->request.zobject,
-                                                   &stream->ctx->request.ztrailer,
-                                                   SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
+                zend::object_array_cached(
+                    &stream->ctx->request.zobject, &stream->ctx->request.ztrailer, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
                 if (!(flags & SW_HTTP2_FLAG_END_STREAM)) {
                     stream->header_error = SW_HTTP2_ERROR_PROTOCOL_ERROR;
                 }
