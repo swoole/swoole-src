@@ -457,9 +457,28 @@ TEST(ThreadArray, SortComparesStringsWithPhpSemantics) {
     zval_ptr_dtor(&values);
 }
 
-// The NULL/string pairs in ArrayItem::compare() read Z_STRLEN_P() from an ArrayItem pointer instead of
-// from the stored string, which dereferences garbage. Re-enable once that is fixed.
-TEST(ThreadArray, DISABLED_SortNullAgainstString) {
+// Regression: fetch() had no IS_NULL case, so values()/to_array() inserted an uninitialized zval for nulls.
+TEST(ThreadArray, NullItemsAreFetchedAsNull) {
+    Arr a;
+    zval null_zv;
+    ZVAL_NULL(&null_zv);
+    a.arr->append(&null_zv);
+
+    zval values, all;
+    a.arr->values(&values);
+    ASSERT_EQ(zend_hash_num_elements(Z_ARRVAL(values)), 1u);
+    EXPECT_EQ(Z_TYPE_P(zend_hash_index_find(Z_ARRVAL(values), 0)), IS_NULL);
+    a.arr->to_array(&all);
+    EXPECT_EQ(Z_TYPE_P(zend_hash_index_find(Z_ARRVAL(all), 0)), IS_NULL);
+    zval_ptr_dtor(&values);
+    zval_ptr_dtor(&all);
+
+    zval out = get_int(a.arr, 0);
+    EXPECT_EQ(Z_TYPE(out), IS_NULL);
+}
+
+// Regression: compare() used to read Z_STRLEN_P() from the ArrayItem pointer instead of the stored string.
+TEST(ThreadArray, SortNullAgainstString) {
     Arr a;
     zval null_zv;
     ZVAL_NULL(&null_zv);
@@ -469,6 +488,14 @@ TEST(ThreadArray, DISABLED_SortNullAgainstString) {
     a.arr->sort(true);
     zval first = get_int(a.arr, 0);
     EXPECT_EQ(Z_TYPE(first), IS_NULL);
+
+    // An empty string is equal to null, so the order of the pair is stable either way.
+    Arr b;
+    Val empty("");
+    b.arr->append(empty.ptr());
+    b.arr->append(&null_zv);
+    b.arr->sort(true);
+    EXPECT_EQ(count_of(b.arr), 2);
 }
 
 // ---------------------------------------------------------------------------

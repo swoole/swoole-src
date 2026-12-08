@@ -1153,10 +1153,10 @@ int ArrayItem::compare(Bucket *a, Bucket *b) {
         return zendi_smart_strcmp(ITEM_STR(op1), ITEM_STR(op2));
 
     case TYPE_PAIR(IS_NULL, IS_STRING):
-        return Z_STRLEN_P(op2) == 0 ? 0 : -1;
+        return ZSTR_LEN(ITEM_STR(op2)) == 0 ? 0 : -1;
 
     case TYPE_PAIR(IS_STRING, IS_NULL):
-        return Z_STRLEN_P(op1) == 0 ? 0 : 1;
+        return ZSTR_LEN(ITEM_STR(op1)) == 0 ? 0 : 1;
 
     case TYPE_PAIR(IS_LONG, IS_STRING):
         return compare_long_to_string(ITEM_LVAL(op1), ITEM_STR(op2));
@@ -1190,6 +1190,9 @@ int ArrayItem::compare(Bucket *a, Bucket *b) {
 
 void ArrayItem::fetch(zval *return_value) const {
     switch (type) {
+    case IS_NULL:
+        RETVAL_NULL();
+        break;
     case IS_LONG:
         RETVAL_LONG(value.lval);
         break;
