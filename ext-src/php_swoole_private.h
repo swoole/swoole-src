@@ -32,10 +32,6 @@
 #include "swoole_api.h"
 #include "swoole_coroutine_api.h"
 
-#ifdef SW_HAVE_ZLIB
-#include <zlib.h>
-#endif
-
 BEGIN_EXTERN_C()
 #include <ext/date/php_date.h>
 #include <ext/standard/url.h>
@@ -281,7 +277,6 @@ void php_swoole_event_minit(int module_number);
 void php_swoole_atomic_minit(int module_number);
 void php_swoole_lock_minit(int module_number);
 #endif
-int swoole_resolve_context_module_init(INIT_FUNC_ARGS);
 void php_swoole_process_minit(int module_number);
 void php_swoole_process_pool_minit(int module_number);
 #ifndef _WIN32
@@ -437,18 +432,7 @@ void php_swoole_cpu_set_to_array(zval *array, cpu_set_t *cpu_set);
 
 zend_bool php_swoole_signal_isset_handler(int signo);
 
-typedef ssize_t php_stream_size_t;
-typedef zend_string error_filename_t;
-
 //----------------------------------Zval API------------------------------------
-
-// Deprecated: do not use it anymore
-// do not use sw_copy_to_stack(return_value, foo);
-#define sw_copy_to_stack(ptr, val)                                                                                     \
-    do {                                                                                                               \
-        (val) = *(zval *) (ptr);                                                                                       \
-        (ptr) = &(val);                                                                                                \
-    } while (0)
 
 #define SW_ZVAL_SOCKET(return_value, result) ZVAL_OBJ(return_value, &result->std)
 #define SW_Z_SOCKET_P(zsocket) Z_SOCKET_P(zsocket)
@@ -818,15 +802,6 @@ static sw_inline int sw_zend_function_max_num_args(zend_function *function) {
     // https://github.com/php/php-src/commit/2646f7bcb98dcdd322ea21701c8bb101104ea619
     // zend_function.common.num_args don't include the variadic argument anymore.
     return (function->common.fn_flags & ZEND_ACC_VARIADIC) ? UINT32_MAX : function->common.num_args;
-}
-
-// TODO: remove it after remove async modules
-static sw_inline zend_bool sw_zend_is_callable(zval *callable, int check_flags, char **callable_name) {
-    zend_string *name;
-    zend_bool ret = zend_is_callable(callable, check_flags, &name);
-    *callable_name = estrndup(ZSTR_VAL(name), ZSTR_LEN(name));
-    zend_string_release(name);
-    return ret;
 }
 
 static sw_inline zend_bool sw_zend_is_callable_at_frame(zval *zcallable,
