@@ -1,7 +1,10 @@
 --TEST--
 swoole_event: descriptors and cycle callbacks left on a finished event loop are released
 --SKIPIF--
-<?php require __DIR__ . '/../include/skipif.inc'; ?>
+<?php
+require __DIR__ . '/../include/skipif.inc';
+skip_if_win();
+?>
 --FILE--
 <?php
 require __DIR__ . '/../include/bootstrap.php';
