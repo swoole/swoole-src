@@ -294,12 +294,11 @@ void php_swoole_sha1(const char *str, int _len, unsigned char *digest) {
 bool swoole_websocket_handshake(HttpContext *ctx) {
     char sec_buf[128];
     zval *header = &ctx->request.zheader;
-    HashTable *ht = Z_ARRVAL_P(header);
     zval *pData;
     zval *zprotocol;
     zval retval;
 
-    if (!((pData = zend_hash_find(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_KEY))))) {
+    if (!((pData = zend::array_get(header, SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_KEY))))) {
     _bad_request:
         ctx->response.status = SW_HTTP_BAD_REQUEST;
         ctx->end(nullptr, &retval);
@@ -344,7 +343,7 @@ bool swoole_websocket_handshake(HttpContext *ctx) {
         conn->websocket_status = WebSocket::STATUS_HANDSHAKE;
         ListenPort *port = serv->get_port_by_server_fd(conn->server_fd);
         if (port && !port->websocket_settings.protocol.empty()) {
-            zprotocol = zend_hash_find(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_PROTOCOL));
+            zprotocol = zend::array_get(header, SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_PROTOCOL));
             if (zprotocol) {
                 zend::String client_protocols(zprotocol);
                 if (swoole_http_token_list_contains_value(

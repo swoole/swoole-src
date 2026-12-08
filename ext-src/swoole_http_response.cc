@@ -954,8 +954,7 @@ void HttpContext::end(zend_string *sdata, zval *return_value) {
             bool accept_websocket_compression = false;
             zval *pData;
             if (enable_websocket_compression && !Z_ISUNDEF(request.zobject) && Z_TYPE(request.zheader) == IS_ARRAY &&
-                ((pData = zend_hash_find(Z_ARRVAL(request.zheader),
-                                         SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_EXTENSIONS)))) &&
+                ((pData = zend::array_get(&request.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_EXTENSIONS)))) &&
                 Z_TYPE_P(pData) == IS_STRING) {
                 if (http_response_offers_websocket_compression(Z_STRVAL_P(pData), Z_STRLEN_P(pData))) {
                     accept_websocket_compression = true;

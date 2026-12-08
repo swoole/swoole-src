@@ -572,7 +572,7 @@ static ssize_t http2_server_build_trailer(const HttpContext *ctx, String *buffer
 #ifndef _WIN32
 static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
     zval *zserver = &ctx->request.zserver;
-    zval *method = zend_hash_find(Z_ARR_P(zserver), SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_METHOD2));
+    zval *method = zend::array_get(zserver, SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_METHOD2));
     if (!method || Z_TYPE_P(method) != IS_STRING) {
         return false;
     }
@@ -580,7 +580,7 @@ static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
     if (!head && !SW_STRCASEEQ(Z_STRVAL_P(method), Z_STRLEN_P(method), "GET")) {
         return false;
     }
-    zval *uri = zend_hash_find(Z_ARR_P(zserver), SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_URI));
+    zval *uri = zend::array_get(zserver, SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_URI));
     if (!uri || Z_TYPE_P(uri) != IS_STRING) {
         return false;
     }
@@ -641,7 +641,7 @@ static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
     ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_LAST_MODIFIED_CAPITALIZED), handler.get_date_last_modified());
     ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_ETAG_CAPITALIZED), handler.get_etag());
     const auto header = [&](zend_string *name) -> const char * {
-        zval *value = zend_hash_find(Z_ARR_P(&ctx->request.zheader), name);
+        zval *value = zend::array_get(&ctx->request.zheader, name);
         return value && Z_TYPE_P(value) == IS_STRING ? Z_STRVAL_P(value) : "";
     };
     const int condition = handler.evaluate_preconditions(header(SW_ZSTR_KNOWN(SW_ZEND_STR_IF_MATCH)),
@@ -2005,7 +2005,7 @@ static void http2_server_complete_request(const std::shared_ptr<Http2Session> &c
 }
 
 static int http2_server_on_headers_complete(HttpContext *ctx) {
-    zval *content_type = zend_hash_find(Z_ARR(ctx->request.zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE));
+    zval *content_type = zend::array_get(&ctx->request.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE));
     if (!content_type) {
         return SW_OK;
     }
@@ -2140,7 +2140,7 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
                 (const char *) nv.value,
                 nv.valuelen);
             // RFC 9113 requires separate Cookie fields to be joined with "; " when forwarding them.
-            zval *previous = zend_hash_find(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE));
+            zval *previous = zend::array_get(zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE));
             if (previous) {
                 zend_string *cookie =
                     zend_string_append(Z_STR_P(previous), ZEND_STRL("; "), (const char *) nv.value, nv.valuelen);
