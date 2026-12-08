@@ -904,6 +904,17 @@ static sw_inline zval *sw_zend_read_property_ex(zend_class_entry *ce,
     return sw_zend_read_property_ptr(ce, const_cast<zval *>(zobject), name, silent);
 }
 
+// @ownership BORROW  Never returns NULL: when the property has no stable slot
+// (hooked property, __get, missing) it yields the engine's shared null zval.
+// For callers that only read the value; never write through the result.
+static sw_inline zval *sw_zend_read_property_value_ex(zend_class_entry *ce,
+                                                      const zval *zobject,
+                                                      zend_string *name,
+                                                      int silent) {
+    zval *property = sw_zend_read_property_ex(ce, zobject, name, silent);
+    return property ? property : &EG(uninitialized_zval);
+}
+
 // @ownership BORROW  Returns NULL for missing/NULL/UNDEF properties. Uses the
 // property-table helper so the returned pointer is never a dangling stack rv.
 static sw_inline zval *sw_zend_read_property_not_null(

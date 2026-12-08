@@ -351,8 +351,8 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
          (body && length >= compression_min_length));
     bool vary_contains_encoding = false;
 #endif
-    zval *zheader =
-        sw_zend_read_property_ex(swoole_http_response_ce, &response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER), 0);
+    zval *zheader = sw_zend_read_property_value_ex(
+        swoole_http_response_ce, &response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER), 0);
     if (ZVAL_IS_ARRAY(zheader)) {
 #ifdef SW_HAVE_COMPRESSION
         zend_string *content_type = nullptr;
@@ -466,8 +466,8 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
     }
 
     // http cookies
-    zval *zcookie =
-        sw_zend_read_property_ex(swoole_http_response_ce, &response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE), 0);
+    zval *zcookie = sw_zend_read_property_value_ex(
+        swoole_http_response_ce, &response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE), 0);
     if (ZVAL_IS_ARRAY(zcookie)) {
         zval *zvalue;
         SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(zcookie), zvalue) {
@@ -547,8 +547,8 @@ ssize_t HttpContext::build_trailer(String *http_buffer) const {
     size_t l_buf = sw_tg_buffer()->size;
     ssize_t ret = 0;
 
-    zval *ztrailer =
-        sw_zend_read_property_ex(swoole_http_response_ce, &response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER), 0);
+    zval *ztrailer = sw_zend_read_property_value_ex(
+        swoole_http_response_ce, &response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER), 0);
     uint32_t size = php_swoole_array_length_safe(ztrailer);
 
     if (size > 0) {

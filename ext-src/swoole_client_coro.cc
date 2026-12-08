@@ -601,7 +601,8 @@ static PHP_METHOD(swoole_client_coro, enableSSL) {
         php_swoole_socket_set_error_properties(ZEND_THIS, EISCONN);
         RETURN_FALSE;
     }
-    zval *zset = sw_zend_read_property_ex(swoole_client_coro_ce, ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0);
+    zval *zset =
+        sw_zend_read_property_value_ex(swoole_client_coro_ce, ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0);
     if (php_swoole_array_length_safe(zset) > 0) {
         if (!php_swoole_socket_set_ssl(cli, zset)) {
             RETURN_THROWS();

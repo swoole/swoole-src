@@ -505,10 +505,11 @@ static zval *http2_server_response_fields(const HttpContext *ctx, bool trailers)
     if (ctx->http2_header_snapshot) {
         return trailers ? &ctx->http2_header_snapshot->trailers : &ctx->http2_header_snapshot->headers;
     }
-    return sw_zend_read_property_ex(swoole_http_response_ce,
-                                    &ctx->response.zobject,
-                                    trailers ? SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER) : SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER),
-                                    0);
+    return sw_zend_read_property_value_ex(
+        swoole_http_response_ce,
+        &ctx->response.zobject,
+        trailers ? SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER) : SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER),
+        0);
 }
 
 static bool http2_server_init_deflater(const std::shared_ptr<Http2Session> &client) {
@@ -778,8 +779,8 @@ _destroy:
 
 static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const String *body) {
     zval *zheader = http2_server_response_fields(ctx, false);
-    zval *zcookie =
-        sw_zend_read_property_ex(swoole_http_response_ce, &ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE), 0);
+    zval *zcookie = sw_zend_read_property_value_ex(
+        swoole_http_response_ce, &ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE), 0);
     // A header value that is an array becomes one field per element.
     size_t header_count = php_swoole_array_length_safe(zcookie);
     if (ZVAL_IS_ARRAY(zheader)) {
@@ -1445,9 +1446,9 @@ static bool http2_server_schedule_response(
         zval *headers =
             file_response ? sw_zend_read_and_convert_property_array(
                                 swoole_http_response_ce, &ctx->response.zobject, ZEND_STRL("header"), 0)
-                          : sw_zend_read_property_ex(
+                          : sw_zend_read_property_value_ex(
                                 swoole_http_response_ce, &ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER), 0);
-        zval *trailers = sw_zend_read_property_ex(
+        zval *trailers = sw_zend_read_property_value_ex(
             swoole_http_response_ce, &ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER), 0);
         ZVAL_DEREF(headers);
         ZVAL_DEREF(trailers);

@@ -938,7 +938,7 @@ static PHP_METHOD(swoole_client, connect) {
     if (!reused || needs_callback) {
         zval settings;
         ZVAL_COPY(&settings,
-                  sw_zend_read_property_ex(swoole_client_ce, ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0));
+                  sw_zend_read_property_value_ex(swoole_client_ce, ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0));
         ON_SCOPE_EXIT {
             zval_ptr_dtor(&settings);
         };
@@ -1464,7 +1464,7 @@ bool php_swoole_client_enable_ssl_encryption(Client *cli, zval *zobject) {
     if (cli->enable_ssl_encrypt() != SW_OK) {
         return false;
     }
-    zval *zset = sw_zend_read_property_ex(swoole_client_ce, zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0);
+    zval *zset = sw_zend_read_property_value_ex(swoole_client_ce, zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0);
     if (ZVAL_IS_ARRAY(zset)) {
         php_swoole_client_check_ssl_setting(cli, zset);
         if (UNEXPECTED(EG(exception))) {

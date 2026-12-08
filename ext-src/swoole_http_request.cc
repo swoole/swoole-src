@@ -265,7 +265,7 @@ static void http_request_free_object(zend_object *object) {
         zval *ztmpfiles = nullptr;
         if (!Z_ISUNDEF(ctx->request.ztmpfiles)) {
             // User code may have replaced the array, invalidating the cached property value.
-            ztmpfiles = sw_zend_read_property_ex(
+            ztmpfiles = sw_zend_read_property_value_ex(
                 swoole_http_request_ce, &ctx->request.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TMPFILES), 1);
             ZVAL_DEREF(ztmpfiles);
         }
