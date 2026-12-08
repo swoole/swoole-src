@@ -15,18 +15,14 @@ TEST(server, destroy_releases_task_and_user_worker_locks) {
     // The manager normally does this at start(); no process is forked here.
     ASSERT_TRUE(serv.create_user_workers());
 
-    ProcessPool *pool = serv.get_task_worker_pool();
-    ASSERT_NE(pool->workers[0].lock, nullptr);
-    ASSERT_NE(pool->workers[1].lock, nullptr);
+    Worker *task_workers = serv.get_task_worker_pool()->workers;
+    ASSERT_NE(task_workers[0].lock, nullptr);
+    ASSERT_NE(task_workers[1].lock, nullptr);
     ASSERT_NE(user_worker.lock, nullptr);
 
-    // destroy() frees the task pool after onShutdown, so inspect the task workers from there.
-    bool task_locks_released = false;
-    serv.onShutdown = [&](Server *s) {
-        ProcessPool *p = s->get_task_worker_pool();
-        task_locks_released = p->workers[0].lock == nullptr && p->workers[1].lock == nullptr;
-    };
     serv.destroy();
-    ASSERT_TRUE(task_locks_released);
+    // The task worker array lives in the global memory pool, whose free() never unmaps, so the slots stay readable.
+    ASSERT_EQ(task_workers[0].lock, nullptr);
+    ASSERT_EQ(task_workers[1].lock, nullptr);
     ASSERT_EQ(user_worker.lock, nullptr);
 }

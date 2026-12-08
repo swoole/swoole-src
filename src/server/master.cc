@@ -784,7 +784,14 @@ void Server::destroy_task_workers() {
         task_results = nullptr;
     }
     task_notify_pipes.clear();
-    get_task_worker_pool()->destroy();
+    ProcessPool *pool = get_task_worker_pool();
+    // create_task_workers() ran create_worker() for every slot; release the locks before the pool frees them.
+    if (pool->workers) {
+        SW_LOOP_N(task_worker_num) {
+            destroy_worker(&pool->workers[i]);
+        }
+    }
+    pool->destroy();
     destroy_task_result_directory();
 }
 
@@ -1353,12 +1360,7 @@ void Server::destroy() {
         Worker *worker = &workers[i];
         destroy_worker(worker);
     }
-    // create_worker() also ran for task workers and for the registered user workers.
-    if (task_worker_num > 0 && get_task_worker_pool()->workers) {
-        SW_LOOP_N(task_worker_num) {
-            destroy_worker(&get_task_worker_pool()->workers[i]);
-        }
-    }
+    // create_user_workers() also ran create_worker() for the registered user workers.
     for (auto worker : user_worker_list) {
         destroy_worker(worker);
     }
