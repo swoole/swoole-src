@@ -1071,15 +1071,15 @@ static inline bool array_is_list(zval *arg) {
 
 // @ownership BORROW  Returns a pointer into the array, or NULL when absent.
 // The caller must not destroy the returned zval; the array owns it.
-static inline zval *array_get(zval *arg, const char *key, size_t l_key) {
+static inline zval *array_get(const zval *arg, const char *key, size_t l_key) {
     return zend_hash_str_find(Z_ARRVAL_P(arg), key, l_key);
 }
 
-static inline zval *array_get(zval *arg, zend_string *key) {
+static inline zval *array_get(const zval *arg, zend_string *key) {
     return zend_hash_find(Z_ARRVAL_P(arg), key);
 }
 
-static inline zval *array_get(zval *arg, zend_ulong index) {
+static inline zval *array_get(const zval *arg, zend_ulong index) {
     return zend_hash_index_find(Z_ARRVAL_P(arg), index);
 }
 
