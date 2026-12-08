@@ -20,7 +20,10 @@ TEST(ZendRuntime, KnownStringsLifecycle) {
     zend_string **saved = sw_zend_known_strings;
     sw_zend_known_strings = nullptr;
 
+    // Match the permanent interned-string storage used during MINIT.
+    zend_interned_strings_switch_storage(false);
     zend::known_strings_init();
+    zend_interned_strings_switch_storage(true);
     ASSERT_NE(sw_zend_known_strings, nullptr);
 
     zend_string *setting = SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING);

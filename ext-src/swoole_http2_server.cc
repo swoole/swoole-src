@@ -32,6 +32,8 @@ using swoole::RecvData;
 using swoole::Server;
 using swoole::SessionId;
 using swoole::String;
+using swoole::http::request_properties;
+using swoole::http::response_properties;
 using swoole::http_server::StaticHandler;
 
 namespace Http2 = swoole::http2;
@@ -445,7 +447,7 @@ std::shared_ptr<Http2Stream> Http2Session::create_stream(uint32_t stream_id) {
         return {};
     }
     auto ctx = stream->ctx;
-    zend::object_set(&ctx->request.zobject, ZEND_STRL("streamId"), stream_id);
+    zend::object_set(&ctx->request.zobject, request_properties.stream_id, stream_id);
     return stream;
 }
 
@@ -506,7 +508,7 @@ static zval *http2_server_response_fields(const HttpContext *ctx, bool trailers)
         return trailers ? &ctx->http2_header_snapshot->trailers : &ctx->http2_header_snapshot->headers;
     }
     return zend::object_get(&ctx->response.zobject,
-                            trailers ? SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER) : SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
+                            trailers ? response_properties.trailer : response_properties.header);
 }
 
 static bool http2_server_init_deflater(const std::shared_ptr<Http2Session> &client) {
@@ -778,7 +780,7 @@ _destroy:
 
 static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const String *body) {
     zval *zheader = http2_server_response_fields(ctx, false);
-    zval *zcookie = zend::object_get(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE));
+    zval *zcookie = zend::object_get(&ctx->response.zobject, response_properties.cookie);
     // A header value that is an array becomes one field per element.
     size_t header_count = zend::array_count_safe(zcookie);
     if (ZVAL_IS_ARRAY(zheader)) {
@@ -1442,9 +1444,9 @@ static bool http2_server_schedule_response(
     }
     auto snapshot = std::make_shared<swoole::http::Http2HeaderSnapshot>();
     {
-        zval *headers = file_response ? zend::object_array(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER))
-                                      : zend::object_get(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
-        zval *trailers = zend::object_get(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
+        zval *headers = file_response ? zend::object_array(&ctx->response.zobject, response_properties.header)
+                                      : zend::object_get(&ctx->response.zobject, response_properties.header);
+        zval *trailers = zend::object_get(&ctx->response.zobject, response_properties.trailer);
         ZVAL_DEREF(headers);
         ZVAL_DEREF(trailers);
         zend::Variable owned_headers(headers), owned_trailers(trailers);
@@ -1722,7 +1724,7 @@ static bool http2_server_send_range_file(HttpContext *ctx,
     if (zend::array_count_safe(ztrailer) == 0) {
         ztrailer = nullptr;
     }
-    zval *zheader = zend::object_array(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
+    zval *zheader = zend::object_array(&ctx->response.zobject, response_properties.header);
     if (!zend_hash_exists(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE))) {
         ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE), handler->get_content_type());
     }
@@ -1854,9 +1856,8 @@ bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, off_t of
         ztrailer = nullptr;
     }
 
-    zval *zheader = ctx->http2_header_snapshot
-                        ? &ctx->http2_header_snapshot->headers
-                        : zend::object_array(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
+    zval *zheader = ctx->http2_header_snapshot ? &ctx->http2_header_snapshot->headers
+                                               : zend::object_array(&ctx->response.zobject, response_properties.header);
     if (!zend_hash_exists(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE))) {
         auto content_type = swoole::mime_type::get({ZSTR_VAL(file), ZSTR_LEN(file)});
         ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE), content_type);
@@ -1987,7 +1988,7 @@ static void http2_server_complete_request(const std::shared_ptr<Http2Session> &c
         auto buffer = ctx->get_http2_data_buffer();
         if (ctx->parse_body && ctx->request.post_form_urlencoded) {
             auto post_prop =
-                zend::object_array_cached(&ctx->request.zobject, &ctx->request.zpost, SW_ZSTR_KNOWN(SW_ZEND_STR_POST));
+                zend::object_array_cached(&ctx->request.zobject, &ctx->request.zpost, request_properties.post);
             // treat_data takes ownership of the copied body.
             sapi_module.treat_data(PARSE_STRING, estrndup(buffer->str, buffer->length), post_prop);
         } else if (ctx->mt_parser != nullptr) {
@@ -2093,10 +2094,10 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
                 }
                 zstr_path = zend_string_init((char *) nv.value, k_len, false);
                 // parse url params
-                sapi_module.treat_data(PARSE_STRING,
-                                       estrndup(v_str, v_len),  // it will be freed by treat_data
-                                       zend::object_array_cached(
-                                           &ctx->request.zobject, &ctx->request.zget, SW_ZSTR_KNOWN(SW_ZEND_STR_GET)));
+                sapi_module.treat_data(
+                    PARSE_STRING,
+                    estrndup(v_str, v_len),  // it will be freed by treat_data
+                    zend::object_array_cached(&ctx->request.zobject, &ctx->request.zget, request_properties.get));
             } else {
                 zstr_path = zend_string_init((char *) nv.value, nv.valuelen, false);
             }
@@ -2135,8 +2136,7 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
             return SW_OK;
         } else if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "cookie")) {
             swoole_http_parse_cookie(
-                zend::object_array_cached(
-                    &ctx->request.zobject, &ctx->request.zcookie, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE)),
+                zend::object_array_cached(&ctx->request.zobject, &ctx->request.zcookie, request_properties.cookie),
                 (const char *) nv.value,
                 nv.valuelen);
             // RFC 9113 requires separate Cookie fields to be joined with "; " when forwarding them.
@@ -2367,7 +2367,7 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
             } else if (stream->receive_phase == Http2Stream::ReceivePhase::BODY) {
                 stream->receive_phase = Http2Stream::ReceivePhase::TRAILERS;
                 zend::object_array_cached(
-                    &stream->ctx->request.zobject, &stream->ctx->request.ztrailer, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
+                    &stream->ctx->request.zobject, &stream->ctx->request.ztrailer, request_properties.trailer);
                 if (!(flags & SW_HTTP2_FLAG_END_STREAM)) {
                     stream->header_error = SW_HTTP2_ERROR_PROTOCOL_ERROR;
                 }

@@ -187,6 +187,25 @@ void array_add_or_merge_borrow(zval *zarray, zend_string *key, zval *new_element
     array_add_or_merge(zarray, key, new_element);
 }
 
+void PropertyOffset::init(zend_class_entry *ce) {
+    auto *info =
+        static_cast<const zend_property_info *>(zend_hash_str_find_ptr(&ce->properties_info, name_, name_length_));
+    uint32_t invalid_flags = ZEND_ACC_STATIC;
+#ifdef ZEND_ACC_VIRTUAL
+    invalid_flags |= ZEND_ACC_VIRTUAL;
+#endif
+    if (!info || (info->flags & invalid_flags)) {
+        zend_error_noreturn(E_CORE_ERROR,
+                            "Swoole: property %s::$%.*s has no instance offset",
+                            ZSTR_VAL(ce->name),
+                            (int) name_length_,
+                            name_);
+    }
+    info_ = info;
+    offset_ = info->offset;
+    ce_ = ce;
+}
+
 // Stores into an existing slot, enforcing the declared type. `info` is NULL for a dynamic property.
 static bool object_write_slot(zval *slot, const zend_property_info *info, zval *value) {
     zval tmp;
@@ -234,6 +253,29 @@ bool object_write(zend_object *obj, const char *name, size_t l_name, zval *value
     return object_write_slot(slot, info, value);
 }
 
+bool object_write(zend_object *obj, const PropertyOffset &property, zval *value) {
+    if (sw_unlikely(!property.matches(obj))) {
+        return object_write(obj, property.name(), property.name_length(), value);
+    }
+    return object_write_slot(OBJ_PROP(obj, property.offset()), property.info(), value);
+}
+
+static zval *object_array_value(zval *slot, uint32_t size) {
+    zval *array = slot;
+    ZVAL_DEREF(array);
+    if (Z_TYPE_P(array) != IS_ARRAY) {
+        zval_ptr_dtor(array);
+        array_init_size(array, size);
+        if (array == slot) {
+            Z_PROP_FLAG_P(slot) &= ~IS_PROP_UNINIT;
+        }
+    } else {
+        // A caller may have assigned the immutable shared empty array.
+        SEPARATE_ARRAY(array);
+    }
+    return array;
+}
+
 zval *object_array_slot(const zval *obj, zend_string *name, const char *c_name, size_t l_name, uint32_t size) {
     zend_object *zobj = Z_OBJ_P(obj);
     const zend_property_info *info = nullptr;
@@ -261,19 +303,23 @@ zval *object_array_slot(const zval *obj, zend_string *name, const char *c_name, 
                             key);
     }
 
-    zval *array = slot;
-    ZVAL_DEREF(array);
-    if (Z_TYPE_P(array) != IS_ARRAY) {
-        zval_ptr_dtor(array);
-        array_init_size(array, size);
-        if (array == slot) {
-            Z_PROP_FLAG_P(slot) &= ~IS_PROP_UNINIT;
-        }
-    } else {
-        // Callers write into the array; a user-assigned `[]` is the immutable shared empty array.
-        SEPARATE_ARRAY(array);
+    return object_array_value(slot, size);
+}
+
+zval *object_array_slot(const zval *obj, const PropertyOffset &property, uint32_t size) {
+    zend_object *zobj = Z_OBJ_P(obj);
+    if (sw_unlikely(!property.matches(zobj))) {
+        return object_array_slot(obj, nullptr, property.name(), property.name_length(), size);
     }
-    return array;
+    const zend_property_info *info = property.info();
+    if (ZEND_TYPE_IS_SET(info->type) && !(ZEND_TYPE_FULL_MASK(info->type) & MAY_BE_ARRAY)) {
+        zend_error_noreturn(E_CORE_ERROR,
+                            "Swoole: property %s::$%.*s cannot hold an array",
+                            ZSTR_VAL(zobj->ce->name),
+                            (int) property.name_length(),
+                            property.name());
+    }
+    return object_array_value(OBJ_PROP(zobj, property.offset()), size);
 }
 
 namespace function {

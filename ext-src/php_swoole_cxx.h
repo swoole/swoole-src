@@ -1197,6 +1197,52 @@ static inline zval *object_slot(zend_object *obj,
         obj, [name, l_name](HashTable *table) { return zend_hash_str_find(table, name, l_name); }, info);
 }
 
+// Bind once during MINIT, after declaring the property. The name must have
+// static storage duration. Only the declaring class takes the offset fast path;
+// subclasses use the existing resolver, including virtual-property handling.
+class PropertyOffset {
+    const char *name_;
+    size_t name_length_;
+    zend_class_entry *ce_ = nullptr;
+    const zend_property_info *info_ = nullptr;
+    uint32_t offset_ = 0;
+
+  public:
+    constexpr PropertyOffset(const char *name, size_t length) : name_(name), name_length_(length) {}
+
+    void init(zend_class_entry *ce);
+
+    bool matches(const zend_object *obj) const {
+        return obj->ce == ce_;
+    }
+
+    uint32_t offset() const {
+        return offset_;
+    }
+
+    const zend_property_info *info() const {
+        return info_;
+    }
+
+    const char *name() const {
+        return name_;
+    }
+
+    size_t name_length() const {
+        return name_length_;
+    }
+
+    zval *slot(zend_object *obj, const zend_property_info **info = nullptr) const {
+        if (sw_likely(matches(obj))) {
+            if (info) {
+                *info = info_;
+            }
+            return OBJ_PROP(obj, offset_);
+        }
+        return object_slot(obj, name_, name_length_, info);
+    }
+};
+
 // @ownership BORROW  The property value with references resolved. A missing,
 // unset or uninitialized property reads as &EG(uninitialized_zval), a shared
 // read-only IS_NULL: the result is never NULL, but must not be written to.
@@ -1210,6 +1256,10 @@ static inline zval *object_value(zval *slot) {
 
 static inline zval *object_get(const zval *obj, zend_string *name) {
     return object_value(object_slot(Z_OBJ_P(obj), name));
+}
+
+static inline zval *object_get(const zval *obj, const PropertyOffset &property) {
+    return object_value(property.slot(Z_OBJ_P(obj)));
 }
 
 static inline zval *object_get(const zval *obj, const char *name, size_t l_name) {
@@ -1251,10 +1301,15 @@ static inline zend_long object_get_long(zend_object *obj, const char *name, size
 // The result is never NULL; a property that cannot hold an array is a Swoole
 // declaration bug, not a user error, and aborts like other internal errors.
 zval *object_array_slot(const zval *obj, zend_string *name, const char *c_name, size_t l_name, uint32_t size);
+zval *object_array_slot(const zval *obj, const PropertyOffset &property, uint32_t size);
 
 // `size` is the initial capacity used when a new array has to be created.
 static inline zval *object_array(const zval *obj, zend_string *name, uint32_t size = HT_MIN_SIZE) {
     return object_array_slot(obj, name, nullptr, 0, size);
+}
+
+static inline zval *object_array(const zval *obj, const PropertyOffset &property, uint32_t size = HT_MIN_SIZE) {
+    return object_array_slot(obj, property, size);
 }
 
 static inline zval *object_array(const zval *obj, const char *name, size_t l_name, uint32_t size = HT_MIN_SIZE) {
@@ -1268,6 +1323,16 @@ static inline zval *object_array(const zval *obj, const char *name, size_t l_nam
 static inline zval *object_array_cached(const zval *obj, zval *cache, zend_string *name, uint32_t size = HT_MIN_SIZE) {
     if (UNEXPECTED(Z_ISUNDEF_P(cache))) {
         ZVAL_COPY_VALUE(cache, object_array(obj, name, size));
+    }
+    return cache;
+}
+
+static inline zval *object_array_cached(const zval *obj,
+                                        zval *cache,
+                                        const PropertyOffset &property,
+                                        uint32_t size = HT_MIN_SIZE) {
+    if (UNEXPECTED(Z_ISUNDEF_P(cache))) {
+        ZVAL_COPY_VALUE(cache, object_array(obj, property, size));
     }
     return cache;
 }
@@ -1288,6 +1353,17 @@ bool object_write(zend_object *obj, zend_string *name, zval *value);
 
 // Same as above, without allocating a zend_string key unless a dynamic property has to be created.
 bool object_write(zend_object *obj, const char *name, size_t l_name, zval *value);
+bool object_write(zend_object *obj, const PropertyOffset &property, zval *value);
+
+static inline bool object_set(const zval *obj, const PropertyOffset &property, zval *value) {
+    return object_write(Z_OBJ_P(obj), property, value);
+}
+
+static inline bool object_set(const zval *obj, const PropertyOffset &property, zend_long value) {
+    zval tmp;
+    ZVAL_LONG(&tmp, value);
+    return object_write(Z_OBJ_P(obj), property, &tmp);
+}
 
 // Every property is resolved against the object's own class (Z_OBJCE_P(obj)): a subclass shares its
 // parent's slots, and properties declared only by the subclass are found too.

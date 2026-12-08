@@ -137,3 +137,73 @@ TEST(ZendSlot, ArraySlotReplacesNullOfNullableArrayProperty) {
     EXPECT_EQ(Z_TYPE_P(arr), IS_ARRAY);
     EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(arr)), 0u);
 }
+
+TEST(ZendSlot, PropertyOffsetReadsAndInitializesDeclaredSlot) {
+    ZvalGuard obj;
+    new_slot_object(obj.ptr());
+    zend::PropertyOffset property{ZEND_STRL("uninit")};
+    property.init(slot_class());
+    EXPECT_TRUE(property.matches(Z_OBJ_P(obj.ptr())));
+    EXPECT_EQ(property.slot(Z_OBJ_P(obj.ptr())), OBJ_PROP(Z_OBJ_P(obj.ptr()), property.info()->offset));
+    EXPECT_EQ(zend::object_get(obj.ptr(), property), &EG(uninitialized_zval));
+    ASSERT_TRUE(zend::object_set(obj.ptr(), property, (zend_long) 42));
+    EXPECT_EQ(Z_LVAL_P(zend::object_get(obj.ptr(), property)), 42);
+    EXPECT_EQ(Z_PROP_FLAG_P(property.slot(Z_OBJ_P(obj.ptr()))) & IS_PROP_UNINIT, 0);
+}
+
+TEST(ZendSlot, PropertyOffsetPreservesReferencesAndArrayCow) {
+    ZvalGuard obj;
+    new_slot_object(obj.ptr());
+    zend::PropertyOffset property{ZEND_STRL("maybe")};
+    property.init(slot_class());
+    zval *slot = property.slot(Z_OBJ_P(obj.ptr()));
+    ZVAL_MAKE_REF(slot);
+    ZvalGuard alias;
+    ZVAL_COPY(alias.ptr(), slot);
+    zval *array = zend::object_array(obj.ptr(), property);
+    zend::array_set(array, ZEND_STRL("first"), (zend_long) 1);
+    ZvalGuard copy;
+    ZVAL_COPY(copy.ptr(), array);
+    array = zend::object_array(obj.ptr(), property);
+    zend::array_set(array, ZEND_STRL("second"), (zend_long) 2);
+    EXPECT_TRUE(Z_ISREF_P(slot));
+    EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(Z_REFVAL_P(alias.ptr()))), 2u);
+    EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(copy.ptr())), 1u);
+
+    zval value;
+    ZVAL_NULL(&value);
+    ASSERT_TRUE(zend::object_set(obj.ptr(), property, &value));
+    EXPECT_TRUE(Z_ISREF_P(slot));
+    EXPECT_EQ(Z_TYPE_P(Z_REFVAL_P(alias.ptr())), IS_NULL);
+}
+
+TEST(ZendSlot, PropertyOffsetFallsBackForOtherClassesAndDynamicProperties) {
+    zend::PropertyOffset property{ZEND_STRL("plain")};
+    property.init(slot_class());
+    ZvalGuard obj;
+    ASSERT_EQ(zend_eval_string("new class { public $plain = 'other'; }", obj.ptr(), "offset_fallback"), SUCCESS);
+    EXPECT_FALSE(property.matches(Z_OBJ_P(obj.ptr())));
+    EXPECT_STREQ(Z_STRVAL_P(zend::object_get(obj.ptr(), property)), "other");
+    ASSERT_TRUE(zend::object_set(obj.ptr(), property, (zend_long) 9));
+    EXPECT_EQ(Z_LVAL_P(zend::object_get(obj.ptr(), property)), 9);
+
+    ZvalGuard dynamic;
+    object_init(dynamic.ptr());
+    EXPECT_EQ(zend::object_get(dynamic.ptr(), property), &EG(uninitialized_zval));
+    zend::array_set(zend::object_array(dynamic.ptr(), property), ZEND_STRL("key"), (zend_long) 3);
+    EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(zend::object_get(dynamic.ptr(), property))), 1u);
+}
+
+TEST(ZendSlot, PropertyOffsetFallsBackForSubclassRedeclaration) {
+    slot_class();
+    ZvalGuard obj;
+    ASSERT_EQ(zend_eval_string("new class extends ZpSlot { public $plain = 'child'; }", obj.ptr(), "offset_subclass"),
+              SUCCESS);
+    zend::PropertyOffset property{ZEND_STRL("plain")};
+    property.init(slot_class());
+    EXPECT_FALSE(property.matches(Z_OBJ_P(obj.ptr())));
+    EXPECT_EQ(property.slot(Z_OBJ_P(obj.ptr())), zend::object_slot(Z_OBJ_P(obj.ptr()), ZEND_STRL("plain")));
+    EXPECT_STREQ(Z_STRVAL_P(zend::object_get(obj.ptr(), property)), "child");
+    ASSERT_TRUE(zend::object_set(obj.ptr(), property, (zend_long) 7));
+    EXPECT_EQ(Z_LVAL_P(zend::object_get(obj.ptr(), property)), 7);
+}

@@ -24,6 +24,8 @@ BEGIN_EXTERN_C()
 #include "rfc1867.h"
 END_EXTERN_C()
 
+using swoole::http::request_properties;
+using swoole::http::response_properties;
 using HttpRequest = swoole::http::Request;
 using HttpResponse = swoole::http::Response;
 using HttpContext = swoole::http::Context;
@@ -233,15 +235,11 @@ HttpContext *swoole_http_context_new(SessionId fd) {
     ZVAL_OBJ(zresponse_object, swoole_http_response_ce->create_object(swoole_http_response_ce));
     php_swoole_http_response_set_context(zresponse_object, ctx);
 
-    http_server_set_object_fd_property(Z_OBJ_P(zrequest_object), swoole_http_request_ce, fd);
-    http_server_set_object_fd_property(Z_OBJ_P(zresponse_object), swoole_http_response_ce, fd);
+    http_server_set_object_fd_property(Z_OBJ_P(zrequest_object), request_properties.fd, fd);
+    http_server_set_object_fd_property(Z_OBJ_P(zresponse_object), response_properties.fd, fd);
 
-    zend::object_array_cached(zrequest_object,
-                                       &ctx->request.zserver,
-                                       SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER),
-                                       HT_MIN_SIZE << 1);
-    zend::object_array_cached(
-        zrequest_object, &ctx->request.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
+    zend::object_array_cached(zrequest_object, &ctx->request.zserver, request_properties.server, HT_MIN_SIZE << 1);
+    zend::object_array_cached(zrequest_object, &ctx->request.zheader, request_properties.header);
 
     ctx->fd = fd;
 
