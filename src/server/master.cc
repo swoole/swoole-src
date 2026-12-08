@@ -820,7 +820,9 @@ bool Server::create_user_workers() {
     int i = 0;
     for (const auto worker : user_worker_list) {
         memcpy(&user_workers[i], worker, sizeof(user_workers[i]));
-        if (!create_worker(worker)) {
+        // The Worker belongs to the user's Process object, which may outlive or predecease this server, and
+        // nothing ever takes a user worker's lock: register the pipe only, so there is no lock to release.
+        if (worker->pipe_object && !store_pipe_fd(worker->pipe_object)) {
             return false;
         }
         worker->type = SW_USER_WORKER;
@@ -1358,10 +1360,6 @@ void Server::destroy() {
 
     SW_LOOP_N(worker_num) {
         Worker *worker = &workers[i];
-        destroy_worker(worker);
-    }
-    // create_user_workers() also ran create_worker() for the registered user workers.
-    for (auto worker : user_worker_list) {
         destroy_worker(worker);
     }
 

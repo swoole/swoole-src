@@ -3,8 +3,8 @@
 
 using namespace swoole;
 
-// create_worker() allocates a Mutex for every worker kind; destroy() must release all of them.
-TEST(server, destroy_releases_task_and_user_worker_locks) {
+// create_worker() allocates a Mutex per task worker that destroy() must release; user workers never take one.
+TEST(server, destroy_releases_task_worker_locks_and_user_workers_take_none) {
     Server serv(Server::MODE_BASE);
     serv.worker_num = 1;
     serv.task_worker_num = 2;
@@ -18,11 +18,11 @@ TEST(server, destroy_releases_task_and_user_worker_locks) {
     Worker *task_workers = serv.get_task_worker_pool()->workers;
     ASSERT_NE(task_workers[0].lock, nullptr);
     ASSERT_NE(task_workers[1].lock, nullptr);
-    ASSERT_NE(user_worker.lock, nullptr);
+    // The user Worker is owned by the caller's Process object, so the server allocates nothing it would have to free.
+    ASSERT_EQ(user_worker.lock, nullptr);
 
     serv.destroy();
     // The task worker array lives in the global memory pool, whose free() never unmaps, so the slots stay readable.
     ASSERT_EQ(task_workers[0].lock, nullptr);
     ASSERT_EQ(task_workers[1].lock, nullptr);
-    ASSERT_EQ(user_worker.lock, nullptr);
 }
