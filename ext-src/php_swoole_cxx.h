@@ -1203,6 +1203,13 @@ static inline bool object_set(zval *obj, const char *name, size_t l_name, zend_l
     return object_write(Z_OBJ_P(obj), name, l_name, &tmp);
 }
 
+// @ownership COPY  @refcount new
+static inline bool object_set(zval *obj, zend_string *name, zend_long value) {
+    zval tmp;
+    ZVAL_LONG(&tmp, value);
+    return object_write(Z_OBJ_P(obj), name, &tmp);
+}
+
 // @ownership BORROW  @refcount +1 (the slot owns its own reference)
 static inline bool object_set(zend_object *obj, zend_string *name, zend_string *value) {
     zval tmp;

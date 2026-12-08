@@ -727,11 +727,11 @@ static PHP_METHOD(swoole_http_response, initHeader) {
     }
     zval *zresponse_object = &ctx->response.zobject;
     zend::object_array_cached(
-        zresponse_object, &ctx->response.zheader, ZEND_STRL("header"));
+        zresponse_object, &ctx->response.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
     zend::object_array_cached(
-        zresponse_object, &ctx->response.zcookie, ZEND_STRL("cookie"));
+        zresponse_object, &ctx->response.zcookie, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE));
     zend::object_array_cached(
-        zresponse_object, &ctx->response.ztrailer, ZEND_STRL("trailer"));
+        zresponse_object, &ctx->response.ztrailer, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
     RETURN_TRUE;
 }
 
@@ -792,7 +792,7 @@ bool HttpContext::send_file(zend_string *file, off_t offset, size_t length, bool
         return swoole_http2_server_send_file(this, file, offset, length);
     }
 
-    zval *zheader = zend::object_array(&response.zobject, ZEND_STRL("header"));
+    zval *zheader = zend::object_array(&response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
     if (!zend_hash_str_exists(Z_ARRVAL_P(zheader), ZEND_STRL("Content-Type"))) {
         auto mime_type = swoole::mime_type::get({file->val, file->len});
         add_assoc_stringl(zheader, "Content-Type", mime_type.c_str(), mime_type.length());
@@ -1062,7 +1062,7 @@ bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool form
     }
 
     zval *zheader = zend::object_array_cached(
-        &response.zobject, &response.zheader, ZEND_STRL("header"));
+        &response.zobject, &response.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
     if (format) {
         swoole_strlcpy(sw_tg_buffer()->str, k, SW_HTTP_HEADER_KEY_SIZE);
         if (http2) {
@@ -1382,7 +1382,7 @@ static PHP_METHOD(swoole_http_response, trailer) {
         RETURN_FALSE;
     }
     zval *ztrailer = zend::object_array_cached(
-        &ctx->response.zobject, &ctx->response.ztrailer, ZEND_STRL("trailer"));
+        &ctx->response.zobject, &ctx->response.ztrailer, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
     swoole_strlcpy(key_buf, k, sizeof(key_buf));
     swoole_strtolower(key_buf, klen);
     if (UNEXPECTED(!v)) {
@@ -1612,7 +1612,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
             ZVAL_STRINGL(&zpayload, frame.payload, frame.payload_length);
             WebSocket::construct_frame(return_value, opcode, &zpayload, WebSocket::FLAG_FIN);
             zval_ptr_dtor(&zpayload);
-            zend::object_set(return_value, ZEND_STRL("fd"), sock->get_fd());
+            zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), sock->get_fd());
             return;
         }
 
@@ -1652,7 +1652,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
 
                 sw_set_bit(complete_flags, WebSocket::FLAG_FIN);
                 WebSocket::construct_frame(return_value, complete_opcode, &zpayload, complete_flags);
-                zend::object_set(return_value, ZEND_STRL("fd"), sock->get_fd());
+                zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), sock->get_fd());
                 zval_ptr_dtor(&zpayload);
                 /**
                  * The final frame of the continuous frame sequence has been received,
@@ -1678,7 +1678,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
                     ZVAL_STRINGL(&zpayload, frame.payload, frame.payload_length);
                 }
                 WebSocket::construct_frame(return_value, frame.header.OPCODE, &zpayload, frame.get_flags());
-                zend::object_set(return_value, ZEND_STRL("fd"), sock->get_fd());
+                zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), sock->get_fd());
                 zval_ptr_dtor(&zpayload);
                 return;
             } else {

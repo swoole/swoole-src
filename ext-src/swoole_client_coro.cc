@@ -150,7 +150,7 @@ static SocketImpl *client_coro_create_socket(zval *zobject, zend_long type) {
     socket->set_dtor([client](CoSocket *_socket) { client_coro_socket_dtor(client); });
 
     zend_update_property_long(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("fd"), socket->get_fd());
-    zend_update_property(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("socket"), &client->zsocket);
+    zend_update_property_ex(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), SW_ZSTR_KNOWN(SW_ZEND_STR_SOCKET), &client->zsocket);
 
     socket->set_buffer_allocator(sw_zend_string_allocator());
     socket->set_zero_copy(true);
@@ -193,7 +193,7 @@ static sw_inline SocketImpl *client_coro_get_socket_for_connect(zval *zobject, i
         return nullptr;
     }
 
-    zval *ztype = zend::object_get(zobject, ZEND_STRL("type"));
+    zval *ztype = zend::object_get(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE));
     auto socket_type = php_swoole_client_get_type(zval_get_long(ztype));
     if (NetSocket::is_tcp(socket_type) && !Address::verify_port(port, true)) {
         php_swoole_fatal_error(E_WARNING, "The port is invalid");
@@ -252,7 +252,7 @@ static PHP_METHOD(swoole_client_coro, set) {
         php_swoole_throw_setting_exception("failed to apply coroutine client settings");
         RETURN_THROWS();
     }
-    zval *zsetting = zend::object_array(ZEND_THIS, ZEND_STRL("setting"));
+    zval *zsetting = zend::object_array(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
     RETURN_TRUE;
 }

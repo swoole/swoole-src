@@ -1276,9 +1276,9 @@ static PHP_METHOD(swoole_http_request, create) {
     swoole_llhttp_parser_init(parser, HTTP_REQUEST, (void *) ctx);
 
     zend::object_array_cached(
-        zrequest_object, &ctx->request.zserver, ZEND_STRL("server"));
+        zrequest_object, &ctx->request.zserver, SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER));
     zend::object_array_cached(
-        zrequest_object, &ctx->request.zheader, ZEND_STRL("header"));
+        zrequest_object, &ctx->request.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
 }
 
 static PHP_METHOD(swoole_http_request, parse) {

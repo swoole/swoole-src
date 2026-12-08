@@ -340,7 +340,7 @@ static PHP_METHOD(swoole_client_async, connect) {
     // From here on the object owns the client, so every early return releases it through client_release().
     client_obj->cli = cli;
 
-    zval *zset = zend::object_get(ZEND_THIS, ZEND_STRL("setting"));
+    zval *zset = zend::object_get(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
     if (zset && ZVAL_IS_ARRAY(zset)) {
         if (!php_swoole_client_check_setting(cli, zset)) {
             client_release(ZEND_THIS, cli);

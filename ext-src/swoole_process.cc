@@ -356,7 +356,7 @@ static PHP_METHOD(swoole_process, __construct) {
     }
 
     zend_update_property_long(swoole_process_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("id"), process->id);
-    zend_update_property(swoole_process_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("callback"), ZEND_CALL_ARG(execute_data, 1));
+    zend_update_property_ex(swoole_process_ce, Z_OBJ_P(ZEND_THIS), SW_ZSTR_KNOWN(SW_ZEND_STR_CALLBACK), ZEND_CALL_ARG(execute_data, 1));
     php_swoole_process_set_worker(ZEND_THIS, process, enable_coroutine, pipe_type);
 }
 

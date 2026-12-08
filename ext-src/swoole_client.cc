@@ -885,7 +885,7 @@ static PHP_METHOD(swoole_client, set) {
     Z_PARAM_ARRAY(zset)
     ZEND_PARSE_PARAMETERS_END();
 
-    zval *zsetting = zend::object_array(ZEND_THIS, ZEND_STRL("setting"));
+    zval *zsetting = zend::object_array(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
 
     RETURN_TRUE;

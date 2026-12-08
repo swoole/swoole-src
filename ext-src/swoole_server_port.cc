@@ -618,7 +618,7 @@ static PHP_METHOD(swoole_server_port, set) try {
     if (UNEXPECTED(EG(exception))) {
         RETURN_THROWS();
     }
-    zval *zsetting = zend::object_array(ZEND_THIS, ZEND_STRL("setting"));
+    zval *zsetting = zend::object_array(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
     SEPARATE_ARRAY(zsetting);
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
     property->zsetting = zsetting;

@@ -940,7 +940,7 @@ bool ServerObject::on_before_start() {
      */
     zend_update_property_long(get_ce(), Z_OBJ_P(zobject), ZEND_STRL("master_pid"), getpid());
 
-    zval *zsetting = zend::object_array(zobject, ZEND_STRL("setting"));
+    zval *zsetting = zend::object_array(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
     SEPARATE_ARRAY(zsetting);
 
     if (!zend_hash_str_exists(Z_ARRVAL_P(zsetting), ZEND_STRL("worker_num"))) {
@@ -1203,7 +1203,7 @@ static void php_swoole_server_onPipeMessage(Server *serv, EventData *req) {
                                   (zend_long) serv->get_task_src_worker_id(req));
         zend_update_property_double(
             swoole_server_pipe_message_ce, Z_OBJ_P(object), ZEND_STRL("dispatch_time"), req->info.time);
-        zend_update_property(swoole_server_pipe_message_ce, Z_OBJ_P(object), ZEND_STRL("data"), zresult.ptr());
+        zend_update_property_ex(swoole_server_pipe_message_ce, Z_OBJ_P(object), SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), zresult.ptr());
         argc = 2;
     } else {
         ZVAL_LONG(&args[1], (zend_long) serv->get_task_src_worker_id(req));
@@ -1241,7 +1241,7 @@ int php_swoole_server_onReceive(Server *serv, RecvData *req) {
             zend_update_property_double(
                 swoole_server_event_ce, Z_OBJ_P(object), ZEND_STRL("dispatch_time"), req->info.time);
             php_swoole_get_recv_data(serv, &data, req);
-            zend_update_property(swoole_server_event_ce, Z_OBJ_P(object), ZEND_STRL("data"), &data);
+            zend_update_property_ex(swoole_server_event_ce, Z_OBJ_P(object), SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), &data);
             zval_ptr_dtor(&data);
             argc = 2;
         } else {
@@ -1361,7 +1361,7 @@ static sw_inline void php_swoole_create_task_object(zval *ztask, Server *serv, E
         swoole_server_task_ce, Z_OBJ_P(ztask), ZEND_STRL("worker_id"), (zend_long) serv->get_task_src_worker_id(req));
     zend_update_property_long(
         swoole_server_task_ce, Z_OBJ_P(ztask), ZEND_STRL("id"), (zend_long) serv->get_task_id(req));
-    zend_update_property(swoole_server_task_ce, Z_OBJ_P(ztask), ZEND_STRL("data"), zdata);
+    zend_update_property_ex(swoole_server_task_ce, Z_OBJ_P(ztask), SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), zdata);
     zend_update_property_double(swoole_server_task_ce, Z_OBJ_P(ztask), ZEND_STRL("dispatch_time"), req->info.time);
     zend_update_property_long(
         swoole_server_task_ce, Z_OBJ_P(ztask), ZEND_STRL("flags"), (zend_long) req->info.ext_flags);
@@ -1524,7 +1524,7 @@ static int php_swoole_server_onFinish(Server *serv, EventData *req) {
                                   (zend_long) serv->get_task_src_worker_id(req));
         zend_update_property_double(
             swoole_server_task_result_ce, Z_OBJ_P(object), ZEND_STRL("dispatch_time"), req->info.time);
-        zend_update_property(swoole_server_task_result_ce, Z_OBJ_P(object), ZEND_STRL("data"), zresult.ptr());
+        zend_update_property_ex(swoole_server_task_result_ce, Z_OBJ_P(object), SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), zresult.ptr());
         argc = 2;
     } else {
         ZVAL_LONG(&args[1], (zend_long) task_id);
@@ -2717,7 +2717,7 @@ static PHP_METHOD(swoole_server, set) try {
         RETURN_FALSE;
     }
 
-    zval *zsetting = zend::object_array(ZEND_THIS, ZEND_STRL("setting"));
+    zval *zsetting = zend::object_array(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
     SEPARATE_ARRAY(zsetting);
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
 
@@ -3002,7 +3002,7 @@ static PHP_METHOD(swoole_server, start) {
             php_swoole_throw_setting_exception("failed to restore worker settings");
             RETURN_THROWS();
         }
-        zend_update_property(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("setting"), settings.ptr());
+        zend_update_property_ex(swoole_server_ce, Z_OBJ_P(zserv), SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), settings.ptr());
         // Coroutine settings and PHP callbacks belong to each worker's VM.
         php_swoole_set_coroutine_option(Z_ARRVAL_P(settings.ptr()));
         if (UNEXPECTED(EG(exception))) {

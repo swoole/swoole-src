@@ -111,6 +111,10 @@ TEST(ZendProperty, SetOverloadsAndTypeEnforcement) {
     EXPECT_TRUE(zend::object_set(Z_OBJ_P(obj.ptr()), count, static_cast<zend_long>(3)));
     EXPECT_EQ(zend::object_get_long(obj.ptr(), count), 3);
 
+    // zval* overload with a zend_string name (used by SW_ZSTR_KNOWN key paths)
+    EXPECT_TRUE(zend::object_set(obj.ptr(), count, static_cast<zend_long>(4)));
+    EXPECT_EQ(zend::object_get_long(obj.ptr(), count), 4);
+
     zend_string_release(count);
 }
 

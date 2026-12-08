@@ -107,7 +107,7 @@ void WebSocket::construct_frame(zval *zframe, zend_long opcode, zval *zpayload, 
         }
     } else {
         object_init_ex(zframe, swoole_websocket_frame_ce);
-        zend_update_property(swoole_websocket_frame_ce, Z_OBJ_P(zframe), ZEND_STRL("data"), zpayload);
+        zend_update_property_ex(swoole_websocket_frame_ce, Z_OBJ_P(zframe), SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), zpayload);
     }
     if (flags & FLAG_RSV1) {
         flags |= FLAG_COMPRESS;

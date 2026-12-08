@@ -1467,7 +1467,7 @@ bool php_swoole_coroutine_throw_exception(
         zend_object *exception = zend_objects_new(ce);
         object_properties_init(exception, ce);
         if (reason) {
-            zend_update_property(swoole_coroutine_canceled_exception_ce, exception, ZEND_STRL("reason"), reason);
+            zend_update_property_ex(swoole_coroutine_canceled_exception_ce, exception, SW_ZSTR_KNOWN(SW_ZEND_STR_REASON), reason);
         }
 
         // The live Co::cancel frame is internal, so Zend redirects the user caller when this call

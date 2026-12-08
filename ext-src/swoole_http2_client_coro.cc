@@ -676,7 +676,7 @@ bool Client::connect() {
         return false;
     }
 
-    zend_update_property(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("socket"), &zsocket);
+    zend_update_property_ex(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), SW_ZSTR_KNOWN(SW_ZEND_STR_SOCKET), &zsocket);
     zend_update_property_bool(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("connected"), 1);
 
     return true;
@@ -1549,7 +1549,7 @@ static PHP_METHOD(swoole_http2_client_coro, set) {
         RETURN_THROWS();
     }
 
-    zval *zsetting = zend::object_array(ZEND_THIS, ZEND_STRL("setting"));
+    zval *zsetting = zend::object_array(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
 
     RETURN_TRUE;
@@ -1607,8 +1607,8 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
     zval *zset_cookie_headers = nullptr;
     if (stream) {
         zresponse = &stream->zresponse;
-        zheaders = zend::object_array(zresponse, ZEND_STRL("headers"));
-        zcookies = zend::object_array(zresponse, ZEND_STRL("cookies"));
+        zheaders = zend::object_array(zresponse, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADERS));
+        zcookies = zend::object_array(zresponse, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIES));
         zset_cookie_headers = zend::object_array(zresponse, ZEND_STRL("set_cookie_headers"));
     }
 
@@ -1991,7 +1991,7 @@ uint32_t Client::send_request(zval *zrequest) {
     }
     auto *socket = socket_;
 
-    zval *zheaders = zend::object_array(zrequest, ZEND_STRL("headers"));
+    zval *zheaders = zend::object_array(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADERS));
     zval *zdata = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_DATA));
     zval *zpipeline = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPELINE));
     zval *zuse_pipeline_read =

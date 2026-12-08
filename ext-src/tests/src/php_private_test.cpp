@@ -56,6 +56,18 @@ TEST(PhpPrivate, ZvalPredicatesOnArrayAndObject) {
 }
 
 // ---------------------------------------------------------------------------
+// zend::array_count (caller guarantees a non-NULL array zval)
+// ---------------------------------------------------------------------------
+TEST(PhpPrivate, ArrayCount) {
+    ArrGuard arr;
+    EXPECT_EQ(zend::array_count(arr.ptr()), 0);
+    zend::array_set(arr.ptr(), ZEND_STRL("a"), static_cast<zend_long>(1));
+    EXPECT_EQ(zend::array_count(arr.ptr()), 1);
+    zend::array_set(arr.ptr(), ZEND_STRL("b"), static_cast<zend_long>(2));
+    EXPECT_EQ(zend::array_count(arr.ptr()), 2);
+}
+
+// ---------------------------------------------------------------------------
 // zend::array_count_safe (NULL and non-array inputs return 0)
 // ---------------------------------------------------------------------------
 TEST(PhpPrivate, ArrayCountSafe) {
