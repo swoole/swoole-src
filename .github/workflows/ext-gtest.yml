@@ -35,11 +35,15 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt update -y
-          sudo apt install -y \
+          sudo apt install -y universal-ctags \
             cmake googletest libgtest-dev libnghttp2-dev libboost-stacktrace-dev \
             libc-ares-dev libssl-dev libcurl4-openssl-dev libmariadb-dev libaio-dev \
             zlib1g-dev sqlite3 libsqlite3-dev libbrotli-dev libpq-dev unixodbc-dev \
             firebird-dev libzstd-dev libssh2-1-dev iproute2
+
+      # New public ext-src API needs a doc comment and a gtest; existing gaps live in the baseline file.
+      - name: Check ext-src API comment and test coverage
+        run: python3 scripts/check-ext-api-coverage.py
 
       # The embed shared object may be named libphp.so or libphp<version>.so and
       # may live under the PHP prefix or a distro path. Resolve it explicitly and
