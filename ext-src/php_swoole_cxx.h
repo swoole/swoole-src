@@ -645,6 +645,8 @@ class CharPtr {
 
 // Configuration parsers catch ParseError before returning to PHP. The original PHP
 // exception stays in EG(exception); unwinding only releases local C++ temporaries.
+// @ownership BORROW  Every getter below only reads `value`; none of them keeps a reference.
+// get_size() accepts integers and quantity strings such as "2K" or "3M".
 namespace setting {
 struct ParseError {};
 
@@ -673,6 +675,11 @@ static inline String get_string(zval *value) {
 }
 }  // namespace setting
 
+// @ownership OWNED  Holds one reference to the function value (`zfn`) plus a resolved
+// zend_fcall_info_cache. ready() is false when the value was not callable, and every
+// other method requires ready(). Copying is not supported; use dup() for an independent
+// handle (+1 on the function value, fn_name duplicated). The destructor releases the
+// reference.
 class Callable {
   private:
     zval zfn;
@@ -808,10 +815,15 @@ zend_function *get_function(const std::string &fname);
 zend_function *get_function(const zend_string *fname);
 zend_function *get_function(const zend_array *function_table, const char *name, size_t name_len);
 
+// @ownership BORROW  `val` must point at zend_string::val of a live zend_string; returns the
+// owning string without touching its refcount.
 static inline zend_string *fetch_zend_string_by_val(void *val) {
     return (zend_string *) ((char *) val - XtOffsetOf(zend_string, val));
 }
 
+// @ownership ADOPT  `addr` must come from a zend_string buffer with room for length + 1 bytes.
+// The zval takes over the string's single reference (no refcount change); the buffer is
+// NUL-terminated and its length set to `length`.
 static inline void assign_zend_string_by_val(zval *zdata, char *addr, size_t length) {
     zend_string *zstr = fetch_zend_string_by_val(addr);
     addr[length] = 0;
@@ -1209,11 +1221,14 @@ static inline bool object_set(zend_object *obj, zend_string *name, zend_long val
 // table, or EG(uninitialized_zval) when absent. Never NULL.
 /**
  * print exception, The virtual machine will not be terminated.
+ * @ownership ADOPT  zend_exception_error() consumes the exception: the caller must not release it
+ * afterwards. Use a severity below E_ERROR, which would terminate the process.
  */
 static inline void print_error(zend_object *exception, int severity) {
     zend_exception_error(exception, severity);
 }
 
+// Registers a persistent, case-sensitive constant for the Swoole module. Call from MINIT only.
 static inline void add_constant(const char *name, zend_long value) {
     zend_register_long_constant(name, strlen(name), value, CONST_CS | CONST_PERSISTENT, sw_module_number());
 }
@@ -1230,6 +1245,8 @@ static inline void sw_callable_free(void *ptr) {
     delete (zend::Callable *) ptr;
 }
 
+// @ownership OWNED  Returns a new Callable (+1 on zfn, free with sw_callable_free) or NULL when
+// zfn is not callable. No exception is thrown.
 static inline zend::Callable *sw_callable_create(zval *zfn) {
     auto fn = new zend::Callable(zfn);
     if (fn->ready()) {
@@ -1240,6 +1257,8 @@ static inline zend::Callable *sw_callable_create(zval *zfn) {
     }
 }
 
+// @ownership OWNED  Like sw_callable_create(), but throws the Swoole setting exception and
+// returns NULL when zfn is not callable.
 static inline zend::Callable *sw_callable_create_for_setting(zval *zfn) {
     bool callable = zend_is_callable(zfn, 0, nullptr);
     if (!callable || EG(exception)) {
@@ -1249,6 +1268,8 @@ static inline zend::Callable *sw_callable_create_for_setting(zval *zfn) {
     return sw_callable_create(zfn);
 }
 
+// @ownership OWNED  NULL/null input returns NULL silently when allow_null, otherwise throws
+// "<fname> must be of type callable, null given". A non-callable value always throws.
 static inline zend::Callable *sw_callable_create_ex(zval *zfn, const char *fname, bool allow_null = true) {
     if (zfn == nullptr || ZVAL_IS_NULL(zfn)) {
         if (!allow_null) {

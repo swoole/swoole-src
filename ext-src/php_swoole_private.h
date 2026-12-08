@@ -737,6 +737,8 @@ static sw_inline int sw_zend_register_class_alias(const char *name, size_t name_
     return zend_register_class_alias_ex(ZSTR_VAL(_interned_name), ZSTR_LEN(_interned_name), ce, true);
 }
 
+// @ownership OWNED  Returns a new object (refcount 1) with default properties initialized; the caller releases it.
+// `handlers` must outlive the object.
 static sw_inline zend_object *sw_zend_create_object(zend_class_entry *ce, zend_object_handlers *handlers) {
     auto *object = static_cast<zend_object *>(zend_object_alloc(sizeof(zend_object), ce));
     zend_object_std_init(object, ce);
@@ -804,6 +806,8 @@ static sw_inline int sw_zend_function_max_num_args(zend_function *function) {
     return (function->common.fn_flags & ZEND_ACC_VARIADIC) ? UINT32_MAX : function->common.num_args;
 }
 
+// @ownership OUTPUT  *callable_name is an emalloc'd copy that the caller must efree(), even when the value is not
+// callable. `error` is Zend's emalloc'd message (may be NULL) and is also owned by the caller.
 static sw_inline zend_bool sw_zend_is_callable_at_frame(zval *zcallable,
                                                         zval *zobject,
                                                         zend_execute_data *frame,
@@ -844,6 +848,7 @@ struct PhpUnwindExit : swoole::ProcessExitException {};
 
 zend_result sw_zend_exception_error(zend_object *exception, int severity);
 
+// @ownership OUTPUT  retval, when given, receives a new reference the caller must destroy. Borrows all arguments.
 /* this API can work well when retval is NULL */
 static sw_inline int sw_zend_call_function_ex(
     zval *function_name, zend_fcall_info_cache *fci_cache, uint32_t param_count, zval *params, zval *retval) {
@@ -897,6 +902,8 @@ static sw_inline int sw_zend_call_function_anyway(zend_fcall_info *fci, zend_fca
     return ret;
 }
 
+// @ownership OWNED  Replaces fci->params with an ecalloc'd array holding +1 on every parameter. Pair with
+// sw_zend_fci_params_discard(), which releases the references and frees the array.
 static sw_inline void sw_zend_fci_params_persist(zend_fcall_info *fci) {
     if (fci->param_count > 0) {
         zval *params = (zval *) ecalloc(fci->param_count, sizeof(zval));
@@ -916,6 +923,8 @@ static sw_inline void sw_zend_fci_params_discard(zend_fcall_info *fci) {
     }
 }
 
+// @refcount +1 on the bound object and on the Closure object, so the cache stays valid after the call frame ends.
+// Pair with sw_zend_fci_cache_discard(). Requires fci_cache->function_handler to be set.
 static sw_inline void sw_zend_fci_cache_persist(zend_fcall_info_cache *fci_cache) {
     if (fci_cache->object) {
         GC_ADDREF(fci_cache->object);
@@ -949,6 +958,7 @@ static sw_inline int php_swoole_check_reactor() {
     }
 }
 
+// @ownership OWNED  Returns an emalloc'd NUL-terminated copy (urlencode semantics); the caller must efree() it.
 static sw_inline char *php_swoole_url_encode(const char *value, size_t value_len, size_t *exten) {
     zend_string *str = php_url_encode(value, value_len);
     *exten = ZSTR_LEN(str);
@@ -957,6 +967,8 @@ static sw_inline char *php_swoole_url_encode(const char *value, size_t value_len
     return return_str;
 }
 
+// @ownership BORROW  Returns the buffer inside `formstr` (RFC1738), or NULL when zdata is not an array/object or
+// yields nothing. The caller releases it with smart_str_free(formstr), never efree() on the result.
 static sw_inline char *php_swoole_http_build_query(zval *zdata, size_t *length, smart_str *formstr) {
     if (HASH_OF(zdata)) {
 #if PHP_VERSION_ID < 80300
