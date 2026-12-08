@@ -795,11 +795,10 @@ static sw_inline void socket_coro_sync_properties(const zval *zobject, const Soc
 static void sw_inline socket_coro_init(const zval *zobject, const SocketObject *sock) {
     sock->socket->set_zero_copy(true);
     sock->socket->set_buffer_allocator(sw_zend_string_allocator());
-    zend_update_property_long(swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("fd"), sock->socket->get_fd());
+    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), sock->socket->get_fd());
     zend_update_property_long(
         swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("domain"), sock->socket->get_sock_domain());
-    zend_update_property_long(
-        swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("type"), sock->socket->get_sock_type());
+    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE), sock->socket->get_sock_type());
     zend_update_property_long(
         swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("protocol"), sock->socket->get_sock_protocol());
 }

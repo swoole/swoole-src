@@ -187,18 +187,12 @@ void array_add_or_merge_borrow(zval *zarray, zend_string *key, zval *new_element
     array_add_or_merge(zarray, key, new_element);
 }
 
-bool object_write(zend_object *obj, zend_string *name, zval *value) {
-    const zend_property_info *info = nullptr;
-    zval *slot = object_slot(obj, name, &info);
-    if (!slot) {
-        // Not declared: let the engine create a dynamic property (the class cannot hook it).
-        zend_update_property_ex(obj->ce, obj, name, value);
-        return !EG(exception);
-    }
-
+// Stores into an existing slot, enforcing the declared type. `info` is NULL for a dynamic property.
+static bool object_write_slot(zval *slot, const zend_property_info *info, zval *value) {
     zval tmp;
     ZVAL_COPY_DEREF(&tmp, value);
-    if (info && ZEND_TYPE_IS_SET(info->type) && !zend_verify_property_type(const_cast<zend_property_info *>(info), &tmp, true)) {
+    if (info && ZEND_TYPE_IS_SET(info->type) &&
+        !zend_verify_property_type(const_cast<zend_property_info *>(info), &tmp, true)) {
         zval_ptr_dtor(&tmp);
         return false;
     }
@@ -214,6 +208,30 @@ bool object_write(zend_object *obj, zend_string *name, zval *value) {
     }
     zval_ptr_dtor(&old);
     return true;
+}
+
+bool object_write(zend_object *obj, zend_string *name, zval *value) {
+    const zend_property_info *info = nullptr;
+    zval *slot = object_slot(obj, name, &info);
+    if (!slot) {
+        // Not declared: let the engine create a dynamic property (the class cannot hook it).
+        zend_update_property_ex(obj->ce, obj, name, value);
+        return !EG(exception);
+    }
+    return object_write_slot(slot, info, value);
+}
+
+bool object_write(zend_object *obj, const char *name, size_t l_name, zval *value) {
+    const zend_property_info *info = nullptr;
+    zval *slot = object_slot(obj, name, l_name, &info);
+    if (!slot) {
+        // A zend_string key is only needed when the engine has to create a dynamic property.
+        zend_string *key = zend_string_init(name, l_name, 0);
+        zend_update_property_ex(obj->ce, obj, key, value);
+        zend_string_release(key);
+        return !EG(exception);
+    }
+    return object_write_slot(slot, info, value);
 }
 
 zval *object_array_slot(const zval *obj, zend_string *name, const char *c_name, size_t l_name, uint32_t size) {

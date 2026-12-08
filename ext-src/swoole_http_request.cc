@@ -939,7 +939,7 @@ static int multipart_body_on_data_end(multipart_parser *p) {
         swoole_strlcpy(meta_name, ZSTR_VAL(ctx->multipart->field_name), sizeof(meta_name));
 
         zval *zname = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("name"));
-        zval *ztype = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("type"));
+        zval *ztype = zend_hash_find(Z_ARRVAL_P(z_multipart_header), SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE));
         zval *zfile = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("tmp_name"));
         zval *zerror = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("error"));
         zval *zsize = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("size"));
@@ -1330,7 +1330,7 @@ static PHP_METHOD(swoole_http_request, getMethod) {
         RETURN_FALSE;
     }
     if (ctx->http2) {
-        zval *zmethod = zend_hash_str_find(Z_ARR(ctx->request.zserver), ZEND_STRL("request_method"));
+        zval *zmethod = zend_hash_find(Z_ARR(ctx->request.zserver), SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_METHOD2));
         RETURN_ZVAL(zmethod, 1, 0);
     } else {
         const char *method = llhttp_method_name((enum llhttp_method)(ctx->parser).method);

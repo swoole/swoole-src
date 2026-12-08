@@ -338,8 +338,8 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
             return "";
         }
 
-        zval *zhost = zend_hash_str_find(Z_ARRVAL(retval), ZEND_STRL("host"));
-        zval *zport = zend_hash_str_find(Z_ARRVAL(retval), ZEND_STRL("port"));
+        zval *zhost = zend_hash_find(Z_ARRVAL(retval), SW_ZSTR_KNOWN(SW_ZEND_STR_HOST));
+        zval *zport = zend_hash_find(Z_ARRVAL(retval), SW_ZSTR_KNOWN(SW_ZEND_STR_PORT));
         if (!zhost || Z_TYPE_P(zhost) != IS_STRING ||
             (!swoole::network::Address::verify_ip(AF_INET, std::string(Z_STRVAL_P(zhost), Z_STRLEN_P(zhost))) &&
              !swoole::network::Address::verify_ip(AF_INET6, std::string(Z_STRVAL_P(zhost), Z_STRLEN_P(zhost)))) ||

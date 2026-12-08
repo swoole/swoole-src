@@ -585,7 +585,7 @@ void Client::socket_dtor() {
         deflater = nullptr;
     }
     zend_update_property_bool(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("connected"), 0);
-    zend_update_property_null(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("socket"));
+    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCKET), nullptr);
     zval_ptr_dtor(&zsocket);
     ZVAL_NULL(&zsocket);
 }
@@ -1388,11 +1388,7 @@ bool Client::replenish_connection_window(uint32_t length) {
 void Client::transfer_response(Stream *stream, zval *return_value, size_t *pending_bytes) {
     zval *zresponse = &stream->zresponse;
     if (stream->buffer && !stream->buffer->empty()) {
-        zend_update_property_stringl(swoole_http2_response_ce,
-                                     Z_OBJ_P(zresponse),
-                                     ZEND_STRL("data"),
-                                     stream->buffer->str,
-                                     stream->buffer->length);
+        zend::object_set(zresponse, SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), stream->buffer->str, stream->buffer->length);
         stream->buffer->clear();
     }
     if (pending_bytes) {
@@ -1418,7 +1414,7 @@ void Client::return_response(Stream *stream, zval *return_value, bool end, size_
             stream->release_receive_buffers();
         }
     } else {
-        zend_update_property_bool(swoole_http2_response_ce, Z_OBJ_P(return_value), ZEND_STRL("pipeline"), 1);
+        zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPELINE), (bool) (1));
         object_init_ex(&stream->zresponse, swoole_http2_response_ce);
         zend_update_property_long(
             swoole_http2_response_ce, Z_OBJ_P(&stream->zresponse), ZEND_STRL("streamId"), stream->stream_id);
@@ -1531,8 +1527,8 @@ static PHP_METHOD(swoole_http2_client_coro, __construct) {
     auto *client = new Client(type, std::move(host_string), port, ssl, ZEND_THIS);
     http2_client_coro_fetch_object(Z_OBJ_P(ZEND_THIS))->client = client;
 
-    zend_update_property_stringl(swoole_http2_client_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("host"), host, host_len);
-    zend_update_property_long(swoole_http2_client_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("port"), client->port);
+    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_HOST), host, host_len);
+    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_PORT), client->port);
     zend_update_property_bool(swoole_http2_client_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("ssl"), ssl);
 }
 
@@ -2012,8 +2008,11 @@ uint32_t Client::send_request(zval *zrequest) {
         // A nonempty PHP array can encode to an empty form (for example ['field' => null]).
         // Decide END_STREAM before changing HPACK state or publishing a request stream.
         is_data_empty = length == 0;
-        add_assoc_stringl_ex(
-            zheaders, ZEND_STRL("content-type"), (char *) ZEND_STRL("application/x-www-form-urlencoded"));
+        {
+            zval _known_tmp;
+            ZVAL_STRINGL(&_known_tmp, (char *) "application/x-www-form-urlencoded", sizeof("application/x-www-form-urlencoded") - 1);
+            zend_hash_update(Z_ARRVAL_P(zheaders), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE), &_known_tmp);
+        }
     }
 
     uint8_t flags = 0;

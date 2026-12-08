@@ -294,7 +294,7 @@ static void process_pool_onStart(ProcessPool *pool) {
     ProcessPoolObject *pp = process_pool_fetch_object(zobject);
     zval args[1];
 
-    zend_update_property_long(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("master_pid"), getpid());
+    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_MASTER_PID), getpid());
     zend_update_property_bool(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("running"), true);
 
     swoole_set_worker_type(SW_MASTER);
@@ -763,7 +763,7 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
         auto *worker = new Worker(current_pool->workers[worker_id]);
 
         object_init_ex(zprocess, swoole_process_ce);
-        zend_update_property_long(swoole_process_ce, Z_OBJ_P(zprocess), ZEND_STRL("id"), worker->id);
+        zend::object_set(zprocess, SW_ZSTR_KNOWN(SW_ZEND_STR_ID), worker->id);
         zend_update_property_long(swoole_process_ce, Z_OBJ_P(zprocess), ZEND_STRL("pid"), worker->pid);
         if (current_pool->ipc_mode == SW_IPC_UNIXSOCK) {
             // current process
@@ -777,8 +777,7 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
              */
             worker->pipe_object = nullptr;
             worker->shared = true;
-            zend_update_property_long(
-                swoole_process_ce, Z_OBJ_P(zprocess), ZEND_STRL("pipe"), worker->pipe_current->fd);
+            zend::object_set(zprocess, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPE), worker->pipe_current->fd);
         }
         /**
          * The message bus is enabled and forbid to read/write/close the pipeline in the php layer

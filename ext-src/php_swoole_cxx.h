@@ -1165,12 +1165,8 @@ static inline zval *object_array_cached(
 // A property that is not declared becomes a dynamic property.
 bool object_write(zend_object *obj, zend_string *name, zval *value);
 
-static inline bool object_write(zend_object *obj, const char *name, size_t l_name, zval *value) {
-    zend_string *key = zend_string_init(name, l_name, 0);
-    bool ok = object_write(obj, key, value);
-    zend_string_release(key);
-    return ok;
-}
+// Same as above, without allocating a zend_string key unless a dynamic property has to be created.
+bool object_write(zend_object *obj, const char *name, size_t l_name, zval *value);
 
 // Every property is resolved against the object's own class (Z_OBJCE_P(obj)): a subclass shares its
 // parent's slots, and properties declared only by the subclass are found too.
@@ -1187,8 +1183,70 @@ static inline bool object_set(zend_object *obj, zend_string *name, zval *zvalue)
     return object_write(obj, name, zvalue);
 }
 
-// @ownership COPY  @refcount new
-static inline bool object_set(zval *obj, const char *name, size_t l_name, const char *value) {
+// Scalar and string values are wrapped here, so callers never manage a temporary zval.
+// @ownership COPY  @refcount new  (the slot owns its own copy of a string; the caller keeps its own)
+static inline bool object_set(zend_object *obj, zend_string *name, zend_long value) {
+    zval tmp;
+    ZVAL_LONG(&tmp, value);
+    return object_write(obj, name, &tmp);
+}
+
+static inline bool object_set(const zval *obj, zend_string *name, zend_long value) {
+    return object_set(Z_OBJ_P(obj), name, value);
+}
+
+static inline bool object_set(const zval *obj, const char *name, size_t l_name, zend_long value) {
+    zval tmp;
+    ZVAL_LONG(&tmp, value);
+    return object_write(Z_OBJ_P(obj), name, l_name, &tmp);
+}
+
+// An exact-match template, so that an int argument still selects the zend_long overload.
+template <typename T, typename = typename std::enable_if<std::is_same<T, bool>::value>::type>
+static inline bool object_set(zend_object *obj, zend_string *name, T value) {
+    zval tmp;
+    ZVAL_BOOL(&tmp, value);
+    return object_write(obj, name, &tmp);
+}
+
+template <typename T, typename = typename std::enable_if<std::is_same<T, bool>::value>::type>
+static inline bool object_set(const zval *obj, zend_string *name, T value) {
+    return object_set(Z_OBJ_P(obj), name, value);
+}
+
+static inline bool object_set(zend_object *obj, zend_string *name, std::nullptr_t) {
+    zval tmp;
+    ZVAL_NULL(&tmp);
+    return object_write(obj, name, &tmp);
+}
+
+static inline bool object_set(const zval *obj, zend_string *name, std::nullptr_t) {
+    return object_set(Z_OBJ_P(obj), name, nullptr);
+}
+
+// Copies the bytes into a new string.
+static inline bool object_set(zend_object *obj, zend_string *name, const char *value, size_t len) {
+    zval tmp;
+    ZVAL_STRINGL(&tmp, value, len);
+    bool ok = object_write(obj, name, &tmp);
+    zval_ptr_dtor(&tmp);
+    return ok;
+}
+
+static inline bool object_set(const zval *obj, zend_string *name, const char *value, size_t len) {
+    return object_set(Z_OBJ_P(obj), name, value, len);
+}
+
+// `value` must be NUL-terminated.
+static inline bool object_set(zend_object *obj, zend_string *name, const char *value) {
+    return object_set(obj, name, value, strlen(value));
+}
+
+static inline bool object_set(const zval *obj, zend_string *name, const char *value) {
+    return object_set(Z_OBJ_P(obj), name, value, strlen(value));
+}
+
+static inline bool object_set(const zval *obj, const char *name, size_t l_name, const char *value) {
     zval tmp;
     ZVAL_STRING(&tmp, value);
     bool ok = object_write(Z_OBJ_P(obj), name, l_name, &tmp);
@@ -1196,32 +1254,15 @@ static inline bool object_set(zval *obj, const char *name, size_t l_name, const 
     return ok;
 }
 
-// @ownership COPY  @refcount new
-static inline bool object_set(zval *obj, const char *name, size_t l_name, zend_long value) {
-    zval tmp;
-    ZVAL_LONG(&tmp, value);
-    return object_write(Z_OBJ_P(obj), name, l_name, &tmp);
-}
-
-// @ownership COPY  @refcount new
-static inline bool object_set(zval *obj, zend_string *name, zend_long value) {
-    zval tmp;
-    ZVAL_LONG(&tmp, value);
-    return object_write(Z_OBJ_P(obj), name, &tmp);
-}
-
-// @ownership BORROW  @refcount +1 (the slot owns its own reference)
+// @ownership BORROW  @refcount +1 (the slot takes its own reference; the caller keeps its own)
 static inline bool object_set(zend_object *obj, zend_string *name, zend_string *value) {
     zval tmp;
     ZVAL_STR(&tmp, value);
     return object_write(obj, name, &tmp);
 }
 
-// @ownership COPY  @refcount new
-static inline bool object_set(zend_object *obj, zend_string *name, zend_long value) {
-    zval tmp;
-    ZVAL_LONG(&tmp, value);
-    return object_write(obj, name, &tmp);
+static inline bool object_set(const zval *obj, zend_string *name, zend_string *value) {
+    return object_set(Z_OBJ_P(obj), name, value);
 }
 
 // @ownership BORROW  Returns a persistent pointer into the object's property

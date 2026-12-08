@@ -92,17 +92,10 @@ void WebSocket::construct_frame(zval *zframe, zend_long opcode, zval *zpayload, 
         object_init_ex(zframe, swoole_websocket_closeframe_ce);
         if (payload_length >= SW_WEBSOCKET_CLOSE_CODE_LEN) {
             // WebSocket Close code
-            zend_update_property_long(swoole_websocket_closeframe_ce,
-                                      Z_OBJ_P(zframe),
-                                      ZEND_STRL("code"),
-                                      WebSocket::parse_close_code(payload));
+            zend::object_set(zframe, SW_ZSTR_KNOWN(SW_ZEND_STR_CODE), WebSocket::parse_close_code(payload));
             if (payload_length > SW_WEBSOCKET_CLOSE_CODE_LEN) {
                 // WebSocket Close reason message
-                zend_update_property_stringl(swoole_websocket_closeframe_ce,
-                                             Z_OBJ_P(zframe),
-                                             ZEND_STRL("reason"),
-                                             payload + SW_WEBSOCKET_CLOSE_CODE_LEN,
-                                             payload_length - SW_WEBSOCKET_CLOSE_CODE_LEN);
+                zend::object_set(zframe, SW_ZSTR_KNOWN(SW_ZEND_STR_REASON), payload + SW_WEBSOCKET_CLOSE_CODE_LEN, payload_length - SW_WEBSOCKET_CLOSE_CODE_LEN);
             }
         }
     } else {
@@ -112,9 +105,9 @@ void WebSocket::construct_frame(zval *zframe, zend_long opcode, zval *zpayload, 
     if (flags & FLAG_RSV1) {
         flags |= FLAG_COMPRESS;
     }
-    zend_update_property_long(swoole_websocket_frame_ce, Z_OBJ_P(zframe), ZEND_STRL("opcode"), opcode);
-    zend_update_property_long(swoole_websocket_frame_ce, Z_OBJ_P(zframe), ZEND_STRL("flags"), flags);
-    zend_update_property_bool(swoole_websocket_frame_ce, Z_OBJ_P(zframe), ZEND_STRL("finish"), flags & FLAG_FIN);
+    zend::object_set(zframe, SW_ZSTR_KNOWN(SW_ZEND_STR_OPCODE), opcode);
+    zend::object_set(zframe, SW_ZSTR_KNOWN(SW_ZEND_STR_FLAGS), flags);
+    zend::object_set(zframe, SW_ZSTR_KNOWN(SW_ZEND_STR_FINISH), (bool) (flags & FLAG_FIN));
 }
 
 bool FrameObject::uncompress(zval *zpayload, const char *data, size_t length, size_t max_length) {
@@ -555,7 +548,7 @@ int swoole_websocket_onMessage(Server *serv, RecvData *req) {
 
     args[0] = *php_swoole_server_zval_ptr(serv);
     WebSocket::construct_frame(&args[1], opcode, &zdata, flags);
-    zend_update_property_long(swoole_websocket_frame_ce, Z_OBJ_P(&args[1]), ZEND_STRL("fd"), fd);
+    zend::object_set(&args[1], SW_ZSTR_KNOWN(SW_ZEND_STR_FD), fd);
 
     if (UNEXPECTED(!zend::function::call(cb, 2, args, nullptr, serv->is_enable_coroutine()))) {
         php_swoole_error(E_WARNING, "%s->onMessage handler error", ZSTR_VAL(swoole_websocket_server_ce->name));

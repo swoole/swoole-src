@@ -130,7 +130,7 @@ static void client_coro_socket_dtor(ClientCoroObject *client) {
         client->socket->protocol.private_data_1 = nullptr;
     }
     client->socket = nullptr;
-    zend_update_property_null(Z_OBJCE_P(&client->zobject), Z_OBJ_P(&client->zobject), ZEND_STRL("socket"));
+    zend::object_set(&client->zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCKET), nullptr);
     zend_update_property_bool(Z_OBJCE_P(&client->zobject), Z_OBJ_P(&client->zobject), ZEND_STRL("connected"), 0);
     zval_ptr_dtor(&client->zsocket);
     ZVAL_NULL(&client->zsocket);
@@ -149,7 +149,7 @@ static SocketImpl *client_coro_create_socket(zval *zobject, zend_long type) {
 
     socket->set_dtor([client](CoSocket *_socket) { client_coro_socket_dtor(client); });
 
-    zend_update_property_long(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("fd"), socket->get_fd());
+    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), socket->get_fd());
     zend_update_property_ex(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), SW_ZSTR_KNOWN(SW_ZEND_STR_SOCKET), &client->zsocket);
 
     socket->set_buffer_allocator(sw_zend_string_allocator());
@@ -234,7 +234,7 @@ static PHP_METHOD(swoole_client_coro, __construct) {
         RETURN_FALSE;
     }
     php_swoole_check_reactor();
-    zend_update_property_long(swoole_client_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("type"), type);
+    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE), type);
     RETURN_TRUE;
 }
 

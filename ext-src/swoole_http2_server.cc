@@ -572,7 +572,7 @@ static ssize_t http2_server_build_trailer(const HttpContext *ctx, String *buffer
 #ifndef _WIN32
 static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
     zval *zserver = &ctx->request.zserver;
-    zval *method = zend_hash_str_find(Z_ARR_P(zserver), ZEND_STRL("request_method"));
+    zval *method = zend_hash_find(Z_ARR_P(zserver), SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_METHOD2));
     if (!method || Z_TYPE_P(method) != IS_STRING) {
         return false;
     }
@@ -580,7 +580,7 @@ static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
     if (!head && !SW_STRCASEEQ(Z_STRVAL_P(method), Z_STRLEN_P(method), "GET")) {
         return false;
     }
-    zval *uri = zend_hash_str_find(Z_ARR_P(zserver), ZEND_STRL("request_uri"));
+    zval *uri = zend_hash_find(Z_ARR_P(zserver), SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_URI));
     if (!uri || Z_TYPE_P(uri) != IS_STRING) {
         return false;
     }
@@ -1723,7 +1723,7 @@ static bool http2_server_send_range_file(HttpContext *ctx,
         ztrailer = nullptr;
     }
     zval *zheader = zend::object_array(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
-    if (!zend_hash_str_exists(Z_ARRVAL_P(zheader), ZEND_STRL("content-type"))) {
+    if (!zend_hash_exists(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE))) {
         ctx->set_header(ZEND_STRL("content-type"), handler->get_content_type(), false);
     }
 
@@ -1857,11 +1857,15 @@ bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, off_t of
     zval *zheader = ctx->http2_header_snapshot
                         ? &ctx->http2_header_snapshot->headers
                         : zend::object_array(&ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
-    if (!zend_hash_str_exists(Z_ARRVAL_P(zheader), ZEND_STRL("content-type"))) {
+    if (!zend_hash_exists(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE))) {
         auto content_type = swoole::mime_type::get({ZSTR_VAL(file), ZSTR_LEN(file)});
         ctx->set_header(ZEND_STRL("content-type"), content_type, false);
         if (ctx->http2_header_snapshot) {
-            add_assoc_stringl_ex(zheader, ZEND_STRL("content-type"), content_type.c_str(), content_type.length());
+            {
+                zval _known_tmp;
+                ZVAL_STRINGL(&_known_tmp, content_type.c_str(), content_type.length());
+                zend_hash_update(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE), &_known_tmp);
+            }
         }
     }
 
@@ -2066,7 +2070,11 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
 
     if (nv.name[0] == ':') {
         if (SW_STRCASEEQ((char *) nv.name + 1, nv.namelen - 1, "method")) {
-            add_assoc_stringl_ex(zserver, ZEND_STRL("request_method"), (char *) nv.value, nv.valuelen);
+            {
+                zval _known_tmp;
+                ZVAL_STRINGL(&_known_tmp, (char *) nv.value, nv.valuelen);
+                zend_hash_update(Z_ARRVAL_P(zserver), SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_METHOD2), &_known_tmp);
+            }
             // The response may be ended after the request object and its server array are freed.
             if (SW_STRCASEEQ((char *) nv.value, nv.valuelen, "HEAD")) {
                 ctx->parser.method = HTTP_HEAD;
@@ -2078,7 +2086,11 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
                 v_str++;
                 size_t k_len = v_str - (const char *) nv.value - 1;
                 size_t v_len = nv.valuelen - k_len - 1;
-                add_assoc_stringl_ex(zserver, ZEND_STRL("query_string"), v_str, v_len);
+                {
+                    zval _known_tmp;
+                    ZVAL_STRINGL(&_known_tmp, v_str, v_len);
+                    zend_hash_update(Z_ARRVAL_P(zserver), SW_ZSTR_KNOWN(SW_ZEND_STR_QUERY_STRING), &_known_tmp);
+                }
                 zstr_path = zend_string_init((char *) nv.value, k_len, false);
                 // parse url params
                 sapi_module.treat_data(
@@ -2095,13 +2107,25 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
             }
             ctx->request.path =
                 v_str ? zend_string_init((char *) nv.value, nv.valuelen, false) : zend_string_copy(zstr_path);
-            add_assoc_str_ex(zserver, ZEND_STRL("request_uri"), zstr_path);
+            {
+                zval _known_tmp;
+                ZVAL_STR(&_known_tmp, zstr_path);
+                zend_hash_update(Z_ARRVAL_P(zserver), SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_URI), &_known_tmp);
+            }
             // path_info should be decoded
             zstr_path = zend_string_dup(zstr_path, false);
             ZSTR_LEN(zstr_path) = php_url_decode(ZSTR_VAL(zstr_path), ZSTR_LEN(zstr_path));
-            add_assoc_str_ex(zserver, ZEND_STRL("path_info"), zstr_path);
+            {
+                zval _known_tmp;
+                ZVAL_STR(&_known_tmp, zstr_path);
+                zend_hash_update(Z_ARRVAL_P(zserver), SW_ZSTR_KNOWN(SW_ZEND_STR_PATH_INFO), &_known_tmp);
+            }
         } else if (SW_STRCASEEQ((char *) nv.name + 1, nv.namelen - 1, "authority")) {
-            add_assoc_stringl_ex(zheader, ZEND_STRL("host"), (char *) nv.value, nv.valuelen);
+            {
+                zval _known_tmp;
+                ZVAL_STRINGL(&_known_tmp, (char *) nv.value, nv.valuelen);
+                zend_hash_update(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_HOST), &_known_tmp);
+            }
         }
     } else {
         if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-type")) {
@@ -2117,13 +2141,17 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
                 (const char *) nv.value,
                 nv.valuelen);
             // RFC 9113 requires separate Cookie fields to be joined with "; " when forwarding them.
-            zval *previous = zend_hash_str_find(Z_ARRVAL_P(zheader), ZEND_STRL("cookie"));
+            zval *previous = zend_hash_find(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE));
             if (previous) {
                 zend_string *cookie =
                     zend_string_append(Z_STR_P(previous), ZEND_STRL("; "), (const char *) nv.value, nv.valuelen);
                 ZVAL_STR(previous, cookie);
             } else {
-                add_assoc_stringl_ex(zheader, ZEND_STRL("cookie"), (const char *) nv.value, nv.valuelen);
+                {
+                    zval _known_tmp;
+                    ZVAL_STRINGL(&_known_tmp, (const char *) nv.value, nv.valuelen);
+                    zend_hash_update(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE), &_known_tmp);
+                }
             }
             return SW_OK;
         } else if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-length")) {

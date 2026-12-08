@@ -389,7 +389,7 @@ static PHP_METHOD(swoole_http_server_coro, __construct) {
         RETURN_FALSE;
     }
 
-    zend_update_property_stringl(swoole_http_server_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("host"), host, l_host);
+    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_HOST), host, l_host);
     zend_update_property_bool(swoole_http_server_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("ssl"), ssl);
 
     // check host
@@ -424,8 +424,8 @@ static PHP_METHOD(swoole_http_server_coro, __construct) {
         RETURN_FALSE;
     }
 
-    zend_update_property_long(swoole_http_server_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("fd"), sock->get_fd());
-    zend_update_property_long(swoole_http_server_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("port"), sock->get_port());
+    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), sock->get_fd());
+    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_PORT), sock->get_port());
 }
 
 static PHP_METHOD(swoole_http_server_coro, handle) {

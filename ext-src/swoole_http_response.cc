@@ -1848,13 +1848,13 @@ static PHP_METHOD(swoole_http_response, create) {
     php_swoole_http_response_set_context(return_value, ctx);
     ctx->fd = fd;
     ZVAL_COPY_VALUE(&ctx->response.zobject, return_value);
-    zend_update_property_long(swoole_http_response_ce, Z_OBJ_P(return_value), ZEND_STRL("fd"), fd);
+    zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), fd);
     if (ctx->is_co_socket()) {
         zend_update_property_ex(
             swoole_http_response_ce, Z_OBJ(ctx->response.zobject), SW_ZSTR_KNOWN(SW_ZEND_STR_SOCKET), zobject);
     }
     if (zrequest) {
-        zend_update_property_long(swoole_http_request_ce, Z_OBJ(ctx->request.zobject), ZEND_STRL("fd"), fd);
+        zend::object_set(Z_OBJ(ctx->request.zobject), SW_ZSTR_KNOWN(SW_ZEND_STR_FD), fd);
     }
 }
 

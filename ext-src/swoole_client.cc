@@ -830,7 +830,7 @@ static Client *php_swoole_client_new(
     }
 
     php_swoole_client_fetch_object(zobject)->pool_shared = key.shared;
-    zend_update_property_long(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("sock"), cli->socket->fd);
+    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCK), cli->socket->fd);
     return cli;
 }
 
@@ -862,9 +862,9 @@ static PHP_METHOD(swoole_client, __construct) {
         RETURN_FALSE;
     }
 
-    zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("type"), type);
+    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE), type);
     if (id) {
-        zend_update_property_stringl(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("id"), id, len);
+        zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_ID), id, len);
     }
     RETURN_TRUE;
 }

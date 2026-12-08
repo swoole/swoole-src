@@ -133,7 +133,7 @@ static sw_inline void client_execute_callback(zval *zobject, AsyncClientCallback
 static void client_release(zval *zobject, Client *cli) {
     php_swoole_client_free(zobject, cli);
     // The fd is closed, do not leave a stale number that may be reused by another socket.
-    zend_update_property_long(swoole_client_async_ce, Z_OBJ_P(zobject), ZEND_STRL("sock"), -1);
+    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCK), -1);
 }
 
 static sw_inline void client_execute_callback_and_dtor(Client *cli, zval *zobject, AsyncClientCallbackType type) {
@@ -247,7 +247,7 @@ static PHP_METHOD(swoole_client_async, __construct) {
 
     php_swoole_check_reactor();
 
-    zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("type"), type);
+    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE), type);
     RETURN_TRUE;
 }
 
@@ -292,7 +292,7 @@ static Client *php_swoole_client_async_new(zval *zobject, int port) {
         return nullptr;
     }
 
-    zend_update_property_long(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("sock"), cli->socket->fd);
+    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCK), cli->socket->fd);
 
     if (type & SW_SOCK_SSL) {
         cli->enable_ssl_encrypt();

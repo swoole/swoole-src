@@ -237,7 +237,7 @@ static int coro_exit_handler(zend_execute_data *execute_data) {
         }
         zend_object *obj = zend_throw_exception(swoole_exit_exception_ce, "swoole exit", 0);
         ZVAL_OBJ(&ex, obj);
-        zend_update_property_long(swoole_exit_exception_ce, Z_OBJ_P(&ex), ZEND_STRL("flags"), flags);
+        zend::object_set(&ex, SW_ZSTR_KNOWN(SW_ZEND_STR_FLAGS), flags);
         Z_TRY_ADDREF_P(exit_status);
         zend_update_property(swoole_exit_exception_ce, Z_OBJ_P(&ex), ZEND_STRL("status"), exit_status);
     }
@@ -273,7 +273,7 @@ PHP_FUNCTION(swoole_exit) {
         zend_object *obj =
             zend_throw_exception(swoole_exit_exception_ce, (message ? ZSTR_VAL(message) : "swoole exit"), 0);
         ZVAL_OBJ(&ex, obj);
-        zend_update_property_long(swoole_exit_exception_ce, Z_OBJ_P(&ex), ZEND_STRL("flags"), flags);
+        zend::object_set(&ex, SW_ZSTR_KNOWN(SW_ZEND_STR_FLAGS), flags);
         if (message) {
             zend_update_property_str(swoole_exit_exception_ce, Z_OBJ_P(&ex), ZEND_STRL("status"), message);
         } else {
