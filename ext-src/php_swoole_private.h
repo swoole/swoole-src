@@ -603,34 +603,6 @@ void sw_php_print_backtrace_impl(int skip_last = 1, int options = 0, int limit =
 
 //----------------------------------String API-----------------------------------
 
-#define SW_PHP_OB_START(zoutput)                                                                                       \
-    zval zoutput;                                                                                                      \
-    do {                                                                                                               \
-        php_output_start_user(NULL, 0, PHP_OUTPUT_HANDLER_STDFLAGS);
-#define SW_PHP_OB_END()                                                                                                \
-    php_output_get_contents(&zoutput);                                                                                 \
-    php_output_discard();                                                                                              \
-    }                                                                                                                  \
-    while (0)
-
-// @ownership CONSUMES s and RETURNS a (possibly reallocated) new pointer.
-// s must be a non-interned, single-owner zend_string sized for alloc_len bytes;
-// real_len is the number of valid bytes and must never exceed alloc_len, since
-// the terminator is written at ZSTR_VAL(s)[real_len].
-static sw_inline zend_string *sw_zend_string_recycle(zend_string *s, size_t alloc_len, size_t real_len) {
-    SW_ASSERT(!ZSTR_IS_INTERNED(s));
-    SW_ASSERT(real_len <= alloc_len);
-    if (UNEXPECTED(alloc_len != real_len)) {
-        if (alloc_len > swoole_pagesize() && alloc_len > real_len * 2) {
-            s = zend_string_realloc(s, real_len, false);
-        } else {
-            ZSTR_LEN(s) = real_len;
-        }
-    }
-    ZSTR_VAL(s)[real_len] = '\0';
-    return s;
-}
-
 //----------------------------------Array API------------------------------------
 
 // Use strlen(), NOT sizeof(str)-1: the latter only works for string literals and

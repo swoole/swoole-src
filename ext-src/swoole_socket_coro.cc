@@ -1429,7 +1429,7 @@ static PHP_METHOD(swoole_socket_coro, peek) {
         zend_string_free(buf);
         RETURN_EMPTY_STRING();
     } else {
-        RETURN_STR(sw_zend_string_recycle(buf, length, bytes));
+        RETURN_STR(zend::string_recycle(buf, length, bytes));
     }
 }
 
@@ -1484,7 +1484,7 @@ static inline void socket_coro_recv(INTERNAL_FUNCTION_PARAMETERS, RecvMode type)
         zend_string_free(buf);
         RETURN_EMPTY_STRING();
     } else {
-        RETURN_STR(sw_zend_string_recycle(buf, length, bytes));
+        RETURN_STR(zend::string_recycle(buf, length, bytes));
     }
 }
 
@@ -1722,7 +1722,7 @@ static void socket_coro_read_vector(INTERNAL_FUNCTION_PARAMETERS, const bool all
             } else {
                 real_count = iov_index + 1;
                 zend_string *str = zend::fetch_zend_string_by_val((char *) iov[iov_index].iov_base);
-                iov[iov_index].iov_base = sw_zend_string_recycle(str, iov[iov_index].iov_len, offset_bytes)->val;
+                iov[iov_index].iov_base = zend::string_recycle(str, iov[iov_index].iov_len, offset_bytes)->val;
                 iov[iov_index].iov_len = offset_bytes;
             }
             free_func(iov.get(), real_count, iovcnt);

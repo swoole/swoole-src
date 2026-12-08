@@ -249,6 +249,25 @@ static inline bool php_swoole_async(bool blocking, const std::function<void(void
 
 namespace zend {
 //-----------------------------------namespace begin--------------------------------------------
+
+// @ownership CONSUMES s and RETURNS a (possibly reallocated) new pointer.
+// s must be a non-interned, single-owner zend_string sized for alloc_len bytes;
+// real_len is the number of valid bytes and must never exceed alloc_len, since
+// the terminator is written at ZSTR_VAL(s)[real_len].
+static inline zend_string *string_recycle(zend_string *s, size_t alloc_len, size_t real_len) {
+    SW_ASSERT(!ZSTR_IS_INTERNED(s));
+    SW_ASSERT(real_len <= alloc_len);
+    if (UNEXPECTED(alloc_len != real_len)) {
+        if (alloc_len > swoole_pagesize() && alloc_len > real_len * 2) {
+            s = zend_string_realloc(s, real_len, false);
+        } else {
+            ZSTR_LEN(s) = real_len;
+        }
+    }
+    ZSTR_VAL(s)[real_len] = '\0';
+    return s;
+}
+
 class String {
   public:
     String() {
