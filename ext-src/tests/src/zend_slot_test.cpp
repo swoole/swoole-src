@@ -138,6 +138,34 @@ TEST(ZendSlot, ArraySlotReplacesNullOfNullableArrayProperty) {
     EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(arr)), 0u);
 }
 
+TEST(ZendSlot, PropertyOffsetKeepsNameAndDeclarationMetadata) {
+    ZvalGuard obj;
+    new_slot_object(obj.ptr());
+    static constexpr char name[] = "plain";
+    zend::PropertyOffset property{name, sizeof(name) - 1};
+    EXPECT_EQ(property.name(), name);
+    EXPECT_EQ(property.name_length(), sizeof(name) - 1);
+    EXPECT_EQ(property.info(), nullptr);
+    EXPECT_FALSE(property.matches(Z_OBJ_P(obj.ptr())));
+
+    const zend_property_info *expected_info = nullptr;
+    zval *expected_slot = zend::object_slot(Z_OBJ_P(obj.ptr()), name, sizeof(name) - 1, &expected_info);
+    ASSERT_NE(expected_info, nullptr);
+    const zend_property_info *info = nullptr;
+    // Before binding, resolving by name must still report the correct slot and declaration.
+    EXPECT_EQ(property.slot(Z_OBJ_P(obj.ptr()), &info), expected_slot);
+    EXPECT_EQ(info, expected_info);
+
+    property.init(slot_class());
+    EXPECT_TRUE(property.matches(Z_OBJ_P(obj.ptr())));
+    EXPECT_EQ(property.info(), expected_info);
+    EXPECT_EQ(property.offset(), expected_info->offset);
+    EXPECT_EQ(OBJ_PROP(Z_OBJ_P(obj.ptr()), property.offset()), expected_slot);
+    info = nullptr;
+    EXPECT_EQ(property.slot(Z_OBJ_P(obj.ptr()), &info), expected_slot);
+    EXPECT_EQ(info, expected_info);
+}
+
 TEST(ZendSlot, PropertyOffsetReadsAndInitializesDeclaredSlot) {
     ZvalGuard obj;
     new_slot_object(obj.ptr());

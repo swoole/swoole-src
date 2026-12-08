@@ -1210,28 +1210,35 @@ class PropertyOffset {
   public:
     constexpr PropertyOffset(const char *name, size_t length) : name_(name), name_length_(length) {}
 
+    // Bind a declared, non-static, backed property after its declaration during MINIT.
     void init(zend_class_entry *ce);
 
+    // Only objects of the bound class can use the cached offset directly.
     bool matches(const zend_object *obj) const {
         return obj->ce == ce_;
     }
 
+    // Byte offset for OBJ_PROP, valid after init(); this is not a property index.
     uint32_t offset() const {
         return offset_;
     }
 
+    // Borrowed declaration metadata, owned by the bound class; null before init().
     const zend_property_info *info() const {
         return info_;
     }
 
+    // Borrowed property name with the static storage duration required by the constructor.
     const char *name() const {
         return name_;
     }
 
+    // Property name length in bytes, excluding the terminating NUL.
     size_t name_length() const {
         return name_length_;
     }
 
+    // Borrow the raw slot and optionally its declaration; resolve by name for unbound or other classes.
     zval *slot(zend_object *obj, const zend_property_info **info = nullptr) const {
         if (sw_likely(matches(obj))) {
             if (info) {
