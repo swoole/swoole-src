@@ -1014,9 +1014,7 @@ void array_add_or_merge_borrow(zval *zarray, zend_string *key, zval *new_element
 // uninitialized) or a reference. `info` receives the declaration, NULL for a
 // dynamic property.
 template <typename Find>
-static inline zval *object_slot_impl(zend_object *obj,
-                                     Find find,
-                                     const zend_property_info **info) {
+static inline zval *object_slot_impl(zend_object *obj, Find find, const zend_property_info **info) {
     zval *zv = find(&obj->ce->properties_info);
     if (zv) {
         auto *property_info = static_cast<const zend_property_info *>(Z_PTR_P(zv));
@@ -1054,14 +1052,14 @@ static inline zval *object_slot_impl(zend_object *obj,
     return zv;
 }
 
-static inline zval *object_slot(zend_object *obj,
-                                zend_string *name,
-                                const zend_property_info **info = nullptr) {
+static inline zval *object_slot(zend_object *obj, zend_string *name, const zend_property_info **info = nullptr) {
     return object_slot_impl(obj, [name](HashTable *table) { return zend_hash_find(table, name); }, info);
 }
 
-static inline zval *object_slot(
-    zend_object *obj, const char *name, size_t l_name, const zend_property_info **info = nullptr) {
+static inline zval *object_slot(zend_object *obj,
+                                const char *name,
+                                size_t l_name,
+                                const zend_property_info **info = nullptr) {
     return object_slot_impl(
         obj, [name, l_name](HashTable *table) { return zend_hash_str_find(table, name, l_name); }, info);
 }
@@ -1141,7 +1139,8 @@ static inline zval *object_array_cached(const zval *obj, zval *cache, zend_strin
     return cache;
 }
 
-static inline zval *object_array_cached(const zval *obj, zval *cache, const char *name, size_t l_name, uint32_t size = HT_MIN_SIZE) {
+static inline zval *object_array_cached(
+    const zval *obj, zval *cache, const char *name, size_t l_name, uint32_t size = HT_MIN_SIZE) {
     if (UNEXPECTED(Z_ISUNDEF_P(cache))) {
         ZVAL_COPY_VALUE(cache, object_array(obj, name, l_name, size));
     }

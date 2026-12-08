@@ -481,10 +481,6 @@ static sw_inline zend_bool ZVAL_IS_EMPTY_STRING(const zval *v) {
     return Z_TYPE_P(v) == IS_STRING && Z_STRLEN_P(v) == 0;
 }
 
-static sw_inline zend_bool Z_BVAL_P(const zval *v) {
-    return Z_TYPE_P(v) == IS_TRUE;
-}
-
 static sw_inline zend_bool ZVAL_IS_ARRAY(const zval *v) {
     return Z_TYPE_P(v) == IS_ARRAY;
 }
@@ -796,7 +792,7 @@ static sw_inline void sw_zend_class_unset_property_deny(zend_object *object, zen
 
 #define SW_RETURN_PROPERTY(name)                                                                                       \
     do {                                                                                                               \
-        RETURN_COPY(zend::object_get(ZEND_THIS, ZEND_STRL(name)));                              \
+        RETURN_COPY(zend::object_get(ZEND_THIS, ZEND_STRL(name)));                                                     \
     } while (0)
 
 #define RETURN_SW_STRING(buf)                                                                                          \

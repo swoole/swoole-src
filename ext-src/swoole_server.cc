@@ -1020,7 +1020,7 @@ bool ServerObject::on_before_start() {
             if (UNEXPECTED(EG(exception))) {
                 return false;
             }
-            if (!Z_BVAL_P(&retval)) {
+            if (!ZVAL_IS_TRUE(&retval)) {
                 ListenPort *port = php_swoole_server_port_get_and_check_ptr(zport);
                 return php_swoole_throw_setting_exception(
                     "failed to set the options of port[%s:%d]", port->get_host(), port->get_port());
@@ -2713,7 +2713,7 @@ static PHP_METHOD(swoole_server, set) try {
     if (UNEXPECTED(EG(exception))) {
         RETURN_THROWS();
     }
-    if (!Z_BVAL_P(&retval)) {
+    if (!ZVAL_IS_TRUE(&retval)) {
         RETURN_FALSE;
     }
 
@@ -2778,7 +2778,7 @@ static PHP_METHOD(swoole_server, on) {
         zval *port_object = server_object->property->ports.at(0);
         zval retval;
         sw_zend_call_method_with_2_params(port_object, swoole_server_port_ce, nullptr, "on", &retval, name, cb);
-        RETURN_BOOL(Z_BVAL_P(&retval));
+        RETURN_BOOL(ZVAL_IS_TRUE(&retval));
     } else {
         int event_type = i->second.type;
         auto fci_cache = sw_callable_create(cb);
@@ -4356,7 +4356,7 @@ static PHP_METHOD(swoole_connection_iterator, offsetExists) {
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     sw_zend_call_method_with_1_params(zserv, swoole_server_ce, nullptr, "exists", &retval, zfd);
-    RETVAL_BOOL(Z_BVAL_P(&retval));
+    RETVAL_BOOL(ZVAL_IS_TRUE(&retval));
     zval_ptr_dtor(&retval);
 }
 

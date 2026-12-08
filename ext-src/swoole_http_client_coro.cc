@@ -104,7 +104,6 @@ static zend_class_entry *swoole_http_client_coro_exception_ce;
 static zend_object_handlers swoole_http_client_coro_exception_handlers;
 
 static bool websocket_verify_server_handshake(zval *zobject) {
-    zend_class_entry *ce = Z_OBJCE_P(zobject);
     zval *zrequest_headers = zend::object_get(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_HEADERS));
     zval *zresponse_headers = zend::object_get(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADERS));
     if (!ZVAL_IS_ARRAY(zrequest_headers) || !ZVAL_IS_ARRAY(zresponse_headers)) {

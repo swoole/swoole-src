@@ -17,13 +17,12 @@ TEST(PhpPrivate, ZvalTypePredicates) {
     ZVAL_TRUE(&v);
     EXPECT_TRUE(ZVAL_IS_TRUE(&v));
     EXPECT_TRUE(ZVAL_IS_BOOL(&v));
-    EXPECT_TRUE(Z_BVAL_P(&v));
     EXPECT_FALSE(ZVAL_IS_FALSE(&v));
 
     ZVAL_FALSE(&v);
     EXPECT_TRUE(ZVAL_IS_FALSE(&v));
     EXPECT_TRUE(ZVAL_IS_BOOL(&v));
-    EXPECT_FALSE(Z_BVAL_P(&v));
+    EXPECT_FALSE(ZVAL_IS_TRUE(&v));
 
     ZVAL_LONG(&v, 7);
     EXPECT_TRUE(ZVAL_IS_LONG(&v));
