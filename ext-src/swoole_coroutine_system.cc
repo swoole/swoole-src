@@ -410,8 +410,8 @@ PHP_METHOD(swoole_coroutine_system, waitEvent) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    int fd = php_swoole_convert_to_fd(zfd);
-    if (fd < 0) {
+    swSocketFd fd = php_swoole_convert_to_fd(zfd);
+    if (fd == SW_BAD_SOCKET) {
         php_swoole_fatal_error(E_WARNING, "unknown fd type");
         RETURN_FALSE;
     }

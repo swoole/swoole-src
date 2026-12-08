@@ -402,7 +402,9 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
                 }
                 // https://github.com/swoole/swoole-src/issues/4857
                 // https://github.com/swoole/swoole-src/issues/5026
-                if (key_header == HTTP_HEADER_CONTENT_LENGTH && accept_compression) {
+                // A HEAD response without a body is never compressed, so its explicit length stays valid.
+                if (key_header == HTTP_HEADER_CONTENT_LENGTH && accept_compression &&
+                    (length > 0 || parser.method != HTTP_HEAD)) {
                     swoole_error_log(SW_LOG_WARNING,
                                      SW_ERROR_HTTP_CONFLICT_HEADER,
                                      "The client has set 'Accept-Encoding', 'Content-Length' will be ignored");
@@ -1538,7 +1540,7 @@ ssize_t WebSocket::send_frame(const swoole::WebSocketFrameSettings &settings,
  * return_value is object means success.
  * return_value is false means socket.read() method returning -1.
  * return_value is null means a protocol error: the caller must fail the connection (RFC 6455 §7.1.7).
- * return_value is empry string means socket is closed.
+ * return_value is empty string means socket is closed.
  * the opcode is returned so the caller can decide when to release the continue_frame_buffer.
  */
 void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
@@ -1807,6 +1809,13 @@ static PHP_METHOD(swoole_http_response, create) {
                 zend_throw_exception_ex(swoole_exception_ce,
                                         SW_ERROR_INVALID_PARAMS,
                                         "parameter $1.second has no valid Http\\Request context");
+                RETURN_FALSE;
+            }
+            // A context frees itself when its single response is released; a second one would keep a dangling pointer.
+            if (!Z_ISUNDEF(ctx->response.zobject)) {
+                zend_throw_exception_ex(swoole_exception_ce,
+                                        SW_ERROR_INVALID_PARAMS,
+                                        "parameter $1.second is already bound to an Http\\Response");
                 RETURN_FALSE;
             }
             goto _type_detect;

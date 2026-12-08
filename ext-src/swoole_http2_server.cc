@@ -780,7 +780,16 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
     zval *zheader = http2_server_response_fields(ctx, false);
     zval *zcookie =
         sw_zend_read_property_ex(swoole_http_response_ce, &ctx->response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE), 0);
-    Http2::HeaderSet headers(32 + php_swoole_array_length_safe(zheader) + php_swoole_array_length_safe(zcookie));
+    // A header value that is an array becomes one field per element.
+    size_t header_count = php_swoole_array_length_safe(zcookie);
+    if (ZVAL_IS_ARRAY(zheader)) {
+        zval *zcount_value;
+        ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(zheader), zcount_value) {
+            header_count += ZVAL_IS_ARRAY(zcount_value) ? php_swoole_array_length_safe(zcount_value) : 1;
+        }
+        ZEND_HASH_FOREACH_END();
+    }
+    Http2::HeaderSet headers(32 + header_count);
     char intbuf[2][16];
 
     assert(ctx->send_header_ == 0);

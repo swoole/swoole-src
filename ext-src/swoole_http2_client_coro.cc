@@ -946,7 +946,7 @@ ReturnCode Client::receive_frame(
             socket->set_err(ECONNRESET);
         }
         io_error();
-        if (socket->get_socket()->close_wait || (is_draining() && (received == 0 || socket->errCode != ECANCELED))) {
+        if (socket->has_close_wait() || (is_draining() && (received == 0 || socket->errCode != ECANCELED))) {
             close();
             return SW_CLOSE;
         }
@@ -1673,7 +1673,9 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
                 }
             } else {
 #ifdef SW_HAVE_ZLIB
-                if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-encoding") &&
+                // A repeated field must not re-initialise the inflater, and trailers cannot change the encoding.
+                if (!stream->gzip && !stream->header_block_is_trailers &&
+                    SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-encoding") &&
                     SW_STR_ISTARTS_WITH((char *) nv.value, nv.valuelen, "gzip")) {
                     /**
                      * init zlib stream
