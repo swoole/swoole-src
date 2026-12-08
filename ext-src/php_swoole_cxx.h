@@ -908,6 +908,18 @@ static inline void array_set_adopt(zval *arg, const char *key, size_t l_key, zva
     add_assoc_zval_ex(arg, key, l_key, zvalue);
 }
 
+// @ownership BORROW  Returns the element count. The caller guarantees arg is a
+// non-NULL array zval; no checks are performed (replaces php_swoole_array_length).
+static inline uint32_t array_count(const zval *arg) {
+    return zend_hash_num_elements(Z_ARRVAL_P(arg));
+}
+
+// @ownership BORROW  Returns the element count, or 0 for NULL/non-array inputs
+// (replaces php_swoole_array_length_safe).
+static inline uint32_t array_count_safe(const zval *arg) {
+    return (arg && ZVAL_IS_ARRAY(arg)) ? array_count(arg) : 0;
+}
+
 // @ownership BORROW  Null and non-array inputs are accepted and return false.
 static inline bool array_is_list(zval *arg) {
     if (sw_unlikely(!arg || !ZVAL_IS_ARRAY(arg))) {
@@ -952,96 +964,231 @@ void array_add_or_merge(zval *zarray, zend_string *key, zval *new_element);
 void array_add_or_merge_borrow(zval *zarray, const char *key, size_t key_len, zval *new_element);
 void array_add_or_merge_borrow(zval *zarray, zend_string *key, zval *new_element);
 
-// @ownership BORROW  Returns the property converted to zend_long (0 when it is
-// missing). A value-only read needs no persistent pointer, so use the engine
-// API with a local rv (never static/shared -- safe in ZTS builds). Release the
-// rv when the engine copied the value into it instead of returning a slot.
-static inline zend_long object_get_long(zval *obj, zend_string *key) {
-    zval rv;
-    zval *property = zend_read_property_ex(Z_OBJCE_P(obj), Z_OBJ_P(obj), key, true, &rv);
-    zend_long value = (property && Z_TYPE_P(property) != IS_UNDEF) ? zval_get_long(property) : 0;
-    if (property == &rv) {
-        zval_ptr_dtor(&rv);
-    }
-    return value;
-}
-
-static inline zend_long object_get_long(zval *obj, const char *key, size_t l_key) {
-    zend_string *name = zend_string_init(key, l_key, 0);
-    zend_long value = object_get_long(obj, name);
-    zend_string_release(name);
-    return value;
-}
-
-static inline zend_long object_get_long(zend_object *obj, const char *key, size_t l_key) {
-    zval zobject;
-    ZVAL_OBJ(&zobject, obj);
-    zend_string *name = zend_string_init(key, l_key, 0);
-    zend_long value = object_get_long(&zobject, name);
-    zend_string_release(name);
-    return value;
-}
-
 // ---------------------------------------------------------------------------
-// zend:: object helpers
+// zend:: object property access for Swoole's internal state
 // ---------------------------------------------------------------------------
-// Unlike the array helpers, zend_update_property*() BORROW the value:
-// zend_std_write_property() calls Z_TRY_ADDREF_P(value) internally
-// (Zend/zend_object_handlers.c). The wrappers must NOT add a reference here.
-// zend_update_property_string() even resets the temporary zval's refcount to 0
-// before write_property() adds it back (Zend/zend_API.c). This opposite
-// contract is the reason the zend:: wrappers exist in the first place.
+// The engine API (zend_read_property*, zend_update_property*) honours PHP 8.4
+// property hooks, __get/__set and the visibility rules of the caller's scope.
+// A user subclass can redeclare one of Swoole's properties with a hook, so the
+// engine may then return a temporary instead of a stable slot (no pointer to
+// keep), run user code in the middle of an internal operation, or throw from a
+// write. Swoole's own state must never depend on that.
 //
-//   @ownership BORROW : caller keeps the value; Zend adds the reference.
-//   @ownership COPY   : Zend creates a fresh value from the argument.
-//   @refcount         : 0 for the caller (Zend increments its own slot).
+// These helpers locate the property_info of the Swoole class (ce) and use its
+// slot offset. A redeclaration in a subclass shares the slot of the property it
+// overrides, so the offset is stable and no user code is ever invoked. When ce
+// is NULL, or the class does not declare the property, the object's own class
+// is used (e.g. CloseFrame::code read through the Frame class entry); a
+// property that is not declared at all falls back to the dynamic property table.
+//
+// Ownership:
+//   object_get*        BORROW  the returned zval belongs to the object. It stays
+//                              valid until the property is written or the object
+//                              is destroyed. Never write through it.
+//   object_array       BORROW  writable slot, see below.
+//   object_set         COPY    the slot receives its own reference; the caller
+//                              keeps (and must still release) its value.
 // ---------------------------------------------------------------------------
 
-// @ownership BORROW  @refcount 0 (Zend adds it)
-static inline void object_set(zval *obj, const char *name, size_t l_name, zval *zvalue) {
-    zend_update_property(Z_OBJCE_P(obj), Z_OBJ_P(obj), name, l_name, zvalue);
+// @ownership BORROW  Raw slot of a declared (or dynamic) property, or NULL when
+// the object has no such property. The slot may hold IS_UNDEF (unset or
+// uninitialized) or a reference. `info` receives the declaration, NULL for a
+// dynamic property.
+template <typename Find>
+static inline zval *object_slot_impl(zend_object *obj,
+                                     Find find,
+                                     const zend_property_info **info) {
+    zval *zv = find(&obj->ce->properties_info);
+    if (zv) {
+        auto *property_info = static_cast<const zend_property_info *>(Z_PTR_P(zv));
+#ifdef ZEND_ACC_VIRTUAL
+        // A subclass may redeclare the property as virtual; the backing slot lives in an ancestor.
+        while ((property_info->flags & ZEND_ACC_VIRTUAL) && property_info->ce->parent) {
+            zval *parent_zv = find(&property_info->ce->parent->properties_info);
+            if (!parent_zv) {
+                break;
+            }
+            property_info = static_cast<const zend_property_info *>(Z_PTR_P(parent_zv));
+        }
+        if (property_info->flags & (ZEND_ACC_STATIC | ZEND_ACC_VIRTUAL)) {
+#else
+        if (property_info->flags & ZEND_ACC_STATIC) {
+#endif
+            return nullptr;
+        }
+        if (info) {
+            *info = property_info;
+        }
+        return OBJ_PROP(obj, property_info->offset);
+    }
+    if (info) {
+        *info = nullptr;
+    }
+    // Dynamic properties exist only in the properties table, which is created together with the first of them.
+    if (!obj->properties) {
+        return nullptr;
+    }
+    zv = find(obj->properties);
+    if (zv && Z_TYPE_P(zv) == IS_INDIRECT) {
+        zv = Z_INDIRECT_P(zv);
+    }
+    return zv;
+}
+
+static inline zval *object_slot(zend_object *obj,
+                                zend_string *name,
+                                const zend_property_info **info = nullptr) {
+    return object_slot_impl(obj, [name](HashTable *table) { return zend_hash_find(table, name); }, info);
+}
+
+static inline zval *object_slot(
+    zend_object *obj, const char *name, size_t l_name, const zend_property_info **info = nullptr) {
+    return object_slot_impl(
+        obj, [name, l_name](HashTable *table) { return zend_hash_str_find(table, name, l_name); }, info);
+}
+
+// @ownership BORROW  The property value with references resolved. A missing,
+// unset or uninitialized property reads as &EG(uninitialized_zval), a shared
+// read-only IS_NULL: the result is never NULL, but must not be written to.
+static inline zval *object_value(zval *slot) {
+    if (!slot) {
+        return &EG(uninitialized_zval);
+    }
+    ZVAL_DEREF(slot);
+    return Z_TYPE_P(slot) == IS_UNDEF ? &EG(uninitialized_zval) : slot;
+}
+
+static inline zval *object_get(const zval *obj, zend_string *name) {
+    return object_value(object_slot(Z_OBJ_P(obj), name));
+}
+
+static inline zval *object_get(const zval *obj, const char *name, size_t l_name) {
+    return object_value(object_slot(Z_OBJ_P(obj), name, l_name));
+}
+
+static inline zval *object_get(zend_object *obj, const char *name, size_t l_name) {
+    return object_value(object_slot(obj, name, l_name));
+}
+
+// @ownership BORROW  Like object_get(), but NULL (the C pointer) when the
+// property is missing or holds PHP null, for callers that treat both as "not set".
+static inline zval *object_get_not_null(const zval *obj, zend_string *name) {
+    zval *value = object_get(obj, name);
+    return Z_TYPE_P(value) == IS_NULL ? nullptr : value;
+}
+
+static inline zval *object_get_not_null(const zval *obj, const char *name, size_t l_name) {
+    zval *value = object_get(obj, name, l_name);
+    return Z_TYPE_P(value) == IS_NULL ? nullptr : value;
+}
+
+// @ownership BORROW  Returns the property converted to zend_long (0 when it is missing).
+static inline zend_long object_get_long(const zval *obj, zend_string *name) {
+    return zval_get_long(object_get(obj, name));
+}
+
+static inline zend_long object_get_long(const zval *obj, const char *name, size_t l_name) {
+    return zval_get_long(object_get(obj, name, l_name));
+}
+
+static inline zend_long object_get_long(zend_object *obj, const char *name, size_t l_name) {
+    return zval_get_long(object_get(obj, name, l_name));
+}
+
+// @ownership BORROW  Returns the slot of an array property that the caller may
+// modify in place: a missing, unset or non-array value is replaced by an empty
+// array, and a shared (copy-on-write or immutable) array is separated first.
+// The result is never NULL; a property that cannot hold an array is a Swoole
+// declaration bug, not a user error, and aborts like other internal errors.
+zval *object_array_slot(const zval *obj, zend_string *name, const char *c_name, size_t l_name, uint32_t size);
+
+// `size` is the initial capacity used when a new array has to be created.
+static inline zval *object_array(const zval *obj, zend_string *name, uint32_t size = HT_MIN_SIZE) {
+    return object_array_slot(obj, name, nullptr, 0, size);
+}
+
+static inline zval *object_array(const zval *obj, const char *name, size_t l_name, uint32_t size = HT_MIN_SIZE) {
+    return object_array_slot(obj, nullptr, name, l_name, size);
+}
+
+// @ownership BORROW  Resolves an array property once and caches the slot pointer in `cache`
+// (IS_UNDEF means "not resolved yet"). For properties that user code cannot unset or replace
+// afterwards, such as the ones of Swoole\Http\Request, so the pointer stays valid.
+// The cache is a plain pointer copy, not a reference: it must never be released.
+static inline zval *object_array_cached(const zval *obj, zval *cache, zend_string *name, uint32_t size = HT_MIN_SIZE) {
+    if (UNEXPECTED(Z_ISUNDEF_P(cache))) {
+        ZVAL_COPY_VALUE(cache, object_array(obj, name, size));
+    }
+    return cache;
+}
+
+static inline zval *object_array_cached(const zval *obj, zval *cache, const char *name, size_t l_name, uint32_t size = HT_MIN_SIZE) {
+    if (UNEXPECTED(Z_ISUNDEF_P(cache))) {
+        ZVAL_COPY_VALUE(cache, object_array(obj, name, l_name, size));
+    }
+    return cache;
+}
+
+// @ownership COPY  Stores a reference to value in the slot. The write bypasses
+// hooks and __set, but still enforces the declared property type: a mismatch
+// throws a TypeError exactly as an assignment would and returns false.
+// A property that is not declared becomes a dynamic property.
+bool object_write(zend_object *obj, zend_string *name, zval *value);
+
+static inline bool object_write(zend_object *obj, const char *name, size_t l_name, zval *value) {
+    zend_string *key = zend_string_init(name, l_name, 0);
+    bool ok = object_write(obj, key, value);
+    zend_string_release(key);
+    return ok;
+}
+
+// Every property is resolved against the object's own class (Z_OBJCE_P(obj)): a subclass shares its
+// parent's slots, and properties declared only by the subclass are found too.
+// @ownership BORROW  @refcount +1 (the slot owns its own reference)
+static inline bool object_set(zval *obj, zend_string *name, zval *zvalue) {
+    return object_write(Z_OBJ_P(obj), name, zvalue);
+}
+
+static inline bool object_set(zval *obj, const char *name, size_t l_name, zval *zvalue) {
+    return object_write(Z_OBJ_P(obj), name, l_name, zvalue);
+}
+
+static inline bool object_set(zend_object *obj, zend_string *name, zval *zvalue) {
+    return object_write(obj, name, zvalue);
 }
 
 // @ownership COPY  @refcount new
-static inline void object_set(zval *obj, const char *name, size_t l_name, const char *value) {
-    zend_update_property_string(Z_OBJCE_P(obj), Z_OBJ_P(obj), name, l_name, value);
-}
-
-// @ownership COPY  @refcount new
-static inline void object_set(zval *obj, const char *name, size_t l_name, zend_long value) {
-    zend_update_property_long(Z_OBJCE_P(obj), Z_OBJ_P(obj), name, l_name, value);
-}
-
-// @ownership BORROW  @refcount 0 (Zend adds it)
-static inline void object_set(zend_object *obj, zend_string *name, zval *zvalue) {
-    zend_update_property_ex(obj->ce, obj, name, zvalue);
-}
-
-// @ownership BORROW  @refcount 0 (Zend adds it)
-// Note: ZVAL_STR here does NOT copy; write_property() adds the reference.
-static inline void object_set(zend_object *obj, zend_string *name, zend_string *value) {
+static inline bool object_set(zval *obj, const char *name, size_t l_name, const char *value) {
     zval tmp;
-    ZVAL_STR(&tmp, value);
-    zend_update_property_ex(obj->ce, obj, name, &tmp);
+    ZVAL_STRING(&tmp, value);
+    bool ok = object_write(Z_OBJ_P(obj), name, l_name, &tmp);
+    zval_ptr_dtor(&tmp);
+    return ok;
 }
 
 // @ownership COPY  @refcount new
-static inline void object_set(zend_object *obj, zend_string *name, zend_long value) {
+static inline bool object_set(zval *obj, const char *name, size_t l_name, zend_long value) {
     zval tmp;
     ZVAL_LONG(&tmp, value);
-    zend_update_property_ex(obj->ce, obj, name, &tmp);
+    return object_write(Z_OBJ_P(obj), name, l_name, &tmp);
+}
+
+// @ownership BORROW  @refcount +1 (the slot owns its own reference)
+static inline bool object_set(zend_object *obj, zend_string *name, zend_string *value) {
+    zval tmp;
+    ZVAL_STR(&tmp, value);
+    return object_write(obj, name, &tmp);
+}
+
+// @ownership COPY  @refcount new
+static inline bool object_set(zend_object *obj, zend_string *name, zend_long value) {
+    zval tmp;
+    ZVAL_LONG(&tmp, value);
+    return object_write(obj, name, &tmp);
 }
 
 // @ownership BORROW  Returns a persistent pointer into the object's property
-// table, or EG(uninitialized_zval) when absent (matching zend_read_property()).
-// No shared static rv is used, so the pointer never dangles in ZTS builds.
-static inline zval *object_get(zval *obj, const char *name, size_t l_name) {
-    zend_string *key = zend_string_init(name, l_name, 0);
-    zval *property = sw_zend_read_property_ptr(Z_OBJCE_P(obj), obj, key, 1);
-    zend_string_release(key);
-    return property ? property : &EG(uninitialized_zval);
-}
-
+// table, or EG(uninitialized_zval) when absent. Never NULL.
 /**
  * print exception, The virtual machine will not be terminated.
  */

@@ -270,8 +270,8 @@ static PHP_METHOD(swoole_client_async, __destruct) {
 }
 
 static Client *php_swoole_client_async_new(zval *zobject, int port) {
-    zval *ztype = sw_zend_read_property_ex(Z_OBJCE_P(zobject), zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE), 0);
-    if (ztype == nullptr || ZVAL_IS_NULL(ztype)) {
+    zval *ztype = zend::object_get_not_null(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE));
+    if (ztype == nullptr) {
         php_swoole_fatal_error(E_ERROR, "failed to get client type");
         return nullptr;
     }
@@ -340,7 +340,7 @@ static PHP_METHOD(swoole_client_async, connect) {
     // From here on the object owns the client, so every early return releases it through client_release().
     client_obj->cli = cli;
 
-    zval *zset = sw_zend_read_property(swoole_client_async_ce, ZEND_THIS, ZEND_STRL("setting"), 0);
+    zval *zset = zend::object_get(ZEND_THIS, ZEND_STRL("setting"));
     if (zset && ZVAL_IS_ARRAY(zset)) {
         if (!php_swoole_client_check_setting(cli, zset)) {
             client_release(ZEND_THIS, cli);

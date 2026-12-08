@@ -789,8 +789,8 @@ ClientConnectionPool::Key ClientConnectionPool::make_key(
 
 static Client *php_swoole_client_new(
     zval *zobject, const char *host, size_t host_len, int port, const int *socket_flags = nullptr) {
-    zval *ztype = sw_zend_read_property_ex(Z_OBJCE_P(zobject), zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE), 0);
-    if (ztype == nullptr || ZVAL_IS_NULL(ztype)) {
+    zval *ztype = zend::object_get_not_null(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE));
+    if (ztype == nullptr) {
         php_swoole_fatal_error(E_ERROR, "failed to get swoole_client->type");
         return nullptr;
     }
@@ -809,7 +809,7 @@ static Client *php_swoole_client_new(
     Client *cli = nullptr;
     // sendto() can create an unconnected datagram socket, which has no persistent peer.
     if (keep && socket_flags && client_pool.enabled) {
-        auto *id = sw_zend_read_property_not_null_ex(Z_OBJCE_P(zobject), zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_ID), 1);
+        auto *id = zend::object_get_not_null(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_ID));
         key = ClientConnectionPool::make_key(host, host_len, port, socket_type, ssl, id, *socket_flags);
         cli = client_pool.take(key, ssl, *socket_flags).release();
     }
@@ -885,8 +885,7 @@ static PHP_METHOD(swoole_client, set) {
     Z_PARAM_ARRAY(zset)
     ZEND_PARSE_PARAMETERS_END();
 
-    zval *zsetting = sw_zend_read_and_convert_property_array(swoole_client_ce, ZEND_THIS, ZEND_STRL("setting"), 0);
-    SEPARATE_ARRAY(zsetting);
+    zval *zsetting = zend::object_array(ZEND_THIS, ZEND_STRL("setting"));
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
 
     RETURN_TRUE;
@@ -937,8 +936,7 @@ static PHP_METHOD(swoole_client, connect) {
     const bool needs_callback = reused && cli->protocol.get_package_length == php_swoole_length_func;
     if (!reused || needs_callback) {
         zval settings;
-        ZVAL_COPY(&settings,
-                  sw_zend_read_property_ex(swoole_client_ce, ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0));
+        ZVAL_COPY(&settings, zend::object_get(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING)));
         ON_SCOPE_EXIT {
             zval_ptr_dtor(&settings);
         };
@@ -1464,7 +1462,7 @@ bool php_swoole_client_enable_ssl_encryption(Client *cli, zval *zobject) {
     if (cli->enable_ssl_encrypt() != SW_OK) {
         return false;
     }
-    zval *zset = sw_zend_read_property_ex(swoole_client_ce, zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0);
+    zval *zset = zend::object_get(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
     if (ZVAL_IS_ARRAY(zset)) {
         php_swoole_client_check_ssl_setting(cli, zset);
         if (UNEXPECTED(EG(exception))) {
@@ -1565,21 +1563,21 @@ PHP_FUNCTION(swoole_client_select) {
     ZEND_PARSE_PARAMETERS_END();
 
     // The three arrays are merged into one pollfd list, so the upper bound is the sum of their lengths.
-    size_t maxevents = (size_t) php_swoole_array_length_safe(r_array) + php_swoole_array_length_safe(w_array) +
-                       php_swoole_array_length_safe(e_array);
+    size_t maxevents = (size_t) zend::array_count_safe(r_array) + zend::array_count_safe(w_array) +
+                       zend::array_count_safe(e_array);
     if (maxevents == 0) {
         php_swoole_fatal_error(E_WARNING, "no resource arrays were passed to select");
         RETURN_FALSE;
     }
     auto *fds = static_cast<struct pollfd *>(ecalloc(maxevents, sizeof(struct pollfd)));
 
-    if (r_array != nullptr && php_swoole_array_length(r_array) > 0) {
+    if (r_array != nullptr && zend::array_count(r_array) > 0) {
         index = client_poll_add(r_array, index, fds, POLLIN);
     }
-    if (w_array != nullptr && php_swoole_array_length(w_array) > 0) {
+    if (w_array != nullptr && zend::array_count(w_array) > 0) {
         index = client_poll_add(w_array, index, fds, POLLOUT);
     }
-    if (e_array != nullptr && php_swoole_array_length(e_array) > 0) {
+    if (e_array != nullptr && zend::array_count(e_array) > 0) {
         index = client_poll_add(e_array, index, fds, POLLHUP);
     }
     if (index == 0) {
@@ -1598,13 +1596,13 @@ PHP_FUNCTION(swoole_client_select) {
         RETURN_FALSE;
     }
 
-    if (r_array != nullptr && php_swoole_array_length(r_array) > 0) {
+    if (r_array != nullptr && zend::array_count(r_array) > 0) {
         client_poll_wait(r_array, fds, index, retval, POLLIN);
     }
-    if (w_array != nullptr && php_swoole_array_length(w_array) > 0) {
+    if (w_array != nullptr && zend::array_count(w_array) > 0) {
         client_poll_wait(w_array, fds, index, retval, POLLOUT);
     }
-    if (e_array != nullptr && php_swoole_array_length(e_array) > 0) {
+    if (e_array != nullptr && zend::array_count(e_array) > 0) {
         client_poll_wait(e_array, fds, index, retval, POLLHUP);
     }
     efree(fds);

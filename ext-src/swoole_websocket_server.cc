@@ -201,31 +201,27 @@ bool FrameObject::pack(String *buffer) {
 FrameObject::FrameObject(zval *zdata, zend_long _opcode, zend_long _flags, zend_long _code) {
     if (Z_TYPE_P(zdata) == IS_OBJECT && instanceof_function(Z_OBJCE_P(zdata), swoole_websocket_frame_ce)) {
         zval *ztmp = nullptr;
-        if ((ztmp = sw_zend_read_property_ex(swoole_websocket_frame_ce, zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_OPCODE), 1))) {
+        if ((ztmp = zend::object_get_not_null(zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_OPCODE)))) {
             opcode = zval_get_long(ztmp);
         } else {
             opcode = OPCODE_TEXT;
         }
         if (opcode == OPCODE_CLOSE) {
-            if ((ztmp = sw_zend_read_property_not_null_ex(
-                     swoole_websocket_frame_ce, zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_CODE), 1))) {
+            if ((ztmp = zend::object_get_not_null(zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_CODE)))) {
                 code = zval_get_long(ztmp);
             } else {
                 code = CLOSE_NORMAL;
             }
-            data = sw_zend_read_property_not_null_ex(
-                swoole_websocket_frame_ce, zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_REASON), 1);
+            data = zend::object_get_not_null(zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_REASON));
         } else {
-            data =
-                sw_zend_read_property_not_null_ex(swoole_websocket_frame_ce, zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), 1);
+            data = zend::object_get_not_null(zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_DATA));
         }
-        if ((ztmp = sw_zend_read_property_ex(swoole_websocket_frame_ce, zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_FLAGS), 1))) {
+        if ((ztmp = zend::object_get_not_null(zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_FLAGS)))) {
             flags = zval_get_long(ztmp) & FLAGS_ALL;
         } else {
             flags = 0;
         }
-        if ((ztmp = sw_zend_read_property_not_null_ex(
-                 swoole_websocket_frame_ce, zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_FINISH), 1))) {
+        if ((ztmp = zend::object_get_not_null(zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_FINISH)))) {
             if (zval_is_true(ztmp)) {
                 sw_set_bit(flags, WebSocket::FLAG_FIN);
             } else {

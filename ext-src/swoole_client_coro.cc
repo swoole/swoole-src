@@ -193,7 +193,7 @@ static sw_inline SocketImpl *client_coro_get_socket_for_connect(zval *zobject, i
         return nullptr;
     }
 
-    zval *ztype = sw_zend_read_property(swoole_client_coro_ce, zobject, ZEND_STRL("type"), 1);
+    zval *ztype = zend::object_get(zobject, ZEND_STRL("type"));
     auto socket_type = php_swoole_client_get_type(zval_get_long(ztype));
     if (NetSocket::is_tcp(socket_type) && !Address::verify_port(port, true)) {
         php_swoole_fatal_error(E_WARNING, "The port is invalid");
@@ -205,8 +205,8 @@ static sw_inline SocketImpl *client_coro_get_socket_for_connect(zval *zobject, i
         return nullptr;
     }
     client->socket = sock;
-    zval *zset = sw_zend_read_property_ex(swoole_client_coro_ce, zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0);
-    if (zset && ZVAL_IS_ARRAY(zset)) {
+    zval *zset = zend::object_get(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
+    if (ZVAL_IS_ARRAY(zset)) {
         if (!php_swoole_socket_set(sock, zset)) {
             sock->close();
             return nullptr;
@@ -252,8 +252,7 @@ static PHP_METHOD(swoole_client_coro, set) {
         php_swoole_throw_setting_exception("failed to apply coroutine client settings");
         RETURN_THROWS();
     }
-    zval *zsetting = sw_zend_read_and_convert_property_array(swoole_client_coro_ce, ZEND_THIS, ZEND_STRL("setting"), 0);
-    SEPARATE_ARRAY(zsetting);
+    zval *zsetting = zend::object_array(ZEND_THIS, ZEND_STRL("setting"));
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
     RETURN_TRUE;
 }
@@ -601,8 +600,8 @@ static PHP_METHOD(swoole_client_coro, enableSSL) {
         php_swoole_socket_set_error_properties(ZEND_THIS, EISCONN);
         RETURN_FALSE;
     }
-    zval *zset = sw_zend_read_property_ex(swoole_client_coro_ce, ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0);
-    if (php_swoole_array_length_safe(zset) > 0) {
+    zval *zset = zend::object_get(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
+    if (zend::array_count_safe(zset) > 0) {
         if (!php_swoole_socket_set_ssl(cli, zset)) {
             RETURN_THROWS();
         }

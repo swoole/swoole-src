@@ -857,7 +857,7 @@ static zval *php_swoole_server_add_port(ServerObject *server_object, ListenPort 
 
     do {
         zval *zserv = php_swoole_server_zval_ptr(serv);
-        zval *zports = sw_zend_read_and_convert_property_array(Z_OBJCE_P(zserv), zserv, ZEND_STRL("ports"), 0);
+        zval *zports = zend::object_array(zserv, ZEND_STRL("ports"));
         (void) add_next_index_zval(zports, zport);
     } while (false);
 
@@ -940,7 +940,7 @@ bool ServerObject::on_before_start() {
      */
     zend_update_property_long(get_ce(), Z_OBJ_P(zobject), ZEND_STRL("master_pid"), getpid());
 
-    zval *zsetting = sw_zend_read_and_convert_property_array(get_ce(), zobject, ZEND_STRL("setting"), 0);
+    zval *zsetting = zend::object_array(zobject, ZEND_STRL("setting"));
     SEPARATE_ARRAY(zsetting);
 
     if (!zend_hash_str_exists(Z_ARRVAL_P(zsetting), ZEND_STRL("worker_num"))) {
@@ -1012,10 +1012,9 @@ bool ServerObject::on_before_start() {
 
     for (size_t i = 1; i < property->ports.size(); i++) {
         zval *zport = property->ports.at(i);
-        zval *zport_setting =
-            sw_zend_read_property_ex(swoole_server_port_ce, zport, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0);
+        zval *zport_setting = zend::object_get_not_null(zport, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
         // use swoole_server->setting
-        if (zport_setting == nullptr || ZVAL_IS_NULL(zport_setting)) {
+        if (zport_setting == nullptr) {
             zval retval;
             sw_zend_call_method_with_1_params(zport, swoole_server_port_ce, nullptr, "set", &retval, zsetting);
             if (UNEXPECTED(EG(exception))) {
@@ -1485,7 +1484,7 @@ static int php_swoole_server_onFinish(Server *serv, EventData *req) {
         server_object->property->task_coroutine_map.erase(task_co_iterator);
         serv->complete_task();
 
-        if (php_swoole_array_length(task_co->result) == task_co->count) {
+        if (zend::array_count(task_co->result) == task_co->count) {
             task_co->co->resume();
         }
         return SW_OK;
@@ -2718,7 +2717,7 @@ static PHP_METHOD(swoole_server, set) try {
         RETURN_FALSE;
     }
 
-    zval *zsetting = sw_zend_read_and_convert_property_array(swoole_server_ce, ZEND_THIS, ZEND_STRL("setting"), 0);
+    zval *zsetting = zend::object_array(ZEND_THIS, ZEND_STRL("setting"));
     SEPARATE_ARRAY(zsetting);
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
 
@@ -3573,7 +3572,7 @@ static void php_swoole_server_task_restore_keys(zval *tasks, zval *result) {
 // unfinished batch, not a dispatch failure. The common caller supplies false for missing results.
 static bool php_swoole_server_task_wait_sync(Server *serv, zval *tasks, zval *return_value, double timeout) {
     auto indexed_tasks = php_swoole_server_task_indexed_array(tasks);
-    Server::MultiTask mt(php_swoole_array_length(tasks));
+    Server::MultiTask mt(zend::array_count(tasks));
     uint32_t received = 0;
     mt.pack = [&indexed_tasks](uint16_t i, EventData *buf) {
         return php_swoole_server_task_pack(zend::array_get(indexed_tasks.ptr(), (zend_ulong) i), buf);
@@ -3600,7 +3599,7 @@ static bool php_swoole_server_task_wait_sync(Server *serv, zval *tasks, zval *re
 // must disappear before this stack-owned TaskCo and its id list go out of scope.
 static bool php_swoole_server_task_wait_coroutine(
     Server *serv, ServerObject *server_object, zval *tasks, zval *return_value, double timeout) {
-    const uint32_t n_task = php_swoole_array_length(tasks);
+    const uint32_t n_task = zend::array_count(tasks);
     auto *list = static_cast<TaskId *>(ecalloc(n_task, sizeof(TaskId)));
     if (list == nullptr) {
         return false;
@@ -3681,7 +3680,7 @@ static void php_swoole_server_task_wait_multi(INTERNAL_FUNCTION_PARAMETERS) {
     if (php_swoole_server_task_check_param(serv, -1) < 0) {
         RETURN_FALSE;
     }
-    const uint32_t n_task = php_swoole_array_length(ztasks);
+    const uint32_t n_task = zend::array_count(ztasks);
     if (n_task >= SW_MAX_CONCURRENT_TASK) {
         php_swoole_fatal_error(E_WARNING, "too many concurrent tasks");
         RETURN_FALSE;

@@ -351,8 +351,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
          (body && length >= compression_min_length));
     bool vary_contains_encoding = false;
 #endif
-    zval *zheader =
-        sw_zend_read_property_ex(swoole_http_response_ce, &response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER), 0);
+    zval *zheader = zend::object_get(&response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
     if (ZVAL_IS_ARRAY(zheader)) {
 #ifdef SW_HAVE_COMPRESSION
         zend_string *content_type = nullptr;
@@ -466,8 +465,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
     }
 
     // http cookies
-    zval *zcookie =
-        sw_zend_read_property_ex(swoole_http_response_ce, &response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE), 0);
+    zval *zcookie = zend::object_get(&response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE));
     if (ZVAL_IS_ARRAY(zcookie)) {
         zval *zvalue;
         SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(zcookie), zvalue) {
@@ -547,9 +545,8 @@ ssize_t HttpContext::build_trailer(String *http_buffer) const {
     size_t l_buf = sw_tg_buffer()->size;
     ssize_t ret = 0;
 
-    zval *ztrailer =
-        sw_zend_read_property_ex(swoole_http_response_ce, &response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER), 0);
-    uint32_t size = php_swoole_array_length_safe(ztrailer);
+    zval *ztrailer = zend::object_get(&response.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TRAILER));
+    uint32_t size = zend::array_count_safe(ztrailer);
 
     if (size > 0) {
         const char *key;
@@ -729,12 +726,12 @@ static PHP_METHOD(swoole_http_response, initHeader) {
         RETURN_FALSE;
     }
     zval *zresponse_object = &ctx->response.zobject;
-    swoole_http_init_and_read_property(
-        swoole_http_response_ce, zresponse_object, &ctx->response.zheader, ZEND_STRL("header"));
-    swoole_http_init_and_read_property(
-        swoole_http_response_ce, zresponse_object, &ctx->response.zcookie, ZEND_STRL("cookie"));
-    swoole_http_init_and_read_property(
-        swoole_http_response_ce, zresponse_object, &ctx->response.ztrailer, ZEND_STRL("trailer"));
+    zend::object_array_cached(
+        zresponse_object, &ctx->response.zheader, ZEND_STRL("header"));
+    zend::object_array_cached(
+        zresponse_object, &ctx->response.zcookie, ZEND_STRL("cookie"));
+    zend::object_array_cached(
+        zresponse_object, &ctx->response.ztrailer, ZEND_STRL("trailer"));
     RETURN_TRUE;
 }
 
@@ -795,8 +792,7 @@ bool HttpContext::send_file(zend_string *file, off_t offset, size_t length, bool
         return swoole_http2_server_send_file(this, file, offset, length);
     }
 
-    zval *zheader =
-        sw_zend_read_and_convert_property_array(swoole_http_response_ce, &response.zobject, ZEND_STRL("header"), 0);
+    zval *zheader = zend::object_array(&response.zobject, ZEND_STRL("header"));
     if (!zend_hash_str_exists(Z_ARRVAL_P(zheader), ZEND_STRL("Content-Type"))) {
         auto mime_type = swoole::mime_type::get({file->val, file->len});
         add_assoc_stringl(zheader, "Content-Type", mime_type.c_str(), mime_type.length());
@@ -1065,8 +1061,8 @@ bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool form
         return false;
     }
 
-    zval *zheader = swoole_http_init_and_read_property(
-        swoole_http_response_ce, &response.zobject, &response.zheader, ZEND_STRL("header"));
+    zval *zheader = zend::object_array_cached(
+        &response.zobject, &response.zheader, ZEND_STRL("header"));
     if (format) {
         swoole_strlcpy(sw_tg_buffer()->str, k, SW_HTTP_HEADER_KEY_SIZE);
         if (http2) {
@@ -1221,8 +1217,8 @@ static bool inline http_response_create_cookie(HttpCookie *cookie, zval *zobject
     }
 
     add_next_index_str(
-        swoole_http_init_and_read_property(
-            swoole_http_response_ce, &ctx->response.zobject, &ctx->response.zcookie, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE)),
+        zend::object_array_cached(
+            &ctx->response.zobject, &ctx->response.zcookie, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE)),
         cookie_str);
 
     return true;
@@ -1385,8 +1381,8 @@ static PHP_METHOD(swoole_http_response, trailer) {
         php_swoole_error(E_WARNING, "trailer key is too long");
         RETURN_FALSE;
     }
-    zval *ztrailer = swoole_http_init_and_read_property(
-        swoole_http_response_ce, &ctx->response.zobject, &ctx->response.ztrailer, ZEND_STRL("trailer"));
+    zval *ztrailer = zend::object_array_cached(
+        &ctx->response.zobject, &ctx->response.ztrailer, ZEND_STRL("trailer"));
     swoole_strlcpy(key_buf, k, sizeof(key_buf));
     swoole_strtolower(key_buf, klen);
     if (UNEXPECTED(!v)) {

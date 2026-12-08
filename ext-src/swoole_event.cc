@@ -351,12 +351,12 @@ swSocketFd php_swoole_convert_to_fd(zval *zsocket) {
     case IS_OBJECT: {
         zval *zfd = nullptr;
         if (sw_zval_is_co_socket(zsocket)) {
-            zfd = sw_zend_read_property_ex(Z_OBJCE_P(zsocket), zsocket, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), 0);
+            zfd = zend::object_get(zsocket, SW_ZSTR_KNOWN(SW_ZEND_STR_FD));
         } else if (sw_zval_is_client(zsocket)) {
-            zfd = sw_zend_read_property_ex(Z_OBJCE_P(zsocket), zsocket, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCK), 0);
+            zfd = zend::object_get(zsocket, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCK));
 #ifndef _WIN32
         } else if (sw_zval_is_process(zsocket)) {
-            zfd = sw_zend_read_property_ex(Z_OBJCE_P(zsocket), zsocket, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPE), 0);
+            zfd = zend::object_get(zsocket, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPE));
 #endif
 #ifdef SWOOLE_SOCKETS_SUPPORT
         } else if (sw_zval_is_php_socket(zsocket)) {

@@ -695,7 +695,7 @@ void php_swoole_process_rshutdown() {
 }
 
 int php_swoole_process_start(Worker *process, zval *zobject) {
-    zval *zcallback = sw_zend_read_property_ex(swoole_process_ce, zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_CALLBACK), 0);
+    zval *zcallback = zend::object_get(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_CALLBACK));
     auto fci_cache = sw_callable_create(zcallback);
     if (!fci_cache) {
         return SW_ERR;
@@ -956,7 +956,7 @@ static PHP_METHOD(swoole_process, exec) {
         RETURN_FALSE;
     }
 
-    int exec_argc = php_swoole_array_length(args);
+    int exec_argc = zend::array_count(args);
     char **exec_args = (char **) emalloc(sizeof(char *) * (exec_argc + 2));
 
     zval *value = nullptr;

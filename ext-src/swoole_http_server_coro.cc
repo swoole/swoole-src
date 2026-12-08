@@ -414,8 +414,7 @@ static PHP_METHOD(swoole_http_server_coro, __construct) {
     // check ssl
     if (ssl) {
         /* we have to call ssl_check_context after user setProtocols */
-        zval *zsettings =
-            sw_zend_read_and_convert_property_array(swoole_http_server_coro_ce, ZEND_THIS, ZEND_STRL("settings"), 0);
+        zval *zsettings = zend::object_array(ZEND_THIS, ZEND_STRL("settings"));
         add_assoc_bool(zsettings, "open_ssl", 1);
         sock->enable_ssl_encrypt();
     }
@@ -452,9 +451,7 @@ static PHP_METHOD(swoole_http_server_coro, set) {
     Z_PARAM_ARRAY(zset)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    zval *zsettings =
-        sw_zend_read_and_convert_property_array(swoole_http_server_coro_ce, ZEND_THIS, ZEND_STRL("settings"), 0);
-    SEPARATE_ARRAY(zsettings);
+    zval *zsettings = zend::object_array(ZEND_THIS, ZEND_STRL("settings"));
     php_array_merge(Z_ARRVAL_P(zsettings), Z_ARRVAL_P(zset));
     RETURN_TRUE;
 }
@@ -488,8 +485,7 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
     efree(func_name);
 
     /* check settings */
-    zval *zsettings =
-        sw_zend_read_and_convert_property_array(swoole_http_server_coro_ce, ZEND_THIS, ZEND_STRL("settings"), 0);
+    zval *zsettings = zend::object_array(ZEND_THIS, ZEND_STRL("settings"));
     if (!php_swoole_socket_set(hs->socket, zsettings)) {
         zend_update_property_long(swoole_http_server_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), EINVAL);
         zend_update_property_string(

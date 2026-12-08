@@ -444,33 +444,6 @@ extern zend_class_entry *swoole_http_cookie_ce;
 swoole::http::Context *swoole_http_context_new(swoole::SessionId fd);
 swoole::http::Cookie *php_swoole_http_get_cooke_safety(const zval *zobject);
 
-/**
- *  These class properties cannot be modified by the user before assignment, such as Swoole\\Http\\Request.
- *  So we can use this function to init property.
- */
-static sw_inline zval *swoole_http_init_and_read_property(
-    const zend_class_entry *ce, const zval *zobject, zval *zproperty_store, zend_string *name, int size = HT_MIN_SIZE) {
-    if (UNEXPECTED(Z_ISUNDEF_P(zproperty_store))) {
-        zval *zv = zend_hash_find(&ce->properties_info, name);
-        auto *property_info = (zend_property_info *) Z_PTR_P(zv);
-        zval *property = OBJ_PROP(Z_OBJ_P(zobject), property_info->offset);
-        array_init_size(property, size);
-        ZVAL_COPY_VALUE(zproperty_store, property);
-    }
-    return zproperty_store;
-}
-
-static sw_inline zval *swoole_http_init_and_read_property(
-    zend_class_entry *ce, const zval *zobject, zval *zproperty_store, const char *name, size_t name_len) {
-    if (UNEXPECTED(Z_ISUNDEF_P(zproperty_store))) {
-        // Notice: swoole http server properties can not be unset anymore, so we can read it without checking
-        zval rv, *property = zend_read_property(ce, Z_OBJ_P(zobject), name, name_len, false, &rv);
-        array_init(property);
-        ZVAL_COPY_VALUE(zproperty_store, property);
-    }
-    return zproperty_store;
-}
-
 static sw_inline bool swoole_http_has_crlf(const char *value, size_t length) {
     /* new line/NUL character safety check */
     for (size_t i = 0; i < length; i++) {

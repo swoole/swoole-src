@@ -633,20 +633,11 @@ static sw_inline zend_string *sw_zend_string_recycle(zend_string *s, size_t allo
 
 //----------------------------------Array API------------------------------------
 
-#define php_swoole_array_length(zarray) zend_hash_num_elements(Z_ARRVAL_P(zarray))
 // Use strlen(), NOT sizeof(str)-1: the latter only works for string literals and
 // silently becomes the pointer size (8) when str is a const char* variable.
 // Compiler folds strlen() of a literal into a constant, so there is no cost.
 #define php_swoole_array_get_value(ht, str, v) ((v = zend_hash_str_find(ht, str, strlen(str))) && !ZVAL_IS_NULL(v))
 #define php_swoole_array_get_value_ex(ht, str, v) ((v = zend_hash_str_find(ht, str, strlen(str))) && !ZVAL_IS_NULL(v))
-
-static sw_inline int php_swoole_array_length_safe(zval *zarray) {
-    if (zarray && ZVAL_IS_ARRAY(zarray)) {
-        return php_swoole_array_length(zarray);
-    } else {
-        return 0;
-    }
-}
 
 void php_swoole_sha1(const char *str, int _len, uchar *digest);
 void php_swoole_sha256(const char *str, int _len, uchar *digest);
@@ -669,20 +660,6 @@ void php_swoole_sha256(const char *str, int _len, uchar *digest);
 #define SW_HASHTABLE_FOREACH_END()                                                                                     \
     }                                                                                                                  \
     ZEND_HASH_FOREACH_END();
-
-static sw_inline void add_assoc_ulong_safe_ex(zval *arg, const char *key, size_t key_len, zend_ulong value) {
-    if (sw_likely(value <= ZEND_LONG_MAX)) {
-        add_assoc_long_ex(arg, key, key_len, value);
-    } else {
-        char buf[MAX_LENGTH_OF_LONG + 1];
-        size_t len = sw_snprintf(buf, sizeof(buf), ZEND_ULONG_FMT, value);
-        add_assoc_stringl_ex(arg, key, key_len, buf, len);
-    }
-}
-
-static sw_inline void add_assoc_ulong_safe(zval *arg, const char *key, zend_ulong value) {
-    add_assoc_ulong_safe_ex(arg, key, strlen(key), value);
-}
 
 //----------------------------------Class API------------------------------------
 
@@ -845,121 +822,9 @@ static sw_inline void sw_zend_class_unset_property_deny(zend_object *object, zen
     std_object_handlers.unset_property(object, member, cache_slot);
 }
 
-// @ownership BORROW  Returns a persistent pointer into the object's property
-// table (declared or dynamic), or NULL when absent or when the value only
-// exists as a temporary produced by the engine.
-//
-// Go through the engine's zend_read_property_ex() so visibility, inheritance
-// and magic accessors (__get / property hooks) are resolved exactly as PHP
-// would -- do not hand-roll zend_get_property_offset(). The caller-supplied rv
-// is the discriminator: when the engine returns &rv, the value was copied into
-// our stack temporary and no stable slot exists, so returning that address
-// would dangle once this inline function returns. Release it and return NULL.
-// EG(uninitialized_zval) likewise means "no such property" under this contract.
-// silent is forwarded to the engine (BP_VAR_IS vs BP_VAR_R) so callers keep
-// control over whether an undefined property emits a notice.
-static sw_inline zval *sw_zend_read_property_ptr(zend_class_entry *ce,
-                                                zval *obj,
-                                                zend_string *name,
-                                                int silent) {
-    zval rv;
-    ZVAL_UNDEF(&rv);
-    zval *property = zend_read_property_ex(ce ? ce : Z_OBJCE_P(obj), Z_OBJ_P(obj), name, silent, &rv);
-    if (UNEXPECTED(property == &rv)) {
-        zval_ptr_dtor(&rv);
-        return nullptr;
-    }
-    if (UNEXPECTED(property == &EG(uninitialized_zval))) {
-        return nullptr;
-    }
-    return property;
-}
-
-static sw_inline zval *sw_zend_read_property(zend_class_entry *ce, zval *obj, const char *s, size_t len, int silent) {
-    zend_string *name = zend_string_init(s, len, 0);
-    zval *property = sw_zend_read_property_ptr(ce, obj, name, silent);
-    if (UNEXPECTED(property == nullptr || Z_TYPE_P(property) == IS_UNDEF)) {
-        // Initialise a missing/uninitialised property to NULL, then re-read.
-        zend_update_property_null(ce, Z_OBJ_P(obj), s, len);
-        property = sw_zend_read_property_ptr(ce, obj, name, silent);
-    }
-    zend_string_release(name);
-    return property;
-}
-
-static sw_inline void sw_zend_update_property_null_ex(zend_class_entry *scope, zval *object, zend_string *s) {
-    zval tmp;
-
-    ZVAL_NULL(&tmp);
-    zend_update_property_ex(scope, Z_OBJ_P(object), s, &tmp);
-}
-
-static sw_inline zval *sw_zend_read_property_ex(zend_class_entry *ce,
-                                                const zval *zobject,
-                                                zend_string *name,
-                                                int silent) {
-    // Same contract as sw_zend_read_property_ptr(): a stable slot or NULL.
-    // The old hand-rolled properties_info lookup could not resolve properties
-    // declared in a subclass (e.g. CloseFrame::code read via the Frame scope).
-    return sw_zend_read_property_ptr(ce, const_cast<zval *>(zobject), name, silent);
-}
-
-// @ownership BORROW  Returns NULL for missing/NULL/UNDEF properties. Uses the
-// property-table helper so the returned pointer is never a dangling stack rv.
-static sw_inline zval *sw_zend_read_property_not_null(
-    zend_class_entry *ce, zval *obj, const char *s, size_t len, int silent) {
-    zend_string *name = zend_string_init(s, len, 0);
-    zval *property = sw_zend_read_property_ptr(ce, obj, name, silent);
-    zend_string_release(name);
-    if (!property) {
-        return nullptr;
-    }
-    zend_uchar type = Z_TYPE_P(property);
-    return (type == IS_NULL || UNEXPECTED(type == IS_UNDEF)) ? nullptr : property;
-}
-
-static sw_inline zval *sw_zend_read_property_not_null_ex(zend_class_entry *ce, zval *obj, zend_string *s, int silent) {
-    zval *property = sw_zend_read_property_ptr(ce, obj, s, silent);
-    if (!property) {
-        return nullptr;
-    }
-    zend_uchar type = Z_TYPE_P(property);
-    return (type == IS_NULL || UNEXPECTED(type == IS_UNDEF)) ? nullptr : property;
-}
-
-static sw_inline zval *sw_zend_update_and_read_property_array(zend_class_entry *ce,
-                                                              zval *obj,
-                                                              const char *s,
-                                                              size_t len) {
-    zval ztmp;
-    array_init(&ztmp);
-    zend_update_property(ce, Z_OBJ_P(obj), s, len, &ztmp);
-    zval_ptr_dtor(&ztmp);
-    return zend_read_property(ce, Z_OBJ_P(obj), s, len, true, &ztmp);
-}
-
-static sw_inline zval *sw_zend_read_and_convert_property_array(
-    zend_class_entry *ce, zval *obj, const char *s, size_t len, int silent) {
-    zval rv, *property = zend_read_property(ce, Z_OBJ_P(obj), s, len, silent, &rv);
-    if (Z_TYPE_P(property) != IS_ARRAY) {
-        // NOTICE: if user unset the property, zend_read_property will return uninitialized_zval instead of NULL pointer
-        if (UNEXPECTED(property == &EG(uninitialized_zval))) {
-            property = sw_zend_update_and_read_property_array(ce, obj, s, len);
-        } else {
-            zval_ptr_dtor(property);
-            array_init(property);
-        }
-    } else {
-        // Callers write into the array; a user-assigned `[]` is the immutable shared empty array.
-        SEPARATE_ARRAY(property);
-    }
-
-    return property;
-}
-
 #define SW_RETURN_PROPERTY(name)                                                                                       \
     do {                                                                                                               \
-        RETURN_ZVAL(sw_zend_read_property(Z_OBJCE_P(ZEND_THIS), ZEND_THIS, ZEND_STRL(name), 0), 1, 0);                 \
+        RETURN_COPY(zend::object_get(ZEND_THIS, ZEND_STRL(name)));                              \
     } while (0)
 
 #define RETURN_SW_STRING(buf)                                                                                          \

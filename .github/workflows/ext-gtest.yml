@@ -95,8 +95,16 @@ jobs:
           cmake --build build --target ext-tests --parallel "${SWOOLE_BUILD_JOBS}" --verbose || exit 1
           test -x build/bin/ext-tests || { echo "ext-tests binary missing" >&2; exit 1; }
 
+      # swoole.so references socket_ce, which a shared sockets.so exports. The dynamic loader
+      # resolves it at process start, before PHP could load the extension, so preload sockets.so
+      # when libphp does not already provide the symbol.
       - name: Run ext-src gtest
         env:
           USE_ZEND_ALLOC: "0"
           ASAN_OPTIONS: detect_leaks=0
-        run: ./build/bin/ext-tests --gtest_color=no
+        run: |
+          sockets_so="$(php -r 'echo ini_get("extension_dir");')/sockets.so"
+          if ! nm -D "${PHP_EMBED_LIB}" | grep -q ' socket_ce$' && [[ -f "${sockets_so}" ]]; then
+            export LD_PRELOAD="${sockets_so}"
+          fi
+          ./build/bin/ext-tests --gtest_color=no

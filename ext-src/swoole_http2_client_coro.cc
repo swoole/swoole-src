@@ -622,7 +622,7 @@ bool Client::connect() {
     socket_->protocol.get_package_length = Http2::get_frame_length;
 
     if (!apply_setting(
-            sw_zend_read_property_ex(swoole_http2_client_coro_ce, zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0))) {
+            zend::object_get(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING)))) {
         close();
         return false;
     }
@@ -753,13 +753,12 @@ bool Client::close_if_drained() {
 
     // Closing can wake other socket operations, which can overwrite the peer's GOAWAY diagnostic.
     auto *object = Z_OBJ_P(zobject);
-    zval rv;
-    zend::Variable error(zend_read_property(swoole_http2_client_coro_ce, object, ZEND_STRL("errCode"), 1, &rv));
-    zend::Variable message(zend_read_property(swoole_http2_client_coro_ce, object, ZEND_STRL("errMsg"), 1, &rv));
+    zend::Variable error(zend::object_get(object, ZEND_STRL("errCode")));
+    zend::Variable message(zend::object_get(object, ZEND_STRL("errMsg")));
     cancel_drain_timer();
     close();
-    zend_update_property(swoole_http2_client_coro_ce, object, ZEND_STRL("errCode"), error.ptr());
-    zend_update_property(swoole_http2_client_coro_ce, object, ZEND_STRL("errMsg"), message.ptr());
+    zend::object_write(object, ZEND_STRL("errCode"), error.ptr());
+    zend::object_write(object, ZEND_STRL("errMsg"), message.ptr());
     return true;
 }
 
@@ -1550,9 +1549,7 @@ static PHP_METHOD(swoole_http2_client_coro, set) {
         RETURN_THROWS();
     }
 
-    zval *zsetting =
-        sw_zend_read_and_convert_property_array(swoole_http2_client_coro_ce, ZEND_THIS, ZEND_STRL("setting"), 0);
-    SEPARATE_ARRAY(zsetting);
+    zval *zsetting = zend::object_array(ZEND_THIS, ZEND_STRL("setting"));
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
 
     RETURN_TRUE;
@@ -1610,12 +1607,9 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
     zval *zset_cookie_headers = nullptr;
     if (stream) {
         zresponse = &stream->zresponse;
-        zheaders =
-            sw_zend_read_and_convert_property_array(swoole_http2_response_ce, zresponse, ZEND_STRL("headers"), 0);
-        zcookies =
-            sw_zend_read_and_convert_property_array(swoole_http2_response_ce, zresponse, ZEND_STRL("cookies"), 0);
-        zset_cookie_headers = sw_zend_read_and_convert_property_array(
-            swoole_http2_response_ce, zresponse, ZEND_STRL("set_cookie_headers"), 0);
+        zheaders = zend::object_array(zresponse, ZEND_STRL("headers"));
+        zcookies = zend::object_array(zresponse, ZEND_STRL("cookies"));
+        zset_cookie_headers = zend::object_array(zresponse, ZEND_STRL("set_cookie_headers"));
     }
 
     /* RFC 7540 sec 8.1: the initial response HEADERS frame carries the :status pseudo-header;
@@ -1702,8 +1696,7 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
                 // trailing HEADERS frame additionally feeds the separate "trailers" view.
                 if (stream->header_block_is_trailers) {
                     if (ztrailers == nullptr) {
-                        ztrailers = sw_zend_read_and_convert_property_array(
-                            swoole_http2_response_ce, zresponse, ZEND_STRL("trailers"), 0);
+                        ztrailers = zend::object_array(zresponse, ZEND_STRL("trailers"));
                     }
                     add_assoc_stringl_ex(ztrailers, (char *) nv.name, nv.namelen, (char *) nv.value, nv.valuelen);
                 }
@@ -1731,11 +1724,11 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
 }
 
 ssize_t Client::build_header(zval *zrequest, SocketImpl *socket, String *&buffer) {
-    zval *zmethod = sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_METHOD), 0);
-    zval *zpath = sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_PATH), 0);
-    zval *zheaders = sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADERS), 0);
-    zval *zcookies = sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIES), 0);
-    HeaderSet headers(8 + php_swoole_array_length_safe(zheaders) + php_swoole_array_length_safe(zcookies));
+    zval *zmethod = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_METHOD));
+    zval *zpath = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_PATH));
+    zval *zheaders = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADERS));
+    zval *zcookies = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIES));
+    HeaderSet headers(8 + zend::array_count_safe(zheaders) + zend::array_count_safe(zcookies));
     bool find_host = false;
 
     if (Z_TYPE_P(zmethod) != IS_STRING || Z_STRLEN_P(zmethod) == 0) {
@@ -1998,13 +1991,11 @@ uint32_t Client::send_request(zval *zrequest) {
     }
     auto *socket = socket_;
 
-    zval *zheaders =
-        sw_zend_read_and_convert_property_array(swoole_http2_request_ce, zrequest, ZEND_STRL("headers"), 0);
-    zval *zdata = sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), 0);
-    zval *zpipeline =
-        sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPELINE), 0);
-    zval ztmp, *zuse_pipeline_read = zend_read_property_ex(
-                   Z_OBJCE_P(zrequest), Z_OBJ_P(zrequest), SW_ZSTR_KNOWN(SW_ZEND_STR_USE_PIPELINE_READ), true, &ztmp);
+    zval *zheaders = zend::object_array(zrequest, ZEND_STRL("headers"));
+    zval *zdata = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_DATA));
+    zval *zpipeline = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPELINE));
+    zval *zuse_pipeline_read =
+        zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_USE_PIPELINE_READ));
     bool is_data_empty = Z_TYPE_P(zdata) == IS_STRING ? Z_STRLEN_P(zdata) == 0 : !zval_is_true(zdata);
 
     smart_str formstr_s = {};
@@ -2035,7 +2026,7 @@ uint32_t Client::send_request(zval *zrequest) {
 
 #ifdef SW_HAVE_ZLIB
     // Capture the method before header value conversions can run PHP code and mutate the request.
-    zval *zmethod = sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_METHOD), 0);
+    zval *zmethod = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_METHOD));
     const bool request_is_head = ZVAL_IS_STRING(zmethod) && SW_STREQ(Z_STRVAL_P(zmethod), Z_STRLEN_P(zmethod), "HEAD");
 #endif
     String *buffer;

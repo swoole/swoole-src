@@ -53,12 +53,12 @@ zend_refcounted *sw_get_refcount_ptr(zval *value) {
 
 #ifdef HAVE_CPU_AFFINITY
 bool php_swoole_array_to_cpu_set(const zval *array, cpu_set_t *cpu_set) {
-    if (php_swoole_array_length(array) == 0) {
+    if (zend::array_count(array) == 0) {
         return false;
     }
 
     const zend_long cpu_id_limit = swoole_get_cpu_id_limit();
-    if ((zend_long) php_swoole_array_length(array) > cpu_id_limit) {
+    if ((zend_long) zend::array_count(array) > cpu_id_limit) {
         php_swoole_fatal_error(E_WARNING, "More than the number of CPU");
         return false;
     }
@@ -185,6 +185,77 @@ void array_add_or_merge_borrow(zval *zarray, const char *key, size_t key_len, zv
 void array_add_or_merge_borrow(zval *zarray, zend_string *key, zval *new_element) {
     Z_TRY_ADDREF_P(new_element);
     array_add_or_merge(zarray, key, new_element);
+}
+
+bool object_write(zend_object *obj, zend_string *name, zval *value) {
+    const zend_property_info *info = nullptr;
+    zval *slot = object_slot(obj, name, &info);
+    if (!slot) {
+        // Not declared: let the engine create a dynamic property (the class cannot hook it).
+        zend_update_property_ex(obj->ce, obj, name, value);
+        return !EG(exception);
+    }
+
+    zval tmp;
+    ZVAL_COPY_DEREF(&tmp, value);
+    if (info && ZEND_TYPE_IS_SET(info->type) && !zend_verify_property_type(const_cast<zend_property_info *>(info), &tmp, true)) {
+        zval_ptr_dtor(&tmp);
+        return false;
+    }
+
+    zval *target = slot;
+    ZVAL_DEREF(target);
+    // Publish the new value before releasing the old one: its destructor may run user code.
+    zval old;
+    ZVAL_COPY_VALUE(&old, target);
+    ZVAL_COPY_VALUE(target, &tmp);
+    if (target == slot) {
+        Z_PROP_FLAG_P(slot) &= ~IS_PROP_UNINIT;
+    }
+    zval_ptr_dtor(&old);
+    return true;
+}
+
+zval *object_array_slot(const zval *obj, zend_string *name, const char *c_name, size_t l_name, uint32_t size) {
+    zend_object *zobj = Z_OBJ_P(obj);
+    const zend_property_info *info = nullptr;
+    zval *slot = name ? object_slot(zobj, name, &info) : object_slot(zobj, c_name, l_name, &info);
+    if (!slot) {
+        zval tmp;
+        array_init_size(&tmp, size);
+        if (name) {
+            object_write(zobj, name, &tmp);
+            slot = object_slot(zobj, name, &info);
+        } else {
+            object_write(zobj, c_name, l_name, &tmp);
+            slot = object_slot(zobj, c_name, l_name, &info);
+        }
+        zval_ptr_dtor(&tmp);
+    }
+
+    const char *key = name ? ZSTR_VAL(name) : c_name;
+    const size_t key_len = name ? ZSTR_LEN(name) : l_name;
+    if (!slot || (info && ZEND_TYPE_IS_SET(info->type) && !(ZEND_TYPE_FULL_MASK(info->type) & MAY_BE_ARRAY))) {
+        zend_error_noreturn(E_CORE_ERROR,
+                            "Swoole: property %s::$%.*s cannot hold an array",
+                            ZSTR_VAL(zobj->ce->name),
+                            (int) key_len,
+                            key);
+    }
+
+    zval *array = slot;
+    ZVAL_DEREF(array);
+    if (Z_TYPE_P(array) != IS_ARRAY) {
+        zval_ptr_dtor(array);
+        array_init_size(array, size);
+        if (array == slot) {
+            Z_PROP_FLAG_P(slot) &= ~IS_PROP_UNINIT;
+        }
+    } else {
+        // Callers write into the array; a user-assigned `[]` is the immutable shared empty array.
+        SEPARATE_ARRAY(array);
+    }
+    return array;
 }
 
 namespace function {

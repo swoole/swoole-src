@@ -236,13 +236,12 @@ HttpContext *swoole_http_context_new(SessionId fd) {
     http_server_set_object_fd_property(Z_OBJ_P(zrequest_object), swoole_http_request_ce, fd);
     http_server_set_object_fd_property(Z_OBJ_P(zresponse_object), swoole_http_response_ce, fd);
 
-    swoole_http_init_and_read_property(swoole_http_request_ce,
-                                       zrequest_object,
+    zend::object_array_cached(zrequest_object,
                                        &ctx->request.zserver,
                                        SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER),
                                        HT_MIN_SIZE << 1);
-    swoole_http_init_and_read_property(
-        swoole_http_request_ce, zrequest_object, &ctx->request.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
+    zend::object_array_cached(
+        zrequest_object, &ctx->request.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
 
     ctx->fd = fd;
 

@@ -750,8 +750,7 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
         worker_id = swoole_get_worker_id();
     }
 
-    zval *zworkers =
-        sw_zend_read_and_convert_property_array(swoole_process_pool_ce, ZEND_THIS, ZEND_STRL("workers"), 0);
+    zval *zworkers = zend::object_array(ZEND_THIS, ZEND_STRL("workers"));
     zval *zprocess = zend_hash_index_find(Z_ARRVAL_P(zworkers), worker_id);
     zval zobject;
 
