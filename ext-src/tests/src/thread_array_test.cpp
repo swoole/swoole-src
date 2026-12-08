@@ -6,6 +6,9 @@
 
 #include "php_swoole_thread.h"
 
+// The thread containers only exist in ZTS builds (SW_THREAD).
+#ifdef SW_THREAD
+
 using namespace swoole::test;
 
 // ZendArray backs Swoole\Thread\Map and ArrayList. These tests drive the native container directly with
@@ -641,3 +644,5 @@ TEST(ThreadArray, ConcurrentReadersSeeConsistentCount) {
     EXPECT_EQ(bad.load(), 0);
     EXPECT_EQ(count_of(a.arr), 200);
 }
+
+#endif  // SW_THREAD
