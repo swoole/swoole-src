@@ -794,6 +794,10 @@ static inline void array_set(zval *arg, const char *key, size_t l_key, zval *zva
     add_assoc_zval_ex(arg, key, l_key, zvalue);
 }
 
+static inline void array_set(zval *arg, const char *key, size_t l_key, zend_string *zstr) {
+    add_assoc_str_ex(arg, key, l_key, zend_string_copy(zstr));
+}
+
 static inline void array_set(zval *arg, const char *key, size_t l_key, const char *value, size_t l_value) {
     zval ztmp;
     ZVAL_STRINGL(&ztmp, value, l_value);
