@@ -533,8 +533,9 @@ class HeaderSet {
         return nvs;
     }
 
+    // A rejected add() still advances index; never expose more entries than were allocated.
     size_t len() const {
-        return index;
+        return index < size ? index : size;
     }
 
     void reserve_one() {
@@ -547,7 +548,7 @@ class HeaderSet {
              const char *value,
              size_t value_len,
              const uint8_t flags = NGHTTP2_NV_FLAG_NONE) const {
-        if (sw_likely(index < size || nvs[index].name == nullptr)) {
+        if (sw_likely(index < size && nvs[index].name == nullptr)) {
             nghttp2_nv *nv = &nvs[index];
             name = zend_str_tolower_dup(name, name_len);  // auto to lower
             nv->name = (uchar *) name;

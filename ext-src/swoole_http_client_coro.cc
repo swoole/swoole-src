@@ -1952,7 +1952,7 @@ bool Client::exec(const std::string &_path) {
             add_assoc_double(stats(), "total_time", microtime() - stats_begin);
         }
     };
-    // bzero when make a new reqeust
+    // bzero when make a new request
     resolve_context_.reset();
     resolve_context_.with_port = false;
     if (use_default_port) {
@@ -2028,6 +2028,11 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
     write_func_aborted = false;
     ssize_t retval = 0;
     size_t total_bytes = 0, parsed_n = 0;
+    // write_func runs inside the parser and may close $client->socket directly. That runs socket_dtor(), which
+    // clears the member and drops the Client's reference. Keep the Socket object alive and work on a local pointer,
+    // so the read buffer and the timeout controller stay valid until this function returns.
+    zend::Variable socket_guard(&zsocket);
+    SocketImpl *const socket = this->socket;
     String *buffer = socket->get_read_buffer();
     bool header_completed = false;
     bool pending_response = false;
@@ -2105,7 +2110,7 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
                          total_bytes,
                          completed);
 
-        if (sw_unlikely(socket->get_socket()->close_wait)) {
+        if (sw_unlikely(this->socket == nullptr || socket->has_close_wait())) {
             success = false;
             break;
         }
@@ -2144,7 +2149,7 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
     }
 
     if (!success) {
-        if (write_func_aborted) {
+        if (write_func_aborted || this->socket == nullptr) {
             socket->set_err(ECANCELED);
         }
         php_swoole_socket_set_error_properties(zobject, socket);
@@ -2341,7 +2346,7 @@ bool Client::close(const bool should_be_reset) {
         return false;
     }
     if (in_callback) {
-        _socket->get_socket()->close_wait = 1;
+        _socket->set_close_wait();
         return true;
     }
 

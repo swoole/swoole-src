@@ -113,6 +113,8 @@ struct multipart_parser;
 namespace swoole {
 class Server;
 namespace http_server {
+
+bool parse_decimal_u64(const char *p, const char *pe, uint64_t *out);
 //-----------------------------------------------------------------
 // SW_SERVER_EVENT_RECV_DATA shares ext_flags with WebSocket frames; connection state selects the interpretation.
 enum {

@@ -2,6 +2,25 @@
 #include "swoole_process_pool.h"
 #include "swoole_signal.h"
 
+#include <limits>
+
+TEST(os_signal, validate_php_signal_numbers) {
+    const int64_t invalid[] = {-1,
+                               0,
+                               SW_SIGNO_MAX,
+                               std::numeric_limits<int64_t>::min(),
+                               std::numeric_limits<int64_t>::max(),
+                               (1LL << 32) + SIGUSR1};
+    for (int64_t signo : invalid) {
+        EXPECT_FALSE(swoole_signal_is_valid(signo));
+    }
+    EXPECT_TRUE(swoole_signal_is_valid(SIGUSR1));
+    EXPECT_TRUE(swoole_signal_is_valid(SW_SIGNO_MAX - 1));
+    for (int signo : {SIGKILL, SIGSTOP}) {
+        EXPECT_FALSE(swoole_signal_is_valid(signo));
+    }
+}
+
 #ifdef HAVE_SIGNALFD
 static void sig_usr1(int signo) {}
 
@@ -116,8 +135,7 @@ static int trigger_signal = 0;
 
 TEST(os_signal, dispatch) {
     trigger_signal = 0;
-    swoole_signal_set(
-        SIGIO, [](int signo) { trigger_signal = signo; }, true);
+    swoole_signal_set(SIGIO, [](int signo) { trigger_signal = signo; }, true);
     swoole_kill(getpid(), SIGIO);
     ASSERT_EQ(trigger_signal, 0);
 

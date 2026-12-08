@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.10)
 project(libswoole)
 
 enable_language(ASM)
-set(SWOOLE_VERSION 6.3.1-dev)
+set(SWOOLE_VERSION 6.3.2-dev)
 
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -211,6 +211,22 @@ set(ext_src_list  ${ext_cxx_files}
         thirdparty/php/sockets/sockaddr_conv.cc
         thirdparty/php/standard/proc_open.cc
         thirdparty/php/standard/var_decoder.cc
+        thirdparty/php84/pdo_odbc/odbc_driver.c
+        thirdparty/php84/pdo_odbc/odbc_stmt.c
+        thirdparty/php84/pdo_pgsql/pgsql_driver.c
+        thirdparty/php84/pdo_pgsql/pgsql_statement.c
+        thirdparty/php84/pdo_pgsql/pgsql_sql_parser.c
+        thirdparty/pdo_sqlite/sqlite_driver.c
+        thirdparty/pdo_sqlite/sqlite_statement.c
+        thirdparty/pdo_sqlite/sqlite_sql_parser.c
+        thirdparty/php84/pdo_firebird/firebird_driver.c
+        thirdparty/php84/pdo_firebird/firebird_statement.c
+        thirdparty/php84/pdo_firebird/pdo_firebird_utils.cpp
+        thirdparty/php/ssh2/ssh2.cc
+        thirdparty/php/ssh2/ssh2_fopen_wrappers.cc
+        thirdparty/php/ssh2/ssh2_sftp.cc
+        thirdparty/php84/ftp/ftp.c
+        thirdparty/php84/ftp/php_ftp.c
 	    thirdparty/nghttp2/nghttp2_hd.c
         thirdparty/nghttp2/nghttp2_rcbuf.c
         thirdparty/nghttp2/nghttp2_helper.c
@@ -256,7 +272,10 @@ else()
     target_include_directories(ext-swoole PRIVATE ${LIBPQ_INCLUDE_DIRS})
 endif()
 
-target_link_libraries(ext-swoole swoole pq curl)
+target_link_libraries(ext-swoole swoole pq curl odbc ssh2 fbclient sqlite3)
+
+# ext-src white-box tests (gtest + embed SAPI)
+add_subdirectory(ext-src/tests)
 
 # install
 INSTALL(TARGETS ext-swoole LIBRARY DESTINATION ${PHP_EXTENSION_DIR})

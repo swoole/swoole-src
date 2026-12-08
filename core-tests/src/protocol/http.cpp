@@ -196,3 +196,37 @@ TEST(http_proxy, parse_response) {
               SW_HTTP_PROXY_RESPONSE_READY);
     ASSERT_EQ(response_length, sizeof(response_without_reason) - 1);
 }
+
+TEST(http_request, parse_decimal_u64) {
+    using swoole::http_server::parse_decimal_u64;
+    auto parse = [](const char *s, uint64_t *v) { return parse_decimal_u64(s, s + strlen(s), v); };
+    uint64_t v = 0;
+
+    for (const char *s : {"42", " 42", "\t42 ", "042"}) {
+        v = 0;
+        EXPECT_TRUE(parse(s, &v)) << s;
+        EXPECT_EQ(v, 42u) << s;
+    }
+    EXPECT_TRUE(parse("0", &v));
+    EXPECT_EQ(v, 0u);
+    EXPECT_TRUE(parse("18446744073709551615", &v));
+    EXPECT_EQ(v, UINT64_MAX);
+
+    for (const char *s : {"",
+                          " ",
+                          "42abc",
+                          "0x2a",
+                          "-1",
+                          "+42",
+                          "4 2",
+                          "42, 42",
+                          "18446744073709551616",
+                          "99999999999999999999"}) {
+        EXPECT_FALSE(parse(s, &v)) << s;
+    }
+
+    // The range end, not a NUL terminator, bounds the parse.
+    const char buf[] = "42\r\n";
+    EXPECT_TRUE(parse_decimal_u64(buf, buf + 2, &v));
+    EXPECT_FALSE(parse_decimal_u64(buf, buf + 3, &v));
+}

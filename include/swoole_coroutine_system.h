@@ -75,10 +75,14 @@ class System {
     /* event */
 
     /**
-     * On failure, it returns -1, and you can use swoole_get_last_error() or errno to determine the cause of the
-     * failure. If successful, it returns the event set, such as SW_EVENT_READ | SW_EVENT_WRITE.
+     * Wait for readiness without taking ownership of fd. Windows accepts Winsock SOCKET handles;
+     * POSIX also accepts pollable files. A zero timeout probes immediately, a finite negative timeout waits
+     * indefinitely, and a positive timeout is in seconds. Suspending requires a coroutine and reactor.
+     * Nonfinite timeouts and values at or above SW_TIMER_MAX_SEC are invalid.
+     * Returns a subset of the requested READ/WRITE events, or -1 with errno and swoole_get_last_error() set
+     * to the same OS error. A pending reactor registration is exclusive except for zero-timeout probes.
      */
-    static int wait_event(int fd, int events, double timeout);
+    static int wait_event(swSocketFd fd, int events, double timeout);
     static bool exec(const char *command, bool get_error_stream, std::shared_ptr<String> buffer, int *status);
 };
 std::string gethostbyname_impl_with_async(const std::string &hostname, int domain, double timeout = -1);

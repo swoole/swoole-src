@@ -431,7 +431,7 @@ static PHP_METHOD(swoole_process_pool, __construct) {
         RETURN_FALSE;
     }
 
-    pool->ptr = sw_zval_dup(zobject);
+    pool->ptr = sw_zval_copy_snapshot(zobject);
     pool->async = enable_coroutine;
 
     pp->enable_coroutine = enable_coroutine;
@@ -760,8 +760,8 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
         /**
          * Separation from shared memory
          */
-        auto *worker = static_cast<Worker *>(emalloc(sizeof(Worker)));
-        *worker = current_pool->workers[worker_id];
+        // Process::free_obj releases it with `delete`, so it must come from `new`.
+        auto *worker = new Worker(current_pool->workers[worker_id]);
 
         object_init_ex(zprocess, swoole_process_ce);
         zend_update_property_long(swoole_process_ce, Z_OBJ_P(zprocess), ZEND_STRL("id"), worker->id);
@@ -797,7 +797,8 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
             worker->msgqueue_mode = SW_MSGQUEUE_BALANCE;
             worker->shared = true;
         }
-        php_swoole_process_set_worker(zprocess, worker, PIPE_TYPE_STREAM, current_pool->async);
+        // Pool pipes are SOCK_DGRAM unix sockets; the arguments used to be swapped (always coroutine, pipe type = async).
+        php_swoole_process_set_worker(zprocess, worker, current_pool->async, PIPE_TYPE_DGRAM);
         (void) add_index_zval(zworkers, worker_id, zprocess);
     } else {
         auto _worker = php_swoole_process_get_worker(zprocess);

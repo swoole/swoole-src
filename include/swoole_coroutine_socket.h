@@ -92,6 +92,16 @@ class Socket {
         return sock_fd == SW_BAD_SOCKET;
     }
 
+    // Encapsulates the underlying network::Socket::close_wait bit, which is set while
+    // close() drains pending I/O. Callers must not reach through get_socket() for it.
+    bool has_close_wait() const {
+        return socket->close_wait;
+    }
+
+    void set_close_wait() {
+        socket->close_wait = 1;
+    }
+
     bool is_port_required() const {
         return type <= SW_SOCK_UDP6;
     }
@@ -578,7 +588,7 @@ class Socket {
             set_err(EBADF);
             return false;
         }
-        if (sw_unlikely(socket->close_wait)) {
+        if (sw_unlikely(has_close_wait())) {
             set_err(SW_ERROR_CO_SOCKET_CLOSE_WAIT);
             return false;
         }

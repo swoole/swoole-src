@@ -15,6 +15,7 @@
 */
 
 #include "php_swoole_coroutine_system.h"
+#include "swoole_signal.h"
 
 #include "ext/standard/file.h"
 #ifndef _WIN32
@@ -258,7 +259,7 @@ PHP_METHOD(swoole_coroutine_system, exec) {
     zend_bool get_error_stream = false;
 
     ZEND_PARSE_PARAMETERS_START(1, 2)
-    Z_PARAM_STRING(command, command_len)
+    Z_PARAM_PATH(command, command_len)
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(get_error_stream)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
@@ -327,6 +328,12 @@ PHP_METHOD(swoole_coroutine_system, waitPid) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    // pid_t is int; a larger value would wrap to another process's id.
+    if (pid < INT_MIN || pid > INT_MAX) {
+        php_swoole_fatal_error(E_WARNING, "invalid pid[" ZEND_LONG_FMT "]", pid);
+        RETURN_FALSE;
+    }
+
     swoole_coroutine_system_wait(INTERNAL_FUNCTION_PARAM_PASSTHRU, pid, timeout);
 }
 
@@ -342,6 +349,19 @@ PHP_METHOD(swoole_coroutine_system, waitSignal) {
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     std::vector<int> signals;
+    auto add_signal = [&signals](zval *value) {
+        const zend_long signo = zval_get_long(value);
+        if (UNEXPECTED(EG(exception))) {
+            return false;
+        }
+        // Check the original PHP integer: narrowing first can turn an oversized value into a valid signal.
+        if (!swoole_signal_is_valid(signo)) {
+            php_swoole_fatal_error(E_WARNING, "Invalid signal in the given list");
+            return false;
+        }
+        signals.push_back(static_cast<int>(signo));
+        return true;
+    };
 
     if (ZVAL_IS_ARRAY(zsignals)) {
         if (zend_hash_num_elements(Z_ARRVAL_P(zsignals)) == 0) {
@@ -350,31 +370,26 @@ PHP_METHOD(swoole_coroutine_system, waitSignal) {
         }
         zval *item;
         ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(zsignals), item) {
-            zend_long signal = zval_get_long(item);
-            if (UNEXPECTED(EG(exception))) {
-                RETURN_THROWS();
+            if (!add_signal(item)) {
+                RETURN_FALSE;
             }
-            signals.push_back(signal);
         }
         ZEND_HASH_FOREACH_END();
     } else {
-        zend_long signal = zval_get_long(zsignals);
-        if (UNEXPECTED(EG(exception))) {
-            RETURN_THROWS();
+        if (!add_signal(zsignals)) {
+            RETURN_FALSE;
         }
-        signals.push_back(signal);
     }
 
     // Only register listeners or suspend the coroutine after all PHP conversions have succeeded.
     int signo = System::wait_signal(signals, timeout);
     if (signo == -1) {
         if (swoole_get_last_error() == EBUSY) {
-            // Preserve EBUSY so callers can distinguish a conflicting wait from a timeout.
-            php_error_docref(nullptr, E_WARNING, "Unable to wait signal, async signal listener has been registered");
+            // Conflicting listeners are API misuse at the PHP boundary.
+            php_swoole_fatal_error(E_WARNING, "Unable to wait signal, async signal listener has been registered");
         } else if (swoole_get_last_error() == EINVAL) {
             php_swoole_fatal_error(E_WARNING, "Invalid signal in the given list");
         }
-        errno = swoole_get_last_error();
         RETURN_FALSE;
     }
 
@@ -395,8 +410,8 @@ PHP_METHOD(swoole_coroutine_system, waitEvent) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    int fd = php_swoole_convert_to_fd(zfd);
-    if (fd < 0) {
+    swSocketFd fd = php_swoole_convert_to_fd(zfd);
+    if (fd == SW_BAD_SOCKET) {
         php_swoole_fatal_error(E_WARNING, "unknown fd type");
         RETURN_FALSE;
     }

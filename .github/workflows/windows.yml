@@ -110,7 +110,8 @@ jobs:
             'tests\swoole_windows\iocp_socket.phpt',
             'tests\swoole_windows\local_ip.phpt',
             'tests\swoole_windows\local_mac.phpt',
-            'tests\swoole_windows\socket_error_domain.phpt'
+            'tests\swoole_windows\socket_error_domain.phpt',
+            'tests\swoole_windows\wait_event_descriptor_width.phpt'
           )
           & .github\workflows\windows-phpt.ps1 -Path $tests -TimeoutSeconds 12
 
