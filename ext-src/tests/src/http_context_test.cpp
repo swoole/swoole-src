@@ -185,6 +185,41 @@ TEST(HttpVary, RejectsOtherTokensAndPartialMatches) {
 }
 
 // ---------------------------------------------------------------------------
+// Context: preformatted response header keys
+// ---------------------------------------------------------------------------
+TEST(HttpContextHeaders, KnownKeysPreserveCaseAndValueOwnership) {
+    ContextGuard g;
+    ZvalGuard response;
+    make_object(response.ptr());
+    ZVAL_COPY_VALUE(&g.ctx->response.zobject, response.ptr());
+    ON_SCOPE_EXIT {
+        ZVAL_UNDEF(&g.ctx->response.zobject);
+    };
+
+    ZvalGuard value;
+    make_string(value.ptr(), "original");
+    zend_string *key = SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE_CAPITALIZED);
+    ASSERT_TRUE(g.ctx->set_header(key, value.ptr()));
+    EXPECT_ZVAL_REFCOUNT(value.ptr(), 2);
+
+    zval *headers = zend::object_array(response.ptr(), SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
+    EXPECT_EQ(zend_hash_find(Z_ARRVAL_P(headers), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE)), nullptr);
+    ASSERT_TRUE(g.ctx->set_header(key, "a\0b", 3));
+    EXPECT_ZVAL_REFCOUNT(value.ptr(), 1);
+    zval *stored = zend_hash_find(Z_ARRVAL_P(headers), key);
+    ASSERT_NE(stored, nullptr);
+    ASSERT_EQ(Z_TYPE_P(stored), IS_STRING);
+    EXPECT_EQ(Z_STRLEN_P(stored), 3u);
+    EXPECT_EQ(memcmp(Z_STRVAL_P(stored), "a\0b", 3), 0);
+
+    ASSERT_TRUE(g.ctx->set_header(key, std::string("text/plain")));
+    EXPECT_STREQ(Z_STRVAL_P(zend_hash_find(Z_ARRVAL_P(headers), key)), "text/plain");
+    ZstrGuard invalid_key("Bad\r\nHeader");
+    EXPECT_FALSE(g.ctx->set_header(invalid_key.get(), value.ptr()));
+    EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(headers)), 1u);
+}
+
+// ---------------------------------------------------------------------------
 // Context: compression negotiation
 // ---------------------------------------------------------------------------
 namespace {

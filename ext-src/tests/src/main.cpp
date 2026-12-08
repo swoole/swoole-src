@@ -43,6 +43,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     ZEND_TSRMLS_CACHE_UPDATE();
+    zend::known_strings_init();
 
     // These are white-box tests of pure C++ helpers. They deliberately avoid
     // running swoole's MINIT: registering the module in an embed process makes
@@ -53,6 +54,7 @@ int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     const int retval = RUN_ALL_TESTS();
 
+    zend::known_strings_dtor();
     php_embed_shutdown();
     swoole_thread_clean(true);
     swoole_clean();

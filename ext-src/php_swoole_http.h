@@ -248,6 +248,10 @@ struct Context {
     HTTP_API bool set_header(const char *, size_t, zval *, bool);
     HTTP_API bool set_header(const char *, size_t, const char *, size_t, bool);
     HTTP_API bool set_header(const char *, size_t, const std::string &, bool);
+    // Store an already formatted key without allocating or hashing it again.
+    HTTP_API bool set_header(zend_string *, zval *);
+    HTTP_API bool set_header(zend_string *, const char *, size_t);
+    HTTP_API bool set_header(zend_string *, const std::string &);
     HTTP_API void end(zend_string *sdata, zval *return_value);
     HTTP_API void write(zend_string *sdata, zval *return_value);
     HTTP_API bool send_file(zend_string *file, off_t offset, size_t length, bool delete_file);

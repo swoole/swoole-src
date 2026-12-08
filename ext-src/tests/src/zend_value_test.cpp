@@ -143,15 +143,16 @@ TEST(ZendValue, ArrayIteratorTraversesStringKeys) {
 // is exercised by the .phpt suite. This test only checks the Array wrapper and
 // that index overloads store the expected values.
 TEST(ZendValue, ArrayWrapperCountsNumericKeys) {
+    zend_long zero = 0;
     ArrGuard arr;
-    zend::array_set(arr.ptr(), 0, "zero");
+    zend::array_set(arr.ptr(), zero, "zero");
     zend::array_set(arr.ptr(), 1, "one");
 
     zend::Array a(arr.ptr());
     EXPECT_EQ(a.count(), 2u);
     EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(arr.ptr())), 2u);
 
-    zval *v0 = zend::array_get(arr.ptr(), 0);
+    zval *v0 = zend::array_get(arr.ptr(), zero);
     zval *v1 = zend::array_get(arr.ptr(), 1);
     ASSERT_NE(v0, nullptr);
     ASSERT_NE(v1, nullptr);

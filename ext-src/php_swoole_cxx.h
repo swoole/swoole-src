@@ -25,6 +25,7 @@
 
 #include <cstddef>
 #include <string>
+#include <type_traits>
 
 // clang-format off
 //----------------------------------Swoole known string------------------------------------
@@ -94,6 +95,62 @@
     _(SW_ZEND_STR_QUERY_STRING,             "query_string") \
     _(SW_ZEND_STR_HTTP10,                   "HTTP/1.0") \
     _(SW_ZEND_STR_HTTP11,                   "HTTP/1.1") \
+    _(SW_ZEND_STR_ADDRESS,                  "address") \
+    _(SW_ZEND_STR_ERROR,                    "error") \
+    _(SW_ZEND_STR_SIZE,                     "size") \
+    _(SW_ZEND_STR_NAME,                     "name") \
+    _(SW_ZEND_STR_FILENAME,                 "filename") \
+    _(SW_ZEND_STR_TMP_NAME,                 "tmp_name") \
+    _(SW_ZEND_STR_SIGNAL,                   "signal") \
+    _(SW_ZEND_STR_NUM,                      "num") \
+    _(SW_ZEND_STR_ROUND,                    "round") \
+    _(SW_ZEND_STR_PID,                      "pid") \
+    _(SW_ZEND_STR_ACCEPT_RANGES_CAPITALIZED,      "Accept-Ranges") \
+    _(SW_ZEND_STR_CONNECTION_CAPITALIZED,         "Connection") \
+    _(SW_ZEND_STR_CONTENT_LENGTH_CAPITALIZED,     "Content-Length") \
+    _(SW_ZEND_STR_CONTENT_RANGE_CAPITALIZED,      "Content-Range") \
+    _(SW_ZEND_STR_CONTENT_TYPE_CAPITALIZED,       "Content-Type") \
+    _(SW_ZEND_STR_ETAG_CAPITALIZED,               "ETag") \
+    _(SW_ZEND_STR_HOST_CAPITALIZED,               "Host") \
+    _(SW_ZEND_STR_LAST_MODIFIED_CAPITALIZED,      "Last-Modified") \
+    _(SW_ZEND_STR_LOCATION_CAPITALIZED,           "Location") \
+    _(SW_ZEND_STR_SEC_WEBSOCKET_ACCEPT_CAPITALIZED, "Sec-WebSocket-Accept") \
+    _(SW_ZEND_STR_SEC_WEBSOCKET_KEY_CAPITALIZED,  "Sec-WebSocket-Key") \
+    _(SW_ZEND_STR_SEC_WEBSOCKET_PROTOCOL_CAPITALIZED, "Sec-WebSocket-Protocol") \
+    _(SW_ZEND_STR_SEC_WEBSOCKET_VERSION_CAPITALIZED, "Sec-WebSocket-Version") \
+    _(SW_ZEND_STR_SEC_WEBSOCKET_EXTENSIONS_CAPITALIZED, "Sec-Websocket-Extensions") \
+    _(SW_ZEND_STR_UPGRADE_CAPITALIZED,            "Upgrade") \
+    _(SW_ZEND_STR_CONTENT,                        "content") \
+    _(SW_ZEND_STR_CONTENT_ENCODING,               "content-encoding") \
+    _(SW_ZEND_STR_DISPATCH_TIME,                  "dispatch_time") \
+    _(SW_ZEND_STR_DOWNLOAD_CONTENT_LENGTH,        "download_content_length") \
+    _(SW_ZEND_STR_EXPECT,                         "expect") \
+    _(SW_ZEND_STR_HEADER_SIZE,                    "header_size") \
+    _(SW_ZEND_STR_HTTP_VERSION,                   "http_version") \
+    _(SW_ZEND_STR_IF_MATCH,                       "if-match") \
+    _(SW_ZEND_STR_IF_MODIFIED_SINCE,              "if-modified-since") \
+    _(SW_ZEND_STR_IF_NONE_MATCH,                  "if-none-match") \
+    _(SW_ZEND_STR_IF_RANGE,                       "if-range") \
+    _(SW_ZEND_STR_IF_UNMODIFIED_SINCE,            "if-unmodified-since") \
+    _(SW_ZEND_STR_LOCAL_IP,                       "local_ip") \
+    _(SW_ZEND_STR_LOCAL_PORT,                     "local_port") \
+    _(SW_ZEND_STR_OFFSET,                         "offset") \
+    _(SW_ZEND_STR_PRETRANSFER_TIME,               "pretransfer_time") \
+    _(SW_ZEND_STR_PRIMARY_IP,                     "primary_ip") \
+    _(SW_ZEND_STR_PRIMARY_PORT,                   "primary_port") \
+    _(SW_ZEND_STR_RANGE,                          "range") \
+    _(SW_ZEND_STR_REQUEST_SIZE,                   "request_size") \
+    _(SW_ZEND_STR_SEC_WEBSOCKET_ACCEPT,           "sec-websocket-accept") \
+    _(SW_ZEND_STR_SEC_WEBSOCKET_EXTENSIONS,       "sec-websocket-extensions") \
+    _(SW_ZEND_STR_SEC_WEBSOCKET_KEY,              "sec-websocket-key") \
+    _(SW_ZEND_STR_SEC_WEBSOCKET_PROTOCOL,         "sec-websocket-protocol") \
+    _(SW_ZEND_STR_SERVER_SOCKET,                  "server_socket") \
+    _(SW_ZEND_STR_SIZE_DOWNLOAD,                  "size_download") \
+    _(SW_ZEND_STR_SIZE_UPLOAD,                    "size_upload") \
+    _(SW_ZEND_STR_STARTTRANSFER_TIME,             "starttransfer_time") \
+    _(SW_ZEND_STR_TOTAL_TIME,                     "total_time") \
+    _(SW_ZEND_STR_UPGRADE,                        "upgrade") \
+    _(SW_ZEND_STR_UPLOAD_CONTENT_LENGTH,          "upload_content_length") \
     _(SW_ZEND_STR_HTTP2,                    "HTTP/2") \
 
 typedef enum sw_zend_known_string_id {
@@ -897,6 +954,58 @@ static inline void array_set(zval *arg, const char *key, size_t l_key, std::null
     add_assoc_null_ex(arg, key, l_key);
 }
 
+// ---------------------------------------------------------------------------
+// zend_string* key overloads (SW_ZSTR_KNOWN). Value ownership matches the
+// const char* key variants. Pass a typed index (e.g. zend_long zero = 0)
+// instead of the literal 0 to distinguish it from a null pointer constant.
+// ---------------------------------------------------------------------------
+static inline void array_set(zval *arg, zend_string *key, zval *zvalue) {
+    Z_TRY_ADDREF_P(zvalue);
+    zend_hash_update(Z_ARRVAL_P(arg), key, zvalue);
+}
+
+static inline void array_set(zval *arg, zend_string *key, zend_string *zstr) {
+    zval tmp;
+    ZVAL_STR_COPY(&tmp, zstr);
+    zend_hash_update(Z_ARRVAL_P(arg), key, &tmp);
+}
+
+static inline void array_set(zval *arg, zend_string *key, const char *value, size_t l_value) {
+    zval tmp;
+    ZVAL_STRINGL(&tmp, value, l_value);
+    zend_hash_update(Z_ARRVAL_P(arg), key, &tmp);
+}
+
+static inline void array_set(zval *arg, zend_string *key, const char *value) {
+    zval tmp;
+    ZVAL_STRING(&tmp, value);
+    zend_hash_update(Z_ARRVAL_P(arg), key, &tmp);
+}
+
+static inline void array_set(zval *arg, zend_string *key, zend_long value) {
+    zval tmp;
+    ZVAL_LONG(&tmp, value);
+    zend_hash_update(Z_ARRVAL_P(arg), key, &tmp);
+}
+
+static inline void array_set(zval *arg, zend_string *key, bool value) {
+    zval tmp;
+    ZVAL_BOOL(&tmp, value);
+    zend_hash_update(Z_ARRVAL_P(arg), key, &tmp);
+}
+
+static inline void array_set(zval *arg, zend_string *key, double value) {
+    zval tmp;
+    ZVAL_DOUBLE(&tmp, value);
+    zend_hash_update(Z_ARRVAL_P(arg), key, &tmp);
+}
+
+static inline void array_set(zval *arg, zend_string *key, std::nullptr_t) {
+    zval tmp;
+    ZVAL_NULL(&tmp);
+    zend_hash_update(Z_ARRVAL_P(arg), key, &tmp);
+}
+
 // @ownership BORROW  @refcount +1 (index variant)
 static inline void array_set(zval *arg, zend_ulong index, zval *zvalue) {
     Z_TRY_ADDREF_P(zvalue);
@@ -966,12 +1075,24 @@ static inline zval *array_get(zval *arg, const char *key, size_t l_key) {
     return zend_hash_str_find(Z_ARRVAL_P(arg), key, l_key);
 }
 
+static inline zval *array_get(zval *arg, zend_string *key) {
+    return zend_hash_find(Z_ARRVAL_P(arg), key);
+}
+
 static inline zval *array_get(zval *arg, zend_ulong index) {
     return zend_hash_index_find(Z_ARRVAL_P(arg), index);
 }
 
 static inline void array_unset(zval *arg, const char *key, size_t l_key) {
     zend_hash_str_del(Z_ARRVAL_P(arg), key, l_key);
+}
+
+static inline void array_unset(zval *arg, zend_string *key) {
+    zend_hash_del(Z_ARRVAL_P(arg), key);
+}
+
+static inline void array_unset(zval *arg, zend_ulong index) {
+    zend_hash_index_del(Z_ARRVAL_P(arg), index);
 }
 
 /**
@@ -1171,11 +1292,11 @@ bool object_write(zend_object *obj, const char *name, size_t l_name, zval *value
 // Every property is resolved against the object's own class (Z_OBJCE_P(obj)): a subclass shares its
 // parent's slots, and properties declared only by the subclass are found too.
 // @ownership BORROW  @refcount +1 (the slot owns its own reference)
-static inline bool object_set(zval *obj, zend_string *name, zval *zvalue) {
+static inline bool object_set(const zval *obj, zend_string *name, zval *zvalue) {
     return object_write(Z_OBJ_P(obj), name, zvalue);
 }
 
-static inline bool object_set(zval *obj, const char *name, size_t l_name, zval *zvalue) {
+static inline bool object_set(const zval *obj, const char *name, size_t l_name, zval *zvalue) {
     return object_write(Z_OBJ_P(obj), name, l_name, zvalue);
 }
 

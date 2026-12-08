@@ -2,6 +2,86 @@
 
 using namespace swoole::test;
 
+TEST(ZendArray, KnownKeyAndZeroIndexRemainDistinct) {
+    zend_long zero = 0;
+    ArrGuard arr;
+    zend_string *key = SW_ZSTR_KNOWN(SW_ZEND_STR_HOST);
+    zend::array_set(arr.ptr(), key, "named");
+    zend::array_set(arr.ptr(), zero, "indexed");
+    ASSERT_NE(zend::array_get(arr.ptr(), key), nullptr);
+    ASSERT_NE(zend::array_get(arr.ptr(), zero), nullptr);
+    EXPECT_STREQ(Z_STRVAL_P(zend::array_get(arr.ptr(), key)), "named");
+    EXPECT_STREQ(Z_STRVAL_P(zend::array_get(arr.ptr(), zero)), "indexed");
+
+    zend::array_unset(arr.ptr(), key);
+    EXPECT_EQ(zend::array_get(arr.ptr(), key), nullptr);
+    EXPECT_NE(zend::array_get(arr.ptr(), zero), nullptr);
+    zend::array_unset(arr.ptr(), zero);
+    EXPECT_EQ(zend::array_get(arr.ptr(), zero), nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// array_set(zend_string* key, ...): SW_ZSTR_KNOWN key path. Ownership must
+// match the const char* key overloads exactly.
+// ---------------------------------------------------------------------------
+TEST(ZendArray, ArraySetZendStringKeyOwnership) {
+    ArrGuard arr;
+
+    ZvalGuard src;
+    make_string(src.ptr(), "hello");
+    EXPECT_ZVAL_REFCOUNT(src.ptr(), 1);
+    zend_string *key = zend_string_init("key", 3, 0);
+    zend::array_set(arr.ptr(), key, src.ptr());
+    EXPECT_ZVAL_REFCOUNT(src.ptr(), 2);
+    arr.release();
+    EXPECT_ZVAL_REFCOUNT(src.ptr(), 1);
+    zend_string_release(key);
+
+    ArrGuard arr2;
+    ZstrGuard str("known");
+    zend_string *key2 = zend_string_init("type", 4, 0);
+    zend::array_set(arr2.ptr(), key2, str.get());
+    EXPECT_ZSTR_REFCOUNT(str.get(), 2);
+    arr2.release();
+    EXPECT_ZSTR_REFCOUNT(str.get(), 1);
+    zend_string_release(key2);
+}
+
+TEST(ZendArray, ArraySetZendStringKeyValues) {
+    ArrGuard arr;
+    zend_string *k_code = zend_string_init("code", 4, 0);
+    zend_string *k_flags = zend_string_init("flags", 5, 0);
+    zend_string *k_port = zend_string_init("port", 4, 0);
+    zend_string *k_host = zend_string_init("host", 4, 0);
+    zend_string *k_path = zend_string_init("path", 4, 0);
+    zend::array_set(arr.ptr(), k_code, static_cast<zend_long>(42));
+    zend::array_set(arr.ptr(), k_flags, true);
+    zend::array_set(arr.ptr(), k_port, 3.5);
+    zend::array_set(arr.ptr(), k_host, nullptr);
+    zend::array_set(arr.ptr(), k_path, "text", 4);
+    zend_string_release(k_code);
+    zend_string_release(k_flags);
+    zend_string_release(k_port);
+    zend_string_release(k_host);
+    zend_string_release(k_path);
+
+    zval *l = zend::array_get(arr.ptr(), ZEND_STRL("code"));
+    zval *b = zend::array_get(arr.ptr(), ZEND_STRL("flags"));
+    zval *d = zend::array_get(arr.ptr(), ZEND_STRL("port"));
+    zval *n = zend::array_get(arr.ptr(), ZEND_STRL("host"));
+    zval *sval = zend::array_get(arr.ptr(), ZEND_STRL("path"));
+    ASSERT_NE(l, nullptr);
+    ASSERT_NE(b, nullptr);
+    ASSERT_NE(d, nullptr);
+    ASSERT_NE(n, nullptr);
+    ASSERT_NE(sval, nullptr);
+    EXPECT_EQ(Z_LVAL_P(l), 42);
+    EXPECT_TRUE(Z_TYPE_P(b) == IS_TRUE);
+    EXPECT_DOUBLE_EQ(Z_DVAL_P(d), 3.5);
+    EXPECT_TRUE(Z_TYPE_P(n) == IS_NULL);
+    EXPECT_STREQ(Z_STRVAL_P(sval), "text");
+}
+
 // ---------------------------------------------------------------------------
 // array_set(zval*) : BORROW, +1
 // add_assoc_zval_ex() adopts, so the wrapper must add the reference.
@@ -148,6 +228,7 @@ TEST(ZendArray, ArraySetIndexCopyOverloads) {
 // array_add(zval*) : BORROW, +1
 // ---------------------------------------------------------------------------
 TEST(ZendArray, ArrayAddBorrow) {
+    zend_long zero = 0;
     ArrGuard arr;
     ZvalGuard src;
     make_string(src.ptr(), "tail");
@@ -155,7 +236,7 @@ TEST(ZendArray, ArrayAddBorrow) {
     zend::array_add(arr.ptr(), src.ptr());
     EXPECT_ZVAL_REFCOUNT(src.ptr(), 2);
 
-    zval *got = zend::array_get(arr.ptr(), 0);
+    zval *got = zend::array_get(arr.ptr(), zero);
     ASSERT_NE(got, nullptr);
     EXPECT_STREQ(Z_STRVAL_P(got), "tail");
 
@@ -199,6 +280,7 @@ TEST(ZendArray, ArrayAddOrMergeAdoptsFirst) {
 }
 
 TEST(ZendArray, ArrayAddOrMergeMergesSecond) {
+    zend_long zero = 0;
     ArrGuard arr;
     zval first;
     zval second;
@@ -213,7 +295,7 @@ TEST(ZendArray, ArrayAddOrMergeMergesSecond) {
     ASSERT_TRUE(ZVAL_IS_ARRAY(got));
     EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(got)), 2u);
 
-    zval *v0 = zend::array_get(got, 0);
+    zval *v0 = zend::array_get(got, zero);
     zval *v1 = zend::array_get(got, 1);
     ASSERT_NE(v0, nullptr);
     ASSERT_NE(v1, nullptr);
@@ -327,13 +409,14 @@ TEST(ZendArray, ObjectSetCopyOverloads) {
 // array_is_list / array_get / array_unset sanity
 // ---------------------------------------------------------------------------
 TEST(ZendArray, ArrayHelpers) {
+    zend_long zero = 0;
     ArrGuard arr;
     zval nul;
     ZVAL_NULL(&nul);
     zend::array_add(arr.ptr(), &nul);
     EXPECT_TRUE(zend::array_is_list(arr.ptr()));
 
-    zval *v = zend::array_get(arr.ptr(), 0);
+    zval *v = zend::array_get(arr.ptr(), zero);
     ASSERT_NE(v, nullptr);
     EXPECT_EQ(Z_TYPE_P(v), IS_NULL);
 
