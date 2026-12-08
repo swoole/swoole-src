@@ -850,7 +850,16 @@ static sw_inline void sw_zend_class_unset_property_deny(zend_object *object, zen
 // Unlike zend_read_property(), it never returns a pointer to a temporary rv,
 // so inline helpers can safely return it and ZTS builds share no state.
 static sw_inline zval *sw_zend_read_property_ptr(zend_class_entry *ce, zval *obj, zend_string *name) {
-    zval *zv = zend_hash_find(&ce->properties_info, name);
+    zend_class_entry *scope = ce ? ce : Z_OBJCE_P(obj);
+    zval *zv = zend_hash_find(&scope->properties_info, name);
+    if (UNEXPECTED(zv == nullptr) && scope != Z_OBJCE_P(obj)) {
+        // ce may be a base class while the property is declared in the actual
+        // object class (e.g. Swoole\WebSocket\CloseFrame::code/reason). The
+        // engine resolves this via zend_get_property_offset(); retry with the
+        // real class so the fast OBJ_PROP path still returns a persistent
+        // property slot instead of a dangling rv or EG(uninitialized_zval).
+        zv = zend_hash_find(&Z_OBJCE_P(obj)->properties_info, name);
+    }
     if (zv) {
         auto *property_info = (zend_property_info *) Z_PTR_P(zv);
         return OBJ_PROP(Z_OBJ_P(obj), property_info->offset);
