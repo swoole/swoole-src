@@ -2532,6 +2532,16 @@ static PHP_METHOD(swoole_server, set) try {
             serv->compression_min_length = SW_MIN(v, UINT32_MAX);
         }
     }
+    if (php_swoole_array_get_value(vht, "http_compression_priority", ztmp)) {
+        std::vector<int> priority;
+        if (!http_compression_priority_parse(ztmp, priority)) {
+            php_swoole_throw_setting_exception("http_compression_priority must be an array of compression method names");
+            RETURN_THROWS();
+        }
+        if (!priority.empty()) {
+            serv->http_compression_priority = std::make_shared<std::vector<int>>(std::move(priority));
+        }
+    }
 #endif
 
 #ifdef SW_HAVE_ZLIB

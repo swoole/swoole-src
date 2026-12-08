@@ -202,6 +202,7 @@ struct Context {
     int8_t compression_method;
     uint32_t compression_min_length;
     std::shared_ptr<std::unordered_set<std::string>> compression_types;
+    std::shared_ptr<std::vector<int>> compression_priority;
     std::shared_ptr<String> zlib_buffer;
 #endif
 
@@ -509,6 +510,8 @@ void php_brotli_free(void *opaque, void *address);
 
 #ifdef SW_HAVE_COMPRESSION
 bool http_response_vary_contains_encoding(const char *value, size_t length);
+int http_compression_method_from_name(const char *name, size_t length);
+bool http_compression_priority_parse(zval *value, std::vector<int> &priority);
 #endif
 
 static sw_inline nghttp2_mem *php_nghttp2_mem() {

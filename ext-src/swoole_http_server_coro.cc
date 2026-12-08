@@ -79,6 +79,7 @@ class HttpServer {
     uint8_t compression_level;
     uint32_t compression_min_length;
     std::shared_ptr<std::unordered_set<std::string>> compression_types = nullptr;
+    std::shared_ptr<std::vector<int>> compression_priority = nullptr;
 #endif
 
     explicit HttpServer(SocketType type) {
@@ -161,6 +162,7 @@ class HttpServer {
         ctx->compression_level = compression_level;
         ctx->compression_min_length = compression_min_length;
         ctx->compression_types = compression_types;
+        ctx->compression_priority = compression_priority;
 #endif
         ctx->websocket_settings = websocket_settings;
         ctx->upload_tmp_dir = upload_tmp_dir;
@@ -553,6 +555,16 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
         } else {
             php_swoole_throw_setting_exception("http_compression_types must be array");
             RETURN_THROWS();
+        }
+    }
+    if (php_swoole_array_get_value(vht, "http_compression_priority", ztmp)) {
+        std::vector<int> priority;
+        if (!http_compression_priority_parse(ztmp, priority)) {
+            php_swoole_throw_setting_exception("http_compression_priority must be an array of compression method names");
+            RETURN_THROWS();
+        }
+        if (!priority.empty()) {
+            hs->compression_priority = std::make_shared<std::vector<int>>(std::move(priority));
         }
     }
 #endif

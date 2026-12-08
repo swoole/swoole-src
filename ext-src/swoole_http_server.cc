@@ -259,6 +259,7 @@ void HttpContext::init(Server *serv) {
     compression_level = serv->http_compression_level;
     compression_min_length = serv->compression_min_length;
     compression_types = serv->http_compression_types;
+    compression_priority = serv->http_compression_priority;
 #endif
     upload_tmp_dir = serv->upload_tmp_dir;
     bind(serv);
@@ -283,6 +284,7 @@ void HttpContext::copy(const HttpContext *ctx) {
     compression_level = ctx->compression_level;
     compression_min_length = ctx->compression_min_length;
     compression_types = ctx->compression_types;
+    compression_priority = ctx->compression_priority;
 #endif
     zsocket = ctx->zsocket;
     Z_TRY_ADDREF(zsocket);

@@ -1491,6 +1491,8 @@ class Server {
     std::shared_ptr<std::unordered_set<std::string>> locations = nullptr;
     std::shared_ptr<std::vector<std::string>> http_index_files = nullptr;
     std::shared_ptr<std::unordered_set<std::string>> http_compression_types = nullptr;
+    // Preferred order of compression methods used when client weights are equal
+    std::shared_ptr<std::vector<int>> http_compression_priority = nullptr;
 
     Barrier reactor_thread_barrier = {};
 

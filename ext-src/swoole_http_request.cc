@@ -1082,6 +1082,65 @@ static int http_compression_quality(const char *value, size_t length) {
     return quality;
 }
 
+int http_compression_method_from_name(const char *name, size_t length) {
+    if (SW_STRCASEEQ(name, length, "br")) {
+        return HTTP_COMPRESS_BR;
+    }
+    if (SW_STRCASEEQ(name, length, "gzip")) {
+        return HTTP_COMPRESS_GZIP;
+    }
+    if (SW_STRCASEEQ(name, length, "deflate")) {
+        return HTTP_COMPRESS_DEFLATE;
+    }
+    if (SW_STRCASEEQ(name, length, "zstd")) {
+        return HTTP_COMPRESS_ZSTD;
+    }
+    return HTTP_COMPRESS_NONE;
+}
+
+bool http_compression_priority_parse(zval *value, std::vector<int> &priority) {
+    if (!ZVAL_IS_ARRAY(value)) {
+        return false;
+    }
+    zval *item;
+    ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(value), item) {
+        if (!ZVAL_IS_STRING(item)) {
+            return false;
+        }
+        zend::String name(item);
+        const char *begin = name.val();
+        const char *end = begin + name.len();
+        while (begin < end && (*begin == ' ' || *begin == '\t')) {
+            begin++;
+        }
+        while (end > begin && (end[-1] == ' ' || end[-1] == '\t')) {
+            end--;
+        }
+        int method = http_compression_method_from_name(begin, end - begin);
+        if (method == HTTP_COMPRESS_NONE) {
+            // A known but uncompiled method is skipped silently by the candidate table.
+            swoole_error_log(SW_LOG_WARNING,
+                             SW_ERROR_INVALID_PARAMS,
+                             "Unknown compression method '%.*s' in http_compression_priority",
+                             (int) (end - begin),
+                             begin);
+            continue;
+        }
+        bool exists = false;
+        for (int existing : priority) {
+            if (existing == method) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            priority.push_back(method);
+        }
+    }
+    ZEND_HASH_FOREACH_END();
+    return true;
+}
+
 void HttpContext::set_compression_method(const char *accept_encoding, size_t length) {
     struct Coding {
         const char *name;
@@ -1099,6 +1158,31 @@ void HttpContext::set_compression_method(const char *accept_encoding, size_t len
         {"zstd", HTTP_COMPRESS_ZSTD, -1},
 #endif
     };
+    Coding *ordered[sizeof(codings) / sizeof(codings[0])];
+    int ordered_count = 0;
+    if (compression_priority) {
+        for (int method : *compression_priority) {
+            for (auto &coding : codings) {
+                if (coding.method == method) {
+                    ordered[ordered_count++] = &coding;
+                    break;
+                }
+            }
+        }
+    }
+    for (auto &coding : codings) {
+        bool exists = false;
+        for (int i = 0; i < ordered_count; i++) {
+            if (ordered[i]->method == coding.method) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            ordered[ordered_count++] = &coding;
+        }
+    }
+
     int wildcard = 0;
     int identity = 0;
     const char *end = accept_encoding + length;
@@ -1131,9 +1215,10 @@ void HttpContext::set_compression_method(const char *accept_encoding, size_t len
         } else if (SW_STRCASEEQ(item, name_end - item, "identity")) {
             identity = quality;
         } else {
-            for (auto &coding : codings) {
-                if (swoole_strcaseeq(item, name_end - item, coding.name, strlen(coding.name))) {
-                    coding.quality = quality;
+            for (int i = 0; i < ordered_count; i++) {
+                Coding *coding = ordered[i];
+                if (swoole_strcaseeq(item, name_end - item, coding->name, strlen(coding->name))) {
+                    coding->quality = quality;
                     break;
                 }
             }
@@ -1145,7 +1230,8 @@ void HttpContext::set_compression_method(const char *accept_encoding, size_t len
     int best_quality = identity;
     accept_compression = 0;
     compression_method = HTTP_COMPRESS_NONE;
-    for (const auto &coding : codings) {
+    for (int i = 0; i < ordered_count; i++) {
+        const Coding &coding = *ordered[i];
         const int quality = coding.quality >= 0 ? coding.quality : wildcard;
         if (quality > best_quality) {
             best_quality = quality;
