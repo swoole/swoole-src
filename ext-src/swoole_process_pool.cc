@@ -431,7 +431,7 @@ static PHP_METHOD(swoole_process_pool, __construct) {
         RETURN_FALSE;
     }
 
-    pool->ptr = sw_zval_dup(zobject);
+    pool->ptr = sw_zval_copy_snapshot(zobject);
     pool->async = enable_coroutine;
 
     pp->enable_coroutine = enable_coroutine;

@@ -1392,7 +1392,6 @@ static PHP_METHOD(swoole_client, getSocket) {
     }
     SW_ZVAL_SOCKET(return_value, socket_object);
     zsocket = sw_zval_dup(return_value);
-    Z_TRY_ADDREF_P(zsocket);
     client_set_zsocket(ZEND_THIS, zsocket);
 }
 #endif

@@ -174,6 +174,19 @@ void array_add_or_merge(zval *zarray, zend_string *key, zval *new_element) {
     }
 }
 
+// Borrowing counterparts of the ADOPT array_add_or_merge() overloads above.
+// Adding one reference before the adopt leaves the caller owning its own copy,
+// so it may safely keep using or destroying new_element afterwards.
+void array_add_or_merge_borrow(zval *zarray, const char *key, size_t key_len, zval *new_element) {
+    Z_TRY_ADDREF_P(new_element);
+    array_add_or_merge(zarray, key, key_len, new_element);
+}
+
+void array_add_or_merge_borrow(zval *zarray, zend_string *key, zval *new_element) {
+    Z_TRY_ADDREF_P(new_element);
+    array_add_or_merge(zarray, key, new_element);
+}
+
 namespace function {
 
 bool call(zend_fcall_info_cache *fci_cache, uint32_t argc, zval *argv, zval *retval, const bool enable_coroutine) {
