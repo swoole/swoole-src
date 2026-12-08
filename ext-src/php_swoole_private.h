@@ -876,6 +876,9 @@ static sw_inline zval *sw_zend_read_and_convert_property_array(
             zval_ptr_dtor(property);
             array_init(property);
         }
+    } else {
+        // Callers write into the array; a user-assigned `[]` is the immutable shared empty array.
+        SEPARATE_ARRAY(property);
     }
 
     return property;
