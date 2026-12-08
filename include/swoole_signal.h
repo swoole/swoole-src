@@ -62,6 +62,13 @@ class SignalGuard {
 
 typedef swoole::SignalHandler swSignalHandler;
 
+/**
+ * Validate PHP signal-registration input before narrowing it to int or using it as a signal-table index.
+ * SIGKILL and SIGSTOP cannot be caught or ignored. Sending signals is validated by the OS instead.
+ * This checks Swoole's range; the OS still decides whether a signal is supported on that platform.
+ */
+SW_API bool swoole_signal_is_valid(int64_t signo);
+
 #ifdef HAVE_SIGNALFD
 void swoole_signalfd_init();
 #endif

@@ -471,7 +471,7 @@ bool IocpSocket::ssl_bio_write() {
         while (written < nread) {
             // A completion may succeed despite cancellation. Never submit the
             // next TLS fragment after close() has started draining this socket.
-            if (sw_unlikely(socket->close_wait)) {
+            if (sw_unlikely(has_close_wait())) {
                 set_err(SW_ERROR_CO_SOCKET_CLOSE_WAIT);
                 return false;
             }
@@ -500,7 +500,7 @@ bool IocpSocket::ssl_bio_read() {
     ssize_t rv;
     do {
         // A completed ClientHello write must not start a new read during close().
-        if (sw_unlikely(socket->close_wait)) {
+        if (sw_unlikely(has_close_wait())) {
             set_err(SW_ERROR_CO_SOCKET_CLOSE_WAIT);
             return false;
         }

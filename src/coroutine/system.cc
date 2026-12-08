@@ -24,6 +24,8 @@
 #endif
 #include "swoole_socket_impl.h"
 
+#include <cmath>
+
 #ifndef _WIN32
 #include <pthread.h>
 #endif
@@ -521,32 +523,38 @@ bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double
 struct EventWaiter {
     network::Socket *socket;
     Coroutine *co;
-    int revents;
-    int error_;
+    int revents = 0;
+    int error_ = 0;
     // shared with the deferred resume task, which may run after this object is destroyed
     std::shared_ptr<bool> waiting;
 
-    EventWaiter(int fd, int events, double timeout) {
-        error_ = revents = 0;
+    EventWaiter(swSocketFd fd, int events, Coroutine *coroutine) : co(coroutine) {
         waiting = std::make_shared<bool>(true);
         socket = swoole::make_socket(fd, SW_FD_CO_EVENT);
         socket->object = this;
-        co = Coroutine::get_current_safe();
 
+        errno = 0;
         if (swoole_event_add(socket, events) < 0) {
-            error_ = swoole_get_last_error();
-            goto _done;
+            // Reactor registration errors are OS errors; a previous Swoole error may still be set.
+            error_ = errno ? errno : EIO;
         }
+    }
 
-        if (!co->yield_ex(timeout)) {
-            error_ = swoole_get_last_error();
-        }
+    void close() {
         *waiting = false;
-
-        swoole_event_del(socket);
-    _done:
-        socket->fd = SW_BAD_SOCKET; /* skip close */
+        if (!socket) {
+            return;
+        }
+        if (!socket->removed) {
+            swoole_event_del(socket);
+        }
+        socket->move_fd();
         socket->free();
+        socket = nullptr;
+    }
+
+    ~EventWaiter() {
+        close();
     }
 };
 
@@ -555,6 +563,7 @@ static inline void event_waiter_callback(Reactor *reactor, EventWaiter *waiter, 
         reactor->defer([co = waiter->co, waiting = waiter->waiting](void *data) {
             // the timeout may have already resumed the coroutine and finished the wait
             if (*waiting) {
+                *waiting = false;
                 co->resume();
             }
         });
@@ -577,52 +586,96 @@ static int event_waiter_error_callback(Reactor *reactor, Event *event) {
     return SW_OK;
 }
 
+static int wait_event_fail(int error) {
+    errno = error;
+    swoole_set_last_error(error);
+    return SW_ERR;
+}
+
+// Returns zero when nothing is ready, without publishing an intermediate timeout error.
+static int poll_event_now(swSocketFd fd, int events) {
+    pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = translate_events_to_poll(events);
+    pfd.revents = 0;
+
+    int retval = ::poll(&pfd, 1, 0);
+    if (retval == 1) {
+        if (pfd.revents & POLLNVAL) {
+            return wait_event_fail(EBADF);
+        }
+        int revents = translate_events_from_poll(pfd.revents);
+        // Same mapping as the waiting path: an error or hangup wakes whatever the caller asked for.
+        if (revents & SW_EVENT_ERROR) {
+            revents = (revents ^ SW_EVENT_ERROR) | events;
+        }
+        return revents & events;
+    }
+    // WSAPoll reports failures through WSAGetLastError(), which sw_errno() translates.
+    return retval < 0 ? wait_event_fail(sw_errno()) : 0;
+}
+
 /**
- * @errror: errno & swoole_get_last_error()
+ * @error: errno & swoole_get_last_error(), both set to the same errno value:
+ * EINVAL (events, timeout or missing wait context), EBADF (invalid fd), ETIMEDOUT, ECANCELED,
+ * EBUSY (fd is already watched by the reactor), or an OS poll/registration error.
  */
-int System::wait_event(int fd, int events, double timeout) {
+int System::wait_event(swSocketFd fd, int events, double timeout) {
     events &= SW_EVENT_READ | SW_EVENT_WRITE;
-    if (events == 0) {
-        swoole_set_last_error(EINVAL);
-        return -1;
+    if (events == 0 || !std::isfinite(timeout) || timeout >= SW_TIMER_MAX_SEC) {
+        return wait_event_fail(EINVAL);
+    }
+    if (fd == SW_BAD_SOCKET
+#ifndef _WIN32
+        || fd < 0
+#endif
+    ) {
+        return wait_event_fail(EBADF);
     }
 
     if (timeout == 0) {
-        pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = translate_events_to_poll(events);
-        pfd.revents = 0;
+        int revents = poll_event_now(fd, events);
+        return revents == 0 ? wait_event_fail(ETIMEDOUT) : revents;
+    }
 
-        int retval = ::poll(&pfd, 1, 0);
-        if (retval == 1) {
-            if (pfd.revents & POLLNVAL) {
-                swoole_set_last_error(EBADF);
-                return -1;
-            }
-            return translate_events_from_poll(pfd.revents);
+    // The reactor allows one registration per fd. Refuse here rather than failing inside epoll_ctl() with a warning.
+    if (sw_reactor() && sw_reactor()->exists(fd)) {
+        return wait_event_fail(EBUSY);
+    }
+
+    // Avoid allocating a waiter or changing reactor registrations for descriptors that are already ready.
+    // This also handles POSIX regular files and directories, which epoll cannot register.
+    int revents = poll_event_now(fd, events);
+    if (revents != 0) {
+        return revents;
+    }
+
+    Coroutine *co = Coroutine::get_current();
+    if (!co || !swoole_event_is_available()) {
+        return wait_event_fail(EINVAL);
+    }
+
+    EventWaiter waiter(fd, events, co);
+    int error = waiter.error_;
+    if (!error) {
+        if (!co->yield_ex(timeout)) {
+            error = co->is_canceled() ? ECANCELED : ETIMEDOUT;
+        } else if (waiter.revents == 0) {
+            // An explicit resume is not a readiness notification.
+            error = ECANCELED;
         }
-        swoole_set_last_error(retval < 0 ? errno : ETIMEDOUT);
-        return -1;
     }
-
-    EventWaiter waiter(fd, events, timeout);
-    if (waiter.error_) {
-        errno = waiter.error_;
-        return SW_ERR;
+    revents = waiter.revents;
+    // Cleanup can change errno; publish the wait's error only after releasing its registration.
+    waiter.close();
+    if (error) {
+        return wait_event_fail(error);
     }
-
-    int revents = waiter.revents;
     if (revents & SW_EVENT_ERROR) {
-        revents ^= SW_EVENT_ERROR;
-        if (events & SW_EVENT_READ) {
-            revents |= SW_EVENT_READ;
-        }
-        if (events & SW_EVENT_WRITE) {
-            revents |= SW_EVENT_WRITE;
-        }
+        revents = (revents ^ SW_EVENT_ERROR) | events;
     }
 
-    return revents;
+    return revents & events;
 }
 
 pid_t System::waitpid_safe(pid_t _pid, int *_stat_loc, int _options) {

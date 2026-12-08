@@ -77,7 +77,12 @@ run(function() {
     sleep(3); // 2 seconds is causing random test failures
 
     $conn = connectAsUser('BUG77120_USER', $password);
-    var_dump($conn->errorInfo());
+    $error = $conn->errorInfo();
+    Assert::same($error[0], 'HY000');
+    // Oracle versions report either the grace-period warning or the profile's password-expiry warning.
+    Assert::true(in_array($error[1], [28002, 28098], true));
+    Assert::contains($error[2], 'OCISessionBegin: OCI_SUCCESS_WITH_INFO: ORA-' . $error[1] . ':');
+    echo "PASSWORD EXPIRY WARNING\n";
 
     $conn = connectAsAdmin();
     dropUser($conn);
@@ -94,15 +99,7 @@ run(function() {
 
 ?>
 --EXPECTF--
-array(3) {
-  [0]=>
-  string(5) "HY000"
-  [1]=>
-  int(28002)
-  [2]=>
-  string(%d) "OCISessionBegin: OCI_SUCCESS_WITH_INFO: ORA-28002: %s
- (%s:%d)"
-}
+PASSWORD EXPIRY WARNING
 array(3) {
   [0]=>
   string(5) "HY000"

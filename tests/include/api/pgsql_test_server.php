@@ -32,6 +32,15 @@ function pgsql_test_read_message($client)
     return $payload === false ? false : [$header[0], $payload];
 }
 
+function pgsql_test_read_copy_data($client): void
+{
+    do {
+        $message = pgsql_test_read_message($client);
+        Assert::notSame($message, false);
+    } while ($message[0] === 'd');
+    Assert::same($message[0], 'c');
+}
+
 function pgsql_test_accept($server, int $delay = 0)
 {
     $client = stream_socket_accept($server, 5);

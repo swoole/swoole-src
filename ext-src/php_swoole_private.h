@@ -414,8 +414,8 @@ void php_swoole_sqlite_mshutdown();
 void php_swoole_firebird_mshutdown();
 #endif
 
-int php_swoole_convert_to_fd(zval *zsocket);
-int php_swoole_convert_to_fd_ex(zval *zsocket, int *async);
+swSocketFd php_swoole_convert_to_fd(zval *zsocket);
+swSocketFd php_swoole_convert_to_fd_ex(zval *zsocket, int *async);
 
 #ifdef SWOOLE_SOCKETS_SUPPORT
 php_socket *php_swoole_convert_to_socket(swSocketFd sock);
@@ -501,12 +501,37 @@ static sw_inline zval *sw_malloc_zval() {
     return static_cast<zval *>(emalloc(sizeof(zval)));
 }
 
+// @ownership BORROW  Takes a SNAPSHOT of the zval value without adding a
+// reference, and allocates a new zval buffer to hold it. Unlike ZVAL_COPY_VALUE
+// this also allocates storage; unlike a real dup it does NOT addref.
+// The buffer is owned by the caller (release with efree()), but the value inside
+// it is borrowed: the original zval still owns the reference.
+//
+// Two distinct usage patterns, both intentional:
+//   * swoole_process_pool.cc: ZEND_THIS owns the ProcessPool; pool->ptr is only
+//     a back-pointer for reverse lookup. It MUST stay a shallow snapshot (no
+//     addref) and is freed with efree() alone -- addref'ing here would leak.
+//   * swoole_client.cc getSocket(): the snapshot must outlive return_value, so
+//     it uses sw_zval_dup() below (which adds the reference) and sw_zval_free().
+static sw_inline zval *sw_zval_copy_snapshot(zval *val) {
+    zval *snapshot = sw_malloc_zval();
+    memcpy(snapshot, val, sizeof(zval));
+    return snapshot;
+}
+
+// @ownership OWNED  A real duplicate: a fresh zval buffer holding its OWN
+// reference to the value (copy_snapshot + addref). Both the original and the
+// duplicate can be destroyed independently; release the duplicate with
+// sw_zval_free(). Used by getSocket() where the snapshot outlives return_value.
 static sw_inline zval *sw_zval_dup(zval *val) {
-    zval *dup = sw_malloc_zval();
-    memcpy(dup, val, sizeof(zval));
+    zval *dup = sw_zval_copy_snapshot(val);
+    Z_TRY_ADDREF_P(dup);
     return dup;
 }
 
+// @ownership OWNED  Releases a reference held by the caller AND the buffer.
+// Only use this after the snapshot was given its own reference; a plain borrowed
+// snapshot (e.g. pool->ptr) must be released with efree() only.
 static sw_inline void sw_zval_free(zval *val) {
     zval_ptr_dtor(val);
     efree(val);
@@ -588,8 +613,13 @@ void sw_php_print_backtrace_impl(int skip_last = 1, int options = 0, int limit =
     }                                                                                                                  \
     while (0)
 
+// @ownership CONSUMES s and RETURNS a (possibly reallocated) new pointer.
+// s must be a non-interned, single-owner zend_string sized for alloc_len bytes;
+// real_len is the number of valid bytes and must never exceed alloc_len, since
+// the terminator is written at ZSTR_VAL(s)[real_len].
 static sw_inline zend_string *sw_zend_string_recycle(zend_string *s, size_t alloc_len, size_t real_len) {
     SW_ASSERT(!ZSTR_IS_INTERNED(s));
+    SW_ASSERT(real_len <= alloc_len);
     if (UNEXPECTED(alloc_len != real_len)) {
         if (alloc_len > swoole_pagesize() && alloc_len > real_len * 2) {
             s = zend_string_realloc(s, real_len, false);
@@ -604,7 +634,10 @@ static sw_inline zend_string *sw_zend_string_recycle(zend_string *s, size_t allo
 //----------------------------------Array API------------------------------------
 
 #define php_swoole_array_length(zarray) zend_hash_num_elements(Z_ARRVAL_P(zarray))
-#define php_swoole_array_get_value(ht, str, v) ((v = zend_hash_str_find(ht, str, sizeof(str) - 1)) && !ZVAL_IS_NULL(v))
+// Use strlen(), NOT sizeof(str)-1: the latter only works for string literals and
+// silently becomes the pointer size (8) when str is a const char* variable.
+// Compiler folds strlen() of a literal into a constant, so there is no cost.
+#define php_swoole_array_get_value(ht, str, v) ((v = zend_hash_str_find(ht, str, strlen(str))) && !ZVAL_IS_NULL(v))
 #define php_swoole_array_get_value_ex(ht, str, v) ((v = zend_hash_str_find(ht, str, strlen(str))) && !ZVAL_IS_NULL(v))
 
 static sw_inline int php_swoole_array_length_safe(zval *zarray) {
@@ -812,12 +845,45 @@ static sw_inline void sw_zend_class_unset_property_deny(zend_object *object, zen
     std_object_handlers.unset_property(object, member, cache_slot);
 }
 
-static sw_inline zval *sw_zend_read_property(zend_class_entry *ce, zval *obj, const char *s, size_t len, int silent) {
-    zval rv, *property = zend_read_property(ce, Z_OBJ_P(obj), s, len, silent, &rv);
-    if (UNEXPECTED(property == &EG(uninitialized_zval))) {
-        zend_update_property_null(ce, Z_OBJ_P(obj), s, len);
-        return zend_read_property(ce, Z_OBJ_P(obj), s, len, silent, &rv);
+// @ownership BORROW  Returns a persistent pointer into the object's property
+// table (declared or dynamic), or NULL when absent or when the value only
+// exists as a temporary produced by the engine.
+//
+// Go through the engine's zend_read_property_ex() so visibility, inheritance
+// and magic accessors (__get / property hooks) are resolved exactly as PHP
+// would -- do not hand-roll zend_get_property_offset(). The caller-supplied rv
+// is the discriminator: when the engine returns &rv, the value was copied into
+// our stack temporary and no stable slot exists, so returning that address
+// would dangle once this inline function returns. Release it and return NULL.
+// EG(uninitialized_zval) likewise means "no such property" under this contract.
+// silent is forwarded to the engine (BP_VAR_IS vs BP_VAR_R) so callers keep
+// control over whether an undefined property emits a notice.
+static sw_inline zval *sw_zend_read_property_ptr(zend_class_entry *ce,
+                                                zval *obj,
+                                                zend_string *name,
+                                                int silent) {
+    zval rv;
+    ZVAL_UNDEF(&rv);
+    zval *property = zend_read_property_ex(ce ? ce : Z_OBJCE_P(obj), Z_OBJ_P(obj), name, silent, &rv);
+    if (UNEXPECTED(property == &rv)) {
+        zval_ptr_dtor(&rv);
+        return nullptr;
     }
+    if (UNEXPECTED(property == &EG(uninitialized_zval))) {
+        return nullptr;
+    }
+    return property;
+}
+
+static sw_inline zval *sw_zend_read_property(zend_class_entry *ce, zval *obj, const char *s, size_t len, int silent) {
+    zend_string *name = zend_string_init(s, len, 0);
+    zval *property = sw_zend_read_property_ptr(ce, obj, name, silent);
+    if (UNEXPECTED(property == nullptr || Z_TYPE_P(property) == IS_UNDEF)) {
+        // Initialise a missing/uninitialised property to NULL, then re-read.
+        zend_update_property_null(ce, Z_OBJ_P(obj), s, len);
+        property = sw_zend_read_property_ptr(ce, obj, name, silent);
+    }
+    zend_string_release(name);
     return property;
 }
 
@@ -832,24 +898,31 @@ static sw_inline zval *sw_zend_read_property_ex(zend_class_entry *ce,
                                                 const zval *zobject,
                                                 zend_string *name,
                                                 int silent) {
-    zval *zv = zend_hash_find(&ce->properties_info, name);
-    auto *property_info = (zend_property_info *) Z_PTR_P(zv);
-    zval *property = OBJ_PROP(Z_OBJ_P(zobject), property_info->offset);
-    if (UNEXPECTED(property == &EG(uninitialized_zval))) {
-        ZVAL_NULL(property);
-    }
-    return property;
+    // Same contract as sw_zend_read_property_ptr(): a stable slot or NULL.
+    // The old hand-rolled properties_info lookup could not resolve properties
+    // declared in a subclass (e.g. CloseFrame::code read via the Frame scope).
+    return sw_zend_read_property_ptr(ce, const_cast<zval *>(zobject), name, silent);
 }
 
+// @ownership BORROW  Returns NULL for missing/NULL/UNDEF properties. Uses the
+// property-table helper so the returned pointer is never a dangling stack rv.
 static sw_inline zval *sw_zend_read_property_not_null(
     zend_class_entry *ce, zval *obj, const char *s, size_t len, int silent) {
-    zval rv, *property = zend_read_property(ce, Z_OBJ_P(obj), s, len, silent, &rv);
+    zend_string *name = zend_string_init(s, len, 0);
+    zval *property = sw_zend_read_property_ptr(ce, obj, name, silent);
+    zend_string_release(name);
+    if (!property) {
+        return nullptr;
+    }
     zend_uchar type = Z_TYPE_P(property);
     return (type == IS_NULL || UNEXPECTED(type == IS_UNDEF)) ? nullptr : property;
 }
 
 static sw_inline zval *sw_zend_read_property_not_null_ex(zend_class_entry *ce, zval *obj, zend_string *s, int silent) {
-    zval rv, *property = zend_read_property_ex(ce, Z_OBJ_P(obj), s, silent, &rv);
+    zval *property = sw_zend_read_property_ptr(ce, obj, s, silent);
+    if (!property) {
+        return nullptr;
+    }
     zend_uchar type = Z_TYPE_P(property);
     return (type == IS_NULL || UNEXPECTED(type == IS_UNDEF)) ? nullptr : property;
 }
@@ -876,6 +949,9 @@ static sw_inline zval *sw_zend_read_and_convert_property_array(
             zval_ptr_dtor(property);
             array_init(property);
         }
+    } else {
+        // Callers write into the array; a user-assigned `[]` is the immutable shared empty array.
+        SEPARATE_ARRAY(property);
     }
 
     return property;

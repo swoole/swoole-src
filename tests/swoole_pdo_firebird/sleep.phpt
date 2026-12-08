@@ -1,5 +1,5 @@
 --TEST--
-swoole_pdo_firebird: test hook firebird sleep
+swoole_pdo_firebird: queries yield to the event loop
 --SKIPIF--
 <?php require __DIR__ . '/../include/skipif.inc'; ?>
 <?php
@@ -12,20 +12,13 @@ PdoFirebirdTest::skip();
 require_once __DIR__ . '/../include/bootstrap.php';
 require_once __DIR__ . '/pdo_firebird.inc';
 
-const N = 20;
-
 Co::set(['hook_flags' => SWOOLE_HOOK_PDO_FIREBIRD]);
 Co\run(static function (): void {
-    $sleep_count = 0;
-    Co\go(function () use (&$sleep_count) {
-        $n = N;
-        while ($n--) {
-            Co::sleep(0.002);
-            $sleep_count++;
-        }
-    });
-
     $db = PdoFirebirdTest::create();
+    $yielded = false;
+    Swoole\Event::defer(static function () use (&$yielded): void {
+        $yielded = true;
+    });
 
     $iterations = 50;
     for ($i = 0; $i < $iterations; $i++) {
@@ -33,7 +26,8 @@ Co\run(static function (): void {
         $statement->fetch();
     }
 
-    Assert::greaterThanEq($sleep_count, 10);
+    // Query completion must let the event loop run, regardless of the database's response time.
+    Assert::true($yielded);
 });
 echo "Done\n";
 ?>

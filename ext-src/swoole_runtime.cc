@@ -1017,7 +1017,7 @@ static inline int socket_accept(php_stream *stream, SocketImpl *sock, php_stream
     // retains sock, but a close of the listener can release the PHP stream during the TLS handshake.
     // Snapshot stream settings before either wait and never use stream again if that close started.
     const timeval stream_timeout = static_cast<const NetStream *>(stream->abstract)->stream.timeout;
-    const auto listener_closing = [sock]() { return sock->is_closed() || sock->get_socket()->close_wait; };
+    const auto listener_closing = [sock]() { return sock->is_closed() || sock->has_close_wait(); };
     // The accepted socket inherits the listener's I/O timeouts, including the timeout used for TLS.
     const double accept_timeout = timeout ? timeout->tv_sec + timeout->tv_usec / 1e6 : 0;
     std::shared_ptr<SocketImpl> clisock(sock->accept(accept_timeout));

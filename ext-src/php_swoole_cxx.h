@@ -23,6 +23,7 @@
 #include "swoole_protocol.h"
 #include "swoole_util.h"
 
+#include <cstddef>
 #include <string>
 
 // clang-format off
@@ -359,6 +360,10 @@ class KeyValue {
     zend_string *key;
     zval zvalue;
 
+    // @ownership BORROW  @refcount +1 on key and zvalue
+    // The constructor copies both; the destructor releases them. Copying the
+    // object itself would double-free, so it is disabled. Callers use
+    // std::unique_ptr<KeyValue> (see swoole_runtime.cc StreamSelectEntries).
     KeyValue(zend_ulong _index, zend_string *_key, zval *_zvalue) {
         index = _index;
         key = _key ? zend_string_copy(_key) : nullptr;
@@ -366,6 +371,9 @@ class KeyValue {
         zvalue = *_zvalue;
         Z_TRY_ADDREF(zvalue);
     }
+
+    KeyValue(const KeyValue &) = delete;
+    KeyValue &operator=(const KeyValue &) = delete;
 
     void add_to(zval *zarray) {
         HashTable *ht = Z_ARRVAL_P(zarray);
@@ -578,6 +586,13 @@ class CharPtr {
         str_ = estrndup(str, len);
     }
 
+    // @ownership OWNED
+    // str_ is a single Zend-allocated buffer released by the destructor.
+    // Copying the object would double-free it, so it is disabled; use
+    // assign()/release() to replace the contents instead.
+    CharPtr(const CharPtr &) = delete;
+    CharPtr &operator=(const CharPtr &) = delete;
+
     CharPtr &operator=(const char *str) {
         assign(str, strlen(str));
         return *this;
@@ -688,65 +703,56 @@ class Callable {
     }
 };
 
-#define SW_CONCURRENCY_HASHMAP_LOCK(code)                                                                              \
-    if (locked_) {                                                                                                     \
-        code;                                                                                                          \
-    } else {                                                                                                           \
-        lock_.lock();                                                                                                  \
-        code;                                                                                                          \
-        lock_.unlock();                                                                                                \
-    }
-
+// @ownership VALUE  Stores ValueT by value. A recursive mutex guards every
+// operation, so an each() callback may call set/get/exists/del/clear without
+// deadlocking. each() iterates over a snapshot taken under the lock and does
+// NOT hold the lock while invoking the callback, so the callback may mutate the
+// map without invalidating iterators, and a throwing callback cannot leave any
+// lock state behind.
 template <typename KeyT, typename ValueT>
 class ConcurrencyHashMap {
     std::unordered_map<KeyT, ValueT> map_;
-    std::mutex lock_;
-    bool locked_;
+    std::recursive_mutex lock_;
     ValueT default_value_;
 
   public:
-    ConcurrencyHashMap(ValueT _default_value) : map_(), lock_() {
-        default_value_ = _default_value;
-        locked_ = false;
-    }
+    ConcurrencyHashMap(ValueT _default_value) : map_(), lock_(), default_value_(_default_value) {}
 
     void set(const KeyT &key, const ValueT &value) {
-        SW_CONCURRENCY_HASHMAP_LOCK(map_[key] = value);
+        std::lock_guard<std::recursive_mutex> guard(lock_);
+        map_[key] = value;
     }
 
     ValueT get(const KeyT &key) {
-        ValueT value;
-        auto fn = [&]() -> ValueT {
-            auto iter = map_.find(key);
-            if (iter == map_.end()) {
-                return default_value_;
-            }
-            return iter->second;
-        };
-        SW_CONCURRENCY_HASHMAP_LOCK(value = fn());
-        return value;
+        std::lock_guard<std::recursive_mutex> guard(lock_);
+        auto iter = map_.find(key);
+        return iter == map_.end() ? default_value_ : iter->second;
     }
 
     bool exists(const KeyT &key) {
-        std::unique_lock<std::mutex> _lock(lock_);
+        std::lock_guard<std::recursive_mutex> guard(lock_);
         return map_.find(key) != map_.end();
     }
 
     void del(const KeyT &key) {
-        SW_CONCURRENCY_HASHMAP_LOCK(map_.erase(key));
+        std::lock_guard<std::recursive_mutex> guard(lock_);
+        map_.erase(key);
     }
 
     void clear() {
-        SW_CONCURRENCY_HASHMAP_LOCK(map_.clear());
+        std::lock_guard<std::recursive_mutex> guard(lock_);
+        map_.clear();
     }
 
     void each(const std::function<void(KeyT key, ValueT value)> &cb) {
-        std::unique_lock<std::mutex> _lock(lock_);
-        locked_ = true;
-        for (auto &iter : map_) {
+        std::unordered_map<KeyT, ValueT> snapshot;
+        {
+            std::lock_guard<std::recursive_mutex> guard(lock_);
+            snapshot = map_;
+        }
+        for (auto &iter : snapshot) {
             cb(iter.first, iter.second);
         }
-        locked_ = false;
     }
 };
 
@@ -771,8 +777,13 @@ struct Function {
 
 void known_strings_init();
 void known_strings_dtor();
+
+// @ownership OUTPUT  Writes a newly owned zval into return_value; the caller
+// must destroy it. options is borrowed for the duration of the call.
 void unserialize(zval *return_value, const char *buf, size_t buf_len, HashTable *options);
-void json_decode(zval *return_value, const char *str, size_t str_len, zend_long options, zend_long zend_long);
+// @ownership OUTPUT  Writes a newly owned zval into return_value.
+void json_decode(zval *return_value, const char *str, size_t str_len, zend_long options, zend_long depth);
+// @ownership BORROW  Returns a pointer into the function table; never free it.
 zend_function *get_function(const char *fname, size_t fname_len);
 zend_function *get_function(const std::string &fname);
 zend_function *get_function(const zend_string *fname);
@@ -789,35 +800,115 @@ static inline void assign_zend_string_by_val(zval *zdata, char *addr, size_t len
     ZVAL_STR(zdata, zstr);
 }
 
+// ---------------------------------------------------------------------------
+// zend:: array helpers -- ownership contract
+// ---------------------------------------------------------------------------
+// ZEND_API is inconsistent about who owns a value:
+//   * add_assoc_*_ex / add_next_index_zval / zend_hash_*_add  ADOPT the value
+//     (they store the zval by value, without adding a reference);
+//   * zend_update_property* / zend_std_write_property            BORROW it
+//     (they call Z_TRY_ADDREF_P internally).
+// Every wrapper below states its contract explicitly. The default in this
+// namespace is BORROW: the caller keeps ownership and may destroy its value.
+// Use the *_adopt variants to transfer ownership without an extra reference.
+//
+//   @ownership BORROW : caller keeps the value; wrapper adds a reference.
+//   @ownership ADOPT  : array takes the value; caller must not destroy it.
+//   @ownership COPY   : wrapper creates a fresh value from the argument.
+//   @refcount         : change to the caller's refcount (+1 / 0 / new).
+// ---------------------------------------------------------------------------
+
+// @ownership BORROW  @refcount +1
+// add_assoc_zval_ex() adopts, so the wrapper adds the reference for the caller.
 static inline void array_set(zval *arg, const char *key, size_t l_key, zval *zvalue) {
     Z_TRY_ADDREF_P(zvalue);
     add_assoc_zval_ex(arg, key, l_key, zvalue);
 }
 
+// @ownership BORROW  @refcount +1
+// add_assoc_str_ex() adopts the zend_string, so it must be copied first.
+// Missing this copy is exactly the Cookie::toArray() use-after-free (#6525).
+static inline void array_set(zval *arg, const char *key, size_t l_key, zend_string *zstr) {
+    add_assoc_str_ex(arg, key, l_key, zend_string_copy(zstr));
+}
+
+// @ownership COPY  @refcount new
 static inline void array_set(zval *arg, const char *key, size_t l_key, const char *value, size_t l_value) {
     zval ztmp;
     ZVAL_STRINGL(&ztmp, value, l_value);
     add_assoc_zval_ex(arg, key, l_key, &ztmp);
 }
 
+// @ownership COPY  @refcount new
 static inline void array_set(zval *arg, const char *key, size_t l_key, bool value) {
     add_assoc_bool_ex(arg, key, l_key, value);
 }
 
+// @ownership COPY  @refcount new
 static inline void array_set(zval *arg, const char *key, size_t l_key, const char *value) {
     add_assoc_string_ex(arg, key, l_key, value);
 }
 
+// @ownership COPY  @refcount new
+static inline void array_set(zval *arg, const char *key, size_t l_key, zend_long value) {
+    add_assoc_long_ex(arg, key, l_key, value);
+}
+
+// @ownership COPY  @refcount new
+static inline void array_set(zval *arg, const char *key, size_t l_key, double value) {
+    add_assoc_double_ex(arg, key, l_key, value);
+}
+
+// @ownership COPY  @refcount new
+// A dedicated overload also resolves the ambiguity that nullptr would otherwise
+// create between the zval*/zend_string*/const char*/bool overloads.
+static inline void array_set(zval *arg, const char *key, size_t l_key, std::nullptr_t) {
+    add_assoc_null_ex(arg, key, l_key);
+}
+
+// @ownership BORROW  @refcount +1 (index variant)
 static inline void array_set(zval *arg, zend_ulong index, zval *zvalue) {
     Z_TRY_ADDREF_P(zvalue);
     zend_hash_index_add(Z_ARRVAL_P(arg), index, zvalue);
 }
 
+// @ownership BORROW  @refcount +1 (index variant)
+static inline void array_set(zval *arg, zend_ulong index, zend_string *zstr) {
+    zval ztmp;
+    ZVAL_STR_COPY(&ztmp, zstr);
+    zend_hash_index_add(Z_ARRVAL_P(arg), index, &ztmp);
+}
+
+// @ownership COPY  @refcount new (index variant)
+static inline void array_set(zval *arg, zend_ulong index, const char *value) {
+    add_index_string(arg, index, value);
+}
+
+// @ownership COPY  @refcount new (index variant)
+static inline void array_set(zval *arg, zend_ulong index, zend_long value) {
+    add_index_long(arg, index, value);
+}
+
+// @ownership COPY  @refcount new (index variant)
+static inline void array_set(zval *arg, zend_ulong index, bool value) {
+    add_index_bool(arg, index, value);
+}
+
+// @ownership BORROW  @refcount +1
+// add_next_index_zval() adopts, so the wrapper adds the reference.
 static inline void array_add(zval *arg, zval *zvalue) {
     Z_TRY_ADDREF_P(zvalue);
     add_next_index_zval(arg, zvalue);
 }
 
+// @ownership ADOPT  @refcount 0
+// Explicit transfer: no extra reference is added. The caller must not destroy
+// zvalue afterwards. Prefer array_set() for new code.
+static inline void array_set_adopt(zval *arg, const char *key, size_t l_key, zval *zvalue) {
+    add_assoc_zval_ex(arg, key, l_key, zvalue);
+}
+
+// @ownership BORROW  Null and non-array inputs are accepted and return false.
 static inline bool array_is_list(zval *arg) {
     if (sw_unlikely(!arg || !ZVAL_IS_ARRAY(arg))) {
         return false;
@@ -826,9 +917,8 @@ static inline bool array_is_list(zval *arg) {
     return zend_array_is_list(Z_ARRVAL_P(arg));
 }
 
-/**
- * return reference
- */
+// @ownership BORROW  Returns a pointer into the array, or NULL when absent.
+// The caller must not destroy the returned zval; the array owns it.
 static inline zval *array_get(zval *arg, const char *key, size_t l_key) {
     return zend_hash_str_find(Z_ARRVAL_P(arg), key, l_key);
 }
@@ -845,59 +935,111 @@ static inline void array_unset(zval *arg, const char *key, size_t l_key) {
  * Add new element to the associative array or merge with existing elements.
  * If the key does not exist, add it to the array.
  * If the key already exists, merge all into a two-dimensional array.
+ *
+ * @ownership ADOPT  @refcount 0
+ * zend_hash_*_add() / add_next_index_zval() store new_element by value without
+ * adding a reference, and array_merge_value() moves the previous value with
+ * ZVAL_COPY_VALUE. The caller must NOT release new_element afterwards. This is
+ * the opposite of array_set()/array_add(), which borrow their argument.
+ * Existing callers pass stack zvals and never destroy them.
  */
 void array_add_or_merge(zval *zarray, const char *key, size_t key_len, zval *new_element);
 void array_add_or_merge(zval *zarray, zend_string *key, zval *new_element);
 
+// @ownership BORROW  @refcount +1
+// Explicit borrowing counterpart: safe for callers that keep using or destroying
+// new_element. Implemented in php_swoole_cxx.cc.
+void array_add_or_merge_borrow(zval *zarray, const char *key, size_t key_len, zval *new_element);
+void array_add_or_merge_borrow(zval *zarray, zend_string *key, zval *new_element);
+
+// @ownership BORROW  Returns the property converted to zend_long (0 when it is
+// missing). A value-only read needs no persistent pointer, so use the engine
+// API with a local rv (never static/shared -- safe in ZTS builds). Release the
+// rv when the engine copied the value into it instead of returning a slot.
 static inline zend_long object_get_long(zval *obj, zend_string *key) {
-    static zval rv;
+    zval rv;
     zval *property = zend_read_property_ex(Z_OBJCE_P(obj), Z_OBJ_P(obj), key, true, &rv);
-    return property ? zval_get_long(property) : 0;
+    zend_long value = (property && Z_TYPE_P(property) != IS_UNDEF) ? zval_get_long(property) : 0;
+    if (property == &rv) {
+        zval_ptr_dtor(&rv);
+    }
+    return value;
 }
 
 static inline zend_long object_get_long(zval *obj, const char *key, size_t l_key) {
-    static zval rv;
-    zval *property = zend_read_property(Z_OBJCE_P(obj), Z_OBJ_P(obj), key, l_key, true, &rv);
-    return property ? zval_get_long(property) : 0;
+    zend_string *name = zend_string_init(key, l_key, 0);
+    zend_long value = object_get_long(obj, name);
+    zend_string_release(name);
+    return value;
 }
 
 static inline zend_long object_get_long(zend_object *obj, const char *key, size_t l_key) {
-    static zval rv;
-    zval *property = zend_read_property(obj->ce, obj, key, l_key, true, &rv);
-    return property ? zval_get_long(property) : 0;
+    zval zobject;
+    ZVAL_OBJ(&zobject, obj);
+    zend_string *name = zend_string_init(key, l_key, 0);
+    zend_long value = object_get_long(&zobject, name);
+    zend_string_release(name);
+    return value;
 }
 
+// ---------------------------------------------------------------------------
+// zend:: object helpers
+// ---------------------------------------------------------------------------
+// Unlike the array helpers, zend_update_property*() BORROW the value:
+// zend_std_write_property() calls Z_TRY_ADDREF_P(value) internally
+// (Zend/zend_object_handlers.c). The wrappers must NOT add a reference here.
+// zend_update_property_string() even resets the temporary zval's refcount to 0
+// before write_property() adds it back (Zend/zend_API.c). This opposite
+// contract is the reason the zend:: wrappers exist in the first place.
+//
+//   @ownership BORROW : caller keeps the value; Zend adds the reference.
+//   @ownership COPY   : Zend creates a fresh value from the argument.
+//   @refcount         : 0 for the caller (Zend increments its own slot).
+// ---------------------------------------------------------------------------
+
+// @ownership BORROW  @refcount 0 (Zend adds it)
 static inline void object_set(zval *obj, const char *name, size_t l_name, zval *zvalue) {
     zend_update_property(Z_OBJCE_P(obj), Z_OBJ_P(obj), name, l_name, zvalue);
 }
 
+// @ownership COPY  @refcount new
 static inline void object_set(zval *obj, const char *name, size_t l_name, const char *value) {
     zend_update_property_string(Z_OBJCE_P(obj), Z_OBJ_P(obj), name, l_name, value);
 }
 
+// @ownership COPY  @refcount new
 static inline void object_set(zval *obj, const char *name, size_t l_name, zend_long value) {
     zend_update_property_long(Z_OBJCE_P(obj), Z_OBJ_P(obj), name, l_name, value);
 }
 
+// @ownership BORROW  @refcount 0 (Zend adds it)
 static inline void object_set(zend_object *obj, zend_string *name, zval *zvalue) {
     zend_update_property_ex(obj->ce, obj, name, zvalue);
 }
 
+// @ownership BORROW  @refcount 0 (Zend adds it)
+// Note: ZVAL_STR here does NOT copy; write_property() adds the reference.
 static inline void object_set(zend_object *obj, zend_string *name, zend_string *value) {
     zval tmp;
     ZVAL_STR(&tmp, value);
     zend_update_property_ex(obj->ce, obj, name, &tmp);
 }
 
+// @ownership COPY  @refcount new
 static inline void object_set(zend_object *obj, zend_string *name, zend_long value) {
     zval tmp;
     ZVAL_LONG(&tmp, value);
     zend_update_property_ex(obj->ce, obj, name, &tmp);
 }
 
+// @ownership BORROW  Returns a persistent pointer into the object's property
+// table, or EG(uninitialized_zval) when absent (matching zend_read_property()).
+// No shared static rv is used, so the pointer never dangles in ZTS builds.
 static inline zval *object_get(zval *obj, const char *name, size_t l_name) {
-    static zval rv;
-    return zend_read_property(Z_OBJCE_P(obj), Z_OBJ_P(obj), name, l_name, true, &rv);
+    zend_string *key = zend_string_init(name, l_name, 0);
+    zval *property = sw_zend_read_property_ptr(Z_OBJCE_P(obj), obj, key, 1);
+    zend_string_release(key);
+    return property ? property : &EG(uninitialized_zval);
 }
 
 /**

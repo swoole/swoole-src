@@ -146,7 +146,12 @@ function http2_flow_server(ProcessManager $pm, $mode, Closure $handler, bool $tl
     } else {
         $server = new Swoole\Http\Server('127.0.0.1', $pm->getFreePort(), $mode, SWOOLE_SOCK_TCP | ($tls ? SWOOLE_SSL : 0));
         $server->set($settings + ['worker_num' => 1, 'log_file' => '/dev/null']);
-        $server->on('WorkerStart', fn () => $pm->wakeup());
+        if ($mode === SWOOLE_PROCESS) {
+            // Workers can start before the master's listeners are ready.
+            $server->on('Start', fn () => $pm->wakeup());
+        } else {
+            $server->on('WorkerStart', fn () => Swoole\Event::defer(fn () => $pm->wakeup()));
+        }
         $server->on('Request', fn ($request, $response) => $handler($request, $response, $server));
         $server->start();
     }

@@ -25,7 +25,7 @@ Coroutine\run(function () {
     });
 
     Assert::false(@System::waitSignal(SIGWINCH, 0.02));
-    Assert::same(swoole_last_error(), SOCKET_EBUSY);
+    Assert::same(swoole_last_error(), SWOOLE_ERROR_PHP_FATAL_ERROR);
     Assert::same(Coroutine::stats()['signal_listener_num'], 1);
 
     Event::defer(static fn () => Process::kill(getmypid(), SIGWINCH));

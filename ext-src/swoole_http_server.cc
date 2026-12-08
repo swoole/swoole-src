@@ -269,6 +269,7 @@ void HttpContext::bind(Server *serv) {
     send = http_context_send_data;
     sendfile = http_context_sendfile;
     close = http_context_disconnect;
+    zval_ptr_dtor(&zsocket);
     ZVAL_NULL(&zsocket);
 }
 #endif

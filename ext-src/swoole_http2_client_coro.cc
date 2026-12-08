@@ -946,7 +946,7 @@ ReturnCode Client::receive_frame(
             socket->set_err(ECONNRESET);
         }
         io_error();
-        if (socket->get_socket()->close_wait || (is_draining() && (received == 0 || socket->errCode != ECANCELED))) {
+        if (socket->has_close_wait() || (is_draining() && (received == 0 || socket->errCode != ECANCELED))) {
             close();
             return SW_CLOSE;
         }
@@ -1663,7 +1663,9 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
                 if (SW_STRCASEEQ((char *) nv.name + 1, nv.namelen - 1, "status")) {
                     uint16_t status_code = 0;
                     if (!Http2::parse_status_code((char *) nv.value, nv.valuelen, &status_code)) {
-                        return SW_ERROR;
+                        // Leaving the inflater mid-block with the connection open would let the next frame
+                        // continue this field list, so treat it like any other malformed header block.
+                        return reject_connection(SW_HTTP2_ERROR_PROTOCOL_ERROR, "invalid :status pseudo-header");
                     }
                     zend::object_set(zresponse, ZEND_STRL("statusCode"), status_code);
                     has_status_pseudo_header = true;
@@ -1671,7 +1673,9 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
                 }
             } else {
 #ifdef SW_HAVE_ZLIB
-                if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-encoding") &&
+                // A repeated field must not re-initialise the inflater, and trailers cannot change the encoding.
+                if (!stream->gzip && !stream->header_block_is_trailers &&
+                    SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-encoding") &&
                     SW_STR_ISTARTS_WITH((char *) nv.value, nv.valuelen, "gzip")) {
                     /**
                      * init zlib stream
