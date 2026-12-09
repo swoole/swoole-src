@@ -8,21 +8,26 @@ require __DIR__ . '/../include/bootstrap.php';
 
 Assert::same(Co::stats()['coroutine_num'], 0);
 Assert::same(Co::stats()['coroutine_peak_num'], 0);
-go(function () {
+$first = go(function () {
     Assert::same(Co::stats()['coroutine_num'], 1);
     Assert::same(Co::stats()['coroutine_peak_num'], 1);
-    Co::sleep(0.5);
+    Co::yield();
     Assert::same(Co::stats()['coroutine_num'], 2);
     Assert::same(Co::stats()['coroutine_peak_num'], 2);
 });
-go(function () {
+$second = go(function () {
     Assert::same(Co::stats()['coroutine_num'], 2);
     Assert::same(Co::stats()['coroutine_peak_num'], 2);
-    Co::sleep(0.5);
+    Co::yield();
     Assert::same(Co::stats()['coroutine_num'], 1);
     Assert::same(Co::stats()['coroutine_peak_num'], 2);
 });
 Assert::same(Co::stats()['coroutine_num'], 2);
+Assert::same(Co::stats()['coroutine_peak_num'], 2);
+// Resume explicitly: equal timer deadlines do not guarantee which coroutine finishes first.
+Assert::true(Co::resume($first));
+Assert::true(Co::resume($second));
+Assert::same(Co::stats()['coroutine_num'], 0);
 Assert::same(Co::stats()['coroutine_peak_num'], 2);
 ?>
 --EXPECT--

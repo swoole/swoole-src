@@ -18,6 +18,8 @@
 
 #include "php_swoole_cxx.h"
 
+#include <limits>
+
 #ifndef _WIN32
 #include "swoole_server.h"
 #include "swoole_signal.h"
@@ -34,6 +36,7 @@ using swoole::Event;
 using swoole::make_socket;
 using swoole::Reactor;
 using swoole::network::Socket;
+using zend::known_strings;
 
 static std::unordered_map<swSocketFd, Socket *> event_socket_map;
 
@@ -168,9 +171,10 @@ static int event_readable_callback(Reactor *reactor, Event *event) {
 
     if (UNEXPECTED(!zend::function::call(fcc, 1, argv, nullptr, php_swoole_is_enable_coroutine()))) {
         php_swoole_fatal_error(E_WARNING,
-                               "%s: readable callback handler error, fd [%d] will be removed from reactor",
+                               "%s: readable callback handler error, fd [" ZEND_LONG_FMT
+                               "] will be removed from reactor",
                                ZSTR_VAL(swoole_event_ce->name),
-                               php_swoole_convert_to_fd(&peo->zsocket));
+                               static_cast<zend_long>(php_swoole_convert_to_fd(&peo->zsocket)));
         event_remove_socket(event->socket, true);
         return SW_ERR;
     }
@@ -187,9 +191,10 @@ static int event_writable_callback(Reactor *reactor, Event *event) {
 
     if (UNEXPECTED(!zend::function::call(fcc, 1, argv, nullptr, php_swoole_is_enable_coroutine()))) {
         php_swoole_fatal_error(E_WARNING,
-                               "%s: writable callback handler error, fd [%d] will be removed from reactor",
+                               "%s: writable callback handler error, fd [" ZEND_LONG_FMT
+                               "] will be removed from reactor",
                                ZSTR_VAL(swoole_event_ce->name),
-                               php_swoole_convert_to_fd(&peo->zsocket));
+                               static_cast<zend_long>(php_swoole_convert_to_fd(&peo->zsocket)));
         event_remove_socket(event->socket, true);
         return SW_ERR;
     }
@@ -320,8 +325,8 @@ void php_swoole_event_exit() {
     }
 }
 
-int php_swoole_convert_to_fd(zval *zsocket) {
-    int fd = -1;
+swSocketFd php_swoole_convert_to_fd(zval *zsocket) {
+    swSocketFd fd = SW_BAD_SOCKET;
 
     switch (Z_TYPE_P(zsocket)) {
     case IS_RESOURCE: {
@@ -329,7 +334,7 @@ int php_swoole_convert_to_fd(zval *zsocket) {
         if ((php_stream_from_zval_no_verify(stream, zsocket))) {
             if (php_stream_cast(stream, PHP_STREAM_AS_FD_FOR_SELECT | PHP_STREAM_CAST_INTERNAL, (void **) &fd, 1) ==
                     SUCCESS &&
-                fd >= 0) {
+                fd != SW_BAD_SOCKET) {
                 return fd;
             }
         }
@@ -337,24 +342,24 @@ int php_swoole_convert_to_fd(zval *zsocket) {
         return SW_ERR;
     }
     case IS_LONG: {
-        fd = Z_LVAL_P(zsocket);
-        if (fd < 0) {
-            php_swoole_fatal_error(E_WARNING, "invalid file descriptor#%d passed", fd);
+        if (Z_LVAL_P(zsocket) < 0 ||
+            static_cast<uint64_t>(Z_LVAL_P(zsocket)) > static_cast<uint64_t>(std::numeric_limits<swSocketFd>::max())) {
+            php_swoole_fatal_error(E_WARNING, "invalid file descriptor#" ZEND_LONG_FMT " passed", Z_LVAL_P(zsocket));
             return SW_ERR;
         }
-        return fd;
+        return static_cast<swSocketFd>(Z_LVAL_P(zsocket));
     }
     case IS_OBJECT: {
         zval *zfd = nullptr;
         if (sw_zval_is_co_socket(zsocket)) {
-            zfd = sw_zend_read_property_ex(Z_OBJCE_P(zsocket), zsocket, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), 0);
+            zfd = zend::object_get(zsocket, known_strings.Fd);
         } else if (sw_zval_is_client(zsocket)) {
-            zfd = sw_zend_read_property_ex(Z_OBJCE_P(zsocket), zsocket, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCK), 0);
+            zfd = zend::object_get(zsocket, known_strings.Sock);
 #ifndef _WIN32
         } else if (sw_zval_is_process(zsocket)) {
-            zfd = sw_zend_read_property_ex(Z_OBJCE_P(zsocket), zsocket, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPE), 0);
+            zfd = zend::object_get(zsocket, known_strings.Pipe);
 #endif
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
         } else if (sw_zval_is_php_socket(zsocket)) {
             php_socket *php_sock = SW_Z_SOCKET_P(zsocket);
             if (IS_INVALID_SOCKET(php_sock)) {
@@ -375,8 +380,8 @@ int php_swoole_convert_to_fd(zval *zsocket) {
     }
 }
 
-int php_swoole_convert_to_fd_ex(zval *zsocket, int *async) {
-    int fd;
+swSocketFd php_swoole_convert_to_fd_ex(zval *zsocket, int *async) {
+    swSocketFd fd = SW_BAD_SOCKET;
 
     *async = 0;
     if (Z_TYPE_P(zsocket) == IS_RESOURCE) {
@@ -384,12 +389,12 @@ int php_swoole_convert_to_fd_ex(zval *zsocket, int *async) {
         if ((php_stream_from_zval_no_verify(stream, zsocket))) {
             if (php_stream_cast(stream, PHP_STREAM_AS_FD_FOR_SELECT | PHP_STREAM_CAST_INTERNAL, (void **) &fd, 1) ==
                     SUCCESS &&
-                fd >= 0) {
+                fd != SW_BAD_SOCKET) {
                 *async = (stream->wrapper && (stream->wrapper->wops == php_plain_files_wrapper.wops)) ? 0 : 1;
                 return fd;
             }
         }
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
         else {
             php_socket *php_sock;
             if ((php_sock = SW_Z_SOCKET_P(zsocket))) {
@@ -404,7 +409,7 @@ int php_swoole_convert_to_fd_ex(zval *zsocket, int *async) {
     return SW_ERR;
 }
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 php_socket *php_swoole_convert_to_socket(swSocketFd sock) {
     php_socket *socket_object;
     zval zsocket;
@@ -462,13 +467,13 @@ static PHP_FUNCTION(swoole_event_add) {
 
     event_check_reactor();
 
-    int socket_fd = php_swoole_convert_to_fd(zfd);
-    if (socket_fd < 0) {
+    swSocketFd socket_fd = php_swoole_convert_to_fd(zfd);
+    if (socket_fd == SW_BAD_SOCKET) {
         php_swoole_fatal_error(E_WARNING, "unknown fd type");
         RETURN_FALSE;
     }
     if (socket_fd == 0 && (events & SW_EVENT_WRITE)) {
-        php_swoole_fatal_error(E_WARNING, "invalid socket fd [%d]", socket_fd);
+        php_swoole_fatal_error(E_WARNING, "invalid socket fd [" ZEND_LONG_FMT "]", static_cast<zend_long>(socket_fd));
         RETURN_FALSE;
     }
     if (event_socket_map.find((swSocketFd) socket_fd) != event_socket_map.end()) {
@@ -482,15 +487,19 @@ static PHP_FUNCTION(swoole_event_add) {
 
     auto readable_callback = sw_callable_create_ex(zreadable_callback, "readable_callback", true);
     if ((events & SW_EVENT_READ) && readable_callback == nullptr) {
-        php_swoole_fatal_error(
-            E_WARNING, "%s: unable to find readable callback of fd [%d]", ZSTR_VAL(swoole_event_ce->name), socket_fd);
+        php_swoole_fatal_error(E_WARNING,
+                               "%s: unable to find readable callback of fd [" ZEND_LONG_FMT "]",
+                               ZSTR_VAL(swoole_event_ce->name),
+                               static_cast<zend_long>(socket_fd));
         RETURN_FALSE;
     }
 
     auto writable_callback = sw_callable_create_ex(zwritable_callback, "writable_callback", true);
     if ((events & SW_EVENT_WRITE) && writable_callback == nullptr) {
-        php_swoole_fatal_error(
-            E_WARNING, "%s: unable to find writable callback of fd [%d]", ZSTR_VAL(swoole_event_ce->name), socket_fd);
+        php_swoole_fatal_error(E_WARNING,
+                               "%s: unable to find writable callback of fd [" ZEND_LONG_FMT "]",
+                               ZSTR_VAL(swoole_event_ce->name),
+                               static_cast<zend_long>(socket_fd));
         delete readable_callback;
         RETURN_FALSE;
     }
@@ -540,15 +549,16 @@ static PHP_FUNCTION(swoole_event_write) {
         RETURN_FALSE;
     }
 
-    int socket_fd = php_swoole_convert_to_fd(zfd);
-    if (socket_fd < 0) {
+    swSocketFd socket_fd = php_swoole_convert_to_fd(zfd);
+    if (socket_fd == SW_BAD_SOCKET) {
         php_swoole_fatal_error(E_WARNING, "unknown type");
         RETURN_FALSE;
     }
 
     Socket *socket = event_get_socket((swSocketFd) socket_fd);
     if (socket == nullptr) {
-        php_swoole_fatal_error(E_WARNING, "socket[%d] is not found in the reactor", socket_fd);
+        php_swoole_fatal_error(
+            E_WARNING, "socket[" ZEND_LONG_FMT "] is not found in the reactor", static_cast<zend_long>(socket_fd));
         RETURN_FALSE;
     }
 
@@ -579,14 +589,15 @@ static PHP_FUNCTION(swoole_event_set) {
     Z_PARAM_LONG(events)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    int socket_fd = php_swoole_convert_to_fd(zfd);
-    if (socket_fd < 0) {
+    swSocketFd socket_fd = php_swoole_convert_to_fd(zfd);
+    if (socket_fd == SW_BAD_SOCKET) {
         RETURN_FALSE;
     }
 
     Socket *socket = event_get_socket((swSocketFd) socket_fd);
     if (socket == nullptr) {
-        php_swoole_fatal_error(E_WARNING, "socket[%d] is not found in the reactor", socket_fd);
+        php_swoole_fatal_error(
+            E_WARNING, "socket[" ZEND_LONG_FMT "] is not found in the reactor", static_cast<zend_long>(socket_fd));
         RETURN_FALSE;
     }
 
@@ -603,13 +614,17 @@ static PHP_FUNCTION(swoole_event_set) {
 
     auto *peo = static_cast<EventObject *>(socket->object);
     if ((events & SW_EVENT_READ) && !readable_callback && !peo->readable_callback) {
-        php_swoole_fatal_error(
-            E_WARNING, "%s: unable to find readable callback of fd [%d]", ZSTR_VAL(swoole_event_ce->name), socket_fd);
+        php_swoole_fatal_error(E_WARNING,
+                               "%s: unable to find readable callback of fd [" ZEND_LONG_FMT "]",
+                               ZSTR_VAL(swoole_event_ce->name),
+                               static_cast<zend_long>(socket_fd));
         RETURN_FALSE;
     }
     if ((events & SW_EVENT_WRITE) && !writable_callback && !peo->writable_callback) {
-        php_swoole_fatal_error(
-            E_WARNING, "%s: unable to find writable callback of fd [%d]", ZSTR_VAL(swoole_event_ce->name), socket_fd);
+        php_swoole_fatal_error(E_WARNING,
+                               "%s: unable to find writable callback of fd [" ZEND_LONG_FMT "]",
+                               ZSTR_VAL(swoole_event_ce->name),
+                               static_cast<zend_long>(socket_fd));
         RETURN_FALSE;
     }
     if (swoole_event_set(socket, events) < 0) {
@@ -648,8 +663,8 @@ static PHP_FUNCTION(swoole_event_del) {
     Z_PARAM_ZVAL(zfd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    int socket_fd = php_swoole_convert_to_fd(zfd);
-    if (socket_fd < 0) {
+    swSocketFd socket_fd = php_swoole_convert_to_fd(zfd);
+    if (socket_fd == SW_BAD_SOCKET) {
         php_swoole_fatal_error(E_WARNING, "unknown type");
         RETURN_FALSE;
     }
@@ -767,8 +782,8 @@ static PHP_FUNCTION(swoole_event_isset) {
         RETURN_FALSE;
     }
 
-    int socket_fd = php_swoole_convert_to_fd(zfd);
-    if (socket_fd < 0) {
+    swSocketFd socket_fd = php_swoole_convert_to_fd(zfd);
+    if (socket_fd == SW_BAD_SOCKET) {
         php_swoole_fatal_error(E_WARNING, "unknown type");
         RETURN_FALSE;
     }

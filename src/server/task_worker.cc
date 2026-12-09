@@ -410,7 +410,9 @@ bool Server::init_task_workers() {
         pool->schedule_by_sysvmsg = true;
     }
     SW_LOOP_N(task_worker_num) {
-        create_worker(&pool->workers[i]);
+        if (!create_worker(&pool->workers[i])) {
+            return false;
+        }
     }
     return true;
 }

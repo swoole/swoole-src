@@ -28,17 +28,22 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
                             if (@fwrite($peer->socket, $data) !== strlen($data)) {
                                 break;
                             }
-                            $frame = @http2_test_read_frame($peer->socket);
-                            if ($frame === false) {
-                                break;
-                            }
-                            if ($frame['type'] === 0) {
-                                $peer->total += strlen($frame['payload']);
-                            }
-                            if ($frame['type'] === 7) {
-                                $goaway = $frame;
-                                break;
-                            }
+                            // Each grant can produce DATA and a PING ACK. Drain through the ACK before granting
+                            // again, otherwise queued replies let the peer keep flooding credits after the deadline
+                            // and leave thousands of stale IPC events ahead of the subsequent health check.
+                            do {
+                                $frame = @http2_test_read_frame($peer->socket);
+                                if ($frame === false) {
+                                    break 2;
+                                }
+                                if ($frame['type'] === 0) {
+                                    $peer->total += strlen($frame['payload']);
+                                }
+                                if ($frame['type'] === 7) {
+                                    $goaway = $frame;
+                                    break 2;
+                                }
+                            } while ($frame['type'] !== 6 || !($frame['flags'] & 1) || $frame['payload'] !== 'deadline');
                         }
                         Assert::greaterThan($peer->total, 0);
                     } else {
@@ -59,6 +64,10 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
                     $peer->closed();
                     $peer->close();
 
+                    // GOAWAY can arrive before both suspended handlers have returned. Wait for their completion
+                    // instead of spending the health-check connection's read timeout inside /alive.
+                    Assert::true($pm->wait());
+
                     $peer = new Http2FlowPeer($pm->getFreePort(), 65535, $tls);
                     $peer->request(1, '/alive');
                     $peer->bytes(1, 1);
@@ -70,13 +79,17 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
             };
             $pm->childFunc = function () use ($pm, $mode, $tls) {
                 $finished = new Swoole\Coroutine\Channel(2);
-                http2_flow_server($pm, $mode, function ($request, $response) use ($finished) {
+                $completed = 0;
+                http2_flow_server($pm, $mode, function ($request, $response) use ($finished, $pm, &$completed) {
                     if ($request->server['request_uri'] === '/alive') {
                         Assert::false($finished->pop(1));
                         Assert::false($finished->pop(1));
                         $response->end('2');
                     } else {
                         $finished->push($response->end(str_repeat('A', 1024 * 1024)));
+                        if (++$completed === 2) {
+                            $pm->wakeup();
+                        }
                     }
                 }, $tls, [$mode === 'coroutine' ? 'write_timeout' : 'send_timeout' => 0.15]);
             };

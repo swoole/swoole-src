@@ -17,7 +17,9 @@ $pool = new Pool(2, SWOOLE_IPC_MSGQUEUE, MSGQ_KEY);
 
 $pool->on('workerStart', function (Pool $pool, int $workerId) {
     // Both workers must stay alive until the manager processes shutdown and signals them.
-    Swoole\Process::signal(SIGTERM, static function () {
+    $timer = Swoole\Timer::tick(1000, static function () {});
+    Swoole\Process::signal(SIGTERM, static function () use ($timer) {
+        Swoole\Timer::clear($timer);
         Swoole\Event::exit();
     });
     if ($workerId == 0) {

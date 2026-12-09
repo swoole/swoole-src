@@ -34,6 +34,7 @@ using swoole::String;
 using swoole::WebSocketSettings;
 using swoole::websocket::Frame;
 using swoole::websocket::FrameObject;
+using zend::known_strings;
 
 using HttpContext = swoole::http::Context;
 
@@ -92,29 +93,25 @@ void WebSocket::construct_frame(zval *zframe, zend_long opcode, zval *zpayload, 
         object_init_ex(zframe, swoole_websocket_closeframe_ce);
         if (payload_length >= SW_WEBSOCKET_CLOSE_CODE_LEN) {
             // WebSocket Close code
-            zend_update_property_long(swoole_websocket_closeframe_ce,
-                                      Z_OBJ_P(zframe),
-                                      ZEND_STRL("code"),
-                                      WebSocket::parse_close_code(payload));
+            zend::object_set(zframe, known_strings.Code, WebSocket::parse_close_code(payload));
             if (payload_length > SW_WEBSOCKET_CLOSE_CODE_LEN) {
                 // WebSocket Close reason message
-                zend_update_property_stringl(swoole_websocket_closeframe_ce,
-                                             Z_OBJ_P(zframe),
-                                             ZEND_STRL("reason"),
-                                             payload + SW_WEBSOCKET_CLOSE_CODE_LEN,
-                                             payload_length - SW_WEBSOCKET_CLOSE_CODE_LEN);
+                zend::object_set(zframe,
+                                 known_strings.Reason,
+                                 payload + SW_WEBSOCKET_CLOSE_CODE_LEN,
+                                 payload_length - SW_WEBSOCKET_CLOSE_CODE_LEN);
             }
         }
     } else {
         object_init_ex(zframe, swoole_websocket_frame_ce);
-        zend_update_property(swoole_websocket_frame_ce, Z_OBJ_P(zframe), ZEND_STRL("data"), zpayload);
+        zend::object_update(zframe, known_strings.Data, zpayload);
     }
     if (flags & FLAG_RSV1) {
         flags |= FLAG_COMPRESS;
     }
-    zend_update_property_long(swoole_websocket_frame_ce, Z_OBJ_P(zframe), ZEND_STRL("opcode"), opcode);
-    zend_update_property_long(swoole_websocket_frame_ce, Z_OBJ_P(zframe), ZEND_STRL("flags"), flags);
-    zend_update_property_bool(swoole_websocket_frame_ce, Z_OBJ_P(zframe), ZEND_STRL("finish"), flags & FLAG_FIN);
+    zend::object_set(zframe, known_strings.Opcode, opcode);
+    zend::object_set(zframe, known_strings.Flags, flags);
+    zend::object_set(zframe, known_strings.Finish, (bool) (flags & FLAG_FIN));
 }
 
 bool FrameObject::uncompress(zval *zpayload, const char *data, size_t length, size_t max_length) {
@@ -201,31 +198,27 @@ bool FrameObject::pack(String *buffer) {
 FrameObject::FrameObject(zval *zdata, zend_long _opcode, zend_long _flags, zend_long _code) {
     if (Z_TYPE_P(zdata) == IS_OBJECT && instanceof_function(Z_OBJCE_P(zdata), swoole_websocket_frame_ce)) {
         zval *ztmp = nullptr;
-        if ((ztmp = sw_zend_read_property_ex(swoole_websocket_frame_ce, zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_OPCODE), 1))) {
+        if ((ztmp = zend::object_get_not_null(zdata, known_strings.Opcode))) {
             opcode = zval_get_long(ztmp);
         } else {
             opcode = OPCODE_TEXT;
         }
         if (opcode == OPCODE_CLOSE) {
-            if ((ztmp = sw_zend_read_property_not_null_ex(
-                     swoole_websocket_frame_ce, zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_CODE), 1))) {
+            if ((ztmp = zend::object_get_not_null(zdata, known_strings.Code))) {
                 code = zval_get_long(ztmp);
             } else {
                 code = CLOSE_NORMAL;
             }
-            data = sw_zend_read_property_not_null_ex(
-                swoole_websocket_frame_ce, zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_REASON), 1);
+            data = zend::object_get_not_null(zdata, known_strings.Reason);
         } else {
-            data =
-                sw_zend_read_property_not_null_ex(swoole_websocket_frame_ce, zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), 1);
+            data = zend::object_get_not_null(zdata, known_strings.Data);
         }
-        if ((ztmp = sw_zend_read_property_ex(swoole_websocket_frame_ce, zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_FLAGS), 1))) {
+        if ((ztmp = zend::object_get_not_null(zdata, known_strings.Flags))) {
             flags = zval_get_long(ztmp) & FLAGS_ALL;
         } else {
             flags = 0;
         }
-        if ((ztmp = sw_zend_read_property_not_null_ex(
-                 swoole_websocket_frame_ce, zdata, SW_ZSTR_KNOWN(SW_ZEND_STR_FINISH), 1))) {
+        if ((ztmp = zend::object_get_not_null(zdata, known_strings.Finish))) {
             if (zval_is_true(ztmp)) {
                 sw_set_bit(flags, WebSocket::FLAG_FIN);
             } else {
@@ -301,13 +294,15 @@ void php_swoole_sha1(const char *str, int _len, unsigned char *digest) {
 
 bool swoole_websocket_handshake(HttpContext *ctx) {
     char sec_buf[128];
-    zval *header = &ctx->request.zheader;
-    HashTable *ht = Z_ARRVAL_P(header);
+    zval *header = zend::object_get(&ctx->request.zobject, swoole::http::request_properties.header);
+    // Converting a user-assigned key or protocol can call PHP and replace the property.
+    zend::Variable owned_header(header);
+    header = owned_header.ptr();
     zval *pData;
     zval *zprotocol;
     zval retval;
 
-    if (!((pData = zend_hash_str_find(ht, ZEND_STRL("sec-websocket-key"))))) {
+    if (!ZVAL_IS_ARRAY(header) || !((pData = zend::array_get(header, known_strings.SecWebSocketKey)))) {
     _bad_request:
         ctx->response.status = SW_HTTP_BAD_REQUEST;
         ctx->end(nullptr, &retval);
@@ -329,10 +324,10 @@ bool swoole_websocket_handshake(HttpContext *ctx) {
     // base64 encode
     int sec_len = swoole::base64_encode((unsigned char *) sha1_str, sizeof(sha1_str), sec_buf);
 
-    ctx->set_header(ZEND_STRL("Upgrade"), ZEND_STRL("websocket"), false);
-    ctx->set_header(ZEND_STRL("Connection"), ZEND_STRL("Upgrade"), false);
-    ctx->set_header(ZEND_STRL("Sec-WebSocket-Accept"), sec_buf, sec_len, false);
-    ctx->set_header(ZEND_STRL("Sec-WebSocket-Version"), ZEND_STRL(SW_WEBSOCKET_VERSION), false);
+    ctx->set_header(known_strings.UpgradeCapitalized, ZEND_STRL("websocket"));
+    ctx->set_header(known_strings.ConnectionCapitalized, ZEND_STRL("Upgrade"));
+    ctx->set_header(known_strings.SecWebSocketAcceptCapitalized, sec_buf, sec_len);
+    ctx->set_header(known_strings.SecWebSocketVersionCapitalized, ZEND_STRL(SW_WEBSOCKET_VERSION));
 
 #ifndef _WIN32
     Server *serv = nullptr;
@@ -352,12 +347,12 @@ bool swoole_websocket_handshake(HttpContext *ctx) {
         conn->websocket_status = WebSocket::STATUS_HANDSHAKE;
         ListenPort *port = serv->get_port_by_server_fd(conn->server_fd);
         if (port && !port->websocket_settings.protocol.empty()) {
-            zprotocol = zend_hash_str_find(ht, ZEND_STRL("sec-websocket-protocol"));
+            zprotocol = zend::array_get(header, known_strings.SecWebSocketProtocol);
             if (zprotocol) {
                 zend::String client_protocols(zprotocol);
                 if (swoole_http_token_list_contains_value(
                         client_protocols.val(), client_protocols.len(), port->websocket_settings.protocol.c_str())) {
-                    ctx->set_header(ZEND_STRL("Sec-WebSocket-Protocol"), port->websocket_settings.protocol, false);
+                    ctx->set_header(known_strings.SecWebSocketProtocolCapitalized, port->websocket_settings.protocol);
                 }
             }
         }
@@ -400,6 +395,7 @@ bool WebSocket::message_uncompress(String *buffer, const char *in, size_t in_len
     zstream.next_in = (Bytef *) in;
     zstream.avail_in = in_len;
     zstream.total_in = 0;
+    bool output_was_full = false;
 
     while (true) {
         zstream.avail_out = buffer->size - buffer->length;
@@ -414,13 +410,17 @@ bool WebSocket::message_uncompress(String *buffer, const char *in, size_t in_len
                 return false;
             }
         }
-        if (status == Z_STREAM_END || (status == Z_OK && zstream.avail_in == 0)) {
+        // Consumed input is not finished output: inflate() may still hold a pending match when avail_out ran out,
+        // so only stop when there was room left, or when the retry after growing the buffer makes no progress.
+        if (status == Z_STREAM_END || (status == Z_OK && zstream.avail_in == 0 && zstream.avail_out != 0) ||
+            (status == Z_BUF_ERROR && zstream.avail_in == 0 && output_was_full)) {
             ret = true;
             break;
         }
         if (status != Z_OK) {
             break;
         }
+        output_was_full = zstream.avail_out == 0;
         if (buffer->length + (SW_BUFFER_SIZE_STD / 2) >= buffer->size) {
             buffer->extend();
         }
@@ -541,7 +541,8 @@ int swoole_websocket_onMessage(Server *serv, RecvData *req) {
     // See https://datatracker.ietf.org/doc/html/rfc7692
     if (flags & WebSocket::FLAG_RSV1) {
         zval zpayload;
-        auto rs = FrameObject::uncompress(&zpayload, Z_STRVAL(zdata), Z_STRLEN(zdata), port->protocol.package_max_length);
+        auto rs =
+            FrameObject::uncompress(&zpayload, Z_STRVAL(zdata), Z_STRLEN(zdata), port->protocol.package_max_length);
         zval_ptr_dtor(&zdata);
         if (!rs) {
             return SW_OK;
@@ -554,7 +555,7 @@ int swoole_websocket_onMessage(Server *serv, RecvData *req) {
 
     args[0] = *php_swoole_server_zval_ptr(serv);
     WebSocket::construct_frame(&args[1], opcode, &zdata, flags);
-    zend_update_property_long(swoole_websocket_frame_ce, Z_OBJ_P(&args[1]), ZEND_STRL("fd"), fd);
+    zend::object_set(&args[1], known_strings.Fd, fd);
 
     if (UNEXPECTED(!zend::function::call(cb, 2, args, nullptr, serv->is_enable_coroutine()))) {
         php_swoole_error(E_WARNING, "%s->onMessage handler error", ZSTR_VAL(swoole_websocket_server_ce->name));
@@ -611,73 +612,73 @@ void php_swoole_websocket_server_minit(int module_number) {
 
     /* {{{ swoole namespace */
     // status
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_STATUS_CONNECTION", WebSocket::STATUS_CONNECTION);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_STATUS_HANDSHAKE", WebSocket::STATUS_HANDSHAKE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_STATUS_ACTIVE", WebSocket::STATUS_ACTIVE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_STATUS_CLOSING", WebSocket::STATUS_CLOSING);
+    zend::add_constant("SWOOLE_WEBSOCKET_STATUS_CONNECTION", WebSocket::STATUS_CONNECTION);
+    zend::add_constant("SWOOLE_WEBSOCKET_STATUS_HANDSHAKE", WebSocket::STATUS_HANDSHAKE);
+    zend::add_constant("SWOOLE_WEBSOCKET_STATUS_ACTIVE", WebSocket::STATUS_ACTIVE);
+    zend::add_constant("SWOOLE_WEBSOCKET_STATUS_CLOSING", WebSocket::STATUS_CLOSING);
     // all opcodes
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_OPCODE_CONTINUATION", WebSocket::OPCODE_CONTINUATION);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_OPCODE_TEXT", WebSocket::OPCODE_TEXT);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_OPCODE_BINARY", WebSocket::OPCODE_BINARY);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_OPCODE_CLOSE", WebSocket::OPCODE_CLOSE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_OPCODE_PING", WebSocket::OPCODE_PING);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_OPCODE_PONG", WebSocket::OPCODE_PONG);
+    zend::add_constant("SWOOLE_WEBSOCKET_OPCODE_CONTINUATION", WebSocket::OPCODE_CONTINUATION);
+    zend::add_constant("SWOOLE_WEBSOCKET_OPCODE_TEXT", WebSocket::OPCODE_TEXT);
+    zend::add_constant("SWOOLE_WEBSOCKET_OPCODE_BINARY", WebSocket::OPCODE_BINARY);
+    zend::add_constant("SWOOLE_WEBSOCKET_OPCODE_CLOSE", WebSocket::OPCODE_CLOSE);
+    zend::add_constant("SWOOLE_WEBSOCKET_OPCODE_PING", WebSocket::OPCODE_PING);
+    zend::add_constant("SWOOLE_WEBSOCKET_OPCODE_PONG", WebSocket::OPCODE_PONG);
     // flags
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_FLAG_FIN", WebSocket::FLAG_FIN);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_FLAG_RSV1", WebSocket::FLAG_RSV1);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_FLAG_RSV2", WebSocket::FLAG_RSV2);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_FLAG_RSV3", WebSocket::FLAG_RSV3);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_FLAG_MASK", WebSocket::FLAG_MASK);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_FLAG_COMPRESS", WebSocket::FLAG_COMPRESS);
+    zend::add_constant("SWOOLE_WEBSOCKET_FLAG_FIN", WebSocket::FLAG_FIN);
+    zend::add_constant("SWOOLE_WEBSOCKET_FLAG_RSV1", WebSocket::FLAG_RSV1);
+    zend::add_constant("SWOOLE_WEBSOCKET_FLAG_RSV2", WebSocket::FLAG_RSV2);
+    zend::add_constant("SWOOLE_WEBSOCKET_FLAG_RSV3", WebSocket::FLAG_RSV3);
+    zend::add_constant("SWOOLE_WEBSOCKET_FLAG_MASK", WebSocket::FLAG_MASK);
+    zend::add_constant("SWOOLE_WEBSOCKET_FLAG_COMPRESS", WebSocket::FLAG_COMPRESS);
     // close error
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_NORMAL", WebSocket::CLOSE_NORMAL);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_GOING_AWAY", WebSocket::CLOSE_GOING_AWAY);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_PROTOCOL_ERROR", WebSocket::CLOSE_PROTOCOL_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_DATA_ERROR", WebSocket::CLOSE_DATA_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_STATUS_ERROR", WebSocket::CLOSE_STATUS_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_ABNORMAL", WebSocket::CLOSE_ABNORMAL);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_MESSAGE_ERROR", WebSocket::CLOSE_MESSAGE_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_POLICY_ERROR", WebSocket::CLOSE_POLICY_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_MESSAGE_TOO_BIG", WebSocket::CLOSE_MESSAGE_TOO_BIG);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_EXTENSION_MISSING", WebSocket::CLOSE_EXTENSION_MISSING);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_SERVER_ERROR", WebSocket::CLOSE_SERVER_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_CLOSE_SERVICE_RESTART", WebSocket::CLOSE_SERVICE_RESTART);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_TRY_AGAIN_LATER", WebSocket::CLOSE_TRY_AGAIN_LATER);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_BAD_GATEWAY", WebSocket::CLOSE_BAD_GATEWAY);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WEBSOCKET_CLOSE_TLS", WebSocket::CLOSE_TLS);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_NORMAL", WebSocket::CLOSE_NORMAL);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_GOING_AWAY", WebSocket::CLOSE_GOING_AWAY);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_PROTOCOL_ERROR", WebSocket::CLOSE_PROTOCOL_ERROR);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_DATA_ERROR", WebSocket::CLOSE_DATA_ERROR);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_STATUS_ERROR", WebSocket::CLOSE_STATUS_ERROR);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_ABNORMAL", WebSocket::CLOSE_ABNORMAL);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_MESSAGE_ERROR", WebSocket::CLOSE_MESSAGE_ERROR);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_POLICY_ERROR", WebSocket::CLOSE_POLICY_ERROR);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_MESSAGE_TOO_BIG", WebSocket::CLOSE_MESSAGE_TOO_BIG);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_EXTENSION_MISSING", WebSocket::CLOSE_EXTENSION_MISSING);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_SERVER_ERROR", WebSocket::CLOSE_SERVER_ERROR);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_CLOSE_SERVICE_RESTART", WebSocket::CLOSE_SERVICE_RESTART);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_TRY_AGAIN_LATER", WebSocket::CLOSE_TRY_AGAIN_LATER);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_BAD_GATEWAY", WebSocket::CLOSE_BAD_GATEWAY);
+    zend::add_constant("SWOOLE_WEBSOCKET_CLOSE_TLS", WebSocket::CLOSE_TLS);
     /* swoole namespace }}} */
 
     /* BC */
     // status
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_STATUS_CONNECTION", WebSocket::STATUS_CONNECTION);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_STATUS_HANDSHAKE", WebSocket::STATUS_HANDSHAKE);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_STATUS_FRAME", WebSocket::STATUS_ACTIVE);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_STATUS_ACTIVE", WebSocket::STATUS_ACTIVE);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_STATUS_CLOSING", WebSocket::STATUS_CLOSING);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_STATUS_HANDSHAKE_FAILED", WebSocket::STATUS_HANDSHAKE_FAILED);
+    zend::add_constant("WEBSOCKET_STATUS_CONNECTION", WebSocket::STATUS_CONNECTION);
+    zend::add_constant("WEBSOCKET_STATUS_HANDSHAKE", WebSocket::STATUS_HANDSHAKE);
+    zend::add_constant("WEBSOCKET_STATUS_FRAME", WebSocket::STATUS_ACTIVE);
+    zend::add_constant("WEBSOCKET_STATUS_ACTIVE", WebSocket::STATUS_ACTIVE);
+    zend::add_constant("WEBSOCKET_STATUS_CLOSING", WebSocket::STATUS_CLOSING);
+    zend::add_constant("WEBSOCKET_STATUS_HANDSHAKE_FAILED", WebSocket::STATUS_HANDSHAKE_FAILED);
     // all opcodes
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_OPCODE_CONTINUATION", WebSocket::OPCODE_CONTINUATION);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_OPCODE_TEXT", WebSocket::OPCODE_TEXT);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_OPCODE_BINARY", WebSocket::OPCODE_BINARY);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_OPCODE_CLOSE", WebSocket::OPCODE_CLOSE);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_OPCODE_PING", WebSocket::OPCODE_PING);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_OPCODE_PONG", WebSocket::OPCODE_PONG);
+    zend::add_constant("WEBSOCKET_OPCODE_CONTINUATION", WebSocket::OPCODE_CONTINUATION);
+    zend::add_constant("WEBSOCKET_OPCODE_TEXT", WebSocket::OPCODE_TEXT);
+    zend::add_constant("WEBSOCKET_OPCODE_BINARY", WebSocket::OPCODE_BINARY);
+    zend::add_constant("WEBSOCKET_OPCODE_CLOSE", WebSocket::OPCODE_CLOSE);
+    zend::add_constant("WEBSOCKET_OPCODE_PING", WebSocket::OPCODE_PING);
+    zend::add_constant("WEBSOCKET_OPCODE_PONG", WebSocket::OPCODE_PONG);
     // close error
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_NORMAL", WebSocket::CLOSE_NORMAL);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_GOING_AWAY", WebSocket::CLOSE_GOING_AWAY);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_PROTOCOL_ERROR", WebSocket::CLOSE_PROTOCOL_ERROR);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_DATA_ERROR", WebSocket::CLOSE_DATA_ERROR);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_STATUS_ERROR", WebSocket::CLOSE_STATUS_ERROR);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_ABNORMAL", WebSocket::CLOSE_ABNORMAL);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_MESSAGE_ERROR", WebSocket::CLOSE_MESSAGE_ERROR);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_POLICY_ERROR", WebSocket::CLOSE_POLICY_ERROR);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_MESSAGE_TOO_BIG", WebSocket::CLOSE_MESSAGE_TOO_BIG);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_EXTENSION_MISSING", WebSocket::CLOSE_EXTENSION_MISSING);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_SERVER_ERROR", WebSocket::CLOSE_SERVER_ERROR);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_CLOSE_SERVICE_RESTART", WebSocket::CLOSE_SERVICE_RESTART);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_TRY_AGAIN_LATER", WebSocket::CLOSE_TRY_AGAIN_LATER);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_BAD_GATEWAY", WebSocket::CLOSE_BAD_GATEWAY);
-    SW_REGISTER_LONG_CONSTANT("WEBSOCKET_CLOSE_TLS", WebSocket::CLOSE_TLS);
+    zend::add_constant("WEBSOCKET_CLOSE_NORMAL", WebSocket::CLOSE_NORMAL);
+    zend::add_constant("WEBSOCKET_CLOSE_GOING_AWAY", WebSocket::CLOSE_GOING_AWAY);
+    zend::add_constant("WEBSOCKET_CLOSE_PROTOCOL_ERROR", WebSocket::CLOSE_PROTOCOL_ERROR);
+    zend::add_constant("WEBSOCKET_CLOSE_DATA_ERROR", WebSocket::CLOSE_DATA_ERROR);
+    zend::add_constant("WEBSOCKET_CLOSE_STATUS_ERROR", WebSocket::CLOSE_STATUS_ERROR);
+    zend::add_constant("WEBSOCKET_CLOSE_ABNORMAL", WebSocket::CLOSE_ABNORMAL);
+    zend::add_constant("WEBSOCKET_CLOSE_MESSAGE_ERROR", WebSocket::CLOSE_MESSAGE_ERROR);
+    zend::add_constant("WEBSOCKET_CLOSE_POLICY_ERROR", WebSocket::CLOSE_POLICY_ERROR);
+    zend::add_constant("WEBSOCKET_CLOSE_MESSAGE_TOO_BIG", WebSocket::CLOSE_MESSAGE_TOO_BIG);
+    zend::add_constant("WEBSOCKET_CLOSE_EXTENSION_MISSING", WebSocket::CLOSE_EXTENSION_MISSING);
+    zend::add_constant("WEBSOCKET_CLOSE_SERVER_ERROR", WebSocket::CLOSE_SERVER_ERROR);
+    zend::add_constant("WEBSOCKET_CLOSE_CLOSE_SERVICE_RESTART", WebSocket::CLOSE_SERVICE_RESTART);
+    zend::add_constant("WEBSOCKET_CLOSE_TRY_AGAIN_LATER", WebSocket::CLOSE_TRY_AGAIN_LATER);
+    zend::add_constant("WEBSOCKET_CLOSE_BAD_GATEWAY", WebSocket::CLOSE_BAD_GATEWAY);
+    zend::add_constant("WEBSOCKET_CLOSE_TLS", WebSocket::CLOSE_TLS);
 }
 
 #ifndef _WIN32
@@ -689,26 +690,26 @@ void php_swoole_server_set_websocket_option(ListenPort *port, zend_array *vht) {
 
 void WebSocket::apply_setting(WebSocketSettings &settings, zend_array *vht, bool in_server) {
     zval *ztmp;
-    if (php_swoole_array_get_value(vht, "websocket_subprotocol", ztmp)) {
+    if (swoole::get_setting(vht, "websocket_subprotocol", ztmp)) {
         settings.protocol = zend::String(ztmp).to_std_string();
     }
-    if (php_swoole_array_get_value(vht, "websocket_mask", ztmp)) {
+    if (swoole::get_setting(vht, "websocket_mask", ztmp)) {
         settings.mask = zval_is_true(ztmp);
     } else {
         settings.mask = !in_server;
     }
 #ifdef SW_HAVE_ZLIB
-    if (php_swoole_array_get_value(vht, "websocket_compression", ztmp)) {
+    if (swoole::get_setting(vht, "websocket_compression", ztmp)) {
         settings.compression = zval_is_true(ztmp);
     }
 #endif
-    if (php_swoole_array_get_value(vht, "open_websocket_close_frame", ztmp)) {
+    if (swoole::get_setting(vht, "open_websocket_close_frame", ztmp)) {
         settings.open_close_frame = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "open_websocket_ping_frame", ztmp)) {
+    if (swoole::get_setting(vht, "open_websocket_ping_frame", ztmp)) {
         settings.open_ping_frame = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "open_websocket_pong_frame", ztmp)) {
+    if (swoole::get_setting(vht, "open_websocket_pong_frame", ztmp)) {
         settings.open_pong_frame = zval_is_true(ztmp);
     }
 }
@@ -732,9 +733,8 @@ static sw_inline bool swoole_websocket_server_push(Server *serv, SessionId fd, S
 
     bool rv = serv->send(fd, buffer->str, buffer->length);
     if (!rv && swoole_get_last_error() == SW_ERROR_OUTPUT_SEND_YIELD) {
-        auto sdata = zend_string_init(buffer->str, buffer->length, false);
-        rv = php_swoole_server_send_yield(serv, fd, sdata);
-        zend_string_release(sdata);
+        zend::String sdata(buffer->str, buffer->length);
+        rv = php_swoole_server_send_yield(serv, fd, sdata.get());
     }
     return rv;
 }

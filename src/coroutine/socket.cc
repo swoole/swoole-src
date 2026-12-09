@@ -234,7 +234,7 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
     if (!co) {
         return false;
     }
-    if (sw_unlikely(socket->close_wait)) {
+    if (sw_unlikely(has_close_wait())) {
         set_err(SW_ERROR_CO_SOCKET_CLOSE_WAIT);
         return false;
     }
@@ -1913,7 +1913,7 @@ bool Socket::close_impl(const std::function<void(Socket *)> &before_release) {
     // Publish ownership before cancellation: readiness cancellation can synchronously resume PHP
     // code that calls close() again. Mark the socket unavailable before either direction is resumed,
     // so partial transfers cannot submit another operation while the first close drains the old one.
-    socket->close_wait = 1;
+    set_close_wait();
     auto *writer = write_co;
     auto *reader = read_co;
     if (writer) {
@@ -1995,7 +1995,7 @@ Socket::~Socket() {
         ssl_close();
     }
     // A hooked fclose() may only cancel pending I/O; release its fd when the last operation returns.
-    if (socket->close_wait) {
+    if (has_close_wait()) {
         if (swoole_event_is_available() && !socket->removed) {
             swoole_event_del(socket);
         }

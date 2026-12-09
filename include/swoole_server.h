@@ -56,9 +56,7 @@ class StaticHandler;
 
 class Server;
 struct ListenPort;
-#ifndef _WIN32
 struct Manager;
-#endif
 class Thread;
 
 typedef std::function<void(void)> WorkerFn;
@@ -856,14 +854,12 @@ class Factory {
     explicit Factory(Server *_server) {
         server_ = _server;
     }
-#ifndef _WIN32
     pid_t spawn_event_worker(Worker *worker) const;
     pid_t spawn_user_worker(Worker *worker) const;
     pid_t spawn_task_worker(Worker *worker) const;
     void kill_user_workers() const;
     void kill_event_workers() const;
     void kill_task_workers() const;
-#endif
     void check_worker_exit_status(Worker *worker, const ExitStatus &exit_status) const;
     virtual ~Factory() = default;
     virtual bool start() = 0;
@@ -887,7 +883,6 @@ class BaseFactory : public Factory {
     bool forward_message(const Session *session, SendData *data) const;
 };
 
-#ifndef _WIN32
 class ProcessFactory : public Factory {
   public:
     explicit ProcessFactory(Server *server);
@@ -899,7 +894,6 @@ class ProcessFactory : public Factory {
     bool notify(DataHead *) override;
     bool end(SessionId session_id, int flags) override;
 };
-#endif
 
 struct ThreadReloadTask {
     Server *server_;
@@ -1055,18 +1049,14 @@ class Server {
 
     enum Mode {
         MODE_BASE = 1,
-#ifndef _WIN32
         MODE_PROCESS = 2,
-#endif
         MODE_THREAD = 3,
     };
 
     enum TaskIpcMode {
-#ifndef _WIN32
         TASK_IPC_UNIXSOCK = 1,
         TASK_IPC_MSGQUEUE = 2,
         TASK_IPC_PREEMPTIVE = 3,
-#endif
         TASK_IPC_STREAM = 4,
     };
 
@@ -1288,11 +1278,9 @@ class Server {
     int *cpu_affinity_available = nullptr;
     int cpu_affinity_available_num = 0;
 
-#ifndef _WIN32
     // Owns the command endpoints. MessageBus wrappers only borrow their descriptors.
     // Declare the owner first so the member message_bus releases its wrappers before the pair.
     std::unique_ptr<UnixSocket> pipe_command;
-#endif
     MessageBus message_bus;
 
     double send_timeout = 0;
@@ -1323,14 +1311,10 @@ class Server {
     void *private_data_4 = nullptr;
 
     Factory *factory_ = nullptr;
-#ifndef _WIN32
     Manager *manager_ = nullptr;
-#endif
 
     std::vector<ListenPort *> ports;
-#ifndef _WIN32
     std::vector<std::shared_ptr<UnixSocket>> worker_pipes;
-#endif
 
     ListenPort *get_primary_port() const {
         return ports.front();
@@ -1385,7 +1369,11 @@ class Server {
         return get_port_by_fd(conn->fd)->protocol.package_max_length;
     }
 
+    // fd may come from user code (Server::sendto), so it is the only get_connection() caller that validates the range.
     network::Socket *get_server_socket(int fd) const {
+        if (sw_unlikely(static_cast<uint32_t>(fd) >= max_connection)) {
+            return nullptr;
+        }
         Connection *conn = get_connection(fd);
         if (sw_unlikely(!conn || conn->fd != fd || !conn->socket)) {
             return nullptr;
@@ -2012,7 +2000,7 @@ class Server {
     }
 
     int get_connection_fd(SessionId session_id) const {
-        return session_list[session_id % SW_SESSION_LIST_SIZE].fd;
+        return get_session(session_id)->fd;
     }
 
     // Lookup available to master/worker processes and reactor/worker threads. This is only an
@@ -2039,10 +2027,11 @@ class Server {
         return conn;
     }
 
+    /**
+     * fd must be a real socket fd already validated against max_connection (listen/pipe fds at startup,
+     * accepted fds in add_connection). Datagram routing keys are not fds and must never be passed here.
+     */
     Connection *get_connection(const int fd) const {
-        if (sw_unlikely(static_cast<uint32_t>(fd) >= max_connection)) {
-            return nullptr;
-        }
         return &connection_list[fd];
     }
 
@@ -2063,11 +2052,13 @@ class Server {
      */
     Connection *get_connection_by_session_id(SessionId session_id) const {
         Connection *conn = get_connection(get_connection_fd(session_id));
-        return sw_likely(conn->session_id == session_id) ? conn : nullptr;
+        return sw_likely(conn && conn->session_id == session_id) ? conn : nullptr;
     }
 
+    // The id is converted to unsigned so a negative value maps to a valid slot instead of indexing before
+    // session_list. Callers must still compare session->id with the requested id.
     Session *get_session(SessionId session_id) const {
-        return &session_list[session_id % SW_SESSION_LIST_SIZE];
+        return &session_list[static_cast<uint64_t>(session_id) % SW_SESSION_LIST_SIZE];
     }
 
     void clear_timer();
@@ -2076,9 +2067,7 @@ class Server {
     bool create_event_workers();
     bool create_task_workers();
     bool create_user_workers();
-#ifndef _WIN32
     int start_manager_process();
-#endif
 
     void call_hook(enum HookType type, void *arg);
     void call_worker_start_callback(Worker *worker);
@@ -2225,9 +2214,7 @@ class Server {
 
     void disable_accept();
     int schedule_worker(int fd, SendData *data);
-#ifndef _WIN32
     pid_t restart_worker_process(const ExitStatus &exit_status);
-#endif
 
     size_t get_connection_num() const {
         if (gs->connection_nums) {
@@ -2346,29 +2333,21 @@ class Server {
 
     void create_pipe_buffers();
     void release_pipe_buffers();
-    void create_worker(Worker *worker);
+    bool create_worker(Worker *worker);
     Factory *create_base_factory();
     Factory *create_thread_factory();
-#ifndef _WIN32
     Factory *create_process_factory();
-#endif
     int start_check();
     void check_port_type(const ListenPort *ls);
     void store_listen_socket();
-#ifndef _WIN32
-    void store_pipe_fd(UnixSocket *p);
-#endif
+    bool store_pipe_fd(UnixSocket *p);
     void destroy_base_factory();
     void destroy_thread_factory() const;
-#ifndef _WIN32
     void destroy_process_factory();
-#endif
     void destroy_worker(Worker *worker);
     void destroy_task_workers();
     int start_reactor_threads();
-#ifndef _WIN32
     int start_reactor_processes();
-#endif
     int start_worker_threads();
     int start_master_thread(Reactor *reactor);
     void start_heartbeat_thread();

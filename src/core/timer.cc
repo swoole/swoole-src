@@ -66,15 +66,25 @@ void Timer::init_with_reactor(Reactor *reactor) {
         timer->reactor_->timeout_msec = exec_msec;
         return SW_OK;
     };
-    close = [](Timer *timer) { timer->set(timer, -1); };
+    close = [](Timer *timer) {
+        // Both callbacks capture this Timer. Remove them while the owner reactor is still alive,
+        // before switching backends or releasing the Timer independently of the event loop.
+        auto *reactor = timer->reactor_;
+        reactor->timeout_msec = -1;
+        reactor->set_end_callback(Reactor::PRIORITY_TIMER, {});
+        reactor->set_exit_condition(Reactor::EXIT_CONDITION_TIMER, {});
+        timer->reactor_ = nullptr;
+    };
 
     reactor->set_end_callback(Reactor::PRIORITY_TIMER, [this](Reactor *) { select(); });
 
     reactor->set_exit_condition(Reactor::EXIT_CONDITION_TIMER,
                                 [this](Reactor *reactor, size_t &event_num) -> bool { return count() == 0; });
 
-    reactor->add_destroy_callback([](void *) {
-        if (swoole_timer_is_available()) {
+    reactor->add_destroy_callback([reactor](void *) {
+        // Never capture the Timer: it may already have been freed or rebound. A detached manual
+        // timer, or one bound to another reactor, must survive destruction of this old reactor.
+        if (swoole_timer_is_available() && sw_timer()->get_reactor() == reactor) {
             swoole_timer_free();
         }
     });

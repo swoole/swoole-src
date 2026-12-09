@@ -4,6 +4,10 @@
 
 ### Bug fixes
 
+- Report invalid process and signal arguments at PHP API entry points as `SW_ERROR_PHP_FATAL_ERROR`.
+- Validate signal numbers at PHP registration and wait entry points before integer narrowing, rejecting zero, out-of-range values and uncatchable signals.
+- Unregister Timer callbacks when detaching from a Reactor or freeing the Timer, and prevent an old Reactor from freeing a detached or rebound Timer.
+- Preserve the parent's signalfd registration when cleaning up a fork child, avoiding lost child-exit notifications and warnings from another thread's reactor.
 - Store Reactor end-of-loop callbacks and exit conditions in fixed contiguous arrays, retaining priority order and avoiding per-entry tree allocations.
 - Update Server send-queue statistics after short vectored writes, including progress made before backpressure.
 - Preserve PHP's controlled worker shutdown through inherited manager frames in PROCESS mode, including delayed memory-limit errors and their exit status.

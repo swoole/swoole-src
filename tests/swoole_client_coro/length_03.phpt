@@ -77,7 +77,7 @@ $pm->childFunc = function () use ($pm) {
             $n = rand(1000, 2000);
             $serv->send($fd, pack('N', strlen($data)) . substr($data, 0, $n));
             // Preserve the original minimum pause between fragments.
-            usleep(10000);
+            Co::sleep(0.01);
             $serv->send($fd, substr($data, $n));
         }
         //大包

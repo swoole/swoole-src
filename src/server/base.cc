@@ -264,7 +264,7 @@ bool BaseFactory::end(SessionId session_id, int flags) {
     _send.info.reactor_id = swoole_get_worker_id();
 
     Session *session = server_->get_session(session_id);
-    if (!session->fd) {
+    if (!session->fd || session->id != session_id) {
         swoole_error_log(SW_LOG_TRACE,
                          SW_ERROR_SESSION_NOT_EXIST,
                          "failed to close connection, session#%ld does not exist",
@@ -290,6 +290,11 @@ bool BaseFactory::finish(SendData *data) {
     SessionId session_id = data->info.fd;
 
     Session *session = server_->get_session(session_id);
+    // The slot is shared by every id with the same remainder; reject a mismatch before forwarding it to a reactor.
+    if (session->id != session_id) {
+        swoole_set_last_error(SW_ERROR_SESSION_NOT_EXIST);
+        return false;
+    }
     if (server_->if_forward_message(session)) {
         swoole_trace_log(SW_TRACE_SERVER,
                          "session_id=%ld, fd=%d, session->reactor_id=%d",

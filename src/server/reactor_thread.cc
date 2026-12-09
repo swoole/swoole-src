@@ -110,16 +110,18 @@ static int ReactorThread_onPacketReceived(Reactor *reactor, Event *event) {
     Connection *server_sock = serv->get_connection(fd);
     Socket *sock = server_sock->socket;
     SendData task = {};
-    auto pkt = reinterpret_cast<DgramPacket *>(sw_tg_buffer()->str);
+    DgramPacket *pkt;
 
     task.info.server_fd = fd;
     task.info.reactor_id = SwooleTG.id;
     task.info.type = SW_SERVER_EVENT_RECV_DGRAM;
     task.info.time = microtime();
 
-    pkt->socket_addr.type = pkt->socket_type = server_sock->socket_type;
-
 _do_recvfrom:
+    // In BASE/THREAD mode dispatch() runs onPacket synchronously, and the handler may grow the thread-local
+    // buffer (taskwait results, compressed pushes), which reallocates str. Re-read it for every datagram.
+    pkt = reinterpret_cast<DgramPacket *>(sw_tg_buffer()->str);
+    pkt->socket_addr.type = pkt->socket_type = server_sock->socket_type;
 
     ssize_t ret = sock->recvfrom(pkt->data, sw_tg_buffer()->size - sizeof(*pkt), 0, &pkt->socket_addr);
     // Unlike a stream EOF, a zero-length datagram is a successfully received packet.
