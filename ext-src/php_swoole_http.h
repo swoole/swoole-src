@@ -188,6 +188,7 @@ struct Context {
 #ifdef SW_HAVE_COMPRESSION
     int8_t compression_level;
     int8_t compression_method;
+    swHttpCompressMethod compression_preferred = HTTP_COMPRESS_NONE;
     uint32_t compression_min_length;
     std::shared_ptr<std::unordered_set<std::string>> compression_types;
     std::shared_ptr<String> zlib_buffer;
@@ -474,6 +475,25 @@ void php_brotli_free(void *opaque, void *address);
 
 #ifdef SW_HAVE_COMPRESSION
 bool http_response_vary_contains_encoding(const char *value, size_t length);
+
+static sw_inline bool php_swoole_http_compression_method_is_supported(zend_long method) {
+    switch (method) {
+    case HTTP_COMPRESS_NONE:
+#ifdef SW_HAVE_ZLIB
+    case HTTP_COMPRESS_GZIP:
+    case HTTP_COMPRESS_DEFLATE:
+#endif
+#ifdef SW_HAVE_BROTLI
+    case HTTP_COMPRESS_BR:
+#endif
+#ifdef SW_HAVE_ZSTD
+    case HTTP_COMPRESS_ZSTD:
+#endif
+        return true;
+    default:
+        return false;
+    }
+}
 #endif
 
 static sw_inline nghttp2_mem *php_nghttp2_mem() {
