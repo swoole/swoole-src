@@ -14,7 +14,7 @@
   +----------------------------------------------------------------------+
 */
 
-#include "php_swoole_private.h"
+#include "php_swoole_cxx.h"
 #include "swoole_memory.h"
 #include "swoole_lock.h"
 #include "swoole_util.h"
@@ -109,12 +109,12 @@ void php_swoole_lock_minit(int module_number) {
 #endif
     zend_declare_property_long(swoole_lock_ce, ZEND_STRL("errCode"), 0, ZEND_ACC_PUBLIC);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_MUTEX", Lock::MUTEX);
+    zend::add_constant("SWOOLE_MUTEX", Lock::MUTEX);
 #ifdef HAVE_RWLOCK
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_RWLOCK", Lock::RW_LOCK);
+    zend::add_constant("SWOOLE_RWLOCK", Lock::RW_LOCK);
 #endif
 #ifdef HAVE_SPINLOCK
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SPINLOCK", Lock::SPIN_LOCK);
+    zend::add_constant("SWOOLE_SPINLOCK", Lock::SPIN_LOCK);
 #endif
 }
 

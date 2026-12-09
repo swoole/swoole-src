@@ -32,10 +32,6 @@
 #include "swoole_api.h"
 #include "swoole_coroutine_api.h"
 
-#ifdef SW_HAVE_ZLIB
-#include <zlib.h>
-#endif
-
 BEGIN_EXTERN_C()
 #include <ext/date/php_date.h>
 #include <ext/standard/url.h>
@@ -142,7 +138,6 @@ BEGIN_EXTERN_C()
 #undef sockaddr_un
 #undef WINDOWS_COMMON_H
 #endif
-#define SWOOLE_SOCKETS_SUPPORT
 #endif
 
 #if PHP_VERSION_ID < 80200
@@ -281,7 +276,6 @@ void php_swoole_event_minit(int module_number);
 void php_swoole_atomic_minit(int module_number);
 void php_swoole_lock_minit(int module_number);
 #endif
-int swoole_resolve_context_module_init(INIT_FUNC_ARGS);
 void php_swoole_process_minit(int module_number);
 void php_swoole_process_pool_minit(int module_number);
 #ifndef _WIN32
@@ -417,7 +411,7 @@ void php_swoole_firebird_mshutdown();
 swSocketFd php_swoole_convert_to_fd(zval *zsocket);
 swSocketFd php_swoole_convert_to_fd_ex(zval *zsocket, int *async);
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 php_socket *php_swoole_convert_to_socket(swSocketFd sock);
 #endif
 
@@ -437,18 +431,7 @@ void php_swoole_cpu_set_to_array(zval *array, cpu_set_t *cpu_set);
 
 zend_bool php_swoole_signal_isset_handler(int signo);
 
-typedef ssize_t php_stream_size_t;
-typedef zend_string error_filename_t;
-
 //----------------------------------Zval API------------------------------------
-
-// Deprecated: do not use it anymore
-// do not use sw_copy_to_stack(return_value, foo);
-#define sw_copy_to_stack(ptr, val)                                                                                     \
-    do {                                                                                                               \
-        (val) = *(zval *) (ptr);                                                                                       \
-        (ptr) = &(val);                                                                                                \
-    } while (0)
 
 #define SW_ZVAL_SOCKET(return_value, result) ZVAL_OBJ(return_value, &result->std)
 #define SW_Z_SOCKET_P(zsocket) Z_SOCKET_P(zsocket)
@@ -479,10 +462,6 @@ static sw_inline zend_bool ZVAL_IS_STRING(const zval *v) {
 
 static sw_inline zend_bool ZVAL_IS_EMPTY_STRING(const zval *v) {
     return Z_TYPE_P(v) == IS_STRING && Z_STRLEN_P(v) == 0;
-}
-
-static sw_inline zend_bool Z_BVAL_P(const zval *v) {
-    return Z_TYPE_P(v) == IS_TRUE;
 }
 
 static sw_inline zend_bool ZVAL_IS_ARRAY(const zval *v) {
@@ -537,7 +516,7 @@ static sw_inline void sw_zval_free(zval *val) {
     efree(val);
 }
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 static inline bool sw_zval_is_php_socket(zval *val) {
     return instanceof_function(Z_OBJCE_P(val), socket_ce);
 }
@@ -586,67 +565,7 @@ void sw_php_print_backtrace(zend_long cid = 0,
                             zval *return_value = nullptr);
 void sw_php_print_backtrace_impl(int skip_last = 1, int options = 0, int limit = 0, bool include_main = false);
 
-//----------------------------------Constant API------------------------------------
-
-#define SW_REGISTER_NULL_CONSTANT(name) REGISTER_NULL_CONSTANT(name, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_BOOL_CONSTANT(name, value) REGISTER_BOOL_CONSTANT(name, value, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_LONG_CONSTANT(name, value) REGISTER_LONG_CONSTANT(name, value, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_DOUBLE_CONSTANT(name, value) REGISTER_DOUBLE_CONSTANT(name, value, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_STRING_CONSTANT(name, value)                                                                       \
-    REGISTER_STRING_CONSTANT(name, (char *) value, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_STRINGL_CONSTANT(name, value)                                                                      \
-    REGISTER_STRINGL_CONSTANT(name, (char *) value, CONST_CS | CONST_PERSISTENT)
-
-//----------------------------------Number API-----------------------------------
-
-#define sw_php_math_round(value, places, mode) _php_math_round(value, places, mode)
-
-//----------------------------------String API-----------------------------------
-
-#define SW_PHP_OB_START(zoutput)                                                                                       \
-    zval zoutput;                                                                                                      \
-    do {                                                                                                               \
-        php_output_start_user(NULL, 0, PHP_OUTPUT_HANDLER_STDFLAGS);
-#define SW_PHP_OB_END()                                                                                                \
-    php_output_get_contents(&zoutput);                                                                                 \
-    php_output_discard();                                                                                              \
-    }                                                                                                                  \
-    while (0)
-
-// @ownership CONSUMES s and RETURNS a (possibly reallocated) new pointer.
-// s must be a non-interned, single-owner zend_string sized for alloc_len bytes;
-// real_len is the number of valid bytes and must never exceed alloc_len, since
-// the terminator is written at ZSTR_VAL(s)[real_len].
-static sw_inline zend_string *sw_zend_string_recycle(zend_string *s, size_t alloc_len, size_t real_len) {
-    SW_ASSERT(!ZSTR_IS_INTERNED(s));
-    SW_ASSERT(real_len <= alloc_len);
-    if (UNEXPECTED(alloc_len != real_len)) {
-        if (alloc_len > swoole_pagesize() && alloc_len > real_len * 2) {
-            s = zend_string_realloc(s, real_len, false);
-        } else {
-            ZSTR_LEN(s) = real_len;
-        }
-    }
-    ZSTR_VAL(s)[real_len] = '\0';
-    return s;
-}
-
 //----------------------------------Array API------------------------------------
-
-#define php_swoole_array_length(zarray) zend_hash_num_elements(Z_ARRVAL_P(zarray))
-// Use strlen(), NOT sizeof(str)-1: the latter only works for string literals and
-// silently becomes the pointer size (8) when str is a const char* variable.
-// Compiler folds strlen() of a literal into a constant, so there is no cost.
-#define php_swoole_array_get_value(ht, str, v) ((v = zend_hash_str_find(ht, str, strlen(str))) && !ZVAL_IS_NULL(v))
-#define php_swoole_array_get_value_ex(ht, str, v) ((v = zend_hash_str_find(ht, str, strlen(str))) && !ZVAL_IS_NULL(v))
-
-static sw_inline int php_swoole_array_length_safe(zval *zarray) {
-    if (zarray && ZVAL_IS_ARRAY(zarray)) {
-        return php_swoole_array_length(zarray);
-    } else {
-        return 0;
-    }
-}
 
 void php_swoole_sha1(const char *str, int _len, uchar *digest);
 void php_swoole_sha256(const char *str, int _len, uchar *digest);
@@ -670,25 +589,9 @@ void php_swoole_sha256(const char *str, int _len, uchar *digest);
     }                                                                                                                  \
     ZEND_HASH_FOREACH_END();
 
-static sw_inline void add_assoc_ulong_safe_ex(zval *arg, const char *key, size_t key_len, zend_ulong value) {
-    if (sw_likely(value <= ZEND_LONG_MAX)) {
-        add_assoc_long_ex(arg, key, key_len, value);
-    } else {
-        char buf[MAX_LENGTH_OF_LONG + 1];
-        size_t len = sw_snprintf(buf, sizeof(buf), ZEND_ULONG_FMT, value);
-        add_assoc_stringl_ex(arg, key, key_len, buf, len);
-    }
-}
-
-static sw_inline void add_assoc_ulong_safe(zval *arg, const char *key, zend_ulong value) {
-    add_assoc_ulong_safe_ex(arg, key, strlen(key), value);
-}
-
 //----------------------------------Class API------------------------------------
 
 #define SW_Z_OBJCE_NAME_VAL_P(zobject) ZSTR_VAL(Z_OBJCE_P(zobject)->name)
-
-/* PHP 7 class declaration macros */
 
 #define SW_INIT_CLASS_ENTRY_BASE(module, namespace_name, short_name, methods, parent_ce)                               \
     do {                                                                                                               \
@@ -808,6 +711,8 @@ static sw_inline int sw_zend_register_class_alias(const char *name, size_t name_
     return zend_register_class_alias_ex(ZSTR_VAL(_interned_name), ZSTR_LEN(_interned_name), ce, true);
 }
 
+// @ownership OWNED  Returns a new object (refcount 1) with default properties initialized; the caller releases it.
+// `handlers` must outlive the object.
 static sw_inline zend_object *sw_zend_create_object(zend_class_entry *ce, zend_object_handlers *handlers) {
     auto *object = static_cast<zend_object *>(zend_object_alloc(sizeof(zend_object), ce));
     zend_object_std_init(object, ce);
@@ -845,123 +750,6 @@ static sw_inline void sw_zend_class_unset_property_deny(zend_object *object, zen
     std_object_handlers.unset_property(object, member, cache_slot);
 }
 
-// @ownership BORROW  Returns a persistent pointer into the object's property
-// table (declared or dynamic), or NULL when absent or when the value only
-// exists as a temporary produced by the engine.
-//
-// Go through the engine's zend_read_property_ex() so visibility, inheritance
-// and magic accessors (__get / property hooks) are resolved exactly as PHP
-// would -- do not hand-roll zend_get_property_offset(). The caller-supplied rv
-// is the discriminator: when the engine returns &rv, the value was copied into
-// our stack temporary and no stable slot exists, so returning that address
-// would dangle once this inline function returns. Release it and return NULL.
-// EG(uninitialized_zval) likewise means "no such property" under this contract.
-// silent is forwarded to the engine (BP_VAR_IS vs BP_VAR_R) so callers keep
-// control over whether an undefined property emits a notice.
-static sw_inline zval *sw_zend_read_property_ptr(zend_class_entry *ce,
-                                                zval *obj,
-                                                zend_string *name,
-                                                int silent) {
-    zval rv;
-    ZVAL_UNDEF(&rv);
-    zval *property = zend_read_property_ex(ce ? ce : Z_OBJCE_P(obj), Z_OBJ_P(obj), name, silent, &rv);
-    if (UNEXPECTED(property == &rv)) {
-        zval_ptr_dtor(&rv);
-        return nullptr;
-    }
-    if (UNEXPECTED(property == &EG(uninitialized_zval))) {
-        return nullptr;
-    }
-    return property;
-}
-
-static sw_inline zval *sw_zend_read_property(zend_class_entry *ce, zval *obj, const char *s, size_t len, int silent) {
-    zend_string *name = zend_string_init(s, len, 0);
-    zval *property = sw_zend_read_property_ptr(ce, obj, name, silent);
-    if (UNEXPECTED(property == nullptr || Z_TYPE_P(property) == IS_UNDEF)) {
-        // Initialise a missing/uninitialised property to NULL, then re-read.
-        zend_update_property_null(ce, Z_OBJ_P(obj), s, len);
-        property = sw_zend_read_property_ptr(ce, obj, name, silent);
-    }
-    zend_string_release(name);
-    return property;
-}
-
-static sw_inline void sw_zend_update_property_null_ex(zend_class_entry *scope, zval *object, zend_string *s) {
-    zval tmp;
-
-    ZVAL_NULL(&tmp);
-    zend_update_property_ex(scope, Z_OBJ_P(object), s, &tmp);
-}
-
-static sw_inline zval *sw_zend_read_property_ex(zend_class_entry *ce,
-                                                const zval *zobject,
-                                                zend_string *name,
-                                                int silent) {
-    // Same contract as sw_zend_read_property_ptr(): a stable slot or NULL.
-    // The old hand-rolled properties_info lookup could not resolve properties
-    // declared in a subclass (e.g. CloseFrame::code read via the Frame scope).
-    return sw_zend_read_property_ptr(ce, const_cast<zval *>(zobject), name, silent);
-}
-
-// @ownership BORROW  Returns NULL for missing/NULL/UNDEF properties. Uses the
-// property-table helper so the returned pointer is never a dangling stack rv.
-static sw_inline zval *sw_zend_read_property_not_null(
-    zend_class_entry *ce, zval *obj, const char *s, size_t len, int silent) {
-    zend_string *name = zend_string_init(s, len, 0);
-    zval *property = sw_zend_read_property_ptr(ce, obj, name, silent);
-    zend_string_release(name);
-    if (!property) {
-        return nullptr;
-    }
-    zend_uchar type = Z_TYPE_P(property);
-    return (type == IS_NULL || UNEXPECTED(type == IS_UNDEF)) ? nullptr : property;
-}
-
-static sw_inline zval *sw_zend_read_property_not_null_ex(zend_class_entry *ce, zval *obj, zend_string *s, int silent) {
-    zval *property = sw_zend_read_property_ptr(ce, obj, s, silent);
-    if (!property) {
-        return nullptr;
-    }
-    zend_uchar type = Z_TYPE_P(property);
-    return (type == IS_NULL || UNEXPECTED(type == IS_UNDEF)) ? nullptr : property;
-}
-
-static sw_inline zval *sw_zend_update_and_read_property_array(zend_class_entry *ce,
-                                                              zval *obj,
-                                                              const char *s,
-                                                              size_t len) {
-    zval ztmp;
-    array_init(&ztmp);
-    zend_update_property(ce, Z_OBJ_P(obj), s, len, &ztmp);
-    zval_ptr_dtor(&ztmp);
-    return zend_read_property(ce, Z_OBJ_P(obj), s, len, true, &ztmp);
-}
-
-static sw_inline zval *sw_zend_read_and_convert_property_array(
-    zend_class_entry *ce, zval *obj, const char *s, size_t len, int silent) {
-    zval rv, *property = zend_read_property(ce, Z_OBJ_P(obj), s, len, silent, &rv);
-    if (Z_TYPE_P(property) != IS_ARRAY) {
-        // NOTICE: if user unset the property, zend_read_property will return uninitialized_zval instead of NULL pointer
-        if (UNEXPECTED(property == &EG(uninitialized_zval))) {
-            property = sw_zend_update_and_read_property_array(ce, obj, s, len);
-        } else {
-            zval_ptr_dtor(property);
-            array_init(property);
-        }
-    } else {
-        // Callers write into the array; a user-assigned `[]` is the immutable shared empty array.
-        SEPARATE_ARRAY(property);
-    }
-
-    return property;
-}
-
-#define SW_RETURN_PROPERTY(name)                                                                                       \
-    do {                                                                                                               \
-        RETURN_ZVAL(sw_zend_read_property(Z_OBJCE_P(ZEND_THIS), ZEND_THIS, ZEND_STRL(name), 0), 1, 0);                 \
-    } while (0)
-
 #define RETURN_SW_STRING(buf)                                                                                          \
     do {                                                                                                               \
         RETURN_STRINGL(buf->str, buf->length);                                                                         \
@@ -969,33 +757,14 @@ static sw_inline zval *sw_zend_read_and_convert_property_array(
 
 //----------------------------------Function API------------------------------------
 
-/**
- * Notice (sw_zend_call_method_with_%u_params): If you don't want to check the return value, please set retval to NULL
- */
-#define sw_zend_call_method_with_0_params(zobj, obj_ce, fn_ptr_ptr, fn_name, retval)                                   \
-    zend_call_method_with_0_params(Z_OBJ_P(zobj), obj_ce, fn_ptr_ptr, fn_name, retval)
-
-#define sw_zend_call_method_with_1_params(zobj, obj_ce, fn_ptr_ptr, fn_name, retval, v1)                               \
-    zend_call_method_with_1_params(Z_OBJ_P(zobj), obj_ce, fn_ptr_ptr, fn_name, retval, v1)
-
-#define sw_zend_call_method_with_2_params(zobj, obj_ce, fn_ptr_ptr, fn_name, retval, v1, v2)                           \
-    zend_call_method_with_2_params(Z_OBJ_P(zobj), obj_ce, fn_ptr_ptr, fn_name, retval, v1, v2)
-
 static sw_inline int sw_zend_function_max_num_args(zend_function *function) {
     // https://github.com/php/php-src/commit/2646f7bcb98dcdd322ea21701c8bb101104ea619
     // zend_function.common.num_args don't include the variadic argument anymore.
     return (function->common.fn_flags & ZEND_ACC_VARIADIC) ? UINT32_MAX : function->common.num_args;
 }
 
-// TODO: remove it after remove async modules
-static sw_inline zend_bool sw_zend_is_callable(zval *callable, int check_flags, char **callable_name) {
-    zend_string *name;
-    zend_bool ret = zend_is_callable(callable, check_flags, &name);
-    *callable_name = estrndup(ZSTR_VAL(name), ZSTR_LEN(name));
-    zend_string_release(name);
-    return ret;
-}
-
+// @ownership OUTPUT  *callable_name is an emalloc'd copy that the caller must efree(), even when the value is not
+// callable. `error` is Zend's emalloc'd message (may be NULL) and is also owned by the caller.
 static sw_inline zend_bool sw_zend_is_callable_at_frame(zval *zcallable,
                                                         zval *zobject,
                                                         zend_execute_data *frame,
@@ -1036,6 +805,7 @@ struct PhpUnwindExit : swoole::ProcessExitException {};
 
 zend_result sw_zend_exception_error(zend_object *exception, int severity);
 
+// @ownership OUTPUT  retval, when given, receives a new reference the caller must destroy. Borrows all arguments.
 /* this API can work well when retval is NULL */
 static sw_inline int sw_zend_call_function_ex(
     zval *function_name, zend_fcall_info_cache *fci_cache, uint32_t param_count, zval *params, zval *retval) {
@@ -1089,6 +859,8 @@ static sw_inline int sw_zend_call_function_anyway(zend_fcall_info *fci, zend_fca
     return ret;
 }
 
+// @ownership OWNED  Replaces fci->params with an ecalloc'd array holding +1 on every parameter. Pair with
+// sw_zend_fci_params_discard(), which releases the references and frees the array.
 static sw_inline void sw_zend_fci_params_persist(zend_fcall_info *fci) {
     if (fci->param_count > 0) {
         zval *params = (zval *) ecalloc(fci->param_count, sizeof(zval));
@@ -1108,6 +880,8 @@ static sw_inline void sw_zend_fci_params_discard(zend_fcall_info *fci) {
     }
 }
 
+// @refcount +1 on the bound object and on the Closure object, so the cache stays valid after the call frame ends.
+// Pair with sw_zend_fci_cache_discard(). Requires fci_cache->function_handler to be set.
 static sw_inline void sw_zend_fci_cache_persist(zend_fcall_info_cache *fci_cache) {
     if (fci_cache->object) {
         GC_ADDREF(fci_cache->object);
@@ -1126,8 +900,6 @@ static sw_inline void sw_zend_fci_cache_discard(zend_fcall_info_cache *fci_cache
     }
 }
 
-#define sw_php_spl_object_hash(o) php_spl_object_hash(Z_OBJ_P(o))
-
 //----------------------------------Misc API------------------------------------
 
 static sw_inline int php_swoole_check_reactor() {
@@ -1141,6 +913,7 @@ static sw_inline int php_swoole_check_reactor() {
     }
 }
 
+// @ownership OWNED  Returns an emalloc'd NUL-terminated copy (urlencode semantics); the caller must efree() it.
 static sw_inline char *php_swoole_url_encode(const char *value, size_t value_len, size_t *exten) {
     zend_string *str = php_url_encode(value, value_len);
     *exten = ZSTR_LEN(str);
@@ -1149,6 +922,8 @@ static sw_inline char *php_swoole_url_encode(const char *value, size_t value_len
     return return_str;
 }
 
+// @ownership BORROW  Returns the buffer inside `formstr` (RFC1738), or NULL when zdata is not an array/object or
+// yields nothing. The caller releases it with smart_str_free(formstr), never efree() on the result.
 static sw_inline char *php_swoole_http_build_query(zval *zdata, size_t *length, smart_str *formstr) {
     if (HASH_OF(zdata)) {
 #if PHP_VERSION_ID < 80300

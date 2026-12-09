@@ -45,6 +45,28 @@ TEST(ZendValue, StringMoveTransfersOwnership) {
     EXPECT_ZSTR_REFCOUNT(b.get(), 1);
 }
 
+TEST(ZendValue, StringDetachTransfersOwnershipWithoutCopying) {
+    static_assert(sizeof(zend::String) == sizeof(zend_string *), "String must only hold its owned pointer");
+    zend_string *raw;
+    {
+        zend::String value("a\0b", 3);
+        raw = value.get();
+        EXPECT_EQ(value.detach(), raw);
+        EXPECT_EQ(value.get(), nullptr);
+        EXPECT_EQ(value.detach(), nullptr);
+    }
+    EXPECT_ZSTR_REFCOUNT(raw, 1);
+    EXPECT_EQ(ZSTR_LEN(raw), 3u);
+    EXPECT_EQ(memcmp(ZSTR_VAL(raw), "a\0b", 3), 0);
+    zend_string_release(raw);
+
+    zend::String empty("", 0);
+    raw = empty.detach();
+    ASSERT_NE(raw, nullptr);
+    EXPECT_EQ(ZSTR_LEN(raw), 0u);
+    zend_string_release(raw);
+}
+
 TEST(ZendValue, StringFromZendStringWithCopy) {
     zend_string *raw = zend_string_init("raw", 3, false);
     {
@@ -72,6 +94,24 @@ TEST(ZendValue, StringRtrimSeparates) {
     s.rtrim();
     EXPECT_EQ(s.len(), 5u);
     EXPECT_STREQ(s.val(), "hello");
+}
+
+TEST(ZendValue, StringTruncateUpdatesLengthAndTerminatorWithoutAllocation) {
+    zend::String value(zend_string_alloc(32, false), false);
+    auto *original = value.get();
+    memcpy(value.val(), "a\0b-tail", 8);
+    value.truncate(3);
+    EXPECT_EQ(value.get(), original);
+    EXPECT_ZSTR_REFCOUNT(value.get(), 1);
+    EXPECT_EQ(value.len(), 3u);
+    EXPECT_EQ(memcmp(value.val(), "a\0b", 3), 0);
+    EXPECT_EQ(value.val()[3], '\0');
+    value.truncate(3);
+    EXPECT_EQ(value.len(), 3u);
+    value.truncate(0);
+    EXPECT_EQ(value.get(), original);
+    EXPECT_EQ(value.len(), 0u);
+    EXPECT_EQ(value.val()[0], '\0');
 }
 
 // ---------------------------------------------------------------------------
@@ -117,6 +157,127 @@ TEST(ZendValue, VariableAssignReplaces) {
     EXPECT_STREQ(Z_STRVAL_P(var.ptr()), "new");
 }
 
+TEST(ZendValue, VariableCopyAndAssignmentReleasePreviousReferences) {
+    static_assert(sizeof(zend::Variable) == sizeof(zval), "Variable must not store additional ownership state");
+    ZvalGuard first, second;
+    make_string(first.ptr(), "first");
+    make_string(second.ptr(), "second");
+    {
+        const zend::Variable source(first.ptr());
+        zend::Variable copy(source);
+        EXPECT_ZVAL_REFCOUNT(first.ptr(), 3);
+        zend::Variable target(second.ptr());
+        target = copy;
+        EXPECT_ZVAL_REFCOUNT(second.ptr(), 1);
+        EXPECT_ZVAL_REFCOUNT(first.ptr(), 4);
+        target = target;
+        target.assign(target.ptr());
+        EXPECT_ZVAL_REFCOUNT(first.ptr(), 4);
+        target = second.ptr();
+        EXPECT_ZVAL_REFCOUNT(first.ptr(), 3);
+        EXPECT_ZVAL_REFCOUNT(second.ptr(), 2);
+
+        // A const rvalue still copies; it cannot transfer the source's reference.
+        zend::Variable const_copy(std::move(source));
+        EXPECT_ZVAL_REFCOUNT(first.ptr(), 4);
+    }
+    EXPECT_ZVAL_REFCOUNT(first.ptr(), 1);
+    EXPECT_ZVAL_REFCOUNT(second.ptr(), 1);
+}
+
+TEST(ZendValue, VariableMoveAssignmentTransfersAndReleasesPreviousValue) {
+    ZvalGuard first, second;
+    make_string(first.ptr(), "first");
+    make_string(second.ptr(), "second");
+    zend::Variable source(first.ptr());
+    zend::Variable moved(std::move(source));
+    EXPECT_TRUE(Z_ISUNDEF(source.value));
+    EXPECT_ZVAL_REFCOUNT(first.ptr(), 2);
+    zend::Variable target(second.ptr());
+    target = std::move(moved);
+    EXPECT_TRUE(Z_ISUNDEF(moved.value));
+    EXPECT_ZVAL_REFCOUNT(first.ptr(), 2);
+    EXPECT_ZVAL_REFCOUNT(second.ptr(), 1);
+    auto &alias = target;
+    target = std::move(alias);
+    EXPECT_ZVAL_REFCOUNT(first.ptr(), 2);
+    target.release();
+    target.release();
+    EXPECT_TRUE(Z_ISUNDEF(target.value));
+    EXPECT_ZVAL_REFCOUNT(first.ptr(), 1);
+    source = second.ptr();
+    EXPECT_ZVAL_REFCOUNT(second.ptr(), 2);
+}
+
+TEST(ZendValue, VariableCanReplaceArrayWithItsOwnElement) {
+    ZstrGuard element("nested");
+    ArrGuard array;
+    zend::array_set(array.ptr(), zend::known_strings.Value, element.get());
+    zend::Variable owner(array.ptr());
+    array.release();
+    owner.assign(zend::array_get(owner.ptr(), zend::known_strings.Value));
+    EXPECT_ZSTR_REFCOUNT(element.get(), 2);
+    EXPECT_EQ(Z_STR_P(owner.ptr()), element.get());
+    owner.release();
+    EXPECT_ZSTR_REFCOUNT(element.get(), 1);
+}
+
+TEST(ZendValue, VariableCopiesEmptyValuesAndResetTransfersOwnership) {
+    zend::Variable empty;
+    zend::Variable copy(empty);
+    EXPECT_TRUE(Z_ISUNDEF(copy.value));
+    zend::Variable owned("transferred");
+    ZvalGuard receiver;
+    ZVAL_COPY_VALUE(receiver.ptr(), owned.ptr());
+    owned.reset();
+    EXPECT_TRUE(Z_ISUNDEF(owned.value));
+    EXPECT_ZVAL_REFCOUNT(receiver.ptr(), 1);
+    copy = empty;
+    EXPECT_TRUE(Z_ISUNDEF(copy.value));
+}
+
+TEST(ZendValue, VariableMoveToReplacesOutputWithoutAddingAReference) {
+    ZstrGuard previous("previous");
+    ZvalGuard output;
+    ZVAL_STR_COPY(output.ptr(), previous.get());
+    zend::Variable source("transferred");
+    auto *string = Z_STR_P(source.ptr());
+    source.move_to(source.ptr());
+    EXPECT_ZSTR_REFCOUNT(string, 1);
+    source.move_to(output.ptr());
+    EXPECT_TRUE(Z_ISUNDEF(source.value));
+    EXPECT_ZSTR_REFCOUNT(previous.get(), 1);
+    EXPECT_EQ(Z_STR_P(output.ptr()), string);
+    EXPECT_ZSTR_REFCOUNT(string, 1);
+    source.move_to(output.ptr());
+    EXPECT_TRUE(Z_ISUNDEF(output.value));
+}
+
+TEST(ZendValue, MemoryPtrMovesAndTransfersZendStorageWithoutAdditionalState) {
+    zend::MemoryDeleter{}.operator()(static_cast<char *>(emalloc(1)));
+    static_assert(sizeof(zend::MemoryPtr<char>) == sizeof(char *), "The Zend deleter must not occupy storage");
+    static_assert(sizeof(zend::MemoryPtr<int[]>) == sizeof(int *), "Array owners must only store their pointer");
+    static_assert(!std::is_copy_constructible<zend::MemoryPtr<char>>::value, "Memory owners must not copy");
+    zend::MemoryPtr<char> empty;
+    EXPECT_EQ(empty.get(), nullptr);
+    zend::MemoryPtr<char> first(estrndup("a\0b", 3));
+    auto *original = first.get();
+    zend::MemoryPtr<char> moved(std::move(first));
+    EXPECT_EQ(first.get(), nullptr);
+    EXPECT_EQ(moved.get(), original);
+    EXPECT_EQ(memcmp(moved.get(), "a\0b", 3), 0);
+    auto *transferred = moved.release();
+    EXPECT_EQ(moved.get(), nullptr);
+    first.reset(transferred);
+    first.reset();
+    zend::MemoryPtr<int[]> numbers(static_cast<int *>(ecalloc(3, sizeof(int))));
+    EXPECT_EQ(numbers[0], 0);
+    numbers[2] = 42;
+    auto array = std::move(numbers);
+    EXPECT_EQ(array[2], 42);
+    EXPECT_EQ(numbers.get(), nullptr);
+}
+
 // ---------------------------------------------------------------------------
 // zend::Array / ArrayIterator
 // ---------------------------------------------------------------------------
@@ -143,15 +304,16 @@ TEST(ZendValue, ArrayIteratorTraversesStringKeys) {
 // is exercised by the .phpt suite. This test only checks the Array wrapper and
 // that index overloads store the expected values.
 TEST(ZendValue, ArrayWrapperCountsNumericKeys) {
+    zend_long zero = 0;
     ArrGuard arr;
-    zend::array_set(arr.ptr(), 0, "zero");
+    zend::array_set(arr.ptr(), zero, "zero");
     zend::array_set(arr.ptr(), 1, "one");
 
     zend::Array a(arr.ptr());
     EXPECT_EQ(a.count(), 2u);
     EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(arr.ptr())), 2u);
 
-    zval *v0 = zend::array_get(arr.ptr(), 0);
+    zval *v0 = zend::array_get(arr.ptr(), zero);
     zval *v1 = zend::array_get(arr.ptr(), 1);
     ASSERT_NE(v0, nullptr);
     ASSERT_NE(v1, nullptr);

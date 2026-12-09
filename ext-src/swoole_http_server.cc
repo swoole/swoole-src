@@ -24,6 +24,9 @@ BEGIN_EXTERN_C()
 #include "rfc1867.h"
 END_EXTERN_C()
 
+using swoole::http::request_properties;
+using swoole::http::response_properties;
+using zend::known_strings;
 using HttpRequest = swoole::http::Request;
 using HttpResponse = swoole::http::Response;
 using HttpContext = swoole::http::Context;
@@ -136,11 +139,10 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
     }
 
     do {
-        zval *zserver = &ctx->request.zserver;
+        zval *zserver = zend::object_array(&ctx->request.zobject, request_properties.server);
         HashTable *ht = Z_ARR_P(zserver);
         swoole_http_server_populate_ip_and_port(serv, ht, conn, session_id, ctx->keepalive);
-        http_server_add_server_array(
-            ht, SW_ZSTR_KNOWN(SW_ZEND_STR_MASTER_TIME), (zend_long) conn->get_last_recv_time());
+        http_server_add_server_array(ht, known_strings.MasterTime, (zend_long) conn->get_last_recv_time());
     } while (false);
 
     if (swoole_isset_hook(static_cast<swGlobalHookType>(PHP_SWOOLE_HOOK_BEFORE_REQUEST))) {
@@ -200,8 +202,7 @@ void php_swoole_http_server_minit(int module_number) {
 void php_swoole_http_server_rinit() {
     // for is_uploaded_file and move_uploaded_file
     if (!SG(rfc1867_uploaded_files)) {
-        ALLOC_HASHTABLE(SG(rfc1867_uploaded_files));
-        zend_hash_init(SG(rfc1867_uploaded_files), 8, nullptr, nullptr, 0);
+        SG(rfc1867_uploaded_files) = zend::string_set_create();
     }
 }
 
@@ -233,16 +234,13 @@ HttpContext *swoole_http_context_new(SessionId fd) {
     ZVAL_OBJ(zresponse_object, swoole_http_response_ce->create_object(swoole_http_response_ce));
     php_swoole_http_response_set_context(zresponse_object, ctx);
 
-    http_server_set_object_fd_property(Z_OBJ_P(zrequest_object), swoole_http_request_ce, fd);
-    http_server_set_object_fd_property(Z_OBJ_P(zresponse_object), swoole_http_response_ce, fd);
+    http_server_set_object_fd_property(Z_OBJ_P(zrequest_object), request_properties.fd, fd);
+    http_server_set_object_fd_property(Z_OBJ_P(zresponse_object), response_properties.fd, fd);
 
-    swoole_http_init_and_read_property(swoole_http_request_ce,
-                                       zrequest_object,
-                                       &ctx->request.zserver,
-                                       SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER),
-                                       HT_MIN_SIZE << 1);
-    swoole_http_init_and_read_property(
-        swoole_http_request_ce, zrequest_object, &ctx->request.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
+    // These are fresh base-class objects: both slots still contain their null
+    // defaults, so no lookup, COW or destructor handling is necessary.
+    array_init_size(OBJ_PROP(Z_OBJ_P(zrequest_object), request_properties.server.offset()), HT_MIN_SIZE << 1);
+    array_init_size(OBJ_PROP(Z_OBJ_P(zrequest_object), request_properties.header.offset()), HT_MIN_SIZE << 1);
 
     ctx->fd = fd;
 
@@ -455,8 +453,8 @@ static void http_server_session_track_ip(Server *server, HashTable *ht, Connecti
     SessionAddresses &addrs = iter->second;
     addrs.server.add_ref();
     addrs.client.add_ref();
-    http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER_ADDR), addrs.server.ptr());
-    http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_REMOTE_ADDR), addrs.client.ptr());
+    http_server_add_server_array(ht, known_strings.ServerAddr, addrs.server.ptr());
+    http_server_add_server_array(ht, known_strings.RemoteAddr, addrs.client.ptr());
 }
 
 /**
@@ -469,19 +467,20 @@ bool swoole_http_server_can_cache_session_addr(const Server *server) {
 
 void swoole_http_server_populate_ip_and_port(
     Server *server, HashTable *ht, Connection *conn, SessionId session_id, bool keepalive) {
-    http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER_PORT), (zend_long) conn->local_port);
-    http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_REMOTE_PORT), (zend_long) conn->info.get_port());
+    http_server_add_server_array(ht, known_strings.ServerPort, (zend_long) conn->local_port);
+    http_server_add_server_array(ht, known_strings.RemotePort, (zend_long) conn->info.get_port());
 
     if (conn->info.is_loopback_addr()) {
-        auto key = conn->info.type == SW_SOCK_TCP6 ? SW_ZEND_STR_ADDR_LOOPBACK_V6 : SW_ZEND_STR_ADDR_LOOPBACK_V4;
-        http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER_ADDR), SW_ZSTR_KNOWN(key));
-        http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_REMOTE_ADDR), SW_ZSTR_KNOWN(key));
+        zend_string *address =
+            conn->info.type == SW_SOCK_TCP6 ? known_strings.AddrLoopbackV6 : known_strings.AddrLoopbackV4;
+        http_server_add_server_array(ht, known_strings.ServerAddr, address);
+        http_server_add_server_array(ht, known_strings.RemoteAddr, address);
     } else {
         if (keepalive && swoole_http_server_can_cache_session_addr(server)) {
             http_server_session_track_ip(server, ht, conn, session_id);
         } else {
-            http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER_ADDR), server->get_local_addr(conn));
-            http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_REMOTE_ADDR), server->get_remote_addr(conn));
+            http_server_add_server_array(ht, known_strings.ServerAddr, server->get_local_addr(conn));
+            http_server_add_server_array(ht, known_strings.RemoteAddr, server->get_remote_addr(conn));
         }
     }
 }
