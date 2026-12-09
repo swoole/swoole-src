@@ -34,8 +34,12 @@ enum http_upload_errno {
     HTTP_UPLOAD_ERR_FILE_READY,
 };
 
+using swoole::http::request_properties;
+using zend::known_strings;
 using HttpRequest = swoole::http::Request;
 using HttpContext = swoole::http::Context;
+
+swoole::http::RequestProperties swoole::http::request_properties;
 using swoole::Connection;
 using swoole::ListenPort;
 using swoole::microtime;
@@ -263,11 +267,8 @@ static void http_request_free_object(zend_object *object) {
 
     if (ctx) {
         zval *ztmpfiles = nullptr;
-        if (!Z_ISUNDEF(ctx->request.ztmpfiles)) {
-            // User code may have replaced the array, invalidating the cached property value.
-            ztmpfiles = sw_zend_read_property_ex(
-                swoole_http_request_ce, &ctx->request.zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TMPFILES), 1);
-            ZVAL_DEREF(ztmpfiles);
+        if (ctx->request.has_uploaded_files) {
+            ztmpfiles = zend::object_get(&ctx->request.zobject, request_properties.tmpfiles);
         }
         if (ztmpfiles && ZVAL_IS_ARRAY(ztmpfiles)) {
             // Windows cannot unlink a file while its upload handle is still open.
@@ -279,7 +280,7 @@ static void http_request_free_object(zend_object *object) {
                 }
                 unlink(Z_STRVAL_P(z_file_path));
                 if (SG(rfc1867_uploaded_files)) {
-                    zend_hash_str_del(SG(rfc1867_uploaded_files), Z_STRVAL_P(z_file_path), Z_STRLEN_P(z_file_path));
+                    zend::StringSetView(SG(rfc1867_uploaded_files)).erase(Z_STR_P(z_file_path));
                 }
             }
             SW_HASHTABLE_FOREACH_END();
@@ -340,6 +341,7 @@ void php_swoole_http_request_minit(int module_number) {
     zend_declare_property_null(swoole_http_request_ce, ZEND_STRL("files"), ZEND_ACC_PUBLIC);
     zend_declare_property_null(swoole_http_request_ce, ZEND_STRL("post"), ZEND_ACC_PUBLIC);
     zend_declare_property_null(swoole_http_request_ce, ZEND_STRL("tmpfiles"), ZEND_ACC_PUBLIC);
+    swoole::http::request_properties.init(swoole_http_request_ce);
 }
 
 static int http_request_on_url(llhttp_t *parser, const char *at, size_t length) {
@@ -356,17 +358,13 @@ static int http_request_on_url(llhttp_t *parser, const char *at, size_t length) 
     const char *query_str = query_start + 1;
     size_t query_len = length - path_len - 1;
 
-    zval tmp;
-    HashTable *ht = Z_ARR(ctx->request.zserver);
-    ZVAL_STRINGL(&tmp, (char *) query_str, query_len);
-    http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_QUERY_STRING), &tmp);
+    HashTable *ht = Z_ARRVAL_P(zend::object_array(&ctx->request.zobject, request_properties.server));
+    http_server_add_server_array(ht, known_strings.QueryString, query_str, query_len);
 
     // parse url params
-    swoole_php_treat_data(
-        PARSE_STRING,
-        estrndup((char *) query_str, query_len),  // it will be freed by treat_data
-        swoole_http_init_and_read_property(
-            swoole_http_request_ce, &ctx->request.zobject, &ctx->request.zget, SW_ZSTR_KNOWN(SW_ZEND_STR_GET)));
+    swoole_php_treat_data(PARSE_STRING,
+                          estrndup((char *) query_str, query_len),  // it will be freed by treat_data
+                          zend::object_array(&ctx->request.zobject, request_properties.get));
     return 0;
 }
 
@@ -473,17 +471,15 @@ void swoole_http_parse_cookie(zval *zcookies, const char *at, size_t length) {
 static void http_request_add_upload_file(HttpContext *ctx, const char *file, size_t l_file) {
     // Windows and coroutine-only entry points do not initialize this through Server RINIT.
     if (!SG(rfc1867_uploaded_files)) {
-        ALLOC_HASHTABLE(SG(rfc1867_uploaded_files));
-        zend_hash_init(SG(rfc1867_uploaded_files), 8, nullptr, nullptr, 0);
+        SG(rfc1867_uploaded_files) = zend::string_set_create();
     }
-    zval *zfiles = swoole_http_init_and_read_property(
-        swoole_http_request_ce, &ctx->request.zobject, &ctx->request.ztmpfiles, SW_ZSTR_KNOWN(SW_ZEND_STR_TMPFILES));
-    zend_string *path = zend_string_init(file, l_file, 0);
-    add_next_index_str(zfiles, zend_string_copy(path));
-    // Registers the path for is_uploaded_file() and move_uploaded_file(). The hash key holds the reference that
-    // keeps the value pointer valid for PHP's request-shutdown cleanup.
-    zend_hash_add_ptr(SG(rfc1867_uploaded_files), path, path);
-    zend_string_release(path);
+    zval *zfiles = zend::object_array(&ctx->request.zobject, request_properties.tmpfiles);
+    ctx->request.has_uploaded_files = true;
+    zend::String path(file, l_file);
+    zend::array_add(zfiles, path.get());
+    // Each successful insertion owns one reference: tmpfiles owns its value,
+    // and the engine registry owns its key. The registry's pointer value borrows the key.
+    zend::StringSetView(SG(rfc1867_uploaded_files)).insert(path.get());
 }
 
 // Return -1 when the token list cannot fit in the scratch buffer, 0 when absent, and 1 when found.
@@ -525,13 +521,12 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
     }
     auto *ctx = static_cast<HttpContext *>(parser->data);
     length = swoole::http_server::rtrim_ows(at, length);
-    zval *zheader = &ctx->request.zheader;
+    zval *zheader = zend::object_array(&ctx->request.zobject, request_properties.header);
     const char *header_name = ctx->current_header_name;
     size_t header_len = ctx->current_header_name_len;
 
     if (ctx->parse_cookie && SW_STRCASEEQ(header_name, header_len, "cookie")) {
-        zval *zcookie = swoole_http_init_and_read_property(
-            swoole_http_request_ce, &ctx->request.zobject, &ctx->request.zcookie, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIE));
+        zval *zcookie = zend::object_array(&ctx->request.zobject, request_properties.cookie);
         swoole_http_parse_cookie(zcookie, at, length);
     } else if (SW_STRCASEEQ(header_name, header_len, "upgrade")) {
         constexpr size_t max_length = SW_STACK_BUFFER_SIZE - 1;
@@ -593,35 +588,33 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
     }
 #endif
 _add_header:
-    zval tmp;
-    ZVAL_STRINGL(&tmp, (char *) at, length);
-
-    /**
-     * some common request header key
-     */
+    zend_string *key;
     if (SW_STRCASEEQ(header_name, header_len, "host")) {
-        zend_hash_update(Z_ARR_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_HOST), &tmp);
+        key = known_strings.Host;
     } else if (SW_STRCASEEQ(header_name, header_len, "user-agent")) {
-        zend_hash_update(Z_ARR_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_USER_AGENT), &tmp);
+        key = known_strings.UserAgent;
     } else if (SW_STRCASEEQ(header_name, header_len, "accept")) {
-        zend_hash_update(Z_ARR_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_ACCEPT), &tmp);
+        key = known_strings.Accept;
     } else if (SW_STRCASEEQ(header_name, header_len, "content-type")) {
-        zend_hash_update(Z_ARR_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE), &tmp);
+        key = known_strings.ContentType;
     } else if (SW_STRCASEEQ(header_name, header_len, "content-length")) {
-        zend_hash_update(Z_ARR_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_LENGTH), &tmp);
+        key = known_strings.ContentLength;
     } else if (SW_STRCASEEQ(header_name, header_len, "authorization")) {
-        zend_hash_update(Z_ARR_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_AUTHORIZATION), &tmp);
+        key = known_strings.Authorization;
     } else if (SW_STRCASEEQ(header_name, header_len, "connection")) {
-        zend_hash_update(Z_ARR_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONNECTION), &tmp);
+        key = known_strings.Connection;
     } else if (SW_STRCASEEQ(header_name, header_len, "accept-encoding")) {
-        zend_hash_update(Z_ARR_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_ACCEPT_ENCODING), &tmp);
+        key = known_strings.AcceptEncoding;
     } else {
-        zend_string *new_header_name = zend_string_alloc(header_len, false);
-        zend_str_tolower_copy(ZSTR_VAL(new_header_name), header_name, header_len);
-        ZSTR_VAL(new_header_name)[header_len] = '\0';
-        zend::array_add_or_merge(zheader, new_header_name, &tmp);
-        zend_string_release(new_header_name);
+        zval tmp;
+        ZVAL_STRINGL(&tmp, at, length);
+        zend::String new_header_name(zend_string_alloc(header_len, false), false);
+        zend_str_tolower_copy(new_header_name.val(), header_name, header_len);
+        new_header_name.val()[header_len] = '\0';
+        zend::array_add_or_merge(zheader, new_header_name.get(), &tmp);
+        return 0;
     }
+    zend::array_set(zheader, key, at, length);
 
     return 0;
 }
@@ -630,22 +623,20 @@ static int http_request_on_headers_complete(llhttp_t *parser) {
     auto *ctx = static_cast<HttpContext *>(parser->data);
     ctx->request.version = parser->http_major * 100 + parser->http_minor;
 
-    HashTable *ht = Z_ARR(ctx->request.zserver);
+    HashTable *ht = Z_ARRVAL_P(zend::object_array(&ctx->request.zobject, request_properties.server));
     http_server_add_server_array(
-        ht, SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_METHOD2), llhttp_method_name((enum llhttp_method) parser->method));
-    http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_URI), zend_string_copy(ctx->request.path));
+        ht, known_strings.RequestMethod2, llhttp_method_name((enum llhttp_method) parser->method));
+    http_server_add_server_array(ht, known_strings.RequestUri, zend_string_copy(ctx->request.path));
 
     // path_info should be decoded
     zend_string *zstr_path = zend_string_dup(ctx->request.path, false);
     ZSTR_LEN(zstr_path) = php_url_decode(ZSTR_VAL(zstr_path), ZSTR_LEN(zstr_path));
-    http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_PATH_INFO), zstr_path);
+    http_server_add_server_array(ht, known_strings.PathInfo, zstr_path);
 
-    http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_TIME), (zend_long) time(nullptr));
-    http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_REQUEST_TIME_FLOAT), microtime());
+    http_server_add_server_array(ht, known_strings.RequestTime, (zend_long) time(nullptr));
+    http_server_add_server_array(ht, known_strings.RequestTimeFloat, microtime());
     http_server_add_server_array(
-        ht,
-        SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER_PROTOCOL),
-        (ctx->request.version == 101 ? SW_ZSTR_KNOWN(SW_ZEND_STR_HTTP11) : SW_ZSTR_KNOWN(SW_ZEND_STR_HTTP10)));
+        ht, known_strings.ServerProtocol, (ctx->request.version == 101 ? known_strings.Http11 : known_strings.Http10));
 
     ctx->keepalive = llhttp_should_keep_alive(parser);
     ctx->recv_chunked = !!(parser->flags & F_CHUNKED);
@@ -716,20 +707,18 @@ static int multipart_body_process_header(multipart_parser *p) {
             return ret;
         }
 
-        zval tmp_array;
-        array_init(&tmp_array);
-        swoole_http_parse_cookie(&tmp_array, at + offset, length - offset);
+        zend::Variable parameters;
+        array_init(parameters.ptr());
+        swoole_http_parse_cookie(parameters.ptr(), at + offset, length - offset);
 
         zval *zform_name;
-        if (!(zform_name = zend_hash_str_find(Z_ARRVAL(tmp_array), ZEND_STRL("name")))) {
-            zval_ptr_dtor(&tmp_array);
+        if (!(zform_name = zend::array_get(parameters.ptr(), known_strings.Name))) {
             return ret;
         }
 
         if (Z_STRLEN_P(zform_name) >= SW_HTTP_FORM_KEYLEN) {
             swoole_warning("form_name[%s] is too large", Z_STRVAL_P(zform_name));
             ret = -1;
-            zval_ptr_dtor(&tmp_array);
             return ret;
         }
 
@@ -739,13 +728,12 @@ static int multipart_body_process_header(multipart_parser *p) {
 
         ctx->multipart->field_name = zend_string_init(tmp, value_len, false);
 
-        zval *zfilename = zend_hash_str_find(Z_ARRVAL(tmp_array), ZEND_STRL("filename"));
+        zval *zfilename = zend::array_get(parameters.ptr(), known_strings.Filename);
         // Upload file
         if (zfilename) {
             if (Z_STRLEN_P(zfilename) >= SW_HTTP_FORM_KEYLEN) {
                 swoole_warning("filename[%s] is too large", Z_STRVAL_P(zfilename));
                 ret = -1;
-                zval_ptr_dtor(&tmp_array);
                 return ret;
             }
             ctx->multipart->is_file = 1;
@@ -754,35 +742,35 @@ static int multipart_body_process_header(multipart_parser *p) {
             array_init(z_multipart_header);
 
             if (!ctx->multipart->content_type.empty()) {
-                add_assoc_stringl(z_multipart_header,
-                                  "type",
-                                  ctx->multipart->content_type.c_str(),
-                                  ctx->multipart->content_type.length());
+                zend::array_set(z_multipart_header,
+                                known_strings.Type,
+                                ctx->multipart->content_type.c_str(),
+                                ctx->multipart->content_type.length());
                 ctx->multipart->content_type.clear();
             } else {
-                add_assoc_string(z_multipart_header, "type", (char *) "");
+                zend::array_set(z_multipart_header, known_strings.Type, (char *) "");
             }
-            add_assoc_string(z_multipart_header, "tmp_name", (char *) "");
-            add_assoc_long(z_multipart_header, "size", 0);
+            zend::array_set(z_multipart_header, known_strings.TmpName, (char *) "");
+            zend::array_set(z_multipart_header, known_strings.Size, 0);
 
             swoole_strlcpy(value_buf, Z_STRVAL_P(zfilename), sizeof(value_buf));
             value_len = Z_STRLEN_P(zfilename);
             tmp = http_trim_double_quote(value_buf, &value_len);
 
-            add_assoc_stringl(z_multipart_header, "name", tmp, value_len);
+            zend::array_set(z_multipart_header, known_strings.Name, tmp, value_len);
             if (value_len == 0) {
-                add_assoc_long(z_multipart_header, "error", HTTP_UPLOAD_ERR_NO_FILE);
+                zend::array_set(
+                    z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_NO_FILE));
             } else {
-                add_assoc_long(z_multipart_header, "error", HTTP_UPLOAD_ERR_OK);
+                zend::array_set(z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_OK));
             }
         }
-        zval_ptr_dtor(&tmp_array);
     } else if (SW_STRCASEEQ(header_name_ptr, header_len, "content-type")) {
         if (!Z_ISUNDEF(ctx->multipart->file)) {
             zval *z_multipart_header = &ctx->multipart->file;
-            zval *zerr = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("error"));
+            zval *zerr = zend::array_get(z_multipart_header, known_strings.Error);
             if (zerr && Z_TYPE_P(zerr) == IS_LONG && Z_LVAL_P(zerr) == HTTP_UPLOAD_ERR_OK) {
-                add_assoc_stringl(z_multipart_header, "type", (char *) at, length);
+                zend::array_set(z_multipart_header, known_strings.Type, (char *) at, length);
             }
         } else {
             ctx->multipart->content_type.assign(at, length);
@@ -800,9 +788,9 @@ static int multipart_body_process_header(multipart_parser *p) {
         }
         ctx->completed = 1;
         zval *z_multipart_header = &ctx->multipart->file;
-        add_assoc_stringl(z_multipart_header, "tmp_name", at, length);
-        add_assoc_long(z_multipart_header, "error", HTTP_UPLOAD_ERR_FILE_READY);
-        add_assoc_long(z_multipart_header, "size", swoole::file_get_size(tmp_file));
+        zend::array_set(z_multipart_header, known_strings.TmpName, at, length);
+        zend::array_set(z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_FILE_READY));
+        zend::array_set(z_multipart_header, known_strings.Size, swoole::file_get_size(tmp_file));
     }
     return ret;
 }
@@ -825,7 +813,7 @@ static int multipart_body_on_data(multipart_parser *p, const char *at, size_t le
     ssize_t n = fwrite(at, sizeof(char), length, p->fp);
     if (n != (off_t) length) {
         zval *z_multipart_header = &ctx->multipart->file;
-        add_assoc_long(z_multipart_header, "error", HTTP_UPLOAD_ERR_CANT_WRITE);
+        zend::array_set(z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_CANT_WRITE));
 
         fclose(p->fp);
         p->fp = nullptr;
@@ -858,7 +846,7 @@ static int multipart_body_on_header_complete(multipart_parser *p) {
 
     zval *z_multipart_header = &ctx->multipart->file;
     zval *zerr = nullptr;
-    if (!(zerr = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("error")))) {
+    if (!(zerr = zend::array_get(z_multipart_header, known_strings.Error))) {
         return 0;
     }
     if (Z_TYPE_P(zerr) == IS_LONG && Z_LVAL_P(zerr) != HTTP_UPLOAD_ERR_OK) {
@@ -869,7 +857,7 @@ static int multipart_body_on_header_complete(multipart_parser *p) {
     std::string file_path = ctx->upload_tmp_dir + "/swoole.upfile.XXXXXX";
     int tmpfile = swoole_tmpfile(&file_path[0]);
     if (tmpfile < 0) {
-        add_assoc_long(z_multipart_header, "error", HTTP_UPLOAD_ERR_NO_TMP_DIR);
+        zend::array_set(z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_NO_TMP_DIR));
         return 0;
     }
 
@@ -877,13 +865,13 @@ static int multipart_body_on_header_complete(multipart_parser *p) {
     if (fp == nullptr) {
         close(tmpfile);
         unlink(file_path.c_str());
-        add_assoc_long(z_multipart_header, "error", HTTP_UPLOAD_ERR_NO_TMP_DIR);
+        zend::array_set(z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_NO_TMP_DIR));
         swoole_sys_warning("fopen(%s) failed", file_path.c_str());
         return 0;
     }
 
     p->fp = fp;
-    add_assoc_stringl(z_multipart_header, "tmp_name", file_path.data(), file_path.length());
+    zend::array_set(z_multipart_header, known_strings.TmpName, file_path.data(), file_path.length());
 
     http_request_add_upload_file(ctx, file_path.data(), file_path.length());
 
@@ -894,12 +882,10 @@ static int multipart_body_on_data_end(multipart_parser *p) {
     auto *ctx = static_cast<HttpContext *>(p->data);
 
     if (ctx->multipart->field_name && !ctx->multipart->is_file) {
-        php_register_variable_safe(
-            ZSTR_VAL(ctx->multipart->field_name),
-            ctx->multipart->buffer.str,
-            ctx->multipart->buffer.length,
-            swoole_http_init_and_read_property(
-                swoole_http_request_ce, &ctx->request.zobject, &ctx->request.zpost, SW_ZSTR_KNOWN(SW_ZEND_STR_POST)));
+        php_register_variable_safe(ZSTR_VAL(ctx->multipart->field_name),
+                                   ctx->multipart->buffer.str,
+                                   ctx->multipart->buffer.length,
+                                   zend::object_array(&ctx->request.zobject, request_properties.post));
 
         ctx->multipart->buffer.clear();
         ctx->multipart->reset_part();
@@ -914,21 +900,21 @@ static int multipart_body_on_data_end(multipart_parser *p) {
     if (p->fp != nullptr) {
         ssize_t size = 0;
         if (!swoole::http_server::close_upload_file(p->fp, &size)) {
-            add_assoc_long(z_multipart_header, "error", HTTP_UPLOAD_ERR_CANT_WRITE);
+            zend::array_set(
+                z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_CANT_WRITE));
         }
-        add_assoc_long(z_multipart_header, "size", size < 0 ? 0 : size);
+        zend::array_set(z_multipart_header, known_strings.Size, size < 0 ? 0 : size);
     }
 
     zval *zerr;
-    if (!(zerr = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("error")))) {
+    if (!(zerr = zend::array_get(z_multipart_header, known_strings.Error))) {
         return 0;
     }
     if (zval_get_long(zerr) == HTTP_UPLOAD_ERR_FILE_READY) {
-        add_assoc_long(z_multipart_header, "error", HTTP_UPLOAD_ERR_OK);
+        zend::array_set(z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_OK));
     }
 
-    zval *zfiles = swoole_http_init_and_read_property(
-        swoole_http_request_ce, &ctx->request.zobject, &ctx->request.zfiles, SW_ZSTR_KNOWN(SW_ZEND_STR_FILES));
+    zval *zfiles = zend::object_array(&ctx->request.zobject, request_properties.files);
 
     int input_path_pos =
         swoole_strnpos(ZSTR_VAL(ctx->multipart->field_name), ZSTR_LEN(ctx->multipart->field_name), ZEND_STRL("["));
@@ -940,11 +926,11 @@ static int multipart_body_on_data_end(multipart_parser *p) {
 
         swoole_strlcpy(meta_name, ZSTR_VAL(ctx->multipart->field_name), sizeof(meta_name));
 
-        zval *zname = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("name"));
-        zval *ztype = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("type"));
-        zval *zfile = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("tmp_name"));
-        zval *zerror = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("error"));
-        zval *zsize = zend_hash_str_find(Z_ARRVAL_P(z_multipart_header), ZEND_STRL("size"));
+        zval *zname = zend::array_get(z_multipart_header, known_strings.Name);
+        zval *ztype = zend::array_get(z_multipart_header, known_strings.Type);
+        zval *zfile = zend::array_get(z_multipart_header, known_strings.TmpName);
+        zval *zerror = zend::array_get(z_multipart_header, known_strings.Error);
+        zval *zsize = zend::array_get(z_multipart_header, known_strings.Size);
 
         sw_snprintf(meta_path, meta_path_len, "[name]%s", input_path);
         Z_TRY_ADDREF_P(zname);
@@ -1039,14 +1025,12 @@ static int http_request_message_complete(llhttp_t *parser) {
         swoole_php_treat_data(
             PARSE_STRING,
             estrndup(ctx->request.chunked_body->str, content_length),  // do not free, it will be freed by treat_data
-            swoole_http_init_and_read_property(
-                swoole_http_request_ce, &ctx->request.zobject, &ctx->request.zpost, SW_ZSTR_KNOWN(SW_ZEND_STR_POST)));
+            zend::object_array(&ctx->request.zobject, request_properties.post));
     } else if (!ctx->recv_chunked && ctx->parse_body && ctx->request.post_form_urlencoded && ctx->request.body_at) {
         swoole_php_treat_data(
             PARSE_STRING,
             estrndup(ctx->request.body_at, ctx->request.body_length),  // do not free, it will be freed by treat_data
-            swoole_http_init_and_read_property(
-                swoole_http_request_ce, &ctx->request.zobject, &ctx->request.zpost, SW_ZSTR_KNOWN(SW_ZEND_STR_POST)));
+            zend::object_array(&ctx->request.zobject, request_properties.post));
     }
     ctx->destroy_multipart_parser();
 
@@ -1277,10 +1261,8 @@ static PHP_METHOD(swoole_http_request, create) {
     llhttp_t *parser = &ctx->parser;
     swoole_llhttp_parser_init(parser, HTTP_REQUEST, (void *) ctx);
 
-    swoole_http_init_and_read_property(
-        swoole_http_request_ce, zrequest_object, &ctx->request.zserver, ZEND_STRL("server"));
-    swoole_http_init_and_read_property(
-        swoole_http_request_ce, zrequest_object, &ctx->request.zheader, ZEND_STRL("header"));
+    zend::object_array(zrequest_object, request_properties.server);
+    zend::object_array(zrequest_object, request_properties.header);
 }
 
 static PHP_METHOD(swoole_http_request, parse) {
@@ -1332,7 +1314,11 @@ static PHP_METHOD(swoole_http_request, getMethod) {
         RETURN_FALSE;
     }
     if (ctx->http2) {
-        zval *zmethod = zend_hash_str_find(Z_ARR(ctx->request.zserver), ZEND_STRL("request_method"));
+        zval *zserver = zend::object_get(&ctx->request.zobject, request_properties.server);
+        zval *zmethod = ZVAL_IS_ARRAY(zserver) ? zend::array_get(zserver, known_strings.RequestMethod2) : nullptr;
+        if (!zmethod) {
+            RETURN_FALSE;
+        }
         RETURN_ZVAL(zmethod, 1, 0);
     } else {
         const char *method = llhttp_method_name((enum llhttp_method)(ctx->parser).method);

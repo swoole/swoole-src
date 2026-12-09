@@ -21,6 +21,7 @@ BEGIN_EXTERN_C()
 #include "stubs/php_swoole_server_port_arginfo.h"
 END_EXTERN_C()
 
+using zend::known_strings;
 using namespace swoole;
 
 struct ServerPortEvent {
@@ -618,7 +619,7 @@ static PHP_METHOD(swoole_server_port, set) try {
     if (UNEXPECTED(EG(exception))) {
         RETURN_THROWS();
     }
-    zval *zsetting = sw_zend_read_and_convert_property_array(swoole_server_port_ce, ZEND_THIS, ZEND_STRL("setting"), 0);
+    zval *zsetting = zend::object_array(ZEND_THIS, known_strings.Setting);
     SEPARATE_ARRAY(zsetting);
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
     property->zsetting = zsetting;

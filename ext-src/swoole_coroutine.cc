@@ -55,6 +55,7 @@ using swoole::PHPCoroutine;
 using swoole::Timer;
 using swoole::TimerNode;
 using swoole::coroutine::System;
+using zend::known_strings;
 
 enum sw_exit_flags { SW_EXIT_IN_COROUTINE = 1 << 1, SW_EXIT_IN_SERVER = 1 << 2 };
 
@@ -237,7 +238,7 @@ static int coro_exit_handler(zend_execute_data *execute_data) {
         }
         zend_object *obj = zend_throw_exception(swoole_exit_exception_ce, "swoole exit", 0);
         ZVAL_OBJ(&ex, obj);
-        zend_update_property_long(swoole_exit_exception_ce, Z_OBJ_P(&ex), ZEND_STRL("flags"), flags);
+        zend::object_set(&ex, known_strings.Flags, flags);
         Z_TRY_ADDREF_P(exit_status);
         zend_update_property(swoole_exit_exception_ce, Z_OBJ_P(&ex), ZEND_STRL("status"), exit_status);
     }
@@ -273,7 +274,7 @@ PHP_FUNCTION(swoole_exit) {
         zend_object *obj =
             zend_throw_exception(swoole_exit_exception_ce, (message ? ZSTR_VAL(message) : "swoole exit"), 0);
         ZVAL_OBJ(&ex, obj);
-        zend_update_property_long(swoole_exit_exception_ce, Z_OBJ_P(&ex), ZEND_STRL("flags"), flags);
+        zend::object_set(&ex, known_strings.Flags, flags);
         if (message) {
             zend_update_property_str(swoole_exit_exception_ce, Z_OBJ_P(&ex), ZEND_STRL("status"), message);
         } else {
@@ -1379,7 +1380,7 @@ static PHP_METHOD(swoole_coroutine, join) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    if (php_swoole_array_length(cid_array) == 0) {
+    if (zend::array_count(cid_array) == 0) {
         swoole_set_last_error(SW_ERROR_INVALID_PARAMS);
         RETURN_FALSE;
     }
@@ -1467,7 +1468,7 @@ bool php_swoole_coroutine_throw_exception(
         zend_object *exception = zend_objects_new(ce);
         object_properties_init(exception, ce);
         if (reason) {
-            zend_update_property(swoole_coroutine_canceled_exception_ce, exception, ZEND_STRL("reason"), reason);
+            zend_update_property_ex(swoole_coroutine_canceled_exception_ce, exception, known_strings.Reason, reason);
         }
 
         // The live Co::cancel frame is internal, so Zend redirects the user caller when this call

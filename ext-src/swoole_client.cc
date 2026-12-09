@@ -45,6 +45,7 @@ using swoole::String;
 using swoole::network::Address;
 using swoole::network::Client;
 using swoole::network::Socket;
+using zend::known_strings;
 
 static void client_release_length_callback(Protocol &protocol) {
     if (auto *callback = std::exchange(protocol.private_data_1, nullptr)) {
@@ -361,7 +362,7 @@ Client *php_swoole_client_get_cli_safe(const zval *zobject) {
         }
     }
     swoole_set_last_error(SW_ERROR_CLIENT_NO_CONNECTION);
-    zend_update_property_long(swoole_client_ce, Z_OBJ_P(zobject), ZEND_STRL("errCode"), swoole_get_last_error());
+    zend::object_update(zobject, known_strings.ErrCode, swoole_get_last_error());
     php_swoole_error(E_WARNING, "client is not connected to server");
     return nullptr;
 }
@@ -789,8 +790,8 @@ ClientConnectionPool::Key ClientConnectionPool::make_key(
 
 static Client *php_swoole_client_new(
     zval *zobject, const char *host, size_t host_len, int port, const int *socket_flags = nullptr) {
-    zval *ztype = sw_zend_read_property_ex(Z_OBJCE_P(zobject), zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE), 0);
-    if (ztype == nullptr || ZVAL_IS_NULL(ztype)) {
+    zval *ztype = zend::object_get_not_null(zobject, known_strings.Type);
+    if (ztype == nullptr) {
         php_swoole_fatal_error(E_ERROR, "failed to get swoole_client->type");
         return nullptr;
     }
@@ -809,7 +810,7 @@ static Client *php_swoole_client_new(
     Client *cli = nullptr;
     // sendto() can create an unconnected datagram socket, which has no persistent peer.
     if (keep && socket_flags && client_pool.enabled) {
-        auto *id = sw_zend_read_property_not_null_ex(Z_OBJCE_P(zobject), zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_ID), 1);
+        auto *id = zend::object_get_not_null(zobject, known_strings.Id);
         key = ClientConnectionPool::make_key(host, host_len, port, socket_type, ssl, id, *socket_flags);
         cli = client_pool.take(key, ssl, *socket_flags).release();
     }
@@ -817,7 +818,7 @@ static Client *php_swoole_client_new(
         cli = new Client(socket_type, false);
         if (cli->socket == nullptr) {
             php_swoole_sys_error(E_WARNING, "Client_create() failed");
-            zend_update_property_long(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("errCode"), errno);
+            zend::object_update(zobject, known_strings.ErrCode, errno);
             delete cli;
             return nullptr;
         }
@@ -830,7 +831,7 @@ static Client *php_swoole_client_new(
     }
 
     php_swoole_client_fetch_object(zobject)->pool_shared = key.shared;
-    zend_update_property_long(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("sock"), cli->socket->fd);
+    zend::object_set(zobject, known_strings.Sock, cli->socket->fd);
     return cli;
 }
 
@@ -862,9 +863,9 @@ static PHP_METHOD(swoole_client, __construct) {
         RETURN_FALSE;
     }
 
-    zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("type"), type);
+    zend::object_set(ZEND_THIS, known_strings.Type, type);
     if (id) {
-        zend_update_property_stringl(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("id"), id, len);
+        zend::object_set(ZEND_THIS, known_strings.Id, id, len);
     }
     RETURN_TRUE;
 }
@@ -885,8 +886,7 @@ static PHP_METHOD(swoole_client, set) {
     Z_PARAM_ARRAY(zset)
     ZEND_PARSE_PARAMETERS_END();
 
-    zval *zsetting = sw_zend_read_and_convert_property_array(swoole_client_ce, ZEND_THIS, ZEND_STRL("setting"), 0);
-    SEPARATE_ARRAY(zsetting);
+    zval *zsetting = zend::object_array(ZEND_THIS, known_strings.Setting);
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
 
     RETURN_TRUE;
@@ -922,8 +922,8 @@ static PHP_METHOD(swoole_client, connect) {
         object->connecting = false;
     };
 
-    zend_update_property_bool(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("reuse"), false);
-    zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("reuseCount"), 0);
+    zend::object_update(ZEND_THIS, known_strings.Reuse, static_cast<bool>(false));
+    zend::object_update(ZEND_THIS, known_strings.ReuseCount, 0);
 
     const int socket_flags = static_cast<int>(sock_flag);
     std::unique_ptr<Client, ClientDeleter> connection(
@@ -937,8 +937,7 @@ static PHP_METHOD(swoole_client, connect) {
     const bool needs_callback = reused && cli->protocol.get_package_length == php_swoole_length_func;
     if (!reused || needs_callback) {
         zval settings;
-        ZVAL_COPY(&settings,
-                  sw_zend_read_property_ex(swoole_client_ce, ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0));
+        ZVAL_COPY(&settings, zend::object_get(ZEND_THIS, known_strings.Setting));
         ON_SCOPE_EXIT {
             zval_ptr_dtor(&settings);
         };
@@ -957,16 +956,15 @@ static PHP_METHOD(swoole_client, connect) {
             valid = php_swoole_client_check_setting(cli, &settings);
         }
         if (!valid || EG(exception)) {
-            zend_update_property_long(
-                swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+            zend::object_update(ZEND_THIS, known_strings.ErrCode, swoole_get_last_error());
             RETURN_FALSE;
         }
     }
 
     if (reused) {
         cli->reuse_count++;
-        zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("reuseCount"), cli->reuse_count);
-        zend_update_property_bool(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("reuse"), 1);
+        zend::object_update(ZEND_THIS, known_strings.ReuseCount, cli->reuse_count);
+        zend::object_update(ZEND_THIS, known_strings.Reuse, true);
         object->cli = connection.release();
         RETURN_TRUE;
     } else if (cli->active == 1) {
@@ -975,7 +973,7 @@ static PHP_METHOD(swoole_client, connect) {
     }
 
     if (cli->connect(host, port, timeout, socket_flags) < 0) {
-        zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, swoole_get_last_error());
         // async connect
         if (cli->async_connect) {
             object->cli = connection.release();
@@ -1023,7 +1021,7 @@ static PHP_METHOD(swoole_client, send) {
     }
     if (ret < 0) {
         php_swoole_sys_error(E_WARNING, "failed to send(%d) %zu bytes", cli->socket->fd, data_len);
-        zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, swoole_get_last_error());
         RETVAL_FALSE;
     } else {
         RETURN_LONG(ret);
@@ -1111,7 +1109,7 @@ static PHP_METHOD(swoole_client, sendfile) {
                                "sendfile() failed. Error: %s [%d]",
                                swoole_strerror(swoole_get_last_error()),
                                swoole_get_last_error());
-        zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, swoole_get_last_error());
         RETVAL_FALSE;
     } else {
         RETVAL_TRUE;
@@ -1174,8 +1172,7 @@ static PHP_METHOD(swoole_client, recv) {
             if (ret < 0) {
                 client_discard_read_buffer(cli);
                 php_swoole_sys_error(E_WARNING, "recv() failed");
-                zend_update_property_long(
-                    swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+                zend::object_update(ZEND_THIS, known_strings.ErrCode, swoole_get_last_error());
                 RETURN_FALSE;
             } else if (ret == 0) {
                 client_discard_read_buffer(cli);
@@ -1191,7 +1188,6 @@ static PHP_METHOD(swoole_client, recv) {
         _find_eof:
             eof = protocol->find_eof_end(buffer->str, buffer->length);
             if (eof >= 0) {
-
                 if ((ssize_t) buffer->length > eof) {
                     cli->buffer = swoole::make_string(SW_BUFFER_SIZE_BIG, sw_zend_string_allocator());
                     cli->buffer->length = buffer->length - eof;
@@ -1249,8 +1245,8 @@ static PHP_METHOD(swoole_client, recv) {
                 // A custom length callback may close the client and release this buffer.
                 if (object->generation != generation) {
                     swoole_set_last_error(SW_ERROR_CLIENT_NO_CONNECTION);
-                    zend_update_property_long(
-                        swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), SW_ERROR_CLIENT_NO_CONNECTION);
+                    zend::object_update(
+                        ZEND_THIS, known_strings.ErrCode, static_cast<zend_long>(SW_ERROR_CLIENT_NO_CONNECTION));
                     RETURN_FALSE;
                 }
                 if (status == swoole::PackageLengthStatus::MALFORMED) {
@@ -1271,8 +1267,7 @@ static PHP_METHOD(swoole_client, recv) {
             if (retval < 0) {
                 client_discard_read_buffer(cli);
                 php_swoole_sys_error(E_WARNING, "recv() failed");
-                zend_update_property_long(
-                    swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+                zend::object_update(ZEND_THIS, known_strings.ErrCode, swoole_get_last_error());
                 RETURN_FALSE;
             } else if (retval == 0) {
                 client_discard_read_buffer(cli);
@@ -1325,7 +1320,7 @@ static PHP_METHOD(swoole_client, recv) {
 
     if (ret < 0) {
         php_swoole_sys_error(E_WARNING, "recv() failed");
-        zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, swoole_get_last_error());
         if (strbuf) {
             zend_string_free(strbuf);
         }
@@ -1368,8 +1363,8 @@ static PHP_METHOD(swoole_client, getsockname) {
     }
 
     array_init(return_value);
-    add_assoc_long(return_value, "port", cli->socket->get_port());
-    add_assoc_string(return_value, "host", cli->socket->get_addr());
+    zend::array_set(return_value, known_strings.Port, cli->socket->get_port());
+    zend::array_set(return_value, known_strings.Host, cli->socket->get_addr());
 }
 
 #ifdef SWOOLE_SOCKETS_SUPPORT
@@ -1410,8 +1405,8 @@ static PHP_METHOD(swoole_client, getpeername) {
     }
 
     array_init(return_value);
-    add_assoc_long(return_value, "port", addr.get_port());
-    add_assoc_string(return_value, "host", addr.get_addr());
+    zend::array_set(return_value, known_strings.Port, addr.get_port());
+    zend::array_set(return_value, known_strings.Host, addr.get_addr());
 }
 
 static PHP_METHOD(swoole_client, close) {
@@ -1464,7 +1459,7 @@ bool php_swoole_client_enable_ssl_encryption(Client *cli, zval *zobject) {
     if (cli->enable_ssl_encrypt() != SW_OK) {
         return false;
     }
-    zval *zset = sw_zend_read_property_ex(swoole_client_ce, zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0);
+    zval *zset = zend::object_get(zobject, known_strings.Setting);
     if (ZVAL_IS_ARRAY(zset)) {
         php_swoole_client_check_ssl_setting(cli, zset);
         if (UNEXPECTED(EG(exception))) {
@@ -1565,49 +1560,48 @@ PHP_FUNCTION(swoole_client_select) {
     ZEND_PARSE_PARAMETERS_END();
 
     // The three arrays are merged into one pollfd list, so the upper bound is the sum of their lengths.
-    size_t maxevents = (size_t) php_swoole_array_length_safe(r_array) + php_swoole_array_length_safe(w_array) +
-                       php_swoole_array_length_safe(e_array);
+    size_t maxevents =
+        (size_t) zend::array_count_safe(r_array) + zend::array_count_safe(w_array) + zend::array_count_safe(e_array);
     if (maxevents == 0) {
         php_swoole_fatal_error(E_WARNING, "no resource arrays were passed to select");
         RETURN_FALSE;
     }
-    auto *fds = static_cast<struct pollfd *>(ecalloc(maxevents, sizeof(struct pollfd)));
+    zend::MemoryPtr<pollfd[]> fds(static_cast<pollfd *>(ecalloc(maxevents, sizeof(pollfd))));
 
-    if (r_array != nullptr && php_swoole_array_length(r_array) > 0) {
-        index = client_poll_add(r_array, index, fds, POLLIN);
+    if (r_array != nullptr && zend::array_count(r_array) > 0) {
+        index = client_poll_add(r_array, index, fds.get(), POLLIN);
     }
-    if (w_array != nullptr && php_swoole_array_length(w_array) > 0) {
-        index = client_poll_add(w_array, index, fds, POLLOUT);
+    if (w_array != nullptr && zend::array_count(w_array) > 0) {
+        index = client_poll_add(w_array, index, fds.get(), POLLOUT);
     }
-    if (e_array != nullptr && php_swoole_array_length(e_array) > 0) {
-        index = client_poll_add(e_array, index, fds, POLLHUP);
+    if (e_array != nullptr && zend::array_count(e_array) > 0) {
+        index = client_poll_add(e_array, index, fds.get(), POLLHUP);
     }
     if (index == 0) {
-        efree(fds);
+        fds.reset();
         php_swoole_fatal_error(E_WARNING, "no resource arrays were passed to select");
         RETURN_FALSE;
     }
 
     do {
-        retval = poll(fds, index, (int) (timeout * 1000));
+        retval = poll(fds.get(), index, (int) (timeout * 1000));
     } while (retval < 0 && errno == EINTR);
 
     if (retval == -1) {
-        efree(fds);
+        fds.reset();
         php_swoole_sys_error(E_WARNING, "unable to poll()");
         RETURN_FALSE;
     }
 
-    if (r_array != nullptr && php_swoole_array_length(r_array) > 0) {
-        client_poll_wait(r_array, fds, index, retval, POLLIN);
+    if (r_array != nullptr && zend::array_count(r_array) > 0) {
+        client_poll_wait(r_array, fds.get(), index, retval, POLLIN);
     }
-    if (w_array != nullptr && php_swoole_array_length(w_array) > 0) {
-        client_poll_wait(w_array, fds, index, retval, POLLOUT);
+    if (w_array != nullptr && zend::array_count(w_array) > 0) {
+        client_poll_wait(w_array, fds.get(), index, retval, POLLOUT);
     }
-    if (e_array != nullptr && php_swoole_array_length(e_array) > 0) {
-        client_poll_wait(e_array, fds, index, retval, POLLHUP);
+    if (e_array != nullptr && zend::array_count(e_array) > 0) {
+        client_poll_wait(e_array, fds.get(), index, retval, POLLHUP);
     }
-    efree(fds);
     RETURN_LONG(retval);
 }
 

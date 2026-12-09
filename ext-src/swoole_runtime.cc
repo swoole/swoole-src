@@ -97,8 +97,8 @@ static void inherit_class(const char *child_name, size_t child_length, const cha
 static void detach_parent_class(const char *child_name);
 static void clear_class_entries();
 static int socket_set_option(php_stream *stream, int option, int value, void *ptrparam);
-static php_stream_size_t socket_read(php_stream *stream, char *buf, size_t count);
-static php_stream_size_t socket_write(php_stream *stream, const char *buf, size_t count);
+static ssize_t socket_read(php_stream *stream, char *buf, size_t count);
+static ssize_t socket_write(php_stream *stream, const char *buf, size_t count);
 static int socket_flush(php_stream *stream);
 static int socket_close(php_stream *stream, int close_handle);
 static int socket_stat(php_stream *stream, php_stream_statbuf *ssb);
@@ -401,7 +401,7 @@ static bool socket_stdio_use_coroutine(php_stream *stream) {
            (native->timeout.tv_sec != 0 || native->timeout.tv_usec != 0);
 }
 
-static php_stream_size_t socket_stdio_read(php_stream *stream, char *buf, size_t count) {
+static ssize_t socket_stdio_read(php_stream *stream, char *buf, size_t count) {
     if (!socket_stdio_use_coroutine(stream)) {
         if (stream->abstract && stream->ops == &socket_stdio_coroutine_ops) {
             static_cast<NetStream *>(stream->abstract)->socket->check_bound_co(SW_EVENT_READ);
@@ -420,7 +420,7 @@ static php_stream_size_t socket_stdio_read(php_stream *stream, char *buf, size_t
     return result;
 }
 
-static php_stream_size_t socket_stdio_write(php_stream *stream, const char *buf, size_t count) {
+static ssize_t socket_stdio_write(php_stream *stream, const char *buf, size_t count) {
     if (!socket_stdio_use_coroutine(stream)) {
         if (stream->abstract && stream->ops == &socket_stdio_coroutine_ops) {
             static_cast<NetStream *>(stream->abstract)->socket->check_bound_co(SW_EVENT_WRITE);
@@ -698,7 +698,7 @@ static inline char *parse_ip_address_ex(const char *str, size_t str_len, int *po
     return host;
 }
 
-static php_stream_size_t socket_write(php_stream *stream, const char *buf, size_t count) {
+static ssize_t socket_write(php_stream *stream, const char *buf, size_t count) {
     ssize_t didwrite = -1;
     std::shared_ptr<SocketImpl> sock;
 
@@ -775,7 +775,7 @@ _exit:
     return didwrite;
 }
 
-static php_stream_size_t socket_read(php_stream *stream, char *buf, size_t count) {
+static ssize_t socket_read(php_stream *stream, char *buf, size_t count) {
     std::shared_ptr<SocketImpl> sock;
     ssize_t nr_bytes = -1;
 

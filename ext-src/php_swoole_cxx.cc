@@ -37,13 +37,198 @@ zend_result sw_zend_exception_error(zend_object *exception, int severity) {
 
 //----------------------------------known string------------------------------------
 
-static const char *sw_known_strings[] = {
-#define _SW_ZEND_STR_DSC(id, str) str,
-    SW_ZEND_KNOWN_STRINGS(_SW_ZEND_STR_DSC)
-#undef _SW_ZEND_STR_DSC
-        nullptr};
+namespace {
 
-SW_API zend_string **sw_zend_known_strings = nullptr;
+using KnownStringMember = zend_string *zend::KnownStrings::*;
+
+struct KnownStringDefinition {
+    KnownStringMember member;
+    const char *literal;
+    size_t length;
+
+    template <size_t N>
+    constexpr KnownStringDefinition(KnownStringMember field, const char (&value)[N]) noexcept
+        : member(field), literal(value), length(N - 1) {}
+};
+
+constexpr KnownStringDefinition known_string_definitions[] = {
+    {&zend::KnownStrings::Type, "type"},
+    {&zend::KnownStrings::Host, "host"},
+    {&zend::KnownStrings::UserAgent, "user-agent"},
+    {&zend::KnownStrings::Accept, "accept"},
+    {&zend::KnownStrings::ContentType, "content-type"},
+    {&zend::KnownStrings::ContentLength, "content-length"},
+    {&zend::KnownStrings::Authorization, "authorization"},
+    {&zend::KnownStrings::Connection, "connection"},
+    {&zend::KnownStrings::AcceptEncoding, "accept-encoding"},
+    {&zend::KnownStrings::Port, "port"},
+    {&zend::KnownStrings::Setting, "setting"},
+    {&zend::KnownStrings::Id, "id"},
+    {&zend::KnownStrings::Fd, "fd"},
+    {&zend::KnownStrings::Sock, "sock"},
+    {&zend::KnownStrings::Pipe, "pipe"},
+    {&zend::KnownStrings::Headers, "headers"},
+    {&zend::KnownStrings::RequestMethod, "requestMethod"},
+    {&zend::KnownStrings::RequestHeaders, "requestHeaders"},
+    {&zend::KnownStrings::RequestBody, "requestBody"},
+    {&zend::KnownStrings::UploadFiles, "uploadFiles"},
+    {&zend::KnownStrings::Cookies, "cookies"},
+    {&zend::KnownStrings::DownloadFile, "downloadFile"},
+    {&zend::KnownStrings::DownloadOffset, "downloadOffset"},
+    {&zend::KnownStrings::Server, "server"},
+    {&zend::KnownStrings::Header, "header"},
+    {&zend::KnownStrings::Get, "get"},
+    {&zend::KnownStrings::Post, "post"},
+    {&zend::KnownStrings::Files, "files"},
+    {&zend::KnownStrings::Tmpfiles, "tmpfiles"},
+    {&zend::KnownStrings::Cookie, "cookie"},
+    {&zend::KnownStrings::Method, "method"},
+    {&zend::KnownStrings::Path, "path"},
+    {&zend::KnownStrings::Data, "data"},
+    {&zend::KnownStrings::Pipeline, "pipeline"},
+    {&zend::KnownStrings::UsePipelineRead, "usePipelineRead"},
+    {&zend::KnownStrings::Trailer, "trailer"},
+    {&zend::KnownStrings::MasterPid, "master_pid"},
+    {&zend::KnownStrings::Callback, "callback"},
+    {&zend::KnownStrings::Opcode, "opcode"},
+    {&zend::KnownStrings::Code, "code"},
+    {&zend::KnownStrings::Reason, "reason"},
+    {&zend::KnownStrings::Flags, "flags"},
+    {&zend::KnownStrings::Finish, "finish"},
+    {&zend::KnownStrings::InCoroutine, "in_coroutine"},
+    {&zend::KnownStrings::PrivateData, "private_data"},
+    {&zend::KnownStrings::ClassNameResolver, "Swoole\\NameResolver"},
+    {&zend::KnownStrings::ClassNameResolverCluster, "Swoole\\NameResolver\\Cluster"},
+    {&zend::KnownStrings::Socket, "socket"},
+    {&zend::KnownStrings::AddrLoopbackV4, "127.0.0.1"},
+    {&zend::KnownStrings::AddrLoopbackV6, "::1"},
+    {&zend::KnownStrings::RequestMethod2, "request_method"},
+    {&zend::KnownStrings::RequestUri, "request_uri"},
+    {&zend::KnownStrings::PathInfo, "path_info"},
+    {&zend::KnownStrings::RequestTime, "request_time"},
+    {&zend::KnownStrings::RequestTimeFloat, "request_time_float"},
+    {&zend::KnownStrings::ServerProtocol, "server_protocol"},
+    {&zend::KnownStrings::ServerPort, "server_port"},
+    {&zend::KnownStrings::ServerAddr, "server_addr"},
+    {&zend::KnownStrings::RemotePort, "remote_port"},
+    {&zend::KnownStrings::RemoteAddr, "remote_addr"},
+    {&zend::KnownStrings::MasterTime, "master_time"},
+    {&zend::KnownStrings::QueryString, "query_string"},
+    {&zend::KnownStrings::Http10, "HTTP/1.0"},
+    {&zend::KnownStrings::Http11, "HTTP/1.1"},
+    {&zend::KnownStrings::Address, "address"},
+    {&zend::KnownStrings::Error, "error"},
+    {&zend::KnownStrings::Size, "size"},
+    {&zend::KnownStrings::Name, "name"},
+    {&zend::KnownStrings::Filename, "filename"},
+    {&zend::KnownStrings::TmpName, "tmp_name"},
+    {&zend::KnownStrings::Signal, "signal"},
+    {&zend::KnownStrings::Num, "num"},
+    {&zend::KnownStrings::Round, "round"},
+    {&zend::KnownStrings::Pid, "pid"},
+    {&zend::KnownStrings::AcceptRangesCapitalized, "Accept-Ranges"},
+    {&zend::KnownStrings::ConnectionCapitalized, "Connection"},
+    {&zend::KnownStrings::ContentLengthCapitalized, "Content-Length"},
+    {&zend::KnownStrings::ContentRangeCapitalized, "Content-Range"},
+    {&zend::KnownStrings::ContentTypeCapitalized, "Content-Type"},
+    {&zend::KnownStrings::EtagCapitalized, "ETag"},
+    {&zend::KnownStrings::HostCapitalized, "Host"},
+    {&zend::KnownStrings::LastModifiedCapitalized, "Last-Modified"},
+    {&zend::KnownStrings::LocationCapitalized, "Location"},
+    {&zend::KnownStrings::SecWebSocketAcceptCapitalized, "Sec-WebSocket-Accept"},
+    {&zend::KnownStrings::SecWebSocketKeyCapitalized, "Sec-WebSocket-Key"},
+    {&zend::KnownStrings::SecWebSocketProtocolCapitalized, "Sec-WebSocket-Protocol"},
+    {&zend::KnownStrings::SecWebSocketVersionCapitalized, "Sec-WebSocket-Version"},
+    {&zend::KnownStrings::SecWebSocketExtensionsCapitalized, "Sec-Websocket-Extensions"},
+    {&zend::KnownStrings::UpgradeCapitalized, "Upgrade"},
+    {&zend::KnownStrings::Content, "content"},
+    {&zend::KnownStrings::ContentEncoding, "content-encoding"},
+    {&zend::KnownStrings::DispatchTime, "dispatch_time"},
+    {&zend::KnownStrings::DownloadContentLength, "download_content_length"},
+    {&zend::KnownStrings::Expect, "expect"},
+    {&zend::KnownStrings::HeaderSize, "header_size"},
+    {&zend::KnownStrings::HttpVersion, "http_version"},
+    {&zend::KnownStrings::IfMatch, "if-match"},
+    {&zend::KnownStrings::IfModifiedSince, "if-modified-since"},
+    {&zend::KnownStrings::IfNoneMatch, "if-none-match"},
+    {&zend::KnownStrings::IfRange, "if-range"},
+    {&zend::KnownStrings::IfUnmodifiedSince, "if-unmodified-since"},
+    {&zend::KnownStrings::LocalIp, "local_ip"},
+    {&zend::KnownStrings::LocalPort, "local_port"},
+    {&zend::KnownStrings::Offset, "offset"},
+    {&zend::KnownStrings::PretransferTime, "pretransfer_time"},
+    {&zend::KnownStrings::PrimaryIp, "primary_ip"},
+    {&zend::KnownStrings::PrimaryPort, "primary_port"},
+    {&zend::KnownStrings::Range, "range"},
+    {&zend::KnownStrings::RequestSize, "request_size"},
+    {&zend::KnownStrings::SecWebSocketAccept, "sec-websocket-accept"},
+    {&zend::KnownStrings::SecWebSocketExtensions, "sec-websocket-extensions"},
+    {&zend::KnownStrings::SecWebSocketKey, "sec-websocket-key"},
+    {&zend::KnownStrings::SecWebSocketProtocol, "sec-websocket-protocol"},
+    {&zend::KnownStrings::ServerSocket, "server_socket"},
+    {&zend::KnownStrings::SizeDownload, "size_download"},
+    {&zend::KnownStrings::SizeUpload, "size_upload"},
+    {&zend::KnownStrings::StarttransferTime, "starttransfer_time"},
+    {&zend::KnownStrings::TotalTime, "total_time"},
+    {&zend::KnownStrings::Upgrade, "upgrade"},
+    {&zend::KnownStrings::UploadContentLength, "upload_content_length"},
+    {&zend::KnownStrings::Http2, "HTTP/2"},
+    {&zend::KnownStrings::ErrCode, "errCode"},
+    {&zend::KnownStrings::Reuse, "reuse"},
+    {&zend::KnownStrings::ReuseCount, "reuseCount"},
+    {&zend::KnownStrings::Connected, "connected"},
+    {&zend::KnownStrings::ErrMsg, "errMsg"},
+    {&zend::KnownStrings::Domain, "domain"},
+    {&zend::KnownStrings::Protocol, "protocol"},
+    {&zend::KnownStrings::StatusCode, "statusCode"},
+    {&zend::KnownStrings::Body, "body"},
+    {&zend::KnownStrings::SetCookieHeaders, "set_cookie_headers"},
+    {&zend::KnownStrings::Stats, "stats"},
+    {&zend::KnownStrings::ServerLastStreamId, "serverLastStreamId"},
+    {&zend::KnownStrings::StreamId, "streamId"},
+    {&zend::KnownStrings::WorkerId, "worker_id"},
+    {&zend::KnownStrings::SourceWorkerId, "source_worker_id"},
+    {&zend::KnownStrings::ReactorId, "reactor_id"},
+    {&zend::KnownStrings::TaskId, "task_id"},
+    {&zend::KnownStrings::TaskWorkerId, "task_worker_id"},
+    {&zend::KnownStrings::Value, "value"},
+    {&zend::KnownStrings::SameSite, "sameSite"},
+    {&zend::KnownStrings::Priority, "priority"},
+    {&zend::KnownStrings::Encode, "encode"},
+    {&zend::KnownStrings::Expires, "expires"},
+    {&zend::KnownStrings::Secure, "secure"},
+    {&zend::KnownStrings::HttpOnly, "httpOnly"},
+    {&zend::KnownStrings::Partitioned, "partitioned"},
+    {&zend::KnownStrings::SslVerifyResult, "ssl_verify_result"},
+};
+
+constexpr size_t known_string_count = std::extent<decltype(known_string_definitions)>::value;
+
+constexpr bool known_string_members_are_unique() noexcept {
+    for (size_t i = 0; i < known_string_count; i++) {
+        if (!known_string_definitions[i].member || known_string_definitions[i].length == 0) {
+            return false;
+        }
+        for (size_t j = 0; j < i; j++) {
+            if (known_string_definitions[i].member == known_string_definitions[j].member) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// KnownStrings contains only pointer fields. Count and uniqueness together prevent an omitted binding.
+static_assert(std::is_trivial<zend::KnownStrings>::value, "KnownStrings must remain a plain aggregate");
+static_assert(sizeof(zend::KnownStrings) == known_string_count * sizeof(zend_string *),
+              "Every known-string field must have a definition");
+static_assert(known_string_members_are_unique(), "Known-string definitions must bind distinct nonempty fields");
+
+}  // namespace
+
+namespace zend {
+SW_API KnownStrings known_strings{};
+}  // namespace zend
 
 SW_API zend_refcounted *sw_refcount_ptr;
 
@@ -53,12 +238,12 @@ zend_refcounted *sw_get_refcount_ptr(zval *value) {
 
 #ifdef HAVE_CPU_AFFINITY
 bool php_swoole_array_to_cpu_set(const zval *array, cpu_set_t *cpu_set) {
-    if (php_swoole_array_length(array) == 0) {
+    if (zend::array_count(array) == 0) {
         return false;
     }
 
     const zend_long cpu_id_limit = swoole_get_cpu_id_limit();
-    if ((zend_long) php_swoole_array_length(array) > cpu_id_limit) {
+    if ((zend_long) zend::array_count(array) > cpu_id_limit) {
         php_swoole_fatal_error(E_WARNING, "More than the number of CPU");
         return false;
     }
@@ -95,17 +280,15 @@ void php_swoole_cpu_set_to_array(zval *array, cpu_set_t *cpu_set) {
 //----------------------------------known string------------------------------------
 namespace zend {
 void known_strings_init() {
-    sw_zend_known_strings = static_cast<zend_string **>(
-        pemalloc(sizeof(zend_string *) * ((sizeof(sw_known_strings) / sizeof(sw_known_strings[0]) - 1)), 1));
-    for (unsigned int i = 0; i < (sizeof(sw_known_strings) / sizeof(sw_known_strings[0])) - 1; i++) {
-        zend_string *str = zend_string_init(sw_known_strings[i], strlen(sw_known_strings[i]), true);
-        sw_zend_known_strings[i] = zend_new_interned_string(str);
+    known_strings = {};
+    for (const auto &definition : known_string_definitions) {
+        zend_string *str = zend_string_init(definition.literal, definition.length, true);
+        known_strings.*definition.member = zend_new_interned_string(str);
     }
 }
 
 void known_strings_dtor() {
-    pefree(sw_zend_known_strings, 1);
-    sw_zend_known_strings = nullptr;
+    known_strings = {};
 }
 
 zend_function *get_function(const zend_array *function_table, const char *name, size_t name_len) {
@@ -185,6 +368,151 @@ void array_add_or_merge_borrow(zval *zarray, const char *key, size_t key_len, zv
 void array_add_or_merge_borrow(zval *zarray, zend_string *key, zval *new_element) {
     Z_TRY_ADDREF_P(new_element);
     array_add_or_merge(zarray, key, new_element);
+}
+
+void PropertyOffset::init(zend_class_entry *ce) {
+    auto *info =
+        static_cast<const zend_property_info *>(zend_hash_str_find_ptr(&ce->properties_info, name_, name_length_));
+    uint32_t invalid_flags = ZEND_ACC_STATIC;
+#ifdef ZEND_ACC_VIRTUAL
+    invalid_flags |= ZEND_ACC_VIRTUAL;
+#endif
+    if (!info || (info->flags & invalid_flags)) {
+        zend_error_noreturn(E_CORE_ERROR,
+                            "Swoole: property %s::$%.*s has no instance offset",
+                            ZSTR_VAL(ce->name),
+                            (int) name_length_,
+                            name_);
+    }
+    info_ = info;
+    offset_ = info->offset;
+    ce_ = ce;
+}
+
+// Stores into an existing slot, enforcing the declared type. `info` is NULL for a dynamic property.
+static bool object_write_slot(zval *slot, const zend_property_info *info, zval *value) {
+    zval tmp;
+    ZVAL_COPY_DEREF(&tmp, value);
+    if (info && ZEND_TYPE_IS_SET(info->type) &&
+        !zend_verify_property_type(const_cast<zend_property_info *>(info), &tmp, true)) {
+        zval_ptr_dtor(&tmp);
+        return false;
+    }
+
+    zval *target = slot;
+    ZVAL_DEREF(target);
+    // Publish the new value before releasing the old one: its destructor may run user code.
+    zval old;
+    ZVAL_COPY_VALUE(&old, target);
+    ZVAL_COPY_VALUE(target, &tmp);
+    if (target == slot) {
+        Z_PROP_FLAG_P(slot) &= ~IS_PROP_UNINIT;
+    }
+    zval_ptr_dtor(&old);
+    return true;
+}
+
+bool object_write(zend_object *obj, zend_string *name, zval *value) {
+    const zend_property_info *info = nullptr;
+    zval *slot = object_slot(obj, name, &info);
+    if (!slot) {
+        // Not declared: let the engine create a dynamic property (the class cannot hook it).
+        zend_update_property_ex(obj->ce, obj, name, value);
+        return !EG(exception);
+    }
+    return object_write_slot(slot, info, value);
+}
+
+bool object_write(zend_object *obj, const char *name, size_t l_name, zval *value) {
+    const zend_property_info *info = nullptr;
+    zval *slot = object_slot(obj, name, l_name, &info);
+    if (!slot) {
+        // A zend_string key is only needed when the engine has to create a dynamic property.
+        zend_string *key = zend_string_init(name, l_name, 0);
+        zend_update_property_ex(obj->ce, obj, key, value);
+        zend_string_release(key);
+        return !EG(exception);
+    }
+    return object_write_slot(slot, info, value);
+}
+
+bool object_write(zend_object *obj, const PropertyOffset &property, zval *value) {
+    if (sw_unlikely(!property.matches(obj))) {
+        return object_write(obj, property.name(), property.name_length(), value);
+    }
+    return object_write_slot(OBJ_PROP(obj, property.offset()), property.info(), value);
+}
+
+static zval *object_array_value(zval *slot, uint32_t size) {
+    zval *array = slot;
+    ZVAL_DEREF(array);
+    while (Z_TYPE_P(array) != IS_ARRAY) {
+        // Publish before releasing: an old object's destructor can run PHP,
+        // replace the property, or replace the reference containing its value.
+        zval old;
+        ZVAL_COPY_VALUE(&old, array);
+        array_init_size(array, size);
+        if (array == slot) {
+            Z_PROP_FLAG_P(slot) &= ~IS_PROP_UNINIT;
+        }
+        // Scalar and uninitialized values have no destructor or PHP callback.
+        // The freshly allocated array already has a single reference.
+        if (!Z_REFCOUNTED(old)) {
+            return array;
+        }
+        zval_ptr_dtor(&old);
+        array = slot;
+        ZVAL_DEREF(array);
+    }
+    // A caller or destructor may have assigned a shared or immutable array.
+    SEPARATE_ARRAY(array);
+    return array;
+}
+
+zval *object_array_slot(const zval *obj, zend_string *name, const char *c_name, size_t l_name, uint32_t size) {
+    zend_object *zobj = Z_OBJ_P(obj);
+    const zend_property_info *info = nullptr;
+    zval *slot = name ? object_slot(zobj, name, &info) : object_slot(zobj, c_name, l_name, &info);
+    if (!slot) {
+        zval tmp;
+        array_init_size(&tmp, size);
+        if (name) {
+            object_write(zobj, name, &tmp);
+            slot = object_slot(zobj, name, &info);
+        } else {
+            object_write(zobj, c_name, l_name, &tmp);
+            slot = object_slot(zobj, c_name, l_name, &info);
+        }
+        zval_ptr_dtor(&tmp);
+    }
+
+    const char *key = name ? ZSTR_VAL(name) : c_name;
+    const size_t key_len = name ? ZSTR_LEN(name) : l_name;
+    if (!slot || (info && ZEND_TYPE_IS_SET(info->type) && !(ZEND_TYPE_FULL_MASK(info->type) & MAY_BE_ARRAY))) {
+        zend_error_noreturn(E_CORE_ERROR,
+                            "Swoole: property %s::$%.*s cannot hold an array",
+                            ZSTR_VAL(zobj->ce->name),
+                            (int) key_len,
+                            key);
+    }
+
+    return object_array_value(slot, size);
+}
+
+zval *object_array_slot(const zval *obj, const PropertyOffset &property, uint32_t size) {
+    zend_object *zobj = Z_OBJ_P(obj);
+    if (sw_unlikely(!property.matches(zobj))) {
+        return object_array_slot(obj, nullptr, property.name(), property.name_length(), size);
+    }
+    const zend_property_info *info = property.info();
+    if (ZEND_TYPE_IS_SET(info->type) && !(ZEND_TYPE_FULL_MASK(info->type) & MAY_BE_ARRAY)) {
+        zend_error_noreturn(E_CORE_ERROR,
+                            "Swoole: property %s::$%.*s cannot hold an array",
+                            ZSTR_VAL(zobj->ce->name),
+                            (int) property.name_length(),
+                            property.name());
+    }
+    return object_array_value(OBJ_PROP(zobj, property.offset()), size);
 }
 
 namespace function {

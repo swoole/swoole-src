@@ -46,6 +46,7 @@ static struct {
 TSRMLS_CACHE_EXTERN();
 
 using swoole::Thread;
+using zend::known_strings;
 
 struct PhpThread {
     std::shared_ptr<Thread> thread;
@@ -334,7 +335,7 @@ static PHP_METHOD(swoole_thread, __construct) {
 
     transferred = true;
     pt->constructed = true;
-    zend::object_set(ZEND_THIS, ZEND_STRL("id"), (zend_long) pt->thread->get_id());
+    zend::object_set(ZEND_THIS, known_strings.Id, (zend_long) pt->thread->get_id());
 }
 
 static PHP_METHOD(swoole_thread, isAlive) {
@@ -901,7 +902,7 @@ void php_swoole_thread_stream_create(zval *return_value, swSocketFd sockfd) {
         php_stream_to_zval(stream, return_value);
     } else {
         object_init_ex(return_value, swoole_thread_error_ce);
-        zend::object_set(return_value, ZEND_STRL("code"), errno);
+        zend::object_set(return_value, known_strings.Code, errno);
     }
 }
 
@@ -910,7 +911,7 @@ void php_swoole_thread_co_socket_create(zval *return_value, swSocketFd sockfd, s
     if (newfd == SW_BAD_SOCKET) {
     _error:
         object_init_ex(return_value, swoole_thread_error_ce);
-        zend::object_set(return_value, ZEND_STRL("code"), errno);
+        zend::object_set(return_value, known_strings.Code, errno);
         return;
     }
     zend_object *sockobj = php_swoole_create_socket_from_fd(newfd, type);
@@ -927,7 +928,7 @@ void php_swoole_thread_php_socket_create(zval *return_value, swSocketFd sockfd) 
     if (newfd == SW_BAD_SOCKET) {
     _error:
         object_init_ex(return_value, swoole_thread_error_ce);
-        zend::object_set(return_value, ZEND_STRL("code"), errno);
+        zend::object_set(return_value, known_strings.Code, errno);
         return;
     }
     object_init_ex(return_value, socket_ce);
@@ -1153,10 +1154,10 @@ int ArrayItem::compare(Bucket *a, Bucket *b) {
         return zendi_smart_strcmp(ITEM_STR(op1), ITEM_STR(op2));
 
     case TYPE_PAIR(IS_NULL, IS_STRING):
-        return Z_STRLEN_P(op2) == 0 ? 0 : -1;
+        return ZSTR_LEN(ITEM_STR(op2)) == 0 ? 0 : -1;
 
     case TYPE_PAIR(IS_STRING, IS_NULL):
-        return Z_STRLEN_P(op1) == 0 ? 0 : 1;
+        return ZSTR_LEN(ITEM_STR(op1)) == 0 ? 0 : 1;
 
     case TYPE_PAIR(IS_LONG, IS_STRING):
         return compare_long_to_string(ITEM_LVAL(op1), ITEM_STR(op2));
@@ -1190,6 +1191,9 @@ int ArrayItem::compare(Bucket *a, Bucket *b) {
 
 void ArrayItem::fetch(zval *return_value) const {
     switch (type) {
+    case IS_NULL:
+        RETVAL_NULL();
+        break;
     case IS_LONG:
         RETVAL_LONG(value.lval);
         break;

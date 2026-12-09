@@ -105,6 +105,7 @@ struct RequestParserState {
 struct Request {
     int version;
     uint8_t post_form_urlencoded;
+    bool has_uploaded_files;
     zend_string *path;
 
     zval zdata;
@@ -116,15 +117,6 @@ struct Request {
     RequestParserState *parser_state;
 
     zval zobject;
-    // Borrowed property values; the PHP request object owns their references.
-    zval zserver;
-    zval zheader;
-    zval ztrailer;
-    zval zget;
-    zval zpost;
-    zval zcookie;
-    zval zfiles;
-    zval ztmpfiles;
 };
 
 struct Response {
@@ -132,10 +124,6 @@ struct Response {
     zend_string *reason;
 
     zval zobject;
-    // Borrowed property values; the PHP response object owns their references.
-    zval zheader;
-    zval zcookie;
-    zval ztrailer;
 };
 
 struct MultipartState {
@@ -248,6 +236,10 @@ struct Context {
     HTTP_API bool set_header(const char *, size_t, zval *, bool);
     HTTP_API bool set_header(const char *, size_t, const char *, size_t, bool);
     HTTP_API bool set_header(const char *, size_t, const std::string &, bool);
+    // Store an already formatted key without allocating or hashing it again.
+    HTTP_API bool set_header(zend_string *, zval *);
+    HTTP_API bool set_header(zend_string *, const char *, size_t);
+    HTTP_API bool set_header(zend_string *, const std::string &);
     HTTP_API void end(zend_string *sdata, zval *return_value);
     HTTP_API void write(zend_string *sdata, zval *return_value);
     HTTP_API bool send_file(zend_string *file, off_t offset, size_t length, bool delete_file);
@@ -443,33 +435,6 @@ extern zend_class_entry *swoole_http_cookie_ce;
 
 swoole::http::Context *swoole_http_context_new(swoole::SessionId fd);
 swoole::http::Cookie *php_swoole_http_get_cooke_safety(const zval *zobject);
-
-/**
- *  These class properties cannot be modified by the user before assignment, such as Swoole\\Http\\Request.
- *  So we can use this function to init property.
- */
-static sw_inline zval *swoole_http_init_and_read_property(
-    const zend_class_entry *ce, const zval *zobject, zval *zproperty_store, zend_string *name, int size = HT_MIN_SIZE) {
-    if (UNEXPECTED(Z_ISUNDEF_P(zproperty_store))) {
-        zval *zv = zend_hash_find(&ce->properties_info, name);
-        auto *property_info = (zend_property_info *) Z_PTR_P(zv);
-        zval *property = OBJ_PROP(Z_OBJ_P(zobject), property_info->offset);
-        array_init_size(property, size);
-        ZVAL_COPY_VALUE(zproperty_store, property);
-    }
-    return zproperty_store;
-}
-
-static sw_inline zval *swoole_http_init_and_read_property(
-    zend_class_entry *ce, const zval *zobject, zval *zproperty_store, const char *name, size_t name_len) {
-    if (UNEXPECTED(Z_ISUNDEF_P(zproperty_store))) {
-        // Notice: swoole http server properties can not be unset anymore, so we can read it without checking
-        zval rv, *property = zend_read_property(ce, Z_OBJ_P(zobject), name, name_len, false, &rv);
-        array_init(property);
-        ZVAL_COPY_VALUE(zproperty_store, property);
-    }
-    return zproperty_store;
-}
 
 static sw_inline bool swoole_http_has_crlf(const char *value, size_t length) {
     /* new line/NUL character safety check */

@@ -35,11 +35,15 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt update -y
-          sudo apt install -y \
+          sudo apt install -y universal-ctags \
             cmake googletest libgtest-dev libnghttp2-dev libboost-stacktrace-dev \
             libc-ares-dev libssl-dev libcurl4-openssl-dev libmariadb-dev libaio-dev \
             zlib1g-dev sqlite3 libsqlite3-dev libbrotli-dev libpq-dev unixodbc-dev \
             firebird-dev libzstd-dev libssh2-1-dev iproute2
+
+      # New public ext-src API needs a doc comment and a gtest; existing gaps live in the baseline file.
+      - name: Check ext-src API comment and test coverage
+        run: python3 scripts/check-ext-api-coverage.py
 
       # The embed shared object may be named libphp.so or libphp<version>.so and
       # may live under the PHP prefix or a distro path. Resolve it explicitly and
@@ -95,8 +99,16 @@ jobs:
           cmake --build build --target ext-tests --parallel "${SWOOLE_BUILD_JOBS}" --verbose || exit 1
           test -x build/bin/ext-tests || { echo "ext-tests binary missing" >&2; exit 1; }
 
+      # swoole.so references socket_ce, which a shared sockets.so exports. The dynamic loader
+      # resolves it at process start, before PHP could load the extension, so preload sockets.so
+      # when libphp does not already provide the symbol.
       - name: Run ext-src gtest
         env:
           USE_ZEND_ALLOC: "0"
           ASAN_OPTIONS: detect_leaks=0
-        run: ./build/bin/ext-tests --gtest_color=no
+        run: |
+          sockets_so="$(php -r 'echo ini_get("extension_dir");')/sockets.so"
+          if ! nm -D "${PHP_EMBED_LIB}" | grep -q ' socket_ce$' && [[ -f "${sockets_so}" ]]; then
+            export LD_PRELOAD="${sockets_so}"
+          fi
+          ./build/bin/ext-tests --gtest_color=no
