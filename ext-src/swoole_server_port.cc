@@ -145,7 +145,7 @@ static PHP_METHOD(swoole_server_port, on);
 static PHP_METHOD(swoole_server_port, set);
 static PHP_METHOD(swoole_server_port, getCallback);
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 static PHP_METHOD(swoole_server_port, getSocket);
 #endif
 SW_EXTERN_C_END
@@ -158,7 +158,7 @@ const zend_function_entry swoole_server_port_methods[] =
     PHP_ME(swoole_server_port, set,         arginfo_class_Swoole_Server_Port_set,         ZEND_ACC_PUBLIC)
     PHP_ME(swoole_server_port, on,          arginfo_class_Swoole_Server_Port_on,          ZEND_ACC_PUBLIC)
     PHP_ME(swoole_server_port, getCallback, arginfo_class_Swoole_Server_Port_getCallback, ZEND_ACC_PUBLIC)
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
     PHP_ME(swoole_server_port, getSocket,   arginfo_class_Swoole_Server_Port_getSocket,   ZEND_ACC_PUBLIC)
 #endif
     PHP_FE_END
@@ -713,7 +713,7 @@ static PHP_METHOD(swoole_server_port, getCallback) {
     RETURN_NULL();
 }
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 static PHP_METHOD(swoole_server_port, getSocket) {
     ListenPort *port = php_swoole_server_port_get_and_check_ptr(ZEND_THIS);
     php_socket *socket_object = php_swoole_convert_to_socket(port->get_fd());

@@ -922,7 +922,7 @@ void php_swoole_thread_co_socket_create(zval *return_value, swSocketFd sockfd, s
     }
 }
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 void php_swoole_thread_php_socket_create(zval *return_value, swSocketFd sockfd) {
     swSocketFd newfd = sw_dup(sockfd);
     if (newfd == SW_BAD_SOCKET) {
@@ -1002,7 +1002,7 @@ void ArrayItem::store(zval *zvalue) {
             }
             break;
         }
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
         else if (sw_zval_is_php_socket(zvalue)) {
             php_socket *php_sock = SW_Z_SOCKET_P(zvalue);
             if (php_sock->bsd_socket == -1) {
@@ -1243,7 +1243,7 @@ void ArrayItem::fetch(zval *return_value) const {
     case IS_CO_SOCKET:
         php_swoole_thread_co_socket_create(return_value, value.socket.fd, value.socket.type);
         break;
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
     case IS_PHP_SOCKET:
         php_swoole_thread_php_socket_create(return_value, value.socket.fd);
         break;

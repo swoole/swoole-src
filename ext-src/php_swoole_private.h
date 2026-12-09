@@ -138,7 +138,6 @@ BEGIN_EXTERN_C()
 #undef sockaddr_un
 #undef WINDOWS_COMMON_H
 #endif
-#define SWOOLE_SOCKETS_SUPPORT
 #endif
 
 #if PHP_VERSION_ID < 80200
@@ -412,7 +411,7 @@ void php_swoole_firebird_mshutdown();
 swSocketFd php_swoole_convert_to_fd(zval *zsocket);
 swSocketFd php_swoole_convert_to_fd_ex(zval *zsocket, int *async);
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 php_socket *php_swoole_convert_to_socket(swSocketFd sock);
 #endif
 
@@ -517,7 +516,7 @@ static sw_inline void sw_zval_free(zval *val) {
     efree(val);
 }
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 static inline bool sw_zval_is_php_socket(zval *val) {
     return instanceof_function(Z_OBJCE_P(val), socket_ce);
 }
