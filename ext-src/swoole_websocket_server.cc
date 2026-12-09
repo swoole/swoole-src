@@ -294,12 +294,15 @@ void php_swoole_sha1(const char *str, int _len, unsigned char *digest) {
 
 bool swoole_websocket_handshake(HttpContext *ctx) {
     char sec_buf[128];
-    zval *header = &ctx->request.zheader;
+    zval *header = zend::object_get(&ctx->request.zobject, swoole::http::request_properties.header);
+    // Converting a user-assigned key or protocol can call PHP and replace the property.
+    zend::Variable owned_header(header);
+    header = owned_header.ptr();
     zval *pData;
     zval *zprotocol;
     zval retval;
 
-    if (!((pData = zend::array_get(header, known_strings.SecWebSocketKey)))) {
+    if (!ZVAL_IS_ARRAY(header) || !((pData = zend::array_get(header, known_strings.SecWebSocketKey)))) {
     _bad_request:
         ctx->response.status = SW_HTTP_BAD_REQUEST;
         ctx->end(nullptr, &retval);

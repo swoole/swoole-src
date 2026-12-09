@@ -437,16 +437,26 @@ bool object_write(zend_object *obj, const PropertyOffset &property, zval *value)
 static zval *object_array_value(zval *slot, uint32_t size) {
     zval *array = slot;
     ZVAL_DEREF(array);
-    if (Z_TYPE_P(array) != IS_ARRAY) {
-        zval_ptr_dtor(array);
+    while (Z_TYPE_P(array) != IS_ARRAY) {
+        // Publish before releasing: an old object's destructor can run PHP,
+        // replace the property, or replace the reference containing its value.
+        zval old;
+        ZVAL_COPY_VALUE(&old, array);
         array_init_size(array, size);
         if (array == slot) {
             Z_PROP_FLAG_P(slot) &= ~IS_PROP_UNINIT;
         }
-    } else {
-        // A caller may have assigned the immutable shared empty array.
-        SEPARATE_ARRAY(array);
+        // Scalar and uninitialized values have no destructor or PHP callback.
+        // The freshly allocated array already has a single reference.
+        if (!Z_REFCOUNTED(old)) {
+            return array;
+        }
+        zval_ptr_dtor(&old);
+        array = slot;
+        ZVAL_DEREF(array);
     }
+    // A caller or destructor may have assigned a shared or immutable array.
+    SEPARATE_ARRAY(array);
     return array;
 }
 

@@ -205,6 +205,32 @@ TEST(ZendSlot, PropertyOffsetPreservesReferencesAndArrayCow) {
     EXPECT_EQ(Z_TYPE_P(Z_REFVAL_P(alias.ptr())), IS_NULL);
 }
 
+TEST(ZendSlot, PropertyOffsetArraySeparatesImmutableAndReusesUniqueValues) {
+    ZvalGuard obj;
+    new_slot_object(obj.ptr());
+    zend::PropertyOffset property{ZEND_STRL("maybe")};
+    property.init(slot_class());
+    zval *slot = property.slot(Z_OBJ_P(obj.ptr()));
+    ZVAL_EMPTY_ARRAY(slot);
+    ASSERT_TRUE(GC_FLAGS(Z_ARRVAL_P(slot)) & IS_ARRAY_IMMUTABLE);
+
+    zval *array = zend::object_array(obj.ptr(), property);
+    ASSERT_EQ(Z_TYPE_P(array), IS_ARRAY);
+    EXPECT_FALSE(GC_FLAGS(Z_ARRVAL_P(array)) & IS_ARRAY_IMMUTABLE);
+    EXPECT_EQ(GC_REFCOUNT(Z_ARRVAL_P(array)), 1u);
+    EXPECT_EQ(zend::object_array(obj.ptr(), property), array);
+
+    ZVAL_MAKE_REF(slot);
+    EXPECT_EQ(zend::object_array(obj.ptr(), property), Z_REFVAL_P(slot));
+    ZvalGuard copy;
+    ZVAL_COPY(copy.ptr(), Z_REFVAL_P(slot));
+    array = zend::object_array(obj.ptr(), property);
+    zend::array_set(array, ZEND_STRL("key"), 1);
+    EXPECT_NE(Z_ARRVAL_P(array), Z_ARRVAL_P(copy.ptr()));
+    EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(copy.ptr())), 0u);
+    EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(Z_REFVAL_P(slot))), 1u);
+}
+
 TEST(ZendSlot, PropertyOffsetFallsBackForOtherClassesAndDynamicProperties) {
     zend::PropertyOffset property{ZEND_STRL("plain")};
     property.init(slot_class());

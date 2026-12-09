@@ -105,6 +105,7 @@ struct RequestParserState {
 struct Request {
     int version;
     uint8_t post_form_urlencoded;
+    bool has_uploaded_files;
     zend_string *path;
 
     zval zdata;
@@ -116,15 +117,6 @@ struct Request {
     RequestParserState *parser_state;
 
     zval zobject;
-    // Borrowed property values; the PHP request object owns their references.
-    zval zserver;
-    zval zheader;
-    zval ztrailer;
-    zval zget;
-    zval zpost;
-    zval zcookie;
-    zval zfiles;
-    zval ztmpfiles;
 };
 
 struct Response {
@@ -132,10 +124,6 @@ struct Response {
     zend_string *reason;
 
     zval zobject;
-    // Borrowed property values; the PHP response object owns their references.
-    zval zheader;
-    zval zcookie;
-    zval ztrailer;
 };
 
 struct MultipartState {

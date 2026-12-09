@@ -1360,40 +1360,21 @@ static inline zval *object_array(const zval *obj, zend_string *name, uint32_t si
 }
 
 static inline zval *object_array(const zval *obj, const PropertyOffset &property, uint32_t size = HT_MIN_SIZE) {
+    zend_object *zobj = Z_OBJ_P(obj);
+    if (sw_likely(property.matches(zobj))) {
+        zval *slot = OBJ_PROP(zobj, property.offset());
+        ZVAL_DEREF(slot);
+        // An existing, uniquely owned array needs neither declaration checks
+        // nor initialization. Shared arrays still use the COW slow path.
+        if (sw_likely(Z_TYPE_P(slot) == IS_ARRAY && GC_REFCOUNT(Z_ARRVAL_P(slot)) == 1)) {
+            return slot;
+        }
+    }
     return object_array_slot(obj, property, size);
 }
 
 static inline zval *object_array(const zval *obj, const char *name, size_t l_name, uint32_t size = HT_MIN_SIZE) {
     return object_array_slot(obj, nullptr, name, l_name, size);
-}
-
-// @ownership BORROW  Resolves an array property once and caches the slot pointer in `cache`
-// (IS_UNDEF means "not resolved yet"). For properties that user code cannot unset or replace
-// afterwards, such as the ones of Swoole\Http\Request, so the pointer stays valid.
-// The cache is a plain pointer copy, not a reference: it must never be released.
-static inline zval *object_array_cached(const zval *obj, zval *cache, zend_string *name, uint32_t size = HT_MIN_SIZE) {
-    if (UNEXPECTED(Z_ISUNDEF_P(cache))) {
-        ZVAL_COPY_VALUE(cache, object_array(obj, name, size));
-    }
-    return cache;
-}
-
-static inline zval *object_array_cached(const zval *obj,
-                                        zval *cache,
-                                        const PropertyOffset &property,
-                                        uint32_t size = HT_MIN_SIZE) {
-    if (UNEXPECTED(Z_ISUNDEF_P(cache))) {
-        ZVAL_COPY_VALUE(cache, object_array(obj, property, size));
-    }
-    return cache;
-}
-
-static inline zval *object_array_cached(
-    const zval *obj, zval *cache, const char *name, size_t l_name, uint32_t size = HT_MIN_SIZE) {
-    if (UNEXPECTED(Z_ISUNDEF_P(cache))) {
-        ZVAL_COPY_VALUE(cache, object_array(obj, name, l_name, size));
-    }
-    return cache;
 }
 
 // @ownership COPY  Stores a reference to value in the slot. The write bypasses

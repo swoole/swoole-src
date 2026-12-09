@@ -139,7 +139,7 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
     }
 
     do {
-        zval *zserver = &ctx->request.zserver;
+        zval *zserver = zend::object_array(&ctx->request.zobject, request_properties.server);
         HashTable *ht = Z_ARR_P(zserver);
         swoole_http_server_populate_ip_and_port(serv, ht, conn, session_id, ctx->keepalive);
         http_server_add_server_array(ht, known_strings.MasterTime, (zend_long) conn->get_last_recv_time());
@@ -238,8 +238,10 @@ HttpContext *swoole_http_context_new(SessionId fd) {
     http_server_set_object_fd_property(Z_OBJ_P(zrequest_object), request_properties.fd, fd);
     http_server_set_object_fd_property(Z_OBJ_P(zresponse_object), response_properties.fd, fd);
 
-    zend::object_array_cached(zrequest_object, &ctx->request.zserver, request_properties.server, HT_MIN_SIZE << 1);
-    zend::object_array_cached(zrequest_object, &ctx->request.zheader, request_properties.header);
+    // These are fresh base-class objects: both slots still contain their null
+    // defaults, so no lookup, COW or destructor handling is necessary.
+    array_init_size(OBJ_PROP(Z_OBJ_P(zrequest_object), request_properties.server.offset()), HT_MIN_SIZE << 1);
+    array_init(OBJ_PROP(Z_OBJ_P(zrequest_object), request_properties.header.offset()));
 
     ctx->fd = fd;
 

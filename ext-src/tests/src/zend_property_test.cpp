@@ -257,27 +257,6 @@ TEST(ZendProperty, ObjectArrayAfterUnset) {
     ASSERT_TRUE(ZVAL_IS_ARRAY(setting));
 }
 
-TEST(ZendProperty, ObjectArrayCachedResolvesOnce) {
-    ZvalGuard obj;
-    new_object(obj.ptr(), base_class());
-    zend_string *name = zend_string_init(ZEND_STRL("list"), false);
-
-    zval cache;
-    ZVAL_UNDEF(&cache);
-    zval *first = zend::object_array_cached(obj.ptr(), &cache, name, HT_MIN_SIZE << 2);
-    EXPECT_EQ(first, &cache);
-    ASSERT_TRUE(ZVAL_IS_ARRAY(&cache));
-    EXPECT_EQ(Z_ARR(cache), Z_ARR_P(zend::object_get(obj.ptr(), name)));
-
-    // A resolved cache is returned as is, without touching the property again.
-    add_next_index_long(&cache, 1);
-    zval *again = zend::object_array_cached(obj.ptr(), &cache, ZEND_STRL("list"));
-    EXPECT_EQ(again, &cache);
-    EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(zend::object_get(obj.ptr(), name))), 1u);
-
-    zend_string_release(name);
-}
-
 TEST(ZendProperty, SubclassDeclaredPropertyResolvedViaObjectClass) {
     zend_class_entry *child = define_class("class ZpChild extends ZpBase { public int $code = 7; }", "ZpChild");
     ZvalGuard obj;

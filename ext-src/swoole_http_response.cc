@@ -29,6 +29,7 @@ using swoole::Server;
 using swoole::String;
 using swoole::substr_len;
 using swoole::WebSocketFrameSettings;
+using swoole::http::request_properties;
 using swoole::http::response_properties;
 using swoole::websocket::FrameObject;
 using zend::known_strings;
@@ -373,6 +374,10 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
 #endif
     zval *zheader = zend::object_get(&response.zobject, response_properties.header);
     if (ZVAL_IS_ARRAY(zheader)) {
+        // Stringable values can replace the property or call header(). Pin the
+        // array so those writes separate it and this traversal remains valid.
+        zend::Variable owned_header(zheader);
+        zheader = owned_header.ptr();
 #ifdef SW_HAVE_COMPRESSION
         zend_string *content_type = nullptr;
 #endif
@@ -400,6 +405,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
 #endif
 
         ZEND_HASH_FOREACH_KEY_VAL(Z_ARRVAL_P(zheader), num_key, string_key, zvalue) {
+            ZVAL_DEREF(zvalue);
             if (!string_key) {
                 string_key = zend_long_to_str(num_key);
             } else {
@@ -445,8 +451,9 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
                 }
             }
             if (ZVAL_IS_ARRAY(zvalue)) {
+                zend::Variable owned_values(zvalue);
                 zval *zvalue_2;
-                SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(zvalue), zvalue_2) {
+                SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(owned_values.ptr()), zvalue_2) {
 #ifdef SW_HAVE_COMPRESSION
                     if (vary_accept_encoding && SW_STRCASEEQ(ZSTR_VAL(string_key), ZSTR_LEN(string_key), "vary")) {
                         add_vary_header(string_key, zvalue_2);
@@ -578,6 +585,9 @@ ssize_t HttpContext::build_trailer(String *http_buffer) const {
     uint32_t size = zend::array_count_safe(ztrailer);
 
     if (size > 0) {
+        // Each conversion may execute PHP and replace or append to trailer.
+        zend::Variable owned_trailer(ztrailer);
+        ztrailer = owned_trailer.ptr();
         const char *key;
         uint32_t keylen;
         int type;
@@ -755,9 +765,9 @@ static PHP_METHOD(swoole_http_response, initHeader) {
         RETURN_FALSE;
     }
     zval *zresponse_object = &ctx->response.zobject;
-    zend::object_array_cached(zresponse_object, &ctx->response.zheader, response_properties.header);
-    zend::object_array_cached(zresponse_object, &ctx->response.zcookie, response_properties.cookie);
-    zend::object_array_cached(zresponse_object, &ctx->response.ztrailer, response_properties.trailer);
+    zend::object_array(zresponse_object, response_properties.header);
+    zend::object_array(zresponse_object, response_properties.cookie);
+    zend::object_array(zresponse_object, response_properties.trailer);
     RETURN_TRUE;
 }
 
@@ -982,8 +992,10 @@ void HttpContext::end(zend_string *sdata, zval *return_value) {
 #endif
             bool accept_websocket_compression = false;
             zval *pData;
-            if (enable_websocket_compression && !Z_ISUNDEF(request.zobject) && Z_TYPE(request.zheader) == IS_ARRAY &&
-                ((pData = zend::array_get(&request.zheader, known_strings.SecWebSocketExtensions))) &&
+            zval *zheader =
+                Z_ISUNDEF(request.zobject) ? nullptr : zend::object_get(&request.zobject, request_properties.header);
+            if (enable_websocket_compression && zheader && ZVAL_IS_ARRAY(zheader) &&
+                ((pData = zend::array_get(zheader, known_strings.SecWebSocketExtensions))) &&
                 Z_TYPE_P(pData) == IS_STRING) {
                 if (http_response_offers_websocket_compression(Z_STRVAL_P(pData), Z_STRLEN_P(pData))) {
                     accept_websocket_compression = true;
@@ -1088,7 +1100,9 @@ bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool form
         return false;
     }
 
-    zval *zheader = zend::object_array_cached(&response.zobject, &response.zheader, response_properties.header);
+    // Replacing a user-assigned value can run its destructor inside array_set().
+    zend::Variable owned_header(zend::object_array(&response.zobject, response_properties.header));
+    zval *zheader = owned_header.ptr();
     if (format) {
         swoole_strlcpy(sw_tg_buffer()->str, k, SW_HTTP_HEADER_KEY_SIZE);
         if (http2) {
@@ -1110,8 +1124,8 @@ bool HttpContext::set_header(zend_string *key, zval *value) {
     if (swoole_http_has_crlf(ZSTR_VAL(key), ZSTR_LEN(key))) {
         return false;
     }
-    zval *headers = zend::object_array_cached(&response.zobject, &response.zheader, response_properties.header);
-    zend::array_set(headers, key, value);
+    zend::Variable owned_header(zend::object_array(&response.zobject, response_properties.header));
+    zend::array_set(owned_header.ptr(), key, value);
     return true;
 }
 
@@ -1265,9 +1279,7 @@ static bool inline http_response_create_cookie(HttpCookie *cookie, zval *zobject
         return false;
     }
 
-    add_next_index_str(
-        zend::object_array_cached(&ctx->response.zobject, &ctx->response.zcookie, response_properties.cookie),
-        cookie_str);
+    add_next_index_str(zend::object_array(&ctx->response.zobject, response_properties.cookie), cookie_str);
 
     return true;
 }
@@ -1429,8 +1441,8 @@ static PHP_METHOD(swoole_http_response, trailer) {
         php_swoole_error(E_WARNING, "trailer key is too long");
         RETURN_FALSE;
     }
-    zval *ztrailer =
-        zend::object_array_cached(&ctx->response.zobject, &ctx->response.ztrailer, response_properties.trailer);
+    zend::Variable owned_trailer(zend::object_array(&ctx->response.zobject, response_properties.trailer));
+    zval *ztrailer = owned_trailer.ptr();
     swoole_strlcpy(key_buf, k, sizeof(key_buf));
     swoole_strtolower(key_buf, klen);
     if (UNEXPECTED(!v)) {

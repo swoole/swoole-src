@@ -267,8 +267,7 @@ static void http_request_free_object(zend_object *object) {
 
     if (ctx) {
         zval *ztmpfiles = nullptr;
-        if (!Z_ISUNDEF(ctx->request.ztmpfiles)) {
-            // User code may have replaced the array, invalidating the cached property value.
+        if (ctx->request.has_uploaded_files) {
             ztmpfiles = zend::object_get(&ctx->request.zobject, request_properties.tmpfiles);
         }
         if (ztmpfiles && ZVAL_IS_ARRAY(ztmpfiles)) {
@@ -360,14 +359,14 @@ static int http_request_on_url(llhttp_t *parser, const char *at, size_t length) 
     size_t query_len = length - path_len - 1;
 
     zval tmp;
-    HashTable *ht = Z_ARR(ctx->request.zserver);
+    HashTable *ht = Z_ARRVAL_P(zend::object_array(&ctx->request.zobject, request_properties.server));
     ZVAL_STRINGL(&tmp, (char *) query_str, query_len);
     http_server_add_server_array(ht, known_strings.QueryString, &tmp);
 
     // parse url params
     swoole_php_treat_data(PARSE_STRING,
                           estrndup((char *) query_str, query_len),  // it will be freed by treat_data
-                          zend::object_array_cached(&ctx->request.zobject, &ctx->request.zget, request_properties.get));
+                          zend::object_array(&ctx->request.zobject, request_properties.get));
     return 0;
 }
 
@@ -477,8 +476,8 @@ static void http_request_add_upload_file(HttpContext *ctx, const char *file, siz
         ALLOC_HASHTABLE(SG(rfc1867_uploaded_files));
         zend_hash_init(SG(rfc1867_uploaded_files), 8, nullptr, nullptr, 0);
     }
-    zval *zfiles =
-        zend::object_array_cached(&ctx->request.zobject, &ctx->request.ztmpfiles, request_properties.tmpfiles);
+    zval *zfiles = zend::object_array(&ctx->request.zobject, request_properties.tmpfiles);
+    ctx->request.has_uploaded_files = true;
     zend_string *path = zend_string_init(file, l_file, 0);
     add_next_index_str(zfiles, zend_string_copy(path));
     // Registers the path for is_uploaded_file() and move_uploaded_file(). The hash key holds the reference that
@@ -526,13 +525,12 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
     }
     auto *ctx = static_cast<HttpContext *>(parser->data);
     length = swoole::http_server::rtrim_ows(at, length);
-    zval *zheader = &ctx->request.zheader;
+    zval *zheader = zend::object_array(&ctx->request.zobject, request_properties.header);
     const char *header_name = ctx->current_header_name;
     size_t header_len = ctx->current_header_name_len;
 
     if (ctx->parse_cookie && SW_STRCASEEQ(header_name, header_len, "cookie")) {
-        zval *zcookie =
-            zend::object_array_cached(&ctx->request.zobject, &ctx->request.zcookie, request_properties.cookie);
+        zval *zcookie = zend::object_array(&ctx->request.zobject, request_properties.cookie);
         swoole_http_parse_cookie(zcookie, at, length);
     } else if (SW_STRCASEEQ(header_name, header_len, "upgrade")) {
         constexpr size_t max_length = SW_STACK_BUFFER_SIZE - 1;
@@ -630,7 +628,7 @@ static int http_request_on_headers_complete(llhttp_t *parser) {
     auto *ctx = static_cast<HttpContext *>(parser->data);
     ctx->request.version = parser->http_major * 100 + parser->http_minor;
 
-    HashTable *ht = Z_ARR(ctx->request.zserver);
+    HashTable *ht = Z_ARRVAL_P(zend::object_array(&ctx->request.zobject, request_properties.server));
     http_server_add_server_array(
         ht, known_strings.RequestMethod2, llhttp_method_name((enum llhttp_method) parser->method));
     http_server_add_server_array(ht, known_strings.RequestUri, zend_string_copy(ctx->request.path));
@@ -893,11 +891,10 @@ static int multipart_body_on_data_end(multipart_parser *p) {
     auto *ctx = static_cast<HttpContext *>(p->data);
 
     if (ctx->multipart->field_name && !ctx->multipart->is_file) {
-        php_register_variable_safe(
-            ZSTR_VAL(ctx->multipart->field_name),
-            ctx->multipart->buffer.str,
-            ctx->multipart->buffer.length,
-            zend::object_array_cached(&ctx->request.zobject, &ctx->request.zpost, request_properties.post));
+        php_register_variable_safe(ZSTR_VAL(ctx->multipart->field_name),
+                                   ctx->multipart->buffer.str,
+                                   ctx->multipart->buffer.length,
+                                   zend::object_array(&ctx->request.zobject, request_properties.post));
 
         ctx->multipart->buffer.clear();
         ctx->multipart->reset_part();
@@ -926,7 +923,7 @@ static int multipart_body_on_data_end(multipart_parser *p) {
         zend::array_set(z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_OK));
     }
 
-    zval *zfiles = zend::object_array_cached(&ctx->request.zobject, &ctx->request.zfiles, request_properties.files);
+    zval *zfiles = zend::object_array(&ctx->request.zobject, request_properties.files);
 
     int input_path_pos =
         swoole_strnpos(ZSTR_VAL(ctx->multipart->field_name), ZSTR_LEN(ctx->multipart->field_name), ZEND_STRL("["));
@@ -1037,12 +1034,12 @@ static int http_request_message_complete(llhttp_t *parser) {
         swoole_php_treat_data(
             PARSE_STRING,
             estrndup(ctx->request.chunked_body->str, content_length),  // do not free, it will be freed by treat_data
-            zend::object_array_cached(&ctx->request.zobject, &ctx->request.zpost, request_properties.post));
+            zend::object_array(&ctx->request.zobject, request_properties.post));
     } else if (!ctx->recv_chunked && ctx->parse_body && ctx->request.post_form_urlencoded && ctx->request.body_at) {
         swoole_php_treat_data(
             PARSE_STRING,
             estrndup(ctx->request.body_at, ctx->request.body_length),  // do not free, it will be freed by treat_data
-            zend::object_array_cached(&ctx->request.zobject, &ctx->request.zpost, request_properties.post));
+            zend::object_array(&ctx->request.zobject, request_properties.post));
     }
     ctx->destroy_multipart_parser();
 
@@ -1273,8 +1270,8 @@ static PHP_METHOD(swoole_http_request, create) {
     llhttp_t *parser = &ctx->parser;
     swoole_llhttp_parser_init(parser, HTTP_REQUEST, (void *) ctx);
 
-    zend::object_array_cached(zrequest_object, &ctx->request.zserver, request_properties.server);
-    zend::object_array_cached(zrequest_object, &ctx->request.zheader, request_properties.header);
+    zend::object_array(zrequest_object, request_properties.server);
+    zend::object_array(zrequest_object, request_properties.header);
 }
 
 static PHP_METHOD(swoole_http_request, parse) {
@@ -1326,7 +1323,11 @@ static PHP_METHOD(swoole_http_request, getMethod) {
         RETURN_FALSE;
     }
     if (ctx->http2) {
-        zval *zmethod = zend::array_get(&ctx->request.zserver, known_strings.RequestMethod2);
+        zval *zserver = zend::object_get(&ctx->request.zobject, request_properties.server);
+        zval *zmethod = ZVAL_IS_ARRAY(zserver) ? zend::array_get(zserver, known_strings.RequestMethod2) : nullptr;
+        if (!zmethod) {
+            RETURN_FALSE;
+        }
         RETURN_ZVAL(zmethod, 1, 0);
     } else {
         const char *method = llhttp_method_name((enum llhttp_method)(ctx->parser).method);

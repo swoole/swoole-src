@@ -230,6 +230,7 @@ class HttpServer {
 };  // namespace swoole
 
 using swoole::coroutine::HttpServer;
+using swoole::http::request_properties;
 
 struct HttpServerObject {
     HttpServer *server;
@@ -770,7 +771,8 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
             }
             // This block runs once per request, so the interim response is not repeated while the body arrives.
             if (!ctx->completed && ctx->request.version == 101) {
-                zval *zexpect = zend::array_get(&ctx->request.zheader, known_strings.Expect);
+                zval *zheader = zend::object_get(&ctx->request.zobject, request_properties.header);
+                zval *zexpect = ZVAL_IS_ARRAY(zheader) ? zend::array_get(zheader, known_strings.Expect) : nullptr;
                 if (zexpect && Z_TYPE_P(zexpect) == IS_STRING &&
                     SW_STRCASEEQ(Z_STRVAL_P(zexpect), Z_STRLEN_P(zexpect), "100-continue")) {
                     sock->send_all(SW_STRL(SW_HTTP_100_CONTINUE_PACKET));
@@ -826,7 +828,7 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
             }
         }
 
-        zval *zserver = &ctx->request.zserver;
+        zval *zserver = zend::object_array(&ctx->request.zobject, request_properties.server);
         HashTable *ht = Z_ARRVAL_P(zserver);
 
         http_server_add_server_array(ht, known_strings.RemoteAddr, remote_addr.ptr());
@@ -907,18 +909,20 @@ static PHP_METHOD(swoole_http_server_coro, shutdown) {
 static void http2_server_onRequest(const std::shared_ptr<Http2Session> &session,
                                    const std::shared_ptr<Http2Stream> &stream) {
     HttpContext *ctx = stream->ctx;
-    zval *zserver_http2 = &ctx->request.zserver;
-    zval *zserver_http1 = &session->default_ctx->request.zserver;
+    zval *zserver_http2 = zend::object_array(&ctx->request.zobject, request_properties.server);
+    zval *zserver_http1 = zend::object_get(&session->default_ctx->request.zobject, request_properties.server);
 
     zend_string *key;
     zval *zvalue;
-    ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(zserver_http1), key, zvalue) {
-        http_server_add_server_array(Z_ARRVAL_P(zserver_http2), key, zvalue);
-        if (ZVAL_IS_STRING(zvalue)) {
-            Z_TRY_ADDREF_P(zvalue);
+    if (ZVAL_IS_ARRAY(zserver_http1)) {
+        ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(zserver_http1), key, zvalue) {
+            http_server_add_server_array(Z_ARRVAL_P(zserver_http2), key, zvalue);
+            if (ZVAL_IS_STRING(zvalue)) {
+                Z_TRY_ADDREF_P(zvalue);
+            }
         }
+        ZEND_HASH_FOREACH_END();
     }
-    ZEND_HASH_FOREACH_END();
 
     http_server_add_server_array(Z_ARRVAL_P(zserver_http2), known_strings.ServerProtocol, known_strings.Http2);
 
