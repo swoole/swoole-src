@@ -3,8 +3,9 @@ swoole_http_server_coro: compression preference respects qvalues and client excl
 --SKIPIF--
 <?php
 require __DIR__ . '/../include/skipif.inc';
+require __DIR__ . '/../include/http_compression_preferred.inc';
 skip_if_class_not_exist('Swoole\Coroutine\Http\Server');
-skip_if_constant_not_defined('SWOOLE_HAVE_ZLIB');
+skip('HTTP compression support is required', !compression_supported_codings());
 ?>
 --FILE--
 <?php
@@ -18,7 +19,7 @@ use SwooleTest\Assert;
 
 Assert::setThrowException(true);
 Coroutine\run(function () {
-    foreach (['gzip', 'deflate'] as $preferred) {
+    foreach (compression_supported_codings() as $preferred) {
         $server = new Server('127.0.0.1', 0);
         $server->set([
             'http_compression' => true,
