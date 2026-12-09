@@ -617,10 +617,10 @@ static int http_parser_on_headers_complete(llhttp_t *parser) {
         return 0;
     }
     auto *http = static_cast<Client *>(parser->data);
-    zend::object_update(http->zobject, known_strings.StatusCode, static_cast<zend_long>(parser->status_code));
+    zend::object_update(http->zobject, known_strings.StatusCode, parser->status_code);
     if (http->collect_stats) {
         zval *zstats = http->stats();
-        zend::array_set(zstats, known_strings.HttpVersion, static_cast<zend_long>(parser->http_minor == 0 ? 1 : 2));
+        zend::array_set(zstats, known_strings.HttpVersion, parser->http_minor == 0 ? 1 : 2);
         zend::array_set(
             zstats,
             known_strings.DownloadContentLength,
@@ -645,8 +645,7 @@ static int http_parser_on_body(llhttp_t *parser, const char *at, size_t length) 
     if (http->collect_stats) {
         zval *zstats = http->stats();
         zval *zsize = zend::array_get(zstats, known_strings.SizeDownload);
-        zend::array_set(
-            zstats, known_strings.SizeDownload, static_cast<zend_long>((zsize ? zval_get_long(zsize) : 0) + length));
+        zend::array_set(zstats, known_strings.SizeDownload, (zsize ? zval_get_long(zsize) : 0) + length);
     }
     if (http->write_func) {
         const char *data = at;
@@ -1172,14 +1171,14 @@ bool Client::connect() {
     }
 
     zend::object_update(zobject, known_strings.Socket, &zsocket);
-    zend::object_update(zobject, known_strings.Connected, static_cast<bool>(1));
+    zend::object_update(zobject, known_strings.Connected, true);
     return true;
 }
 
 void Client::set_error(int error, const char *msg, int status) const {
-    zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(error));
+    zend::object_update(zobject, known_strings.ErrCode, error);
     zend::object_update(zobject, known_strings.ErrMsg, msg);
-    zend::object_update(zobject, known_strings.StatusCode, static_cast<zend_long>(status));
+    zend::object_update(zobject, known_strings.StatusCode, status);
 }
 
 bool Client::keep_liveness() {
@@ -1397,18 +1396,18 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
         network::Address peer;
         if (socket->getpeername(&peer)) {
             zend::array_set(zstats, known_strings.PrimaryIp, peer.get_addr());
-            zend::array_set(zstats, known_strings.PrimaryPort, static_cast<zend_long>(peer.get_port()));
+            zend::array_set(zstats, known_strings.PrimaryPort, peer.get_port());
         }
         if (socket->getsockname()) {
             const auto &local = socket->get_socket()->info;
             zend::array_set(zstats, known_strings.LocalIp, local.get_addr());
-            zend::array_set(zstats, known_strings.LocalPort, static_cast<zend_long>(local.get_port()));
+            zend::array_set(zstats, known_strings.LocalPort, local.get_port());
         }
     }
 
-    zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(0));
+    zend::object_update(zobject, known_strings.ErrCode, 0);
     zend::object_update(zobject, known_strings.ErrMsg, "");
-    zend::object_update(zobject, known_strings.StatusCode, static_cast<zend_long>(0));
+    zend::object_update(zobject, known_strings.StatusCode, 0);
 
     /* another coroutine is connecting */
     socket->check_bound_co(SW_EVENT_WRITE);
@@ -1950,8 +1949,8 @@ bool Client::exec(const std::string &_path) {
                 zval *zstats = stats();
                 zval *zlength = zend::array_get(zstats, known_strings.UploadContentLength);
                 size_t uploaded = zlength ? zval_get_long(zlength) : 0;
-                zend::array_set(zstats, known_strings.RequestSize, static_cast<zend_long>(header_size + uploaded));
-                zend::array_set(zstats, known_strings.SizeUpload, static_cast<zend_long>(uploaded));
+                zend::array_set(zstats, known_strings.RequestSize, header_size + uploaded);
+                zend::array_set(zstats, known_strings.SizeUpload, uploaded);
             }
         }
         if (defer) {
@@ -2069,9 +2068,8 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
                     ssize_t header_end = swoole_strnpos(buffer->str, buffer->length, ZEND_STRL("\r\n\r\n"));
                     zval *zstats = stats();
                     zval *previous = zend::array_get(zstats, known_strings.HeaderSize);
-                    zend::array_set(zstats,
-                                    known_strings.HeaderSize,
-                                    static_cast<zend_long>((previous ? zval_get_long(previous) : 0) + header_end + 4));
+                    zend::array_set(
+                        zstats, known_strings.HeaderSize, (previous ? zval_get_long(previous) : 0) + header_end + 4);
                 }
                 header_completed = true;
                 header_crlf_offset = 0;
@@ -2214,7 +2212,7 @@ bool Client::push(zval *zdata, zend_long opcode, uint8_t flags, zend_long code) 
     if (sw_unlikely(!websocket)) {
         swoole_set_last_error(SW_ERROR_WEBSOCKET_HANDSHAKE_FAILED);
         php_swoole_fatal_error(E_WARNING, "websocket handshake failed, cannot push data");
-        zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(swoole_get_last_error()));
+        zend::object_update(zobject, known_strings.ErrCode, swoole_get_last_error());
         zend::object_update(zobject, known_strings.ErrMsg, "websocket handshake failed, cannot push data");
         zend::object_set(zobject, ZEND_STRL("statusCode"), HTTP_ESTATUS_CONNECT_FAILED);
         return false;
@@ -2233,7 +2231,7 @@ bool Client::push(zval *zdata, zend_long opcode, uint8_t flags, zend_long code) 
 
     if (sw_unlikely(!frame.pack(buffer))) {
         swoole_set_last_error(SW_ERROR_WEBSOCKET_PACK_FAILED);
-        zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(swoole_get_last_error()));
+        zend::object_update(zobject, known_strings.ErrCode, swoole_get_last_error());
         zend::object_update(zobject, known_strings.ErrMsg, "websocket frame pack failed");
         return false;
     }
@@ -2300,7 +2298,7 @@ void Client::socket_dtor() {
     delete tmp_write_buffer;
     tmp_write_buffer = socket->pop_write_buffer();
     socket = nullptr;
-    zend::object_update(zobject, known_strings.Connected, static_cast<bool>(0));
+    zend::object_update(zobject, known_strings.Connected, false);
     zend::object_set(zobject, known_strings.Socket, nullptr);
     zval_ptr_dtor(&zsocket);
     ZVAL_NULL(&zsocket);
@@ -2323,7 +2321,7 @@ bool Client::close(const bool should_be_reset) {
 
     // socket_dtor() drops zsocket, but other close callers can still be returning through this frame.
     zend::Variable socket_guard(&zsocket);
-    zend::object_update(zobject, known_strings.Connected, static_cast<bool>(0));
+    zend::object_update(zobject, known_strings.Connected, false);
     if (!_socket->close()) {
         php_swoole_socket_set_error_properties(zobject, _socket);
         return false;
@@ -2657,8 +2655,8 @@ static PHP_METHOD(swoole_http_client_coro, addFile) {
     zend::array_set(&zupload_file, known_strings.Name, name, l_name);
     zend::array_set(&zupload_file, known_strings.Filename, filename, l_filename);
     zend::array_set(&zupload_file, known_strings.Type, type, l_type);
-    zend::array_set(&zupload_file, known_strings.Size, static_cast<zend_long>(length));
-    zend::array_set(&zupload_file, known_strings.Offset, static_cast<zend_long>(offset));
+    zend::array_set(&zupload_file, known_strings.Size, length);
+    zend::array_set(&zupload_file, known_strings.Offset, offset);
 
     RETURN_BOOL(add_next_index_zval(zupload_files, &zupload_file) == SUCCESS);
 }
@@ -2701,7 +2699,7 @@ static PHP_METHOD(swoole_http_client_coro, addData) {
     zend::array_set(&zupload_file, known_strings.Name, name, l_name);
     zend::array_set(&zupload_file, known_strings.Filename, filename, l_filename);
     zend::array_set(&zupload_file, known_strings.Type, type, l_type);
-    zend::array_set(&zupload_file, known_strings.Size, static_cast<zend_long>(ZSTR_LEN(data)));
+    zend::array_set(&zupload_file, known_strings.Size, ZSTR_LEN(data));
 
     RETURN_BOOL(add_next_index_zval(zupload_files, &zupload_file) == SUCCESS);
 }

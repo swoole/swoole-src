@@ -212,7 +212,7 @@ static void client_onClose(Client *cli) {
 
 static void client_onError(Client *cli) {
     auto zobject = static_cast<zval *>(cli->object);
-    zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(swoole_get_last_error()));
+    zend::object_update(zobject, known_strings.ErrCode, swoole_get_last_error());
     client_execute_callback_and_dtor(cli, zobject, CLIENT_CB_onError);
 }
 
@@ -288,7 +288,7 @@ static Client *php_swoole_client_async_new(zval *zobject, int port) {
     auto *cli = new Client(php_swoole_client_get_type(type), true);
     if (!cli->ready()) {
         php_swoole_sys_error(E_WARNING, "failed to create client");
-        zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(errno));
+        zend::object_update(zobject, known_strings.ErrCode, errno);
         delete cli;
         return nullptr;
     }
@@ -406,10 +406,10 @@ static PHP_METHOD(swoole_client_async, connect) {
                                  swoole_strerror(error),
                                  error);
             }
-            zend::object_update(ZEND_THIS, known_strings.ErrCode, static_cast<zend_long>(error));
+            zend::object_update(ZEND_THIS, known_strings.ErrCode, error);
         } else {
             php_swoole_sys_error(E_WARNING, "connect to server[%s:%d] failed", host, (int) port);
-            zend::object_update(ZEND_THIS, known_strings.ErrCode, static_cast<zend_long>(errno));
+            zend::object_update(ZEND_THIS, known_strings.ErrCode, errno);
         }
         if (_cli) {
             client_release(ZEND_THIS, _cli);

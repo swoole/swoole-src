@@ -761,7 +761,7 @@ static int multipart_body_process_header(multipart_parser *p) {
                 zend::array_set(z_multipart_header, known_strings.Type, (char *) "");
             }
             zend::array_set(z_multipart_header, known_strings.TmpName, (char *) "");
-            zend::array_set(z_multipart_header, known_strings.Size, static_cast<zend_long>(0));
+            zend::array_set(z_multipart_header, known_strings.Size, 0);
 
             swoole_strlcpy(value_buf, Z_STRVAL_P(zfilename), sizeof(value_buf));
             value_len = Z_STRLEN_P(zfilename);
@@ -801,8 +801,7 @@ static int multipart_body_process_header(multipart_parser *p) {
         zval *z_multipart_header = &ctx->multipart->file;
         zend::array_set(z_multipart_header, known_strings.TmpName, at, length);
         zend::array_set(z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_FILE_READY));
-        zend::array_set(
-            z_multipart_header, known_strings.Size, static_cast<zend_long>(swoole::file_get_size(tmp_file)));
+        zend::array_set(z_multipart_header, known_strings.Size, swoole::file_get_size(tmp_file));
     }
     return ret;
 }
@@ -916,7 +915,7 @@ static int multipart_body_on_data_end(multipart_parser *p) {
             zend::array_set(
                 z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_CANT_WRITE));
         }
-        zend::array_set(z_multipart_header, known_strings.Size, static_cast<zend_long>(size < 0 ? 0 : size));
+        zend::array_set(z_multipart_header, known_strings.Size, size < 0 ? 0 : size);
     }
 
     zval *zerr;

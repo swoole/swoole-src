@@ -292,7 +292,7 @@ static HashTable *http_server_coro_get_gc(zend_object *object, zval **table, int
 }
 
 static void http_server_coro_set_error(const zval *zobject, const SocketImpl *sock) {
-    zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(sock->errCode));
+    zend::object_update(zobject, known_strings.ErrCode, sock->errCode);
     zend::object_update(zobject, known_strings.ErrMsg, sock->errMsg);
 }
 

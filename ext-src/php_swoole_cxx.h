@@ -955,6 +955,14 @@ static inline void array_set(zval *arg, const char *key, size_t l_key, zend_long
     add_assoc_long_ex(arg, key, l_key, value);
 }
 
+// @ownership COPY  All integral values except bool become PHP integers. The
+// conversion uses zend_long's range, just like an explicit static_cast<zend_long>.
+// An exact match also keeps the integer value 0 distinct from pointer values.
+template <typename T, std::enable_if_t<std::is_integral<T>::value && !std::is_same<T, bool>::value, int> = 0>
+static inline void array_set(zval *arg, const char *key, size_t l_key, T value) {
+    array_set(arg, key, l_key, static_cast<zend_long>(value));
+}
+
 // @ownership COPY  @refcount new
 static inline void array_set(zval *arg, const char *key, size_t l_key, double value) {
     add_assoc_double_ex(arg, key, l_key, value);
@@ -1001,6 +1009,12 @@ static inline void array_set(zval *arg, zend_string *key, zend_long value) {
     zend_hash_update(Z_ARRVAL_P(arg), key, &tmp);
 }
 
+// @ownership COPY  Same integer conversion as the const char* key variant.
+template <typename T, std::enable_if_t<std::is_integral<T>::value && !std::is_same<T, bool>::value, int> = 0>
+static inline void array_set(zval *arg, zend_string *key, T value) {
+    array_set(arg, key, static_cast<zend_long>(value));
+}
+
 static inline void array_set(zval *arg, zend_string *key, bool value) {
     zval tmp;
     ZVAL_BOOL(&tmp, value);
@@ -1040,6 +1054,12 @@ static inline void array_set(zval *arg, zend_ulong index, const char *value) {
 // @ownership COPY  @refcount new (index variant)
 static inline void array_set(zval *arg, zend_ulong index, zend_long value) {
     add_index_long(arg, index, value);
+}
+
+// @ownership COPY  Same integer conversion as the named-key variants.
+template <typename T, std::enable_if_t<std::is_integral<T>::value && !std::is_same<T, bool>::value, int> = 0>
+static inline void array_set(zval *arg, zend_ulong index, T value) {
+    array_set(arg, index, static_cast<zend_long>(value));
 }
 
 // @ownership COPY  @refcount new (index variant)
@@ -1396,6 +1416,12 @@ static inline bool object_set(const zval *obj, const PropertyOffset &property, z
     return object_write(Z_OBJ_P(obj), property, &tmp);
 }
 
+// @ownership COPY  Integers use zend_long's range; bool keeps its separate type.
+template <typename T, std::enable_if_t<std::is_integral<T>::value && !std::is_same<T, bool>::value, int> = 0>
+static inline bool object_set(const zval *obj, const PropertyOffset &property, T value) {
+    return object_set(obj, property, static_cast<zend_long>(value));
+}
+
 // Every property is resolved against the object's own class (Z_OBJCE_P(obj)): a subclass shares its
 // parent's slots, and properties declared only by the subclass are found too.
 // @ownership BORROW  @refcount +1 (the slot owns its own reference)
@@ -1429,7 +1455,24 @@ static inline bool object_set(const zval *obj, const char *name, size_t l_name, 
     return object_write(Z_OBJ_P(obj), name, l_name, &tmp);
 }
 
-// An exact-match template, so that an int argument still selects the zend_long overload.
+// @ownership COPY  Match every integer type exactly, including the literal 0,
+// before forwarding to the zend_long overload. Pointer and bool overloads stay distinct.
+template <typename T, std::enable_if_t<std::is_integral<T>::value && !std::is_same<T, bool>::value, int> = 0>
+static inline bool object_set(zend_object *obj, zend_string *name, T value) {
+    return object_set(obj, name, static_cast<zend_long>(value));
+}
+
+template <typename T, std::enable_if_t<std::is_integral<T>::value && !std::is_same<T, bool>::value, int> = 0>
+static inline bool object_set(const zval *obj, zend_string *name, T value) {
+    return object_set(obj, name, static_cast<zend_long>(value));
+}
+
+template <typename T, std::enable_if_t<std::is_integral<T>::value && !std::is_same<T, bool>::value, int> = 0>
+static inline bool object_set(const zval *obj, const char *name, size_t l_name, T value) {
+    return object_set(obj, name, l_name, static_cast<zend_long>(value));
+}
+
+// Match bool exactly so other arithmetic types keep their own PHP types.
 template <typename T, typename = typename std::enable_if<std::is_same<T, bool>::value>::type>
 static inline bool object_set(zend_object *obj, zend_string *name, T value) {
     zval tmp;
@@ -1442,7 +1485,7 @@ static inline bool object_set(const zval *obj, zend_string *name, T value) {
     return object_set(Z_OBJ_P(obj), name, value);
 }
 
-// Match floating-point arguments exactly so integer calls still select the zend_long overload.
+// Match floating-point arguments exactly so integers keep their own PHP type.
 template <typename T, typename std::enable_if<std::is_floating_point<T>::value, int>::type = 0>
 static inline bool object_set(zend_object *obj, zend_string *name, T value) {
     zval tmp;
@@ -1514,6 +1557,8 @@ static inline bool object_update(const zval *obj, zend_string *name, zval *value
     return !EG(exception);
 }
 
+// @ownership COPY  Arithmetic values retain their PHP scalar type; all integer
+// types convert to zend_long, excluding bool which becomes a PHP boolean.
 template <typename T, typename std::enable_if<std::is_arithmetic<T>::value, int>::type = 0>
 static inline bool object_update(const zval *obj, zend_string *name, T value) {
     zval tmp;

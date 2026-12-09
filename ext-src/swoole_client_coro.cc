@@ -132,7 +132,7 @@ static void client_coro_socket_dtor(ClientCoroObject *client) {
     }
     client->socket = nullptr;
     zend::object_set(&client->zobject, known_strings.Socket, nullptr);
-    zend::object_update(&client->zobject, known_strings.Connected, static_cast<bool>(0));
+    zend::object_update(&client->zobject, known_strings.Connected, false);
     zval_ptr_dtor(&client->zsocket);
     ZVAL_NULL(&client->zsocket);
 }
@@ -289,7 +289,7 @@ static PHP_METHOD(swoole_client_coro, connect) {
         RETURN_FALSE;
     }
     socket->set_timeout(timeout, SW_TIMEOUT_RDWR);
-    zend::object_update(ZEND_THIS, known_strings.Connected, static_cast<bool>(1));
+    zend::object_update(ZEND_THIS, known_strings.Connected, true);
     RETURN_TRUE;
 }
 
@@ -435,7 +435,7 @@ static PHP_METHOD(swoole_client_coro, sendfile) {
     // only stream socket can sendfile
     if (!(cli->get_type() == SW_SOCK_TCP || cli->get_type() == SW_SOCK_TCP6 ||
           cli->get_type() == SW_SOCK_UNIX_STREAM)) {
-        zend::object_update(ZEND_THIS, known_strings.ErrCode, static_cast<zend_long>(EINVAL));
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, EINVAL);
         zend::object_update(ZEND_THIS, known_strings.ErrMsg, "dgram socket cannot use sendfile");
         RETURN_FALSE;
     }
@@ -542,7 +542,7 @@ static PHP_METHOD(swoole_client_coro, getsockname) {
     ZVAL_STRING(&zaddress, cli->get_addr());
     zend::array_set_adopt(return_value, known_strings.Host, &zaddress); /* backward compatibility */
     zend::array_set(return_value, known_strings.Address, &zaddress);
-    zend::array_set(return_value, known_strings.Port, static_cast<zend_long>(cli->get_port()));
+    zend::array_set(return_value, known_strings.Port, cli->get_port());
 }
 
 /**
@@ -570,14 +570,14 @@ static PHP_METHOD(swoole_client_coro, getpeername) {
     ZVAL_STRING(&zaddress, sa.get_addr());
     zend::array_set_adopt(return_value, known_strings.Host, &zaddress); /* backward compatibility */
     zend::array_set(return_value, known_strings.Address, &zaddress);
-    zend::array_set(return_value, known_strings.Port, static_cast<zend_long>(sa.get_port()));
+    zend::array_set(return_value, known_strings.Port, sa.get_port());
 }
 
 static PHP_METHOD(swoole_client_coro, close) {
     CLIENT_CORO_GET_SOCKET_SAFE(_socket);
     // The release hook clears the Client's Socket reference; retain it through the close barrier.
     zend::Variable socket_guard(&client_coro_get_client(ZEND_THIS)->zsocket);
-    zend::object_update(ZEND_THIS, known_strings.Connected, static_cast<bool>(0));
+    zend::object_update(ZEND_THIS, known_strings.Connected, false);
     if (!_socket->close()) {
         php_swoole_socket_set_error_properties(ZEND_THIS, _socket);
         RETURN_FALSE;
