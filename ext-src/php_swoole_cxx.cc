@@ -191,6 +191,15 @@ constexpr KnownStringDefinition known_string_definitions[] = {
     {&zend::KnownStrings::ReactorId, "reactor_id"},
     {&zend::KnownStrings::TaskId, "task_id"},
     {&zend::KnownStrings::TaskWorkerId, "task_worker_id"},
+    {&zend::KnownStrings::Value, "value"},
+    {&zend::KnownStrings::SameSite, "sameSite"},
+    {&zend::KnownStrings::Priority, "priority"},
+    {&zend::KnownStrings::Encode, "encode"},
+    {&zend::KnownStrings::Expires, "expires"},
+    {&zend::KnownStrings::Secure, "secure"},
+    {&zend::KnownStrings::HttpOnly, "httpOnly"},
+    {&zend::KnownStrings::Partitioned, "partitioned"},
+    {&zend::KnownStrings::SslVerifyResult, "ssl_verify_result"},
 };
 
 constexpr size_t known_string_count = std::extent<decltype(known_string_definitions)>::value;

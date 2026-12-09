@@ -373,9 +373,9 @@ static PHP_METHOD(swoole_process, wait) {
     auto exit_status = swoole::wait_process(-1, blocking ? 0 : WNOHANG);
     if (exit_status.get_pid() > 0) {
         array_init(return_value);
-        add_assoc_long(return_value, "pid", exit_status.get_pid());
-        add_assoc_long(return_value, "code", exit_status.get_code());
-        add_assoc_long(return_value, "signal", exit_status.get_signal());
+        zend::array_set(return_value, known_strings.Pid, exit_status.get_pid());
+        zend::array_set(return_value, known_strings.Code, exit_status.get_code());
+        zend::array_set(return_value, known_strings.Signal, exit_status.get_signal());
     } else {
         RETURN_FALSE;
     }
@@ -416,8 +416,8 @@ static PHP_METHOD(swoole_process, useQueue) {
     delete process->queue;
     process->queue = queue;
     process->msgqueue_mode = mode;
-    zend_update_property_long(swoole_process_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("msgQueueId"), queue->get_id());
-    zend_update_property_long(swoole_process_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("msgQueueKey"), msgkey);
+    zend::object_update(ZEND_THIS, ZEND_STRL("msgQueueId"), queue->get_id());
+    zend::object_update(ZEND_THIS, ZEND_STRL("msgQueueKey"), msgkey);
     RETURN_TRUE;
 }
 
@@ -729,7 +729,7 @@ int php_swoole_process_start(Worker *process, zval *zobject) {
     swoole_set_worker_pid(getpid());
     SwooleWG.worker = process;
 
-    zend_update_property_long(swoole_process_ce, Z_OBJ_P(zobject), ZEND_STRL("pid"), process->pid);
+    zend::object_update(zobject, ZEND_STRL("pid"), process->pid);
     if (process->pipe_current) {
         zend::object_set(zobject, known_strings.Pipe, process->pipe_current->fd);
     }
@@ -769,7 +769,7 @@ static PHP_METHOD(swoole_process, start) {
     } else if (pid > 0) {
         process->pid = pid;
         process->child_process = 0;
-        zend_update_property_long(swoole_process_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("pid"), process->pid);
+        zend::object_update(ZEND_THIS, ZEND_STRL("pid"), process->pid);
         RETURN_LONG(pid);
     } else {
         process->child_process = 1;

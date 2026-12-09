@@ -733,9 +733,8 @@ static sw_inline bool swoole_websocket_server_push(Server *serv, SessionId fd, S
 
     bool rv = serv->send(fd, buffer->str, buffer->length);
     if (!rv && swoole_get_last_error() == SW_ERROR_OUTPUT_SEND_YIELD) {
-        auto sdata = zend_string_init(buffer->str, buffer->length, false);
-        rv = php_swoole_server_send_yield(serv, fd, sdata);
-        zend_string_release(sdata);
+        zend::String sdata(buffer->str, buffer->length);
+        rv = php_swoole_server_send_yield(serv, fd, sdata.get());
     }
     return rv;
 }

@@ -280,7 +280,7 @@ static void http_request_free_object(zend_object *object) {
                 }
                 unlink(Z_STRVAL_P(z_file_path));
                 if (SG(rfc1867_uploaded_files)) {
-                    zend_hash_str_del(SG(rfc1867_uploaded_files), Z_STRVAL_P(z_file_path), Z_STRLEN_P(z_file_path));
+                    zend::StringSetView(SG(rfc1867_uploaded_files)).erase(Z_STR_P(z_file_path));
                 }
             }
             SW_HASHTABLE_FOREACH_END();
@@ -358,10 +358,8 @@ static int http_request_on_url(llhttp_t *parser, const char *at, size_t length) 
     const char *query_str = query_start + 1;
     size_t query_len = length - path_len - 1;
 
-    zval tmp;
     HashTable *ht = Z_ARRVAL_P(zend::object_array(&ctx->request.zobject, request_properties.server));
-    ZVAL_STRINGL(&tmp, (char *) query_str, query_len);
-    http_server_add_server_array(ht, known_strings.QueryString, &tmp);
+    http_server_add_server_array(ht, known_strings.QueryString, query_str, query_len);
 
     // parse url params
     swoole_php_treat_data(PARSE_STRING,
@@ -473,17 +471,15 @@ void swoole_http_parse_cookie(zval *zcookies, const char *at, size_t length) {
 static void http_request_add_upload_file(HttpContext *ctx, const char *file, size_t l_file) {
     // Windows and coroutine-only entry points do not initialize this through Server RINIT.
     if (!SG(rfc1867_uploaded_files)) {
-        ALLOC_HASHTABLE(SG(rfc1867_uploaded_files));
-        zend_hash_init(SG(rfc1867_uploaded_files), 8, nullptr, nullptr, 0);
+        SG(rfc1867_uploaded_files) = zend::string_set_create();
     }
     zval *zfiles = zend::object_array(&ctx->request.zobject, request_properties.tmpfiles);
     ctx->request.has_uploaded_files = true;
-    zend_string *path = zend_string_init(file, l_file, 0);
-    add_next_index_str(zfiles, zend_string_copy(path));
-    // Registers the path for is_uploaded_file() and move_uploaded_file(). The hash key holds the reference that
-    // keeps the value pointer valid for PHP's request-shutdown cleanup.
-    zend_hash_add_ptr(SG(rfc1867_uploaded_files), path, path);
-    zend_string_release(path);
+    zend::String path(file, l_file);
+    zend::array_add(zfiles, path.get());
+    // Each successful insertion owns one reference: tmpfiles owns its value,
+    // and the engine registry owns its key. The registry's pointer value borrows the key.
+    zend::StringSetView(SG(rfc1867_uploaded_files)).insert(path.get());
 }
 
 // Return -1 when the token list cannot fit in the scratch buffer, 0 when absent, and 1 when found.
@@ -612,11 +608,10 @@ _add_header:
     } else {
         zval tmp;
         ZVAL_STRINGL(&tmp, at, length);
-        zend_string *new_header_name = zend_string_alloc(header_len, false);
-        zend_str_tolower_copy(ZSTR_VAL(new_header_name), header_name, header_len);
-        ZSTR_VAL(new_header_name)[header_len] = '\0';
-        zend::array_add_or_merge(zheader, new_header_name, &tmp);
-        zend_string_release(new_header_name);
+        zend::String new_header_name(zend_string_alloc(header_len, false), false);
+        zend_str_tolower_copy(new_header_name.val(), header_name, header_len);
+        new_header_name.val()[header_len] = '\0';
+        zend::array_add_or_merge(zheader, new_header_name.get(), &tmp);
         return 0;
     }
     zend::array_set(zheader, key, at, length);

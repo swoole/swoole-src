@@ -829,7 +829,7 @@ bool HttpContext::send_file(zend_string *file, off_t offset, size_t length, bool
     }
 
     zval *zheader = zend::object_array(&response.zobject, response_properties.header);
-    if (!zend_hash_exists(Z_ARRVAL_P(zheader), known_strings.ContentTypeCapitalized)) {
+    if (!zend::array_exists(zheader, known_strings.ContentTypeCapitalized)) {
         auto mime_type = swoole::mime_type::get({file->val, file->len});
         zend::array_set(zheader, known_strings.ContentTypeCapitalized, mime_type.c_str(), mime_type.length());
     }
@@ -1279,7 +1279,7 @@ static bool inline http_response_create_cookie(HttpCookie *cookie, zval *zobject
         return false;
     }
 
-    add_next_index_str(zend::object_array(&ctx->response.zobject, response_properties.cookie), cookie_str);
+    zend::array_add_adopt(zend::object_array(&ctx->response.zobject, response_properties.cookie), cookie_str);
 
     return true;
 }
@@ -1446,9 +1446,9 @@ static PHP_METHOD(swoole_http_response, trailer) {
     swoole_strlcpy(key_buf, k, sizeof(key_buf));
     swoole_strtolower(key_buf, klen);
     if (UNEXPECTED(!v)) {
-        add_assoc_null_ex(ztrailer, key_buf, klen);
+        zend::array_set(ztrailer, key_buf, klen, nullptr);
     } else {
-        add_assoc_stringl_ex(ztrailer, key_buf, klen, v, vlen);
+        zend::array_set(ztrailer, key_buf, klen, v, vlen);
     }
     ctx->send_trailer_ = 1;
     RETURN_TRUE;
@@ -1830,13 +1830,13 @@ static PHP_METHOD(swoole_http_response, create) {
             RETURN_FALSE;
         }
     } else if (ZVAL_IS_ARRAY(zobject)) {
-        zrequest = zend_hash_index_find(Z_ARR_P(zobject), 1);
+        zrequest = zend::array_get(zobject, 1);
         if (zrequest == nullptr || !ZVAL_IS_OBJECT(zrequest) ||
             !instanceof_function(Z_OBJCE_P(zrequest), swoole_http_request_ce)) {
             php_swoole_fatal_error(E_WARNING, "parameter $1.second must be instanceof Http\\Request");
             RETURN_FALSE;
         }
-        zobject = zend_hash_index_find(Z_ARR_P(zobject), 0);
+        zobject = zend::array_get(zobject, zend_ulong{0});
         if (zobject == nullptr || !ZVAL_IS_OBJECT(zobject)) {
             goto _bad_type;
         } else {

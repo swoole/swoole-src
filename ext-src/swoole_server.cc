@@ -3520,7 +3520,7 @@ static void php_swoole_server_task_restore_keys(zval *tasks, zval *result) {
     zend_string *key;
     uint32_t position = 0;
     ZEND_HASH_FOREACH_KEY(Z_ARRVAL_P(tasks), index, key) {
-        auto *value = zend_hash_index_find(Z_ARRVAL_P(positional_result.ptr()), position++);
+        auto *value = zend::array_get(positional_result.ptr(), position++);
         zval missing;
         if (value == nullptr) {
             ZVAL_FALSE(&missing);

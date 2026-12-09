@@ -884,7 +884,7 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
         zval_dtor(&ctx->request.zobject);
         zval_dtor(&ctx->response.zobject);
     }
-    zend_hash_index_del(Z_ARRVAL_P(&hs->zclients), co->get_cid());
+    zend::array_unset(&hs->zclients, co->get_cid());
 }
 
 static PHP_METHOD(swoole_http_server_coro, shutdown) {
@@ -901,7 +901,7 @@ static PHP_METHOD(swoole_http_server_coro, shutdown) {
         SocketImpl *sock = php_swoole_get_socket(zconn);
         if (sock->get_socket()->recv_wait) {
             sock->cancel(SW_EVENT_READ);
-            zend_hash_index_del(Z_ARRVAL_P(&hs->zclients), index);
+            zend::array_unset(&hs->zclients, index);
         }
     }
 }

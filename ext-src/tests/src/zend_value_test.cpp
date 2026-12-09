@@ -45,6 +45,28 @@ TEST(ZendValue, StringMoveTransfersOwnership) {
     EXPECT_ZSTR_REFCOUNT(b.get(), 1);
 }
 
+TEST(ZendValue, StringDetachTransfersOwnershipWithoutCopying) {
+    static_assert(sizeof(zend::String) == sizeof(zend_string *), "String must only hold its owned pointer");
+    zend_string *raw;
+    {
+        zend::String value("a\0b", 3);
+        raw = value.get();
+        EXPECT_EQ(value.detach(), raw);
+        EXPECT_EQ(value.get(), nullptr);
+        EXPECT_EQ(value.detach(), nullptr);
+    }
+    EXPECT_ZSTR_REFCOUNT(raw, 1);
+    EXPECT_EQ(ZSTR_LEN(raw), 3u);
+    EXPECT_EQ(memcmp(ZSTR_VAL(raw), "a\0b", 3), 0);
+    zend_string_release(raw);
+
+    zend::String empty("", 0);
+    raw = empty.detach();
+    ASSERT_NE(raw, nullptr);
+    EXPECT_EQ(ZSTR_LEN(raw), 0u);
+    zend_string_release(raw);
+}
+
 TEST(ZendValue, StringFromZendStringWithCopy) {
     zend_string *raw = zend_string_init("raw", 3, false);
     {

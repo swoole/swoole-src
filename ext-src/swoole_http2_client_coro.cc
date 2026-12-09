@@ -1683,7 +1683,11 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
                     if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "set-cookie")) {
                     php_swoole_http_parse_set_cookies((char *) nv.value, nv.valuelen, zcookies, zset_cookie_headers);
                 }
-                add_assoc_stringl_ex(zheaders, (char *) nv.name, nv.namelen, (char *) nv.value, nv.valuelen);
+                zend::array_set(zheaders,
+                                reinterpret_cast<const char *>(nv.name),
+                                nv.namelen,
+                                reinterpret_cast<const char *>(nv.value),
+                                nv.valuelen);
 
                 // "headers" still receives every header above (backward compatible). Only a
                 // trailing HEADERS frame additionally feeds the separate "trailers" view.
@@ -1691,7 +1695,11 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
                     if (ztrailers == nullptr) {
                         ztrailers = zend::object_array(zresponse, ZEND_STRL("trailers"));
                     }
-                    add_assoc_stringl_ex(ztrailers, (char *) nv.name, nv.namelen, (char *) nv.value, nv.valuelen);
+                    zend::array_set(ztrailers,
+                                    reinterpret_cast<const char *>(nv.name),
+                                    nv.namelen,
+                                    reinterpret_cast<const char *>(nv.value),
+                                    nv.valuelen);
                 }
             }
         }

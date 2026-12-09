@@ -3,6 +3,99 @@
 using zend::known_strings;
 using namespace swoole::test;
 
+TEST(ZendArray, ArrayExistsDistinguishesMissingNullAndTypedKeys) {
+    ArrGuard arr;
+    zend_ulong zero = 0;
+    zend::array_set(arr.ptr(), known_strings.Host, nullptr);
+    zend::array_set(arr.ptr(), ZEND_STRL("binary\0key"), false);
+    zend::array_set(arr.ptr(), zero, 7);
+    EXPECT_TRUE(zend::array_exists(arr.ptr(), known_strings.Host));
+    EXPECT_TRUE(zend::array_exists(arr.ptr(), ZEND_STRL("host")));
+    EXPECT_TRUE(zend::array_exists(arr.ptr(), ZEND_STRL("binary\0key")));
+    EXPECT_TRUE(zend::array_exists(arr.ptr(), zero));
+    EXPECT_FALSE(zend::array_exists(arr.ptr(), ZEND_STRL("0")));
+    EXPECT_FALSE(zend::array_exists(arr.ptr(), known_strings.Port));
+    EXPECT_FALSE(zend::array_exists(arr.ptr(), static_cast<zend_ulong>(1)));
+}
+
+TEST(ZendArray, ArrayAddPreservesScalarTypesAndBinaryStrings) {
+    ArrGuard arr;
+    ASSERT_TRUE(zend::array_add(arr.ptr(), 0));
+    ASSERT_TRUE(zend::array_add(arr.ptr(), uint32_t{42}));
+    ASSERT_TRUE(zend::array_add(arr.ptr(), true));
+    ASSERT_TRUE(zend::array_add(arr.ptr(), 1.25f));
+    ASSERT_TRUE(zend::array_add(arr.ptr(), nullptr));
+    ASSERT_TRUE(zend::array_add(arr.ptr(), "a\0b", 3));
+    ASSERT_TRUE(zend::array_add(arr.ptr(), "text"));
+    zend_ulong index = 0;
+    EXPECT_EQ(Z_TYPE_P(zend::array_get(arr.ptr(), index)), IS_LONG);
+    EXPECT_EQ(Z_LVAL_P(zend::array_get(arr.ptr(), index++)), 0);
+    EXPECT_EQ(Z_LVAL_P(zend::array_get(arr.ptr(), index++)), 42);
+    EXPECT_EQ(Z_TYPE_P(zend::array_get(arr.ptr(), index++)), IS_TRUE);
+    EXPECT_DOUBLE_EQ(Z_DVAL_P(zend::array_get(arr.ptr(), index++)), 1.25);
+    EXPECT_EQ(Z_TYPE_P(zend::array_get(arr.ptr(), index++)), IS_NULL);
+    zval *binary = zend::array_get(arr.ptr(), index++);
+    ASSERT_EQ(Z_TYPE_P(binary), IS_STRING);
+    EXPECT_EQ(Z_STRLEN_P(binary), 3u);
+    EXPECT_EQ(memcmp(Z_STRVAL_P(binary), "a\0b", 3), 0);
+    EXPECT_STREQ(Z_STRVAL_P(zend::array_get(arr.ptr(), index)), "text");
+}
+
+TEST(ZendArray, ArrayAddStringBorrowsAndAdoptTransfers) {
+    ArrGuard arr;
+    ZstrGuard borrowed("borrowed");
+    ASSERT_TRUE(zend::array_add(arr.ptr(), borrowed.get()));
+    EXPECT_ZSTR_REFCOUNT(borrowed.get(), 2);
+
+    zend_string *owned = zend_string_init("owned", 5, false);
+    ASSERT_TRUE(zend::array_add_adopt(arr.ptr(), owned));
+    EXPECT_ZSTR_REFCOUNT(owned, 1);
+    zend_ulong index = 1;
+    EXPECT_EQ(Z_STR_P(zend::array_get(arr.ptr(), index)), owned);
+
+    zval nested;
+    array_init(&nested);
+    ASSERT_TRUE(zend::array_add_adopt(arr.ptr(), &nested));
+    EXPECT_ZVAL_REFCOUNT(&nested, 1);
+    arr.release();
+    EXPECT_ZSTR_REFCOUNT(borrowed.get(), 1);
+}
+
+TEST(ZendArray, ArrayAddOverflowReleasesAdoptedValuesAndPreservesBorrowedOnes) {
+    ArrGuard arr;
+    zend::array_set(arr.ptr(), static_cast<zend_ulong>(ZEND_LONG_MAX), true);
+    ZstrGuard value("still alive");
+    EXPECT_FALSE(zend::array_add(arr.ptr(), value.get()));
+    EXPECT_ZSTR_REFCOUNT(value.get(), 1);
+
+    zval borrowed;
+    ZVAL_STR_COPY(&borrowed, value.get());
+    EXPECT_FALSE(zend::array_add(arr.ptr(), &borrowed));
+    EXPECT_ZSTR_REFCOUNT(value.get(), 2);
+    zval_ptr_dtor(&borrowed);
+    EXPECT_ZSTR_REFCOUNT(value.get(), 1);
+
+    EXPECT_FALSE(zend::array_add_adopt(arr.ptr(), zend_string_copy(value.get())));
+    EXPECT_ZSTR_REFCOUNT(value.get(), 1);
+    zval adopted;
+    ZVAL_STR_COPY(&adopted, value.get());
+    EXPECT_FALSE(zend::array_add_adopt(arr.ptr(), &adopted));
+    EXPECT_ZSTR_REFCOUNT(value.get(), 1);
+    EXPECT_EQ(zend::array_count(arr.ptr()), 1u);
+}
+
+TEST(ZendArray, ArraySetAdoptLiteralKeyTakesDetachedString) {
+    ArrGuard arr;
+    zend::String value("a\0b", 3);
+    zend_string *raw = value.get();
+    zend::array_set_adopt(arr.ptr(), ZEND_STRL("key"), value.detach());
+    EXPECT_EQ(value.get(), nullptr);
+    zval *stored = zend::array_get(arr.ptr(), ZEND_STRL("key"));
+    EXPECT_EQ(Z_STR_P(stored), raw);
+    EXPECT_ZSTR_REFCOUNT(raw, 1);
+    EXPECT_EQ(Z_STRLEN_P(stored), 3u);
+}
+
 TEST(ZendArray, KnownKeyAndZeroIndexRemainDistinct) {
     zend_long zero = 0;
     ArrGuard arr;

@@ -172,6 +172,15 @@ struct KnownStrings {
     zend_string *ReactorId;
     zend_string *TaskId;
     zend_string *TaskWorkerId;
+    zend_string *Value;
+    zend_string *SameSite;
+    zend_string *Priority;
+    zend_string *Encode;
+    zend_string *Expires;
+    zend_string *Secure;
+    zend_string *HttpOnly;
+    zend_string *Partitioned;
+    zend_string *SslVerifyResult;
 };
 
 extern KnownStrings known_strings;
@@ -405,6 +414,14 @@ class String {
         return str;
     }
 
+    // @ownership TRANSFER  Return the owned string without changing its refcount.
+    // The caller must release it; this object becomes empty. An empty wrapper returns nullptr.
+    zend_string *detach() noexcept {
+        zend_string *result = str;
+        str = nullptr;
+        return result;
+    }
+
     void rtrim() {
         size_t trimmed_len = swoole::rtrim(static_cast<const char *>(val()), len());
         if (trimmed_len < len()) {
@@ -439,6 +456,44 @@ class String {
 
   private:
     zend_string *str;
+};
+
+// @ownership ADOPT  Allocate an engine-compatible string set. The caller owns
+// the table and must destroy/free it, or transfer it to an engine lifecycle.
+// Keys own strings; IS_PTR values only point back to those keys, with no value destructor.
+static inline HashTable *string_set_create(uint32_t size = HT_MIN_SIZE) {
+    HashTable *table;
+    ALLOC_HASHTABLE(table);
+    zend_hash_init(table, size, nullptr, nullptr, false);
+    return table;
+}
+
+// A borrowed view: constructing/copying/destroying it never changes references.
+// Compatible with PHP's RFC1867 uploaded-files registry. The underlying table
+// must have no value destructor: its keys keep the borrowed pointer values alive.
+class StringSetView {
+    HashTable *table_;
+
+  public:
+    explicit constexpr StringSetView(HashTable *table) noexcept : table_(table) {}
+
+    // @ownership BORROW  Successful insertion retains the string as a key;
+    // duplicate insertion retains nothing. There is no separate value reference.
+    bool insert(zend_string *value) const {
+        ZEND_ASSERT(table_->pDestructor == nullptr);
+        return zend_hash_add_ptr(table_, value, value) != nullptr;
+    }
+
+    // @ownership BORROW  Removing an entry releases only the table's key reference.
+    bool erase(zend_string *value) const {
+        ZEND_ASSERT(table_->pDestructor == nullptr);
+        return zend_hash_del(table_, value) == SUCCESS;
+    }
+
+    // @ownership BORROW  Look up a string without changing its reference count.
+    bool contains(zend_string *value) const {
+        return zend_hash_exists(table_, value);
+    }
 };
 
 class KeyValue {
@@ -1067,11 +1122,62 @@ static inline void array_set(zval *arg, zend_ulong index, bool value) {
     add_index_bool(arg, index, value);
 }
 
-// @ownership BORROW  @refcount +1
-// add_next_index_zval() adopts, so the wrapper adds the reference.
-static inline void array_add(zval *arg, zval *zvalue) {
+// @ownership ADOPT  Consume value without adding a reference, including on
+// insertion failure (e.g. a used PHP_INT_MAX index). Never destroy it afterwards.
+static inline bool array_add_adopt(zval *arg, zval *value) {
+    if (sw_unlikely(add_next_index_zval(arg, value) == FAILURE)) {
+        zval_ptr_dtor(value);
+        return false;
+    }
+    return true;
+}
+
+static inline bool array_add_adopt(zval *arg, zend_string *value) {
+    zval tmp;
+    ZVAL_STR(&tmp, value);
+    return array_add_adopt(arg, &tmp);
+}
+
+// @ownership BORROW  @refcount +1 on success, unchanged on insertion failure.
+// The caller keeps ownership. Returns whether the element was appended.
+static inline bool array_add(zval *arg, zval *zvalue) {
     Z_TRY_ADDREF_P(zvalue);
-    add_next_index_zval(arg, zvalue);
+    return array_add_adopt(arg, zvalue);
+}
+
+static inline bool array_add(zval *arg, zend_string *value) {
+    return array_add_adopt(arg, zend_string_copy(value));
+}
+
+// @ownership COPY  Copy bytes, including embedded NULs, into a new array string.
+static inline bool array_add(zval *arg, const char *value, size_t length) {
+    zval tmp;
+    ZVAL_STRINGL(&tmp, value, length);
+    return array_add_adopt(arg, &tmp);
+}
+
+static inline bool array_add(zval *arg, const char *value) {
+    return array_add(arg, value, strlen(value));
+}
+
+// @ownership COPY  Arithmetic values keep their PHP scalar types.
+template <typename T, std::enable_if_t<std::is_arithmetic<T>::value, int> = 0>
+static inline bool array_add(zval *arg, T value) {
+    zval tmp;
+    if (std::is_same<T, bool>::value) {
+        ZVAL_BOOL(&tmp, value);
+    } else if (std::is_floating_point<T>::value) {
+        ZVAL_DOUBLE(&tmp, value);
+    } else {
+        ZVAL_LONG(&tmp, static_cast<zend_long>(value));
+    }
+    return array_add_adopt(arg, &tmp);
+}
+
+static inline bool array_add(zval *arg, std::nullptr_t) {
+    zval tmp;
+    ZVAL_NULL(&tmp);
+    return array_add_adopt(arg, &tmp);
 }
 
 // @ownership ADOPT  @refcount 0
@@ -1079,6 +1185,10 @@ static inline void array_add(zval *arg, zval *zvalue) {
 // zvalue afterwards. Prefer array_set() for new code.
 static inline void array_set_adopt(zval *arg, const char *key, size_t l_key, zval *zvalue) {
     add_assoc_zval_ex(arg, key, l_key, zvalue);
+}
+
+static inline void array_set_adopt(zval *arg, const char *key, size_t l_key, zend_string *value) {
+    add_assoc_str_ex(arg, key, l_key, value);
 }
 
 // @ownership ADOPT  The array takes the value's reference without incrementing it.
@@ -1125,6 +1235,20 @@ static inline zval *array_get(const zval *arg, zend_string *key) {
 
 static inline zval *array_get(const zval *arg, zend_ulong index) {
     return zend_hash_index_find(Z_ARRVAL_P(arg), index);
+}
+
+// @ownership BORROW  Test key presence without converting PHP null to absence.
+// String and integer key overloads use the same semantics as array_get().
+static inline bool array_exists(const zval *arg, const char *key, size_t length) {
+    return zend_hash_str_exists(Z_ARRVAL_P(arg), key, length);
+}
+
+static inline bool array_exists(const zval *arg, zend_string *key) {
+    return zend_hash_exists(Z_ARRVAL_P(arg), key);
+}
+
+static inline bool array_exists(const zval *arg, zend_ulong index) {
+    return zend_hash_index_exists(Z_ARRVAL_P(arg), index);
 }
 
 static inline void array_unset(zval *arg, const char *key, size_t l_key) {

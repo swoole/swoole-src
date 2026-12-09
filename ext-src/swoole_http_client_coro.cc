@@ -296,7 +296,7 @@ class Client {
 
     void add_content_length(String *buf, size_t length) const {
         if (collect_stats) {
-            add_assoc_long(stats(), "upload_content_length", length);
+            zend::array_set(stats(), known_strings.UploadContentLength, length);
         }
         char content_length_str[64];
         size_t n = sw_snprintf(SW_STRS(content_length_str), "Content-Length: %zu\r\n\r\n", length);
@@ -363,8 +363,8 @@ class Client {
             RETURN_FALSE;
         }
         array_init(return_value);
-        add_assoc_string(return_value, "address", socket->get_addr());
-        add_assoc_long(return_value, "port", socket->get_port());
+        zend::array_set(return_value, known_strings.Address, socket->get_addr());
+        zend::array_set(return_value, known_strings.Port, socket->get_port());
     }
 
     void getpeername(zval *return_value) const {
@@ -377,8 +377,8 @@ class Client {
             RETURN_FALSE;
         }
         array_init(return_value);
-        add_assoc_string(return_value, "address", sa.get_addr());
-        add_assoc_long(return_value, "port", sa.get_port());
+        zend::array_set(return_value, known_strings.Address, sa.get_addr());
+        zend::array_set(return_value, known_strings.Port, sa.get_port());
     }
 
     void getpeercert(zval *return_value) const {
@@ -512,13 +512,13 @@ void php_swoole_http_parse_set_cookies(const char *at, size_t length, zval *zcoo
         ZVAL_EMPTY_STRING(&zvalue);
     }
     if (key_len == 0) {
-        add_next_index_zval(zcookies, &zvalue);
+        zend::array_add_adopt(zcookies, &zvalue);
     } else {
         zend::array_set_adopt(zcookies, at, key_len, &zvalue);
     }
 
     // set_cookie_headers
-    add_next_index_stringl(zset_cookie_headers, (char *) at, length);
+    zend::array_add(zset_cookie_headers, (char *) at, length);
 }
 
 static sw_inline bool is_informational_response(const llhttp_t *parser) {
@@ -1162,7 +1162,7 @@ bool Client::connect() {
     if (!socket->connect(host, port)) {
 #ifdef SW_USE_OPENSSL
         if (collect_stats && socket->has_ssl()) {
-            add_assoc_long(stats(), "ssl_verify_result", SSL_get_verify_result(socket->get_ssl()));
+            zend::array_set(stats(), known_strings.SslVerifyResult, SSL_get_verify_result(socket->get_ssl()));
         }
 #endif
         set_error(socket->errCode, socket->errMsg, HTTP_ESTATUS_CONNECT_FAILED);
@@ -1345,7 +1345,7 @@ void Client::prepare_multipart_body(MultipartBody &body) {
             if (UNEXPECTED(EG(exception))) {
                 return;
             }
-            add_assoc_str_ex(normalized.ptr(), ZSTR_VAL(key), ZSTR_LEN(key), zend_string_copy(str.get()));
+            zend::array_set_adopt(normalized.ptr(), ZSTR_VAL(key), ZSTR_LEN(key), str.detach());
         }
         ZEND_HASH_FOREACH_END();
         std::swap(body.fields.value, normalized.value);
@@ -2046,7 +2046,7 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
         }
         if (collect_stats) {
             zval *zstats = stats();
-            if (!zend_hash_exists(Z_ARRVAL_P(zstats), known_strings.StarttransferTime)) {
+            if (!zend::array_exists(zstats, known_strings.StarttransferTime)) {
                 zend::array_set(
                     zstats, known_strings.StarttransferTime, static_cast<double>(microtime() - stats_begin));
             }
@@ -2185,14 +2185,15 @@ bool Client::upgrade(const std::string &_path) {
     zval *zheaders = zend::object_array(zobject, known_strings.RequestHeaders);
     zend::object_set(zobject, known_strings.RequestMethod, "GET");
     create_token(SW_WEBSOCKET_KEY_LENGTH, buf);
-    add_assoc_string(zheaders, "Connection", "Upgrade");
-    add_assoc_string(zheaders, "Upgrade", "websocket");
-    add_assoc_string(zheaders, "Sec-WebSocket-Version", SW_WEBSOCKET_VERSION);
-    add_assoc_str_ex(
-        zheaders, ZEND_STRL("Sec-WebSocket-Key"), php_base64_encode((const uchar *) buf, SW_WEBSOCKET_KEY_LENGTH));
+    zend::array_set(zheaders, known_strings.ConnectionCapitalized, "Upgrade");
+    zend::array_set(zheaders, known_strings.UpgradeCapitalized, "websocket");
+    zend::array_set(zheaders, known_strings.SecWebSocketVersionCapitalized, SW_WEBSOCKET_VERSION);
+    zend::array_set_adopt(zheaders,
+                          known_strings.SecWebSocketKeyCapitalized,
+                          php_base64_encode((const uchar *) buf, SW_WEBSOCKET_KEY_LENGTH));
 #ifdef SW_HAVE_ZLIB
     if (websocket_settings.compression) {
-        add_assoc_string(zheaders, "Sec-Websocket-Extensions", SW_WEBSOCKET_EXTENSION_DEFLATE);
+        zend::array_set(zheaders, known_strings.SecWebSocketExtensionsCapitalized, SW_WEBSOCKET_EXTENSION_DEFLATE);
     }
 #endif
     if (!exec(_path)) {
@@ -2658,7 +2659,7 @@ static PHP_METHOD(swoole_http_client_coro, addFile) {
     zend::array_set(&zupload_file, known_strings.Size, length);
     zend::array_set(&zupload_file, known_strings.Offset, offset);
 
-    RETURN_BOOL(add_next_index_zval(zupload_files, &zupload_file) == SUCCESS);
+    RETURN_BOOL(zend::array_add_adopt(zupload_files, &zupload_file));
 }
 
 static PHP_METHOD(swoole_http_client_coro, addData) {
@@ -2701,7 +2702,7 @@ static PHP_METHOD(swoole_http_client_coro, addData) {
     zend::array_set(&zupload_file, known_strings.Type, type, l_type);
     zend::array_set(&zupload_file, known_strings.Size, ZSTR_LEN(data));
 
-    RETURN_BOOL(add_next_index_zval(zupload_files, &zupload_file) == SUCCESS);
+    RETURN_BOOL(zend::array_add_adopt(zupload_files, &zupload_file));
 }
 
 static PHP_METHOD(swoole_http_client_coro, execute) {

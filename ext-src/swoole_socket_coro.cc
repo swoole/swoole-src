@@ -1247,8 +1247,8 @@ PHP_FUNCTION(swoole_coroutine_socketpair) {
     ZVAL_OBJ(&zobject2, s2);
 
     array_init(return_value);
-    add_next_index_zval(return_value, &zobject1);
-    add_next_index_zval(return_value, &zobject2);
+    zend::array_add_adopt(return_value, &zobject1);
+    zend::array_add_adopt(return_value, &zobject2);
 }
 
 static PHP_METHOD(swoole_socket_coro, __construct) {
@@ -1726,7 +1726,7 @@ static void socket_coro_read_vector(INTERNAL_FUNCTION_PARAMETERS, const bool all
 
         SW_LOOP_N(real_count) {
             ((char *) iov[i].iov_base)[iov[i].iov_len] = '\0';
-            add_next_index_str(return_value, zend::fetch_zend_string_by_val((char *) iov[i].iov_base));
+            zend::array_add_adopt(return_value, zend::fetch_zend_string_by_val((char *) iov[i].iov_base));
         }
     }
 }
@@ -1902,8 +1902,8 @@ static PHP_METHOD(swoole_socket_coro, getsockname) {
     }
 
     array_init(return_value);
-    add_assoc_string(return_value, "address", sock->socket->get_addr());
-    add_assoc_long(return_value, "port", sock->socket->get_port());
+    zend::array_set(return_value, known_strings.Address, sock->socket->get_addr());
+    zend::array_set(return_value, known_strings.Port, sock->socket->get_port());
 }
 
 static PHP_METHOD(swoole_socket_coro, getpeername) {
@@ -1916,8 +1916,8 @@ static PHP_METHOD(swoole_socket_coro, getpeername) {
     }
 
     array_init(return_value);
-    add_assoc_string(return_value, "address", sa.get_addr());
-    add_assoc_long(return_value, "port", sa.get_port());
+    zend::array_set(return_value, known_strings.Address, sa.get_addr());
+    zend::array_set(return_value, known_strings.Port, sa.get_port());
 }
 
 static PHP_METHOD(swoole_socket_coro, getOption) {

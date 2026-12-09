@@ -1363,8 +1363,8 @@ static PHP_METHOD(swoole_client, getsockname) {
     }
 
     array_init(return_value);
-    add_assoc_long(return_value, "port", cli->socket->get_port());
-    add_assoc_string(return_value, "host", cli->socket->get_addr());
+    zend::array_set(return_value, known_strings.Port, cli->socket->get_port());
+    zend::array_set(return_value, known_strings.Host, cli->socket->get_addr());
 }
 
 #ifdef SWOOLE_SOCKETS_SUPPORT
@@ -1405,8 +1405,8 @@ static PHP_METHOD(swoole_client, getpeername) {
     }
 
     array_init(return_value);
-    add_assoc_long(return_value, "port", addr.get_port());
-    add_assoc_string(return_value, "host", addr.get_addr());
+    zend::array_set(return_value, known_strings.Port, addr.get_port());
+    zend::array_set(return_value, known_strings.Host, addr.get_addr());
 }
 
 static PHP_METHOD(swoole_client, close) {

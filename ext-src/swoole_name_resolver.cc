@@ -337,8 +337,8 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
             return "";
         }
 
-        zval *zhost = zend_hash_find(Z_ARRVAL(retval), known_strings.Host);
-        zval *zport = zend_hash_find(Z_ARRVAL(retval), known_strings.Port);
+        zval *zhost = zend::array_get(&retval, known_strings.Host);
+        zval *zport = zend::array_get(&retval, known_strings.Port);
         if (!zhost || Z_TYPE_P(zhost) != IS_STRING ||
             (!swoole::network::Address::verify_ip(AF_INET, std::string(Z_STRVAL_P(zhost), Z_STRLEN_P(zhost))) &&
              !swoole::network::Address::verify_ip(AF_INET6, std::string(Z_STRVAL_P(zhost), Z_STRLEN_P(zhost)))) ||

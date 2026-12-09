@@ -202,8 +202,7 @@ void php_swoole_http_server_minit(int module_number) {
 void php_swoole_http_server_rinit() {
     // for is_uploaded_file and move_uploaded_file
     if (!SG(rfc1867_uploaded_files)) {
-        ALLOC_HASHTABLE(SG(rfc1867_uploaded_files));
-        zend_hash_init(SG(rfc1867_uploaded_files), 8, nullptr, nullptr, 0);
+        SG(rfc1867_uploaded_files) = zend::string_set_create();
     }
 }
 

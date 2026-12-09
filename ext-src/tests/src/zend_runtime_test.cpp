@@ -77,6 +77,15 @@ TEST(ZendRuntime, KnownStringsPreserveCaseLengthsAndCachedHashes) {
         {zend::known_strings.Http10, "HTTP/1.0"},
         {zend::known_strings.Http11, "HTTP/1.1"},
         {zend::known_strings.Http2, "HTTP/2"},
+        {zend::known_strings.Value, "value"},
+        {zend::known_strings.SameSite, "sameSite"},
+        {zend::known_strings.Priority, "priority"},
+        {zend::known_strings.Encode, "encode"},
+        {zend::known_strings.Expires, "expires"},
+        {zend::known_strings.Secure, "secure"},
+        {zend::known_strings.HttpOnly, "httpOnly"},
+        {zend::known_strings.Partitioned, "partitioned"},
+        {zend::known_strings.SslVerifyResult, "ssl_verify_result"},
     };
     for (const auto &expected : cases) {
         ASSERT_NE(expected.value, nullptr) << expected.literal;
