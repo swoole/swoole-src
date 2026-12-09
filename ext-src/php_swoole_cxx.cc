@@ -201,6 +201,16 @@ constexpr KnownStringDefinition known_string_definitions[] = {
     {&zend::KnownStrings::Partitioned, "partitioned"},
     {&zend::KnownStrings::SslVerifyResult, "ssl_verify_result"},
     {&zend::KnownStrings::Status, "status"},
+    {&zend::KnownStrings::Close, "close"},
+    {&zend::KnownStrings::Set, "set"},
+    {&zend::KnownStrings::On, "on"},
+    {&zend::KnownStrings::GetCallback, "getcallback"},
+    {&zend::KnownStrings::Exists, "exists"},
+    {&zend::KnownStrings::GetClientInfo, "getclientinfo"},
+    {&zend::KnownStrings::Stop, "stop"},
+    {&zend::KnownStrings::Pop, "pop"},
+    {&zend::KnownStrings::Lookup, "lookup"},
+    {&zend::KnownStrings::Construct, "__construct"},
 };
 
 constexpr size_t known_string_count = std::extent<decltype(known_string_definitions)>::value;

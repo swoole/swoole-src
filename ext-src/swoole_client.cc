@@ -876,7 +876,7 @@ static PHP_METHOD(swoole_client, __destruct) {
     Client *cli = php_swoole_client_get_cli(ZEND_THIS);
     // no keep connection
     if (cli) {
-        sw_zend_call_method_with_0_params(ZEND_THIS, swoole_client_ce, nullptr, "close", nullptr);
+        zend::object_call(ZEND_THIS, known_strings.Close, nullptr);
     }
 }
 

@@ -87,6 +87,16 @@ TEST(ZendRuntime, KnownStringsPreserveCaseLengthsAndCachedHashes) {
         {zend::known_strings.Partitioned, "partitioned"},
         {zend::known_strings.SslVerifyResult, "ssl_verify_result"},
         {zend::known_strings.Status, "status"},
+        {zend::known_strings.Close, "close"},
+        {zend::known_strings.Set, "set"},
+        {zend::known_strings.On, "on"},
+        {zend::known_strings.GetCallback, "getcallback"},
+        {zend::known_strings.Exists, "exists"},
+        {zend::known_strings.GetClientInfo, "getclientinfo"},
+        {zend::known_strings.Stop, "stop"},
+        {zend::known_strings.Pop, "pop"},
+        {zend::known_strings.Lookup, "lookup"},
+        {zend::known_strings.Construct, "__construct"},
     };
     for (const auto &expected : cases) {
         ASSERT_NE(expected.value, nullptr) << expected.literal;

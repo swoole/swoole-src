@@ -1017,7 +1017,7 @@ bool ServerObject::on_before_start() {
         // use swoole_server->setting
         if (zport_setting == nullptr) {
             zval retval;
-            sw_zend_call_method_with_1_params(zport, swoole_server_port_ce, nullptr, "set", &retval, zsetting);
+            zend::object_call(zport, known_strings.Set, &retval, zsetting);
             if (UNEXPECTED(EG(exception))) {
                 return false;
             }
@@ -2672,8 +2672,7 @@ static PHP_METHOD(swoole_server, set) try {
 #endif
 
     zval retval;
-    sw_zend_call_method_with_1_params(
-        server_object->property->ports.at(0), swoole_server_port_ce, nullptr, "set", &retval, zset);
+    zend::object_call(server_object->property->ports.at(0), known_strings.Set, &retval, zset);
     if (UNEXPECTED(EG(exception))) {
         RETURN_THROWS();
     }
@@ -2741,7 +2740,7 @@ static PHP_METHOD(swoole_server, on) {
     if (i == server_event_map.end()) {
         zval *port_object = server_object->property->ports.at(0);
         zval retval;
-        sw_zend_call_method_with_2_params(port_object, swoole_server_port_ce, nullptr, "on", &retval, name, cb);
+        zend::object_call(port_object, known_strings.On, &retval, name, cb);
         RETURN_BOOL(ZVAL_IS_TRUE(&retval));
     } else {
         int event_type = i->second.type;
@@ -2786,8 +2785,7 @@ static PHP_METHOD(swoole_server, getCallback) {
     }
 
     ServerObject *server_object = server_fetch_object(Z_OBJ_P(ZEND_THIS));
-    sw_zend_call_method_with_1_params(
-        server_object->property->ports.at(0), swoole_server_port_ce, nullptr, "getcallback", return_value, name);
+    zend::object_call(server_object->property->ports.at(0), known_strings.GetCallback, return_value, name);
 }
 
 static PHP_METHOD(swoole_server, listen) {
@@ -4319,7 +4317,7 @@ static PHP_METHOD(swoole_connection_iterator, offsetExists) {
     Z_PARAM_ZVAL(zfd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    sw_zend_call_method_with_1_params(zserv, swoole_server_ce, nullptr, "exists", &retval, zfd);
+    zend::object_call(zserv, known_strings.Exists, &retval, zfd);
     RETVAL_BOOL(ZVAL_IS_TRUE(&retval));
     zval_ptr_dtor(&retval);
 }
@@ -4334,7 +4332,7 @@ static PHP_METHOD(swoole_connection_iterator, offsetGet) {
     Z_PARAM_ZVAL(zfd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    sw_zend_call_method_with_1_params(zserv, swoole_server_ce, nullptr, "getClientInfo", &retval, zfd);
+    zend::object_call(zserv, known_strings.GetClientInfo, &retval, zfd);
     RETVAL_ZVAL(&retval, 0, 0);
 }
 

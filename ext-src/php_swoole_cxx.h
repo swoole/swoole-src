@@ -23,6 +23,7 @@
 #include "swoole_protocol.h"
 #include "swoole_util.h"
 
+#include <array>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -203,6 +204,16 @@ struct KnownStrings {
     zend_string *Partitioned;
     zend_string *SslVerifyResult;
     zend_string *Status;
+    zend_string *Close;
+    zend_string *Set;
+    zend_string *On;
+    zend_string *GetCallback;
+    zend_string *Exists;
+    zend_string *GetClientInfo;
+    zend_string *Stop;
+    zend_string *Pop;
+    zend_string *Lookup;
+    zend_string *Construct;
 };
 
 extern KnownStrings known_strings;
@@ -1017,6 +1028,51 @@ zend_function *get_function(const char *fname, size_t fname_len);
 zend_function *get_function(const std::string &fname);
 zend_function *get_function(const zend_string *fname);
 zend_function *get_function(const zend_array *function_table, const char *name, size_t name_len);
+
+template <typename... Args>
+// @ownership OUTPUT  Call an instance method with up to two borrowed zval arguments.
+// obj must be a live object. retval must be empty storage; the caller owns the
+// result. Pass nullptr to discard it (Zend releases the result). Exceptions stay
+// in EG(exception); the returned pointer is retval, not a success indicator.
+// name must be lowercase, as in known_strings, to match Zend's function table.
+// An optional function cache must belong to this method and the object's class.
+static inline zval *object_call(
+    zend_object *obj, zend_function **cache, zend_string *name, zval *retval, Args... args) {
+    static_assert(sizeof...(Args) <= 2, "object_call accepts at most two arguments");
+    zend_function *fn = cache ? *cache : nullptr;
+    if (!fn) {
+        fn = static_cast<zend_function *>(zend_hash_find_ptr(&obj->ce->function_table, name));
+        if (UNEXPECTED(!fn)) {
+            zend_error_noreturn(E_CORE_ERROR,
+                                "Couldn't find implementation for method %s::%s",
+                                ZSTR_VAL(obj->ce->name),
+                                ZSTR_VAL(name));
+        }
+        if (cache) {
+            *cache = fn;
+        }
+    }
+    // Shallow copies mirror zend_call_method(): Zend retains arguments for the
+    // call frame. These borrowed copies must not be destroyed or add references.
+    std::array<zval, sizeof...(Args)> params{{*args...}};
+    zend_call_known_instance_method(fn, obj, retval, sizeof...(Args), params.data());
+    return retval;
+}
+
+template <typename... Args>
+static inline zval *object_call(zend_object *obj, zend_string *name, zval *retval, Args... args) {
+    return object_call(obj, nullptr, name, retval, args...);
+}
+
+template <typename... Args>
+static inline zval *object_call(const zval *obj, zend_function **cache, zend_string *name, zval *retval, Args... args) {
+    return object_call(Z_OBJ_P(obj), cache, name, retval, args...);
+}
+
+template <typename... Args>
+static inline zval *object_call(const zval *obj, zend_string *name, zval *retval, Args... args) {
+    return object_call(Z_OBJ_P(obj), nullptr, name, retval, args...);
+}
 
 // @ownership BORROW  `val` must point at zend_string::val of a live zend_string; returns the
 // owning string without touching its refcount.

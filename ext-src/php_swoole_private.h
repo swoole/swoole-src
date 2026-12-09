@@ -776,18 +776,6 @@ static sw_inline void sw_zend_class_unset_property_deny(zend_object *object, zen
 
 //----------------------------------Function API------------------------------------
 
-/**
- * Notice (sw_zend_call_method_with_%u_params): If you don't want to check the return value, please set retval to NULL
- */
-#define sw_zend_call_method_with_0_params(zobj, obj_ce, fn_ptr_ptr, fn_name, retval)                                   \
-    zend_call_method_with_0_params(Z_OBJ_P(zobj), obj_ce, fn_ptr_ptr, fn_name, retval)
-
-#define sw_zend_call_method_with_1_params(zobj, obj_ce, fn_ptr_ptr, fn_name, retval, v1)                               \
-    zend_call_method_with_1_params(Z_OBJ_P(zobj), obj_ce, fn_ptr_ptr, fn_name, retval, v1)
-
-#define sw_zend_call_method_with_2_params(zobj, obj_ce, fn_ptr_ptr, fn_name, retval, v1, v2)                           \
-    zend_call_method_with_2_params(Z_OBJ_P(zobj), obj_ce, fn_ptr_ptr, fn_name, retval, v1, v2)
-
 static sw_inline int sw_zend_function_max_num_args(zend_function *function) {
     // https://github.com/php/php-src/commit/2646f7bcb98dcdd322ea21701c8bb101104ea619
     // zend_function.common.num_args don't include the variadic argument anymore.
