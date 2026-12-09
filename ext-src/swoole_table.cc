@@ -53,7 +53,7 @@ static inline void table_data2array(const Table *table, const char *data, zval *
     for (const auto col : *table->column_list) {
         zval value;
         table_data2value(col, data + col->index, &value);
-        add_assoc_zval_ex(return_value, col->name.c_str(), col->name.length(), &value);
+        zend::array_set_adopt(return_value, col->name.c_str(), col->name.length(), &value);
     }
 }
 

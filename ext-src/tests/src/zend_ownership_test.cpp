@@ -133,14 +133,14 @@ TEST(ZendOwnership, StringAppendMixedSelfAndExternal) {
 }
 
 // ---------------------------------------------------------------------------
-// sw_zend_string_recycle
+// zend::string_recycle
 // ---------------------------------------------------------------------------
 TEST(ZendOwnership, StringRecycleShrinksAndTerminates) {
     zend_string *s = zend_string_alloc(64, false);
     memcpy(ZSTR_VAL(s), "hello", 5);
     ZSTR_LEN(s) = 64;
 
-    zend_string *r = sw_zend_string_recycle(s, 64, 5);
+    zend_string *r = zend::string_recycle(s, 64, 5);
     EXPECT_EQ(ZSTR_LEN(r), 5u);
     EXPECT_STREQ(ZSTR_VAL(r), "hello");
     EXPECT_EQ(ZSTR_VAL(r)[5], '\0');
@@ -149,7 +149,7 @@ TEST(ZendOwnership, StringRecycleShrinksAndTerminates) {
 
 TEST(ZendOwnership, StringRecycleEqualLengthKeepsPointer) {
     zend_string *s = zend_string_init("same", 4, false);
-    zend_string *r = sw_zend_string_recycle(s, 4, 4);
+    zend_string *r = zend::string_recycle(s, 4, 4);
     EXPECT_EQ(r, s);
     EXPECT_STREQ(ZSTR_VAL(r), "same");
     zend_string_release(r);
@@ -161,7 +161,7 @@ TEST(ZendOwnership, StringRecycleReallocsLargeBuffer) {
     memset(ZSTR_VAL(s), 'x', big);
     ZSTR_LEN(s) = big;
 
-    zend_string *r = sw_zend_string_recycle(s, big, 4);
+    zend_string *r = zend::string_recycle(s, big, 4);
     EXPECT_EQ(ZSTR_LEN(r), 4u);
     EXPECT_EQ(ZSTR_VAL(r)[4], '\0');
     zend_string_release(r);

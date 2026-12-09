@@ -1102,7 +1102,7 @@ int Server::create() {
         reactor_num = 1;
     }
     // Worker Process Num
-    if (worker_num > max_worker_num) {
+    if (worker_num > static_cast<uint32_t>(max_worker_num)) {
         swoole_warning("worker_num == %d, Too many processes, reset to max value %d", worker_num, max_worker_num);
         worker_num = max_worker_num;
     }
@@ -1110,7 +1110,7 @@ int Server::create() {
         reactor_num = worker_num;
     }
     // TaskWorker Process Num
-    if (task_worker_num > max_worker_num) {
+    if (task_worker_num > static_cast<uint32_t>(max_worker_num)) {
         swoole_warning(
             "task_worker_num == %d, Too many processes, reset to max value %d", task_worker_num, max_worker_num);
         task_worker_num = max_worker_num;

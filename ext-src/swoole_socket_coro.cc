@@ -42,6 +42,7 @@ using swoole::PacketLength;
 using swoole::Protocol;
 using swoole::Socks5Proxy;
 using swoole::network::Address;
+using zend::known_strings;
 
 zend_class_entry *swoole_socket_coro_ce;
 static zend_object_handlers swoole_socket_coro_handlers;
@@ -141,9 +142,8 @@ static sw_inline int socket_coro_public_error_code(int code);
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "must call constructor first");                                   \
     }                                                                                                                  \
     if (UNEXPECTED(_sock->socket->is_closed())) {                                                                      \
-        zend_update_property_long(                                                                                     \
-            swoole_socket_coro_ce, Z_OBJ_P(_zobject), ZEND_STRL("errCode"), socket_coro_public_error_code(EBADF));     \
-        zend_update_property_string(swoole_socket_coro_ce, Z_OBJ_P(_zobject), ZEND_STRL("errMsg"), strerror(EBADF));   \
+        zend::object_update(_zobject, known_strings.ErrCode, socket_coro_public_error_code(EBADF));                    \
+        zend::object_update(_zobject, known_strings.ErrMsg, strerror(EBADF));                                          \
         RETURN_FALSE;                                                                                                  \
     }
 
@@ -739,7 +739,7 @@ void php_swoole_socket_coro_minit(int module_number) {
     zend_declare_property_long(swoole_socket_coro_ce, ZEND_STRL("errCode"), 0, ZEND_ACC_PUBLIC);
     zend_declare_property_string(swoole_socket_coro_ce, ZEND_STRL("errMsg"), "", ZEND_ACC_PUBLIC);
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
     zend_declare_property_bool(swoole_socket_coro_ce, ZEND_STRL("__ext_sockets_nonblock"), 0, ZEND_ACC_PUBLIC);
     zend_declare_property_long(swoole_socket_coro_ce, ZEND_STRL("__ext_sockets_timeout"), 0, ZEND_ACC_PUBLIC);
 #endif
@@ -754,10 +754,10 @@ void php_swoole_socket_coro_minit(int module_number) {
         socket_coro_register_constants(module_number);
     }
 #ifdef ECANCELED
-    SW_REGISTER_LONG_CONSTANT("SOCKET_ECANCELED", ECANCELED);
+    zend::add_constant("SOCKET_ECANCELED", ECANCELED);
 #endif
 #ifdef TCP_INFO
-    SW_REGISTER_LONG_CONSTANT("TCP_INFO", TCP_INFO);
+    zend::add_constant("TCP_INFO", TCP_INFO);
 #endif
 }
 
@@ -785,23 +785,17 @@ static sw_inline int socket_coro_public_error_code(int code) {
 }
 
 static sw_inline void socket_coro_sync_properties(const zval *zobject, const SocketObject *sock) {
-    zend_update_property_long(swoole_socket_coro_ce,
-                              Z_OBJ_P(zobject),
-                              ZEND_STRL("errCode"),
-                              socket_coro_public_error_code(sock->socket->errCode));
-    zend_update_property_string(swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("errMsg"), sock->socket->errMsg);
+    zend::object_update(zobject, known_strings.ErrCode, socket_coro_public_error_code(sock->socket->errCode));
+    zend::object_update(zobject, known_strings.ErrMsg, sock->socket->errMsg);
 }
 
 static void sw_inline socket_coro_init(const zval *zobject, const SocketObject *sock) {
     sock->socket->set_zero_copy(true);
     sock->socket->set_buffer_allocator(sw_zend_string_allocator());
-    zend_update_property_long(swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("fd"), sock->socket->get_fd());
-    zend_update_property_long(
-        swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("domain"), sock->socket->get_sock_domain());
-    zend_update_property_long(
-        swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("type"), sock->socket->get_sock_type());
-    zend_update_property_long(
-        swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("protocol"), sock->socket->get_sock_protocol());
+    zend::object_set(zobject, known_strings.Fd, sock->socket->get_fd());
+    zend::object_update(zobject, known_strings.Domain, sock->socket->get_sock_domain());
+    zend::object_set(zobject, known_strings.Type, sock->socket->get_sock_type());
+    zend::object_update(zobject, known_strings.Protocol, sock->socket->get_sock_protocol());
 }
 
 SW_API zend_object *php_swoole_dup_socket(swSocketFd fd, swSocketType type) {
@@ -836,8 +830,8 @@ SW_API zend_object *php_swoole_create_socket(swSocketType type) {
 SW_API void php_swoole_socket_set_error_properties(const zval *zobject, int code, const char *msg) {
     code = socket_coro_public_error_code(code);
     swoole_set_last_error(code);
-    zend_update_property_long(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("errCode"), code);
-    zend_update_property_string(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("errMsg"), msg);
+    zend::object_update(zobject, known_strings.ErrCode, code);
+    zend::object_update(zobject, known_strings.ErrMsg, msg);
 }
 
 SW_API void php_swoole_socket_set_error_properties(const zval *zobject, int code) {
@@ -901,14 +895,14 @@ SW_API bool php_swoole_socket_set_protocol(SocketImpl *sock, const zval *zset) t
     /**
      * ssl
      */
-    if (php_swoole_array_get_value(vht, "open_ssl", ztmp)) {
+    if (swoole::get_setting(vht, "open_ssl", ztmp)) {
         if (zval_is_true(ztmp)) {
             if (!sock->ssl_is_enable() && !sock->enable_ssl_encrypt()) {
                 return php_swoole_throw_setting_exception("failed to enable SSL: %s", sock->errMsg);
             }
         }
     }
-    if (php_swoole_array_get_value(vht, "open_http2_protocol", ztmp)) {
+    if (swoole::get_setting(vht, "open_http2_protocol", ztmp)) {
         sock->http2 = zval_is_true(ztmp);
     }
     if (sock->ssl_is_enable()) {
@@ -920,21 +914,21 @@ SW_API bool php_swoole_socket_set_protocol(SocketImpl *sock, const zval *zset) t
      * protocol
      */
     // buffer: eof check
-    if (php_swoole_array_get_value(vht, "open_eof_check", ztmp)) {
+    if (swoole::get_setting(vht, "open_eof_check", ztmp)) {
         sock->open_eof_check = zval_is_true(ztmp);
     }
     // buffer: split package with eof
-    if (php_swoole_array_get_value(vht, "open_eof_split", ztmp)) {
+    if (swoole::get_setting(vht, "open_eof_split", ztmp)) {
         sock->protocol.split_by_eof = zval_is_true(ztmp);
         if (sock->protocol.split_by_eof) {
             sock->open_eof_check = true;
         }
     }
     // package eof
-    if (php_swoole_array_get_value(vht, "package_eof", ztmp) && !php_swoole_protocol_set_eof(&sock->protocol, ztmp)) {
+    if (swoole::get_setting(vht, "package_eof", ztmp) && !php_swoole_protocol_set_eof(&sock->protocol, ztmp)) {
         return false;
     }
-    if (php_swoole_array_get_value(vht, "open_fastcgi_protocol", ztmp)) {
+    if (swoole::get_setting(vht, "open_fastcgi_protocol", ztmp)) {
 #define FCGI_HEADER_LEN 8
         sock->open_length_check = zval_is_true(ztmp);
         sock->protocol.package_length_size = FCGI_HEADER_LEN;
@@ -952,19 +946,19 @@ SW_API bool php_swoole_socket_set_protocol(SocketImpl *sock, const zval *zset) t
             };
     }
     // open mqtt protocol
-    if (php_swoole_array_get_value(vht, "open_mqtt_protocol", ztmp)) {
+    if (swoole::get_setting(vht, "open_mqtt_protocol", ztmp)) {
         sock->open_length_check = zval_is_true(ztmp);
         if (zval_is_true(ztmp)) {
             swoole::mqtt::set_protocol(&sock->protocol);
         }
     }
     // open length check
-    if (php_swoole_array_get_value(vht, "open_length_check", ztmp)) {
+    if (swoole::get_setting(vht, "open_length_check", ztmp)) {
         sock->open_length_check = zval_is_true(ztmp);
         sock->protocol.get_package_length = Protocol::default_length_func;
     }
     // package length size
-    if (php_swoole_array_get_value(vht, "package_length_type", ztmp)) {
+    if (swoole::get_setting(vht, "package_length_type", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         sock->protocol.package_length_type = str_v.val()[0];
         sock->protocol.package_length_size = swoole_type_size(sock->protocol.package_length_type);
@@ -975,17 +969,17 @@ SW_API bool php_swoole_socket_set_protocol(SocketImpl *sock, const zval *zset) t
         }
     }
     // package length offset
-    if (php_swoole_array_get_value(vht, "package_length_offset", ztmp)) {
+    if (swoole::get_setting(vht, "package_length_offset", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         sock->protocol.package_length_offset = SW_MAX(0, SW_MIN(v, UINT16_MAX));
     }
     // package body start
-    if (php_swoole_array_get_value(vht, "package_body_offset", ztmp)) {
+    if (swoole::get_setting(vht, "package_body_offset", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         sock->protocol.package_body_offset = SW_MAX(0, SW_MIN(v, UINT16_MAX));
     }
     // length function
-    if (php_swoole_array_get_value(vht, "package_length_func", ztmp)) {
+    if (swoole::get_setting(vht, "package_length_func", ztmp)) {
         auto cb = sw_callable_create_for_setting(ztmp);
         if (!cb) {
             return false;
@@ -1002,7 +996,7 @@ SW_API bool php_swoole_socket_set_protocol(SocketImpl *sock, const zval *zset) t
     /**
      * package max length
      */
-    if (php_swoole_array_get_value(vht, "package_max_length", ztmp)) {
+    if (swoole::get_setting(vht, "package_max_length", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         sock->protocol.package_max_length = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
@@ -1019,25 +1013,25 @@ SW_API bool php_swoole_socket_set(SocketImpl *cli, const zval *zset) try {
     /**
      * timeout
      */
-    if (php_swoole_array_get_value(vht, "timeout", ztmp)) {
+    if (swoole::get_setting(vht, "timeout", ztmp)) {
         cli->set_timeout(zend::setting::get_double(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "connect_timeout", ztmp)) {
+    if (swoole::get_setting(vht, "connect_timeout", ztmp)) {
         cli->set_timeout(zend::setting::get_double(ztmp), SW_TIMEOUT_CONNECT);
     }
-    if (php_swoole_array_get_value(vht, "read_timeout", ztmp)) {
+    if (swoole::get_setting(vht, "read_timeout", ztmp)) {
         cli->set_timeout(zend::setting::get_double(ztmp), SW_TIMEOUT_READ);
     }
-    if (php_swoole_array_get_value(vht, "write_timeout", ztmp)) {
+    if (swoole::get_setting(vht, "write_timeout", ztmp)) {
         cli->set_timeout(zend::setting::get_double(ztmp), SW_TIMEOUT_WRITE);
     }
     std::string _bind_address;
     int _bind_port = 0;
-    if (php_swoole_array_get_value(vht, "bind_port", ztmp)) {
+    if (swoole::get_setting(vht, "bind_port", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         _bind_port = SW_MAX(0, SW_MIN(v, UINT16_MAX));
     }
-    if (php_swoole_array_get_value(vht, "bind_address", ztmp)) {
+    if (swoole::get_setting(vht, "bind_address", ztmp)) {
         auto tmp = zend::setting::get_string(ztmp);
         _bind_address = tmp.to_std_string();
     }
@@ -1047,7 +1041,7 @@ SW_API bool php_swoole_socket_set(SocketImpl *cli, const zval *zset) try {
     /**
      * socket send/recv buffer size
      */
-    if (php_swoole_array_get_value(vht, "socket_buffer_size", ztmp)) {
+    if (swoole::get_setting(vht, "socket_buffer_size", ztmp)) {
         zend_long size = zend::setting::get_size(ztmp);
         if (size <= 0) {
             return php_swoole_throw_setting_exception("socket buffer size must be greater than 0, got " ZEND_LONG_FMT,
@@ -1061,7 +1055,7 @@ SW_API bool php_swoole_socket_set(SocketImpl *cli, const zval *zset) try {
     /**
      * client: tcp_nodelay
      */
-    if (php_swoole_array_get_value(vht, "open_tcp_nodelay", ztmp)) {
+    if (swoole::get_setting(vht, "open_tcp_nodelay", ztmp)) {
         if (cli->get_type() == SW_SOCK_TCP || cli->get_type() == SW_SOCK_TCP6) {
             if (!cli->get_socket()->set_tcp_nodelay(zval_is_true(ztmp))) {
                 return php_swoole_throw_setting_exception("failed to set TCP_NODELAY: %s", strerror(errno));
@@ -1077,18 +1071,18 @@ SW_API bool php_swoole_socket_set(SocketImpl *cli, const zval *zset) try {
     /**
      * socks5 proxy
      */
-    if (php_swoole_array_get_value(vht, "socks5_host", ztmp)) {
+    if (swoole::get_setting(vht, "socks5_host", ztmp)) {
         if (!cli->get_socket()->is_inet()) {
             return php_swoole_throw_setting_exception("Only tcp socket supports socks5 proxy settings");
         }
 
         auto host = zend::setting::get_string(ztmp);
-        if (php_swoole_array_get_value(vht, "socks5_port", ztmp)) {
+        if (swoole::get_setting(vht, "socks5_port", ztmp)) {
             std::string user, pwd;
             auto socks5_port = zend::setting::get_long(ztmp);
-            if (php_swoole_array_get_value(vht, "socks5_username", ztmp)) {
+            if (swoole::get_setting(vht, "socks5_username", ztmp)) {
                 user = zend::setting::get_string(ztmp).to_std_string();
-                if (!user.empty() && php_swoole_array_get_value(vht, "socks5_password", ztmp)) {
+                if (!user.empty() && swoole::get_setting(vht, "socks5_password", ztmp)) {
                     pwd = zend::setting::get_string(ztmp).to_std_string();
                 } else {
                     return php_swoole_throw_setting_exception("proxy password should not be null");
@@ -1102,18 +1096,18 @@ SW_API bool php_swoole_socket_set(SocketImpl *cli, const zval *zset) try {
     /**
      * http proxy
      */
-    else if (php_swoole_array_get_value(vht, "http_proxy_host", ztmp)) {
+    else if (swoole::get_setting(vht, "http_proxy_host", ztmp)) {
         if (!cli->get_socket()->is_inet()) {
             return php_swoole_throw_setting_exception("Only tcp socket supports http proxy settings");
         }
         auto host = zend::setting::get_string(ztmp);
-        if (php_swoole_array_get_value(vht, "http_proxy_port", ztmp)) {
+        if (swoole::get_setting(vht, "http_proxy_port", ztmp)) {
             std::string user, pwd;
             auto http_proxy_port = zend::setting::get_long(ztmp);
-            if (php_swoole_array_get_value(vht, "http_proxy_username", ztmp) ||
-                php_swoole_array_get_value(vht, "http_proxy_user", ztmp)) {
+            if (swoole::get_setting(vht, "http_proxy_username", ztmp) ||
+                swoole::get_setting(vht, "http_proxy_user", ztmp)) {
                 user = zend::setting::get_string(ztmp).to_std_string();
-                if (!user.empty() && php_swoole_array_get_value(vht, "http_proxy_password", ztmp)) {
+                if (!user.empty() && swoole::get_setting(vht, "http_proxy_password", ztmp)) {
                     pwd = zend::setting::get_string(ztmp).to_std_string();
                 } else {
                     return php_swoole_throw_setting_exception("proxy password should not be null");
@@ -1134,22 +1128,22 @@ SW_API bool php_swoole_socket_set_ssl(SocketImpl *sock, const zval *zset) try {
     HashTable *vht = Z_ARRVAL_P(zset);
     zval *ztmp;
 
-    if (php_swoole_array_get_value(vht, "ssl_protocols", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_protocols", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         sock->set_ssl_protocols(v);
     }
-    if (php_swoole_array_get_value(vht, "ssl_compress", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_compress", ztmp)) {
         sock->set_ssl_disable_compress(!zval_is_true(ztmp));
-    } else if (php_swoole_array_get_value(vht, "ssl_disable_compression", ztmp)) {
+    } else if (swoole::get_setting(vht, "ssl_disable_compression", ztmp)) {
         sock->set_ssl_disable_compress(!zval_is_true(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "ssl_cert_file", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_cert_file", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         if (!sock->set_ssl_cert_file(str_v.to_std_string())) {
             return php_swoole_throw_setting_exception("ssl cert file[%s] not found", str_v.val());
         }
     }
-    if (php_swoole_array_get_value(vht, "ssl_key_file", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_key_file", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         if (!sock->set_ssl_key_file(str_v.to_std_string())) {
             return php_swoole_throw_setting_exception("ssl key file[%s] not found", str_v.val());
@@ -1161,47 +1155,47 @@ SW_API bool php_swoole_socket_set_ssl(SocketImpl *sock, const zval *zset) try {
     if (!sock->get_ssl_key_file().empty() && sock->get_ssl_cert_file().empty()) {
         return php_swoole_throw_setting_exception("ssl require cert file");
     }
-    if (php_swoole_array_get_value(vht, "ssl_passphrase", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_passphrase", ztmp)) {
         sock->set_ssl_passphrase(zend::setting::get_string(ztmp).to_std_string());
     }
 #ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
-    if (php_swoole_array_get_value(vht, "ssl_host_name", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_host_name", ztmp)) {
         sock->set_tls_host_name(zend::setting::get_string(ztmp).to_std_string());
     }
 #endif
-    if (php_swoole_array_get_value(vht, "ssl_verify_peer", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_verify_peer", ztmp)) {
         sock->set_ssl_verify_peer(zval_is_true(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "ssl_verify_host", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_verify_host", ztmp)) {
         sock->set_ssl_verify_host(zval_is_true(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "ssl_allow_self_signed", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_allow_self_signed", ztmp)) {
         sock->set_ssl_allow_self_signed(zval_is_true(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "ssl_client_cert_file", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_client_cert_file", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         if (!sock->set_ssl_client_cert_file(str_v.to_std_string())) {
             return php_swoole_throw_setting_exception("ssl client cert file[%s] not found", str_v.val());
         }
     }
-    if (php_swoole_array_get_value(vht, "ssl_cafile", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_cafile", ztmp)) {
         sock->set_ssl_cafile(zend::setting::get_string(ztmp).to_std_string());
     }
-    if (php_swoole_array_get_value(vht, "ssl_capath", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_capath", ztmp)) {
         sock->set_ssl_capath(zend::setting::get_string(ztmp).to_std_string());
     }
-    if (php_swoole_array_get_value(vht, "ssl_verify_depth", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_verify_depth", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         sock->set_ssl_verify_depth(SW_MAX(0, SW_MIN(v, UINT8_MAX)));
     }
-    if (php_swoole_array_get_value(vht, "ssl_ciphers", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_ciphers", ztmp)) {
         sock->set_ssl_ciphers(zend::setting::get_string(ztmp).to_std_string());
     }
-    if (php_swoole_array_get_value(vht, "ssl_ecdh_curve", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_ecdh_curve", ztmp)) {
         sock->set_ssl_ecdh_curve(zend::setting::get_string(ztmp).to_std_string());
     }
 #ifdef OPENSSL_IS_BORINGSSL
-    if (php_swoole_array_get_value(vht, "ssl_grease", ztmp)) {
+    if (swoole::get_setting(vht, "ssl_grease", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         sock->set_ssl_grease(SW_MAX(0, SW_MIN(v, UINT8_MAX)));
     }
@@ -1253,8 +1247,8 @@ PHP_FUNCTION(swoole_coroutine_socketpair) {
     ZVAL_OBJ(&zobject2, s2);
 
     array_init(return_value);
-    add_next_index_zval(return_value, &zobject1);
-    add_next_index_zval(return_value, &zobject2);
+    zend::array_add_adopt(return_value, &zobject1);
+    zend::array_add_adopt(return_value, &zobject2);
 }
 
 static PHP_METHOD(swoole_socket_coro, __construct) {
@@ -1418,18 +1412,16 @@ static PHP_METHOD(swoole_socket_coro, peek) {
 
     swoole_get_socket_coro(sock, ZEND_THIS);
 
-    zend_string *buf = zend_string_alloc(length, false);
+    zend::String buf(zend_string_alloc(length, false), false);
     SocketImpl::TimeoutSetter ts(sock->socket, timeout, SW_TIMEOUT_READ);
-    ssize_t bytes = sock->socket->peek(ZSTR_VAL(buf), length, (int) flags);
+    ssize_t bytes = sock->socket->peek(buf.val(), length, (int) flags);
     socket_coro_sync_properties(ZEND_THIS, sock);
     if (UNEXPECTED(bytes < 0)) {
-        zend_string_free(buf);
         RETURN_FALSE;
     } else if (UNEXPECTED(bytes == 0)) {
-        zend_string_free(buf);
         RETURN_EMPTY_STRING();
     } else {
-        RETURN_STR(sw_zend_string_recycle(buf, length, bytes));
+        RETURN_STR(zend::string_recycle(buf.detach(), length, bytes));
     }
 }
 
@@ -1456,21 +1448,21 @@ static inline void socket_coro_recv(INTERNAL_FUNCTION_PARAMETERS, RecvMode type)
 
     swoole_get_socket_coro(sock, ZEND_THIS);
 
-    zend_string *buf = zend_string_alloc(length, false);
+    zend::String buf(zend_string_alloc(length, false), false);
     SocketImpl::TimeoutSetter ts(sock->socket, timeout, SW_TIMEOUT_READ);
     ssize_t bytes = -1;
     switch (type) {
     case SOCKET_RECV:
-        bytes = sock->socket->recv(ZSTR_VAL(buf), length);
+        bytes = sock->socket->recv(buf.val(), length);
         break;
     case SOCKET_RECV_ALL:
-        bytes = sock->socket->recv_all(ZSTR_VAL(buf), length);
+        bytes = sock->socket->recv_all(buf.val(), length);
         break;
     case SOCKET_RECV_LINE:
-        bytes = sock->socket->recv_line(ZSTR_VAL(buf), length);
+        bytes = sock->socket->recv_line(buf.val(), length);
         break;
     case SOCKET_RECV_WITH_BUFFER:
-        bytes = sock->socket->recv_with_buffer(ZSTR_VAL(buf), length);
+        bytes = sock->socket->recv_with_buffer(buf.val(), length);
         break;
     default:
         assert(0);
@@ -1478,13 +1470,11 @@ static inline void socket_coro_recv(INTERNAL_FUNCTION_PARAMETERS, RecvMode type)
     }
     socket_coro_sync_properties(ZEND_THIS, sock);
     if (UNEXPECTED(bytes < 0)) {
-        zend_string_free(buf);
         RETURN_FALSE;
     } else if (UNEXPECTED(bytes == 0)) {
-        zend_string_free(buf);
         RETURN_EMPTY_STRING();
     } else {
-        RETURN_STR(sw_zend_string_recycle(buf, length, bytes));
+        RETURN_STR(zend::string_recycle(buf.detach(), length, bytes));
     }
 }
 
@@ -1722,7 +1712,7 @@ static void socket_coro_read_vector(INTERNAL_FUNCTION_PARAMETERS, const bool all
             } else {
                 real_count = iov_index + 1;
                 zend_string *str = zend::fetch_zend_string_by_val((char *) iov[iov_index].iov_base);
-                iov[iov_index].iov_base = sw_zend_string_recycle(str, iov[iov_index].iov_len, offset_bytes)->val;
+                iov[iov_index].iov_base = zend::string_recycle(str, iov[iov_index].iov_len, offset_bytes)->val;
                 iov[iov_index].iov_len = offset_bytes;
             }
             free_func(iov.get(), real_count, iovcnt);
@@ -1732,7 +1722,7 @@ static void socket_coro_read_vector(INTERNAL_FUNCTION_PARAMETERS, const bool all
 
         SW_LOOP_N(real_count) {
             ((char *) iov[i].iov_base)[iov[i].iov_len] = '\0';
-            add_next_index_str(return_value, zend::fetch_zend_string_by_val((char *) iov[i].iov_base));
+            zend::array_add_adopt(return_value, zend::fetch_zend_string_by_val((char *) iov[i].iov_base));
         }
     }
 }
@@ -1796,27 +1786,24 @@ static PHP_METHOD(swoole_socket_coro, recvfrom) {
 
     swoole_get_socket_coro(sock, ZEND_THIS);
 
-    zend_string *buf = zend_string_alloc(SW_BUFFER_SIZE_BIG, false);
+    zend::String buf(zend_string_alloc(SW_BUFFER_SIZE_BIG, false), false);
     SocketImpl::TimeoutSetter ts(sock->socket, timeout, SW_TIMEOUT_READ);
-    ssize_t bytes = sock->socket->recvfrom(ZSTR_VAL(buf), SW_BUFFER_SIZE_BIG);
+    ssize_t bytes = sock->socket->recvfrom(buf.val(), SW_BUFFER_SIZE_BIG);
     socket_coro_sync_properties(ZEND_THIS, sock);
     if (bytes < 0) {
-        zend_string_free(buf);
         RETURN_FALSE;
     }
 
     zval_dtor(peername);
     array_init(peername);
-    add_assoc_string(peername, "address", (char *) sock->socket->get_addr());
-    add_assoc_long(peername, "port", sock->socket->get_port());
+    zend::array_set(peername, known_strings.Address, (char *) sock->socket->get_addr());
+    zend::array_set(peername, known_strings.Port, sock->socket->get_port());
 
     if (bytes == 0) {
-        zend_string_free(buf);
         RETURN_EMPTY_STRING();
     } else {
-        ZSTR_LEN(buf) = bytes;
-        ZSTR_VAL(buf)[bytes] = 0;
-        RETURN_STR(buf);
+        buf.truncate(bytes);
+        RETURN_STR(buf.detach());
     }
 }
 
@@ -1908,8 +1895,8 @@ static PHP_METHOD(swoole_socket_coro, getsockname) {
     }
 
     array_init(return_value);
-    add_assoc_string(return_value, "address", sock->socket->get_addr());
-    add_assoc_long(return_value, "port", sock->socket->get_port());
+    zend::array_set(return_value, known_strings.Address, sock->socket->get_addr());
+    zend::array_set(return_value, known_strings.Port, sock->socket->get_port());
 }
 
 static PHP_METHOD(swoole_socket_coro, getpeername) {
@@ -1922,8 +1909,8 @@ static PHP_METHOD(swoole_socket_coro, getpeername) {
     }
 
     array_init(return_value);
-    add_assoc_string(return_value, "address", sa.get_addr());
-    add_assoc_long(return_value, "port", sa.get_port());
+    zend::array_set(return_value, known_strings.Address, sa.get_addr());
+    zend::array_set(return_value, known_strings.Port, sa.get_port());
 }
 
 static PHP_METHOD(swoole_socket_coro, getOption) {

@@ -3,6 +3,23 @@
 using namespace swoole::test;
 using swoole::http::Cookie;
 
+TEST(Cookie, StringSetterCanReuseItsOnlyOwnedReference) {
+    ArrGuard fields;
+    zend_string *name = zend_string_init("reused-name", 11, false);
+    {
+        Cookie cookie;
+        cookie.withName(name);
+        zend_string_release(name);
+        EXPECT_ZSTR_REFCOUNT(name, 1);
+        EXPECT_EQ(cookie.withName(name), &cookie);
+        EXPECT_ZSTR_REFCOUNT(name, 1);
+        cookie.toArray(fields.ptr());
+        EXPECT_EQ(Z_STR_P(zend::array_get(fields.ptr(), ZEND_STRL("name"))), name);
+    }
+    EXPECT_ZSTR_REFCOUNT(name, 1);
+    EXPECT_STREQ(ZSTR_VAL(name), "reused-name");
+}
+
 // ---------------------------------------------------------------------------
 // #6525 regression: toArray() must copy the cookie's own zend_strings instead
 // of handing them to the array. add_assoc_str_ex() adopts its argument, so a
@@ -39,8 +56,7 @@ TEST(Cookie, ToArrayKeepsFieldStringsAlive) {
         EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(arr.ptr())), 11u);
 
         const char *keys[] = {"name", "value", "path", "domain", "sameSite", "priority"};
-        zend_string *expected[] = {name.get(), value.get(), path.get(), domain.get(), same_site.get(),
-                                   priority.get()};
+        zend_string *expected[] = {name.get(), value.get(), path.get(), domain.get(), same_site.get(), priority.get()};
         for (int i = 0; i < 6; i++) {
             zval *got = zend::array_get(arr.ptr(), keys[i], strlen(keys[i]));
             ASSERT_NE(got, nullptr) << keys[i];
@@ -121,7 +137,12 @@ TEST(Cookie, ResetClearsConfiguredFields) {
     ArrGuard arr;
     {
         Cookie cookie;
-        cookie.withName(name.get())->withValue(value.get());
+        cookie.withName(name.get())
+            ->withValue(value.get())
+            ->withExpires(123)
+            ->withSecure(true)
+            ->withHttpOnly(true)
+            ->withPartitioned(true);
         EXPECT_ZSTR_REFCOUNT(name.get(), 2);  // guard + cookie
         cookie.reset();
         EXPECT_ZSTR_REFCOUNT(name.get(), 1);  // only the guard remains
@@ -130,6 +151,11 @@ TEST(Cookie, ResetClearsConfiguredFields) {
         zval *got = zend::array_get(arr.ptr(), ZEND_STRL("name"));
         ASSERT_NE(got, nullptr);
         EXPECT_EQ(Z_STRLEN_P(got), 0u);
+        EXPECT_EQ(Z_LVAL_P(zend::array_get(arr.ptr(), ZEND_STRL("expires"))), 0);
+        EXPECT_EQ(Z_TYPE_P(zend::array_get(arr.ptr(), ZEND_STRL("encode"))), IS_TRUE);
+        for (const char *key : {"secure", "httpOnly", "partitioned"}) {
+            EXPECT_EQ(Z_TYPE_P(zend::array_get(arr.ptr(), key, strlen(key))), IS_FALSE);
+        }
     }
     // toArray() created fresh empty strings; none of them references name.get().
     EXPECT_ZSTR_REFCOUNT(name.get(), 1);
