@@ -324,7 +324,7 @@ static void http_response_add_custom_header(String *http_buffer, const char *key
 }
 
 #ifdef SW_HAVE_COMPRESSION
-bool http_response_vary_contains_encoding(const char *value, size_t length) {
+bool swoole_http_response_vary_contains_encoding(const char *value, size_t length) {
     if (swoole_http_has_crlf(value, length)) {
         return false;
     }
@@ -396,7 +396,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
             if (swoole_http_has_crlf(str_value.val(), str_value.len())) {
                 return;
             }
-            vary_contains_encoding |= http_response_vary_contains_encoding(str_value.val(), str_value.len());
+            vary_contains_encoding |= swoole_http_response_vary_contains_encoding(str_value.val(), str_value.len());
             http_buffer->append(ZSTR_VAL(key), ZSTR_LEN(key));
             http_buffer->append(SW_STRL(": "));
             http_buffer->append(str_value.val(), str_value.len());

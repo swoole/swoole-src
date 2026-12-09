@@ -565,12 +565,6 @@ void sw_php_print_backtrace(zend_long cid = 0,
                             zval *return_value = nullptr);
 void sw_php_print_backtrace_impl(int skip_last = 1, int options = 0, int limit = 0, bool include_main = false);
 
-//----------------------------------Number API-----------------------------------
-
-#define sw_php_math_round(value, places, mode) _php_math_round(value, places, mode)
-
-//----------------------------------String API-----------------------------------
-
 //----------------------------------Array API------------------------------------
 
 void php_swoole_sha1(const char *str, int _len, uchar *digest);
@@ -598,8 +592,6 @@ void php_swoole_sha256(const char *str, int _len, uchar *digest);
 //----------------------------------Class API------------------------------------
 
 #define SW_Z_OBJCE_NAME_VAL_P(zobject) ZSTR_VAL(Z_OBJCE_P(zobject)->name)
-
-/* PHP 7 class declaration macros */
 
 #define SW_INIT_CLASS_ENTRY_BASE(module, namespace_name, short_name, methods, parent_ce)                               \
     do {                                                                                                               \
@@ -907,8 +899,6 @@ static sw_inline void sw_zend_fci_cache_discard(zend_fcall_info_cache *fci_cache
         OBJ_RELEASE(ZEND_CLOSURE_OBJECT(fci_cache->function_handler));
     }
 }
-
-#define sw_php_spl_object_hash(o) php_spl_object_hash(Z_OBJ_P(o))
 
 //----------------------------------Misc API------------------------------------
 

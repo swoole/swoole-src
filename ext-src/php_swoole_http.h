@@ -473,7 +473,7 @@ void php_brotli_free(void *opaque, void *address);
 #endif
 
 #ifdef SW_HAVE_COMPRESSION
-bool http_response_vary_contains_encoding(const char *value, size_t length);
+bool swoole_http_response_vary_contains_encoding(const char *value, size_t length);
 #endif
 
 static sw_inline nghttp2_mem *php_nghttp2_mem() {

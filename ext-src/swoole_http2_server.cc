@@ -879,7 +879,7 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
 #ifdef SW_HAVE_COMPRESSION
                     if (vary_accept_encoding) {
                         vary_contains_encoding |=
-                            http_response_vary_contains_encoding(str_value.val(), str_value.len());
+                            swoole_http_response_vary_contains_encoding(str_value.val(), str_value.len());
                     }
 #endif
                 } else if (SW_STRCASEEQ(key, l_key, "date")) {

@@ -232,7 +232,7 @@ TEST(redis, get_number_requires_digits_and_crlf_inside_the_buffer) {
 }
 
 TEST(redis, parse_rejects_malformed_numbers_and_lengths) {
-    for (const std::string packet : {std::string("$-2\r\n"), std::string("*\r\n"), std::string("$\r\n"),
+    for (const std::string &packet : {std::string("$-2\r\n"), std::string("*\r\n"), std::string("$\r\n"),
                                      std::string("*1\r\n$x\r\n"), std::string("*1\r\n$99999999999\r\n")}) {
         std::unique_ptr<char[]> copy(new char[packet.size()]);
         memcpy(copy.get(), packet.data(), packet.size());

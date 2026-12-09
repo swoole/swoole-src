@@ -164,7 +164,7 @@ TEST(HttpDate, CachedWithinTheSameSecond) {
 // Vary header
 // ---------------------------------------------------------------------------
 TEST(HttpVary, DetectsAcceptEncodingAndWildcard) {
-    auto has = [](const char *s) { return http_response_vary_contains_encoding(s, strlen(s)); };
+    auto has = [](const char *s) { return swoole_http_response_vary_contains_encoding(s, strlen(s)); };
     EXPECT_TRUE(has("Accept-Encoding"));
     EXPECT_TRUE(has("accept-encoding"));
     EXPECT_TRUE(has("Origin, Accept-Encoding"));
@@ -174,7 +174,7 @@ TEST(HttpVary, DetectsAcceptEncodingAndWildcard) {
 }
 
 TEST(HttpVary, RejectsOtherTokensAndPartialMatches) {
-    auto has = [](const char *s) { return http_response_vary_contains_encoding(s, strlen(s)); };
+    auto has = [](const char *s) { return swoole_http_response_vary_contains_encoding(s, strlen(s)); };
     EXPECT_FALSE(has(""));
     EXPECT_FALSE(has("Origin"));
     EXPECT_FALSE(has("Origin, Cookie"));
@@ -182,7 +182,7 @@ TEST(HttpVary, RejectsOtherTokensAndPartialMatches) {
     EXPECT_FALSE(has("X-Accept-Encoding"));
     EXPECT_FALSE(has(",,,"));
     // The length bounds the scan; bytes after it are ignored.
-    EXPECT_FALSE(http_response_vary_contains_encoding("Origin, Accept-Encoding", 6));
+    EXPECT_FALSE(swoole_http_response_vary_contains_encoding("Origin, Accept-Encoding", 6));
 }
 
 // ---------------------------------------------------------------------------
