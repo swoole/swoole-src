@@ -624,19 +624,15 @@ static int http_request_on_headers_complete(llhttp_t *parser) {
     ctx->request.version = parser->http_major * 100 + parser->http_minor;
 
     HashTable *ht = Z_ARRVAL_P(zend::object_array(&ctx->request.zobject, request_properties.server));
-    http_server_add_server_array(
-        ht, known_strings.RequestMethod2, llhttp_method_name((enum llhttp_method) parser->method));
+    auto version = sw_likely(ctx->request.version == 101) ? known_strings.Http11 : known_strings.Http10;
+    auto method = llhttp_method_name((enum llhttp_method) parser->method);
+
+    http_server_add_server_array(ht, known_strings.RequestMethod2, method);
     http_server_add_server_array(ht, known_strings.RequestUri, zend_string_copy(ctx->request.path));
-
-    // path_info should be decoded
-    zend_string *zstr_path = zend_string_dup(ctx->request.path, false);
-    ZSTR_LEN(zstr_path) = php_url_decode(ZSTR_VAL(zstr_path), ZSTR_LEN(zstr_path));
-    http_server_add_server_array(ht, known_strings.PathInfo, zstr_path);
-
+    http_server_add_server_array(ht, known_strings.PathInfo, swoole::http::decode_path(ctx->request.path));
     http_server_add_server_array(ht, known_strings.RequestTime, (zend_long) time(nullptr));
     http_server_add_server_array(ht, known_strings.RequestTimeFloat, microtime());
-    http_server_add_server_array(
-        ht, known_strings.ServerProtocol, (ctx->request.version == 101 ? known_strings.Http11 : known_strings.Http10));
+    http_server_add_server_array(ht, known_strings.ServerProtocol, version);
 
     ctx->keepalive = llhttp_should_keep_alive(parser);
     ctx->recv_chunked = !!(parser->flags & F_CHUNKED);

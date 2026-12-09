@@ -288,7 +288,7 @@ static sw_inline void php_swoole_client_set_cli(const zval *zobject, Client *cli
     php_swoole_client_fetch_object(Z_OBJ_P(zobject))->cli = cli;
 }
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 static zval *client_get_zsocket(const zval *zobject) {
     return php_swoole_client_fetch_object(Z_OBJ_P(zobject))->zsocket;
 }
@@ -335,7 +335,7 @@ static PHP_METHOD(swoole_client, getpeername);
 static PHP_METHOD(swoole_client, close);
 static PHP_METHOD(swoole_client, shutdown);
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 static PHP_METHOD(swoole_client, getSocket);
 #endif
 SW_EXTERN_C_END
@@ -386,7 +386,7 @@ static const zend_function_entry swoole_client_methods[] =
     PHP_ME(swoole_client, getsockname, arginfo_class_Swoole_Client_getsockname, ZEND_ACC_PUBLIC)
     PHP_ME(swoole_client, getpeername, arginfo_class_Swoole_Client_getpeername, ZEND_ACC_PUBLIC)
     PHP_ME(swoole_client, close,       arginfo_class_Swoole_Client_close,       ZEND_ACC_PUBLIC)
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
     PHP_ME(swoole_client, getSocket, arginfo_class_Swoole_Client_getSocket, ZEND_ACC_PUBLIC)
 #endif
     PHP_FE_END
@@ -705,14 +705,14 @@ void php_swoole_client_free(const zval *zobject, Client *cli) {
     object->cli = nullptr;
     object->generation++;
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
     auto *zsocket = std::exchange(object->zsocket, nullptr);
 #endif
     if (cli) {
         // Releasing a PHP callable can run its destructor.
         ClientDeleter{}(cli);
     }
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
     if (zsocket) {
         sw_zval_free(zsocket);
     }
@@ -876,7 +876,7 @@ static PHP_METHOD(swoole_client, __destruct) {
     Client *cli = php_swoole_client_get_cli(ZEND_THIS);
     // no keep connection
     if (cli) {
-        sw_zend_call_method_with_0_params(ZEND_THIS, swoole_client_ce, nullptr, "close", nullptr);
+        zend::object_call(ZEND_THIS, known_strings.Close, nullptr);
     }
 }
 
@@ -1367,7 +1367,7 @@ static PHP_METHOD(swoole_client, getsockname) {
     zend::array_set(return_value, known_strings.Host, cli->socket->get_addr());
 }
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 static PHP_METHOD(swoole_client, getSocket) {
     zval *zsocket = client_get_zsocket(ZEND_THIS);
     if (zsocket) {

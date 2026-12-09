@@ -239,7 +239,7 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
         if (sw_likely(resolver->lookup)) {
             zend_call_known_instance_method_with_1_params(resolver->lookup, Z_OBJ(resolver->object), &retval, &zname);
         } else {
-            zend_call_method_with_1_params(Z_OBJ(resolver->object), nullptr, nullptr, "lookup", &retval, &zname);
+            zend::object_call(&resolver->object, known_strings.Lookup, &retval, &zname);
         }
         zval_dtor(&zname);
         if (EG(exception)) {
@@ -319,7 +319,7 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
     while (true) {
         if (ctx->private_data) {
             ZVAL_UNDEF(&retval);
-            sw_zend_call_method_with_0_params((zval *) ctx->private_data, nullptr, nullptr, "pop", &retval);
+            zend::object_call(static_cast<zval *>(ctx->private_data), known_strings.Pop, &retval);
             if (EG(exception)) {
                 zval_ptr_dtor(&retval);
                 return "";

@@ -471,3 +471,24 @@ The evaluation prototype is not ready to merge: it changes partial-body EOF
 timing and showed a control-path regression in one measurement. Those issues
 must be resolved explicitly. This item remains planned independently of the
 closure of the original review discussion.
+
+## HTTP request paths and status lines
+
+Ordinary request paths share an owned Zend string reference instead of copying
+and decoding the same bytes. Escaped paths allocate once, copy the unchanged
+prefix and decode the suffix. PHP's plus, percent, malformed-escape and binary
+semantics remain intact for HTTP/1 and HTTP/2. Request header arrays reserve
+16 buckets to avoid early growth with browser-sized headers.
+
+Common HTTP/1 status codes append one complete static status line. Default
+status and explicit 200 take the shortest path; uncommon codes and custom
+reasons retain the general implementation. This reduces the ordinary status
+line from three appends to one and removes its status-message lookup and
+length scan.
+
+In controlled PHP 8.5 NTS measurements, the path/header changes reduced user
+instructions per request by roughly **0.5%**, and the status-line change by
+roughly **0.2%** in its separate comparison. These small component results do
+not establish a stable application throughput improvement and must not be
+added together. Workloads, allocation behavior and surrounding PHP work can
+change the benefit.

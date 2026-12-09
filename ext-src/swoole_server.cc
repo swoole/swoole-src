@@ -412,7 +412,7 @@ static PHP_METHOD(swoole_server, getWorkerPid);
 static PHP_METHOD(swoole_server, getWorkerStatus);
 static PHP_METHOD(swoole_server, getManagerPid);
 static PHP_METHOD(swoole_server, getMasterPid);
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 static PHP_METHOD(swoole_server, getSocket);
 #endif
 
@@ -488,7 +488,7 @@ static zend_function_entry swoole_server_methods[] = {
     PHP_ME(swoole_server, addCommand, arginfo_class_Swoole_Server_addCommand, ZEND_ACC_PUBLIC)
     PHP_ME(swoole_server, addProcess, arginfo_class_Swoole_Server_addProcess, ZEND_ACC_PUBLIC)
     PHP_ME(swoole_server, stats, arginfo_class_Swoole_Server_stats, ZEND_ACC_PUBLIC)
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
     PHP_ME(swoole_server, getSocket, arginfo_class_Swoole_Server_getSocket, ZEND_ACC_PUBLIC)
 #endif
     PHP_ME(swoole_server, bind, arginfo_class_Swoole_Server_bind, ZEND_ACC_PUBLIC)
@@ -631,58 +631,58 @@ void php_swoole_server_minit(int module_number) {
     /**
      * mode type
      */
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_BASE", swoole::Server::MODE_BASE);
+    zend::add_constant("SWOOLE_BASE", swoole::Server::MODE_BASE);
 #ifndef _WIN32
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_PROCESS", swoole::Server::MODE_PROCESS);
+    zend::add_constant("SWOOLE_PROCESS", swoole::Server::MODE_PROCESS);
 #endif
 #ifdef SW_THREAD
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_THREAD", swoole::Server::MODE_THREAD);
+    zend::add_constant("SWOOLE_THREAD", swoole::Server::MODE_THREAD);
 #endif
     /**
      * task ipc mode
      */
 #ifndef _WIN32
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_IPC_UNSOCK", Server::TASK_IPC_UNIXSOCK);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_IPC_MSGQUEUE", Server::TASK_IPC_MSGQUEUE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_IPC_PREEMPTIVE", Server::TASK_IPC_PREEMPTIVE);
+    zend::add_constant("SWOOLE_IPC_UNSOCK", Server::TASK_IPC_UNIXSOCK);
+    zend::add_constant("SWOOLE_IPC_MSGQUEUE", Server::TASK_IPC_MSGQUEUE);
+    zend::add_constant("SWOOLE_IPC_PREEMPTIVE", Server::TASK_IPC_PREEMPTIVE);
 #endif
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SERVER_COMMAND_MASTER", Server::Command::MASTER);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SERVER_COMMAND_MANAGER", Server::Command::MANAGER);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SERVER_COMMAND_REACTOR_THREAD", Server::Command::REACTOR_THREAD);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SERVER_COMMAND_EVENT_WORKER", Server::Command::EVENT_WORKER);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SERVER_COMMAND_WORKER", Server::Command::EVENT_WORKER);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SERVER_COMMAND_TASK_WORKER", Server::Command::TASK_WORKER);
+    zend::add_constant("SWOOLE_SERVER_COMMAND_MASTER", Server::Command::MASTER);
+    zend::add_constant("SWOOLE_SERVER_COMMAND_MANAGER", Server::Command::MANAGER);
+    zend::add_constant("SWOOLE_SERVER_COMMAND_REACTOR_THREAD", Server::Command::REACTOR_THREAD);
+    zend::add_constant("SWOOLE_SERVER_COMMAND_EVENT_WORKER", Server::Command::EVENT_WORKER);
+    zend::add_constant("SWOOLE_SERVER_COMMAND_WORKER", Server::Command::EVENT_WORKER);
+    zend::add_constant("SWOOLE_SERVER_COMMAND_TASK_WORKER", Server::Command::TASK_WORKER);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_ROUND", Server::DISPATCH_ROUND);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_FDMOD", Server::DISPATCH_FDMOD);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_IDLE_WORKER", Server::DISPATCH_IDLE_WORKER);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_IPMOD", Server::DISPATCH_IPMOD);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_UIDMOD", Server::DISPATCH_UIDMOD);
+    zend::add_constant("SWOOLE_DISPATCH_ROUND", Server::DISPATCH_ROUND);
+    zend::add_constant("SWOOLE_DISPATCH_FDMOD", Server::DISPATCH_FDMOD);
+    zend::add_constant("SWOOLE_DISPATCH_IDLE_WORKER", Server::DISPATCH_IDLE_WORKER);
+    zend::add_constant("SWOOLE_DISPATCH_IPMOD", Server::DISPATCH_IPMOD);
+    zend::add_constant("SWOOLE_DISPATCH_UIDMOD", Server::DISPATCH_UIDMOD);
     // Preserve the legacy PHP constant until the next minor release to avoid a BC break.
     // Custom dispatch is configured independently of dispatch_mode; there is no dedicated C++ mode.
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_USERFUNC", 6);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_STREAM", SWOOLE_DISPATCH_STREAM);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_CO_CONN_LB", Server::DISPATCH_CO_CONN_LB);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_CO_REQ_LB", Server::DISPATCH_CO_REQ_LB);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_CONCURRENT_LB", Server::DISPATCH_CONCURRENT_LB);
+    zend::add_constant("SWOOLE_DISPATCH_USERFUNC", 6);
+    zend::add_constant("SWOOLE_DISPATCH_STREAM", SWOOLE_DISPATCH_STREAM);
+    zend::add_constant("SWOOLE_DISPATCH_CO_CONN_LB", Server::DISPATCH_CO_CONN_LB);
+    zend::add_constant("SWOOLE_DISPATCH_CO_REQ_LB", Server::DISPATCH_CO_REQ_LB);
+    zend::add_constant("SWOOLE_DISPATCH_CONCURRENT_LB", Server::DISPATCH_CONCURRENT_LB);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_RESULT_DISCARD_PACKET", Server::DISPATCH_RESULT_DISCARD_PACKET);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_RESULT_CLOSE_CONNECTION", Server::DISPATCH_RESULT_CLOSE_CONNECTION);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_RESULT_USERFUNC_FALLBACK", Server::DISPATCH_RESULT_USERFUNC_FALLBACK);
+    zend::add_constant("SWOOLE_DISPATCH_RESULT_DISCARD_PACKET", Server::DISPATCH_RESULT_DISCARD_PACKET);
+    zend::add_constant("SWOOLE_DISPATCH_RESULT_CLOSE_CONNECTION", Server::DISPATCH_RESULT_CLOSE_CONNECTION);
+    zend::add_constant("SWOOLE_DISPATCH_RESULT_USERFUNC_FALLBACK", Server::DISPATCH_RESULT_USERFUNC_FALLBACK);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_TMPFILE", SW_TASK_TMPFILE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_SERIALIZE", SW_TASK_SERIALIZE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_NONBLOCK", SW_TASK_NONBLOCK);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_CALLBACK", SW_TASK_CALLBACK);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_WAITALL", SW_TASK_WAITALL);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_COROUTINE", SW_TASK_COROUTINE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_PEEK", SW_TASK_PEEK);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_NOREPLY", SW_TASK_NOREPLY);
+    zend::add_constant("SWOOLE_TASK_TMPFILE", SW_TASK_TMPFILE);
+    zend::add_constant("SWOOLE_TASK_SERIALIZE", SW_TASK_SERIALIZE);
+    zend::add_constant("SWOOLE_TASK_NONBLOCK", SW_TASK_NONBLOCK);
+    zend::add_constant("SWOOLE_TASK_CALLBACK", SW_TASK_CALLBACK);
+    zend::add_constant("SWOOLE_TASK_WAITALL", SW_TASK_WAITALL);
+    zend::add_constant("SWOOLE_TASK_COROUTINE", SW_TASK_COROUTINE);
+    zend::add_constant("SWOOLE_TASK_PEEK", SW_TASK_PEEK);
+    zend::add_constant("SWOOLE_TASK_NOREPLY", SW_TASK_NOREPLY);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WORKER_BUSY", SW_WORKER_BUSY);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WORKER_IDLE", SW_WORKER_IDLE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WORKER_EXIT", SW_WORKER_EXIT);
+    zend::add_constant("SWOOLE_WORKER_BUSY", SW_WORKER_BUSY);
+    zend::add_constant("SWOOLE_WORKER_IDLE", SW_WORKER_IDLE);
+    zend::add_constant("SWOOLE_WORKER_EXIT", SW_WORKER_EXIT);
 }
 
 zend::Callable *php_swoole_server_get_callback(Server *serv, int server_fd, int event_type) {
@@ -1017,7 +1017,7 @@ bool ServerObject::on_before_start() {
         // use swoole_server->setting
         if (zport_setting == nullptr) {
             zval retval;
-            sw_zend_call_method_with_1_params(zport, swoole_server_port_ce, nullptr, "set", &retval, zsetting);
+            zend::object_call(zport, known_strings.Set, &retval, zsetting);
             if (UNEXPECTED(EG(exception))) {
                 return false;
             }
@@ -2682,8 +2682,7 @@ static PHP_METHOD(swoole_server, set) try {
 #endif
 
     zval retval;
-    sw_zend_call_method_with_1_params(
-        server_object->property->ports.at(0), swoole_server_port_ce, nullptr, "set", &retval, zset);
+    zend::object_call(server_object->property->ports.at(0), known_strings.Set, &retval, zset);
     if (UNEXPECTED(EG(exception))) {
         RETURN_THROWS();
     }
@@ -2751,7 +2750,7 @@ static PHP_METHOD(swoole_server, on) {
     if (i == server_event_map.end()) {
         zval *port_object = server_object->property->ports.at(0);
         zval retval;
-        sw_zend_call_method_with_2_params(port_object, swoole_server_port_ce, nullptr, "on", &retval, name, cb);
+        zend::object_call(port_object, known_strings.On, &retval, name, cb);
         RETURN_BOOL(ZVAL_IS_TRUE(&retval));
     } else {
         int event_type = i->second.type;
@@ -2796,8 +2795,7 @@ static PHP_METHOD(swoole_server, getCallback) {
     }
 
     ServerObject *server_object = server_fetch_object(Z_OBJ_P(ZEND_THIS));
-    sw_zend_call_method_with_1_params(
-        server_object->property->ports.at(0), swoole_server_port_ce, nullptr, "getcallback", return_value, name);
+    zend::object_call(server_object->property->ports.at(0), known_strings.GetCallback, return_value, name);
 }
 
 static PHP_METHOD(swoole_server, listen) {
@@ -3976,7 +3974,7 @@ static PHP_METHOD(swoole_server, bind) {
     sw_spinlock_release(&conn->lock);
 }
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 static PHP_METHOD(swoole_server, getSocket) {
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
 
@@ -4329,7 +4327,7 @@ static PHP_METHOD(swoole_connection_iterator, offsetExists) {
     Z_PARAM_ZVAL(zfd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    sw_zend_call_method_with_1_params(zserv, swoole_server_ce, nullptr, "exists", &retval, zfd);
+    zend::object_call(zserv, known_strings.Exists, &retval, zfd);
     RETVAL_BOOL(ZVAL_IS_TRUE(&retval));
     zval_ptr_dtor(&retval);
 }
@@ -4344,7 +4342,7 @@ static PHP_METHOD(swoole_connection_iterator, offsetGet) {
     Z_PARAM_ZVAL(zfd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    sw_zend_call_method_with_1_params(zserv, swoole_server_ce, nullptr, "getClientInfo", &retval, zfd);
+    zend::object_call(zserv, known_strings.GetClientInfo, &retval, zfd);
     RETVAL_ZVAL(&retval, 0, 0);
 }
 

@@ -240,7 +240,7 @@ HttpContext *swoole_http_context_new(SessionId fd) {
     // These are fresh base-class objects: both slots still contain their null
     // defaults, so no lookup, COW or destructor handling is necessary.
     array_init_size(OBJ_PROP(Z_OBJ_P(zrequest_object), request_properties.server.offset()), HT_MIN_SIZE << 1);
-    array_init(OBJ_PROP(Z_OBJ_P(zrequest_object), request_properties.header.offset()));
+    array_init_size(OBJ_PROP(Z_OBJ_P(zrequest_object), request_properties.header.offset()), HT_MIN_SIZE << 1);
 
     ctx->fd = fd;
 

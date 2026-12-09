@@ -138,7 +138,6 @@ BEGIN_EXTERN_C()
 #undef sockaddr_un
 #undef WINDOWS_COMMON_H
 #endif
-#define SWOOLE_SOCKETS_SUPPORT
 #endif
 
 #if PHP_VERSION_ID < 80200
@@ -412,7 +411,7 @@ void php_swoole_firebird_mshutdown();
 swSocketFd php_swoole_convert_to_fd(zval *zsocket);
 swSocketFd php_swoole_convert_to_fd_ex(zval *zsocket, int *async);
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 php_socket *php_swoole_convert_to_socket(swSocketFd sock);
 #endif
 
@@ -517,7 +516,7 @@ static sw_inline void sw_zval_free(zval *val) {
     efree(val);
 }
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 static inline bool sw_zval_is_php_socket(zval *val) {
     return instanceof_function(Z_OBJCE_P(val), socket_ce);
 }
@@ -566,23 +565,6 @@ void sw_php_print_backtrace(zend_long cid = 0,
                             zval *return_value = nullptr);
 void sw_php_print_backtrace_impl(int skip_last = 1, int options = 0, int limit = 0, bool include_main = false);
 
-//----------------------------------Constant API------------------------------------
-
-#define SW_REGISTER_NULL_CONSTANT(name) REGISTER_NULL_CONSTANT(name, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_BOOL_CONSTANT(name, value) REGISTER_BOOL_CONSTANT(name, value, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_LONG_CONSTANT(name, value) REGISTER_LONG_CONSTANT(name, value, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_DOUBLE_CONSTANT(name, value) REGISTER_DOUBLE_CONSTANT(name, value, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_STRING_CONSTANT(name, value)                                                                       \
-    REGISTER_STRING_CONSTANT(name, (char *) value, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_STRINGL_CONSTANT(name, value)                                                                      \
-    REGISTER_STRINGL_CONSTANT(name, (char *) value, CONST_CS | CONST_PERSISTENT)
-
-//----------------------------------Number API-----------------------------------
-
-#define sw_php_math_round(value, places, mode) _php_math_round(value, places, mode)
-
-//----------------------------------String API-----------------------------------
-
 //----------------------------------Array API------------------------------------
 
 void php_swoole_sha1(const char *str, int _len, uchar *digest);
@@ -610,8 +592,6 @@ void php_swoole_sha256(const char *str, int _len, uchar *digest);
 //----------------------------------Class API------------------------------------
 
 #define SW_Z_OBJCE_NAME_VAL_P(zobject) ZSTR_VAL(Z_OBJCE_P(zobject)->name)
-
-/* PHP 7 class declaration macros */
 
 #define SW_INIT_CLASS_ENTRY_BASE(module, namespace_name, short_name, methods, parent_ce)                               \
     do {                                                                                                               \
@@ -777,18 +757,6 @@ static sw_inline void sw_zend_class_unset_property_deny(zend_object *object, zen
 
 //----------------------------------Function API------------------------------------
 
-/**
- * Notice (sw_zend_call_method_with_%u_params): If you don't want to check the return value, please set retval to NULL
- */
-#define sw_zend_call_method_with_0_params(zobj, obj_ce, fn_ptr_ptr, fn_name, retval)                                   \
-    zend_call_method_with_0_params(Z_OBJ_P(zobj), obj_ce, fn_ptr_ptr, fn_name, retval)
-
-#define sw_zend_call_method_with_1_params(zobj, obj_ce, fn_ptr_ptr, fn_name, retval, v1)                               \
-    zend_call_method_with_1_params(Z_OBJ_P(zobj), obj_ce, fn_ptr_ptr, fn_name, retval, v1)
-
-#define sw_zend_call_method_with_2_params(zobj, obj_ce, fn_ptr_ptr, fn_name, retval, v1, v2)                           \
-    zend_call_method_with_2_params(Z_OBJ_P(zobj), obj_ce, fn_ptr_ptr, fn_name, retval, v1, v2)
-
 static sw_inline int sw_zend_function_max_num_args(zend_function *function) {
     // https://github.com/php/php-src/commit/2646f7bcb98dcdd322ea21701c8bb101104ea619
     // zend_function.common.num_args don't include the variadic argument anymore.
@@ -931,8 +899,6 @@ static sw_inline void sw_zend_fci_cache_discard(zend_fcall_info_cache *fci_cache
         OBJ_RELEASE(ZEND_CLOSURE_OBJECT(fci_cache->function_handler));
     }
 }
-
-#define sw_php_spl_object_hash(o) php_spl_object_hash(Z_OBJ_P(o))
 
 //----------------------------------Misc API------------------------------------
 

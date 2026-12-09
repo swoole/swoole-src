@@ -324,7 +324,7 @@ static void http_response_add_custom_header(String *http_buffer, const char *key
 }
 
 #ifdef SW_HAVE_COMPRESSION
-bool http_response_vary_contains_encoding(const char *value, size_t length) {
+bool swoole_http_response_vary_contains_encoding(const char *value, size_t length) {
     if (swoole_http_has_crlf(value, length)) {
         return false;
     }
@@ -347,20 +347,55 @@ bool http_response_vary_contains_encoding(const char *value, size_t length) {
 }
 #endif
 
+static inline bool http_response_append_common_status_line(String *http_buffer, int status) {
+    auto append_line = [http_buffer](const auto &line) { http_buffer->append(line, sizeof(line) - 1); };
+    // Unset status has always meant 200. Keep both forms ahead of the less common codes.
+    if (sw_likely(status == 0 || status == SW_HTTP_OK)) {
+        append_line("HTTP/1.1 200 OK\r\n");
+        return true;
+    }
+    switch (status) {
+    case SW_HTTP_NO_CONTENT:
+        append_line("HTTP/1.1 204 No Content\r\n");
+        return true;
+    case SW_HTTP_MOVED_PERMANENTLY:
+        append_line("HTTP/1.1 301 Moved Permanently\r\n");
+        return true;
+    case SW_HTTP_MOVED_TEMPORARILY:
+        append_line("HTTP/1.1 302 Found\r\n");
+        return true;
+    case SW_HTTP_NOT_MODIFIED:
+        append_line("HTTP/1.1 304 Not Modified\r\n");
+        return true;
+    case SW_HTTP_NOT_FOUND:
+        append_line("HTTP/1.1 404 Not Found\r\n");
+        return true;
+    case SW_HTTP_INTERNAL_SERVER_ERROR:
+        append_line("HTTP/1.1 500 Internal Server Error\r\n");
+        return true;
+    default:
+        return false;
+    }
+}
+
 void HttpContext::build_header(String *http_buffer, const char *body, size_t length) {
     assert(send_header_ == 0);
 
     // http status line
-    http_buffer->append(ZEND_STRL("HTTP/1.1 "));
-    if (response.reason) {
+    if (sw_likely(!response.reason)) {
+        if (sw_unlikely(!http_response_append_common_status_line(http_buffer, response.status))) {
+            http_buffer->append(ZEND_STRL("HTTP/1.1 "));
+            const char *status = HttpServer::get_status_message(response.status);
+            http_buffer->append(status, strlen(status));
+            http_buffer->append(ZEND_STRL("\r\n"));
+        }
+    } else {
+        http_buffer->append(ZEND_STRL("HTTP/1.1 "));
         http_buffer->append(response.status);
         http_buffer->append(ZEND_STRL(" "));
         http_buffer->append(ZSTR_VAL(response.reason), ZSTR_LEN(response.reason));
-    } else {
-        const char *status = HttpServer::get_status_message(response.status);
-        http_buffer->append((char *) status, strlen(status));
+        http_buffer->append(ZEND_STRL("\r\n"));
     }
-    http_buffer->append(ZEND_STRL("\r\n"));
 
     // http headers
     uint32_t header_flags = 0x0;
@@ -396,7 +431,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
             if (swoole_http_has_crlf(str_value.val(), str_value.len())) {
                 return;
             }
-            vary_contains_encoding |= http_response_vary_contains_encoding(str_value.val(), str_value.len());
+            vary_contains_encoding |= swoole_http_response_vary_contains_encoding(str_value.val(), str_value.len());
             http_buffer->append(ZSTR_VAL(key), ZSTR_LEN(key));
             http_buffer->append(SW_STRL(": "));
             http_buffer->append(str_value.val(), str_value.len());

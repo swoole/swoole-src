@@ -24,6 +24,7 @@
 #include "swoole_websocket.h"
 
 #include "thirdparty/multipart_parser.h"
+#include "thirdparty/php/standard/url.h"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -474,7 +475,8 @@ void php_brotli_free(void *opaque, void *address);
 #endif
 
 #ifdef SW_HAVE_COMPRESSION
-bool http_response_vary_contains_encoding(const char *value, size_t length);
+// @ownership BORROW  Scan a Vary header for accept-encoding or '*'; CR/LF never matches.
+bool swoole_http_response_vary_contains_encoding(const char *value, size_t length);
 
 static sw_inline bool php_swoole_http_compression_method_is_supported(zend_long method) {
     switch (method) {

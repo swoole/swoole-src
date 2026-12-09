@@ -359,7 +359,7 @@ swSocketFd php_swoole_convert_to_fd(zval *zsocket) {
         } else if (sw_zval_is_process(zsocket)) {
             zfd = zend::object_get(zsocket, known_strings.Pipe);
 #endif
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
         } else if (sw_zval_is_php_socket(zsocket)) {
             php_socket *php_sock = SW_Z_SOCKET_P(zsocket);
             if (IS_INVALID_SOCKET(php_sock)) {
@@ -394,7 +394,7 @@ swSocketFd php_swoole_convert_to_fd_ex(zval *zsocket, int *async) {
                 return fd;
             }
         }
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
         else {
             php_socket *php_sock;
             if ((php_sock = SW_Z_SOCKET_P(zsocket))) {
@@ -409,7 +409,7 @@ swSocketFd php_swoole_convert_to_fd_ex(zval *zsocket, int *async) {
     return SW_ERR;
 }
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 php_socket *php_swoole_convert_to_socket(swSocketFd sock) {
     php_socket *socket_object;
     zval zsocket;

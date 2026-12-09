@@ -599,7 +599,7 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
             EG(exception) = nullptr;
             zval result;
             ZVAL_UNDEF(&result);
-            sw_zend_call_method_with_0_params(&hs->registration, nullptr, nullptr, "stop", &result);
+            zend::object_call(&hs->registration, known_strings.Stop, &result);
             zval_ptr_dtor(&result);
             zval_ptr_dtor(&hs->registration);
             ZVAL_UNDEF(&hs->registration);

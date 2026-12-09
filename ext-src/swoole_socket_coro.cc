@@ -739,7 +739,7 @@ void php_swoole_socket_coro_minit(int module_number) {
     zend_declare_property_long(swoole_socket_coro_ce, ZEND_STRL("errCode"), 0, ZEND_ACC_PUBLIC);
     zend_declare_property_string(swoole_socket_coro_ce, ZEND_STRL("errMsg"), "", ZEND_ACC_PUBLIC);
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
     zend_declare_property_bool(swoole_socket_coro_ce, ZEND_STRL("__ext_sockets_nonblock"), 0, ZEND_ACC_PUBLIC);
     zend_declare_property_long(swoole_socket_coro_ce, ZEND_STRL("__ext_sockets_timeout"), 0, ZEND_ACC_PUBLIC);
 #endif
@@ -754,10 +754,10 @@ void php_swoole_socket_coro_minit(int module_number) {
         socket_coro_register_constants(module_number);
     }
 #ifdef ECANCELED
-    SW_REGISTER_LONG_CONSTANT("SOCKET_ECANCELED", ECANCELED);
+    zend::add_constant("SOCKET_ECANCELED", ECANCELED);
 #endif
 #ifdef TCP_INFO
-    SW_REGISTER_LONG_CONSTANT("TCP_INFO", TCP_INFO);
+    zend::add_constant("TCP_INFO", TCP_INFO);
 #endif
 }
 
