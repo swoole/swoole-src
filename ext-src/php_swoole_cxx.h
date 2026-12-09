@@ -202,6 +202,7 @@ struct KnownStrings {
     zend_string *HttpOnly;
     zend_string *Partitioned;
     zend_string *SslVerifyResult;
+    zend_string *Status;
 };
 
 extern KnownStrings known_strings;

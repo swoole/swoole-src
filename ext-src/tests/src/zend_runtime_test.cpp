@@ -86,6 +86,7 @@ TEST(ZendRuntime, KnownStringsPreserveCaseLengthsAndCachedHashes) {
         {zend::known_strings.HttpOnly, "httpOnly"},
         {zend::known_strings.Partitioned, "partitioned"},
         {zend::known_strings.SslVerifyResult, "ssl_verify_result"},
+        {zend::known_strings.Status, "status"},
     };
     for (const auto &expected : cases) {
         ASSERT_NE(expected.value, nullptr) << expected.literal;

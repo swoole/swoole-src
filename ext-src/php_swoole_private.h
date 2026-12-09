@@ -770,11 +770,6 @@ static sw_inline void sw_zend_class_unset_property_deny(zend_object *object, zen
     std_object_handlers.unset_property(object, member, cache_slot);
 }
 
-#define SW_RETURN_PROPERTY(name)                                                                                       \
-    do {                                                                                                               \
-        RETURN_COPY(zend::object_get(ZEND_THIS, ZEND_STRL(name)));                                                     \
-    } while (0)
-
 #define RETURN_SW_STRING(buf)                                                                                          \
     do {                                                                                                               \
         RETURN_STRINGL(buf->str, buf->length);                                                                         \

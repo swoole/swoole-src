@@ -2862,19 +2862,19 @@ static PHP_METHOD(swoole_http_client_coro, close) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, getBody) {
-    SW_RETURN_PROPERTY("body");
+    RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.Body));
 }
 
 static PHP_METHOD(swoole_http_client_coro, getHeaders) {
-    SW_RETURN_PROPERTY("headers");
+    RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.Headers));
 }
 
 static PHP_METHOD(swoole_http_client_coro, getCookies) {
-    SW_RETURN_PROPERTY("cookies");
+    RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.Cookies));
 }
 
 static PHP_METHOD(swoole_http_client_coro, getStatusCode) {
-    SW_RETURN_PROPERTY("statusCode");
+    RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.StatusCode));
 }
 
 static PHP_METHOD(swoole_http_client_coro, getHeaderOut) {

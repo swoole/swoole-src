@@ -200,6 +200,7 @@ constexpr KnownStringDefinition known_string_definitions[] = {
     {&zend::KnownStrings::HttpOnly, "httpOnly"},
     {&zend::KnownStrings::Partitioned, "partitioned"},
     {&zend::KnownStrings::SslVerifyResult, "ssl_verify_result"},
+    {&zend::KnownStrings::Status, "status"},
 };
 
 constexpr size_t known_string_count = std::extent<decltype(known_string_definitions)>::value;
