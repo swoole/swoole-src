@@ -12,8 +12,7 @@ $php_content = file_get_contents($server_helper_php);
 
 function _replace_options($file, &$php_content, $name) {
     $source_content = file_get_contents($file);
-    preg_match_all('/php_swoole_array_get_value\(.+?, "(.+?)", .+?\)/', $source_content, $matches);
-    $matches = array_unique($matches[1]);
+    $matches = swoole_get_setting_keys($source_content);
     $result = '';
     foreach ($matches as $option) {
         $result .= space(8) . sprintf("'%s' => true,\n", strtolower($option), $option);

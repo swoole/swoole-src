@@ -1038,13 +1038,13 @@ bool Client::apply_setting(zval *zset, const bool check_all) try {
         zval *ztmp;
         HashTable *vht = Z_ARRVAL_P(zset);
 
-        if (php_swoole_array_get_value(vht, "connect_timeout", ztmp)) {
+        if (swoole::get_setting(vht, "connect_timeout", ztmp)) {
             connect_timeout = zend::setting::get_double(ztmp);
         }
-        if (php_swoole_array_get_value(vht, "timeout", ztmp)) {
+        if (swoole::get_setting(vht, "timeout", ztmp)) {
             response_timeout = zend::setting::get_double(ztmp);
         }
-        if (php_swoole_array_get_value(vht, "max_retries", ztmp)) {
+        if (swoole::get_setting(vht, "max_retries", ztmp)) {
             zend_long v = zend::setting::get_long(ztmp);
             if (v < 0) {
                 return php_swoole_throw_setting_exception(
@@ -1052,19 +1052,19 @@ bool Client::apply_setting(zval *zset, const bool check_all) try {
             }
             max_retries = (uint8_t) SW_MIN(v, UINT8_MAX);
         }
-        if (php_swoole_array_get_value(vht, "defer", ztmp)) {
+        if (swoole::get_setting(vht, "defer", ztmp)) {
             defer = zval_is_true(ztmp);
         }
-        if (php_swoole_array_get_value(vht, "keep_alive", ztmp)) {
+        if (swoole::get_setting(vht, "keep_alive", ztmp)) {
             keep_alive = zval_is_true(ztmp);
         }
-        if (php_swoole_array_get_value(vht, "http_compression", ztmp)) {
+        if (swoole::get_setting(vht, "http_compression", ztmp)) {
             http_compression = zval_is_true(ztmp);
         }
-        if (php_swoole_array_get_value(vht, "body_decompression", ztmp)) {
+        if (swoole::get_setting(vht, "body_decompression", ztmp)) {
             body_decompression = zval_is_true(ztmp);
         }
-        if (php_swoole_array_get_value(vht, "write_func", ztmp)) {
+        if (swoole::get_setting(vht, "write_func", ztmp)) {
             auto cb = sw_callable_create_for_setting(ztmp);
             if (!cb) {
                 return false;
@@ -1072,7 +1072,7 @@ bool Client::apply_setting(zval *zset, const bool check_all) try {
             delete write_func;
             write_func = cb;
         }
-        if (php_swoole_array_get_value(vht, "collect_stats", ztmp)) {
+        if (swoole::get_setting(vht, "collect_stats", ztmp)) {
             collect_stats = zval_is_true(ztmp);
         }
         WebSocket::apply_setting(websocket_settings, vht, false);
@@ -2862,19 +2862,19 @@ static PHP_METHOD(swoole_http_client_coro, close) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, getBody) {
-    SW_RETURN_PROPERTY("body");
+    RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.Body));
 }
 
 static PHP_METHOD(swoole_http_client_coro, getHeaders) {
-    SW_RETURN_PROPERTY("headers");
+    RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.Headers));
 }
 
 static PHP_METHOD(swoole_http_client_coro, getCookies) {
-    SW_RETURN_PROPERTY("cookies");
+    RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.Cookies));
 }
 
 static PHP_METHOD(swoole_http_client_coro, getStatusCode) {
-    SW_RETURN_PROPERTY("statusCode");
+    RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.StatusCode));
 }
 
 static PHP_METHOD(swoole_http_client_coro, getHeaderOut) {

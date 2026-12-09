@@ -44,32 +44,32 @@ void php_swoole_async_coro_rshutdown() {
 void php_swoole_set_aio_option(const HashTable *vht) try {
     zval *ztmp;
     /* AIO */
-    if (php_swoole_array_get_value(vht, "aio_core_worker_num", ztmp)) {
+    if (swoole::get_setting(vht, "aio_core_worker_num", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         v = SW_MAX(1, SW_MIN(v, UINT32_MAX));
         SwooleG.aio_core_worker_num = v;
     }
-    if (php_swoole_array_get_value(vht, "aio_worker_num", ztmp)) {
+    if (swoole::get_setting(vht, "aio_worker_num", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         v = SW_MAX(1, SW_MIN(v, UINT32_MAX));
         SwooleG.aio_worker_num = v;
     }
-    if (php_swoole_array_get_value(vht, "aio_max_wait_time", ztmp)) {
+    if (swoole::get_setting(vht, "aio_max_wait_time", ztmp)) {
         SwooleG.aio_max_wait_time = zend::setting::get_double(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "aio_max_idle_time", ztmp)) {
+    if (swoole::get_setting(vht, "aio_max_idle_time", ztmp)) {
         SwooleG.aio_max_idle_time = zend::setting::get_double(ztmp);
     }
 #ifdef SW_USE_IOURING
-    if (php_swoole_array_get_value(vht, "iouring_entries", ztmp)) {
+    if (swoole::get_setting(vht, "iouring_entries", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         SwooleG.iouring_entries = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
-    if (php_swoole_array_get_value(vht, "iouring_workers", ztmp)) {
+    if (swoole::get_setting(vht, "iouring_workers", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         SwooleG.iouring_workers = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
-    if (php_swoole_array_get_value(vht, "iouring_flag", ztmp)) {
+    if (swoole::get_setting(vht, "iouring_flag", ztmp)) {
         SwooleG.iouring_flag = zend::setting::get_long(ztmp);
     }
 #endif
@@ -102,30 +102,29 @@ PHP_FUNCTION(swoole_async_set) try {
         RETURN_THROWS();
     }
 
-    if (php_swoole_array_get_value(vht, "wait_signal", ztmp)) {
+    if (swoole::get_setting(vht, "wait_signal", ztmp)) {
         SwooleG.wait_signal = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "dns_cache_refresh_time", ztmp)) {
+    if (swoole::get_setting(vht, "dns_cache_refresh_time", ztmp)) {
         SwooleG.dns_cache_refresh_time = zend::setting::get_double(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "thread_num", ztmp) ||
-        php_swoole_array_get_value(vht, "min_thread_num", ztmp)) {
+    if (swoole::get_setting(vht, "thread_num", ztmp) || swoole::get_setting(vht, "min_thread_num", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         v = SW_MAX(1, SW_MIN(v, UINT32_MAX));
         SwooleG.aio_core_worker_num = v;
     }
-    if (php_swoole_array_get_value(vht, "max_thread_num", ztmp)) {
+    if (swoole::get_setting(vht, "max_thread_num", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         v = SW_MAX(1, SW_MIN(v, UINT32_MAX));
         SwooleG.aio_worker_num = v;
     }
-    if (php_swoole_array_get_value(vht, "dns_lookup_random", ztmp)) {
+    if (swoole::get_setting(vht, "dns_lookup_random", ztmp)) {
         SwooleG.dns_lookup_random = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "use_async_resolver", ztmp)) {
+    if (swoole::get_setting(vht, "use_async_resolver", ztmp)) {
         SwooleG.use_async_resolver = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "enable_coroutine", ztmp)) {
+    if (swoole::get_setting(vht, "enable_coroutine", ztmp)) {
         SwooleG.enable_coroutine = zval_is_true(ztmp);
     }
     RETURN_TRUE;

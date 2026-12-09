@@ -180,7 +180,7 @@ class Client {
         }
         size_t limit = max_buffered_response_bytes;
         zval *value;
-        if (php_swoole_array_get_value(Z_ARRVAL_P(zset), "http2_max_buffered_response_bytes", value)) {
+        if (swoole::get_setting(Z_ARRVAL_P(zset), "http2_max_buffered_response_bytes", value)) {
             const auto size = zend::setting::get_size(value);
             if (size <= 0) {
                 return php_swoole_throw_setting_exception("http2_max_buffered_response_bytes must be positive");

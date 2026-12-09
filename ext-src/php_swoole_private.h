@@ -585,12 +585,6 @@ void sw_php_print_backtrace_impl(int skip_last = 1, int options = 0, int limit =
 
 //----------------------------------Array API------------------------------------
 
-// Use strlen(), NOT sizeof(str)-1: the latter only works for string literals and
-// silently becomes the pointer size (8) when str is a const char* variable.
-// Compiler folds strlen() of a literal into a constant, so there is no cost.
-#define php_swoole_array_get_value(ht, str, v) ((v = zend_hash_str_find(ht, str, strlen(str))) && !ZVAL_IS_NULL(v))
-#define php_swoole_array_get_value_ex(ht, str, v) ((v = zend_hash_str_find(ht, str, strlen(str))) && !ZVAL_IS_NULL(v))
-
 void php_swoole_sha1(const char *str, int _len, uchar *digest);
 void php_swoole_sha256(const char *str, int _len, uchar *digest);
 
@@ -775,11 +769,6 @@ static sw_inline void sw_zend_class_unset_property_deny(zend_object *object, zen
     }
     std_object_handlers.unset_property(object, member, cache_slot);
 }
-
-#define SW_RETURN_PROPERTY(name)                                                                                       \
-    do {                                                                                                               \
-        RETURN_COPY(zend::object_get(ZEND_THIS, ZEND_STRL(name)));                                                     \
-    } while (0)
 
 #define RETURN_SW_STRING(buf)                                                                                          \
     do {                                                                                                               \

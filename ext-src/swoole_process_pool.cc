@@ -453,7 +453,7 @@ static PHP_METHOD(swoole_process_pool, set) try {
     ProcessPoolObject *pp = process_pool_fetch_object(ZEND_THIS);
     ProcessPool *pool = process_pool_get_and_check_pool(ZEND_THIS);
 
-    const bool has_enable_coroutine = php_swoole_array_get_value(vht, "enable_coroutine", ztmp);
+    const bool has_enable_coroutine = swoole::get_setting(vht, "enable_coroutine", ztmp);
     const bool enable_coroutine = has_enable_coroutine ? zval_is_true(ztmp) : pp->enable_coroutine;
     if (has_enable_coroutine && !process_pool_check_coroutine_ipc(pool->ipc_mode, enable_coroutine)) {
         RETURN_THROWS();
@@ -475,10 +475,10 @@ static PHP_METHOD(swoole_process_pool, set) try {
     if (has_enable_coroutine) {
         pool->async = pp->enable_coroutine = enable_coroutine;
     }
-    if (php_swoole_array_get_value(vht, "enable_message_bus", ztmp)) {
+    if (swoole::get_setting(vht, "enable_message_bus", ztmp)) {
         pp->enable_message_bus = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "max_package_size", ztmp)) {
+    if (swoole::get_setting(vht, "max_package_size", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         if (v < 0) {
             php_swoole_throw_setting_exception(
@@ -488,7 +488,7 @@ static PHP_METHOD(swoole_process_pool, set) try {
             pool->set_max_packet_size(swoole::clamp<int64_t>(v, 1, UINT32_MAX));
         }
     }
-    if (php_swoole_array_get_value(vht, "max_wait_time", ztmp)) {
+    if (swoole::get_setting(vht, "max_wait_time", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         pool->max_wait_time = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }

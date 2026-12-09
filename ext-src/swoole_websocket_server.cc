@@ -690,26 +690,26 @@ void php_swoole_server_set_websocket_option(ListenPort *port, zend_array *vht) {
 
 void WebSocket::apply_setting(WebSocketSettings &settings, zend_array *vht, bool in_server) {
     zval *ztmp;
-    if (php_swoole_array_get_value(vht, "websocket_subprotocol", ztmp)) {
+    if (swoole::get_setting(vht, "websocket_subprotocol", ztmp)) {
         settings.protocol = zend::String(ztmp).to_std_string();
     }
-    if (php_swoole_array_get_value(vht, "websocket_mask", ztmp)) {
+    if (swoole::get_setting(vht, "websocket_mask", ztmp)) {
         settings.mask = zval_is_true(ztmp);
     } else {
         settings.mask = !in_server;
     }
 #ifdef SW_HAVE_ZLIB
-    if (php_swoole_array_get_value(vht, "websocket_compression", ztmp)) {
+    if (swoole::get_setting(vht, "websocket_compression", ztmp)) {
         settings.compression = zval_is_true(ztmp);
     }
 #endif
-    if (php_swoole_array_get_value(vht, "open_websocket_close_frame", ztmp)) {
+    if (swoole::get_setting(vht, "open_websocket_close_frame", ztmp)) {
         settings.open_close_frame = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "open_websocket_ping_frame", ztmp)) {
+    if (swoole::get_setting(vht, "open_websocket_ping_frame", ztmp)) {
         settings.open_ping_frame = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "open_websocket_pong_frame", ztmp)) {
+    if (swoole::get_setting(vht, "open_websocket_pong_frame", ztmp)) {
         settings.open_pong_frame = zval_is_true(ztmp);
     }
 }
