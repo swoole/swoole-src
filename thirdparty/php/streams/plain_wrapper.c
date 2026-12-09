@@ -100,8 +100,8 @@ extern int fdatasync(int);
 
 #endif
 
-static php_stream_size_t sw_php_stdiop_write(php_stream *stream, const char *buf, size_t count);
-static php_stream_size_t sw_php_stdiop_read(php_stream *stream, char *buf, size_t count);
+static ssize_t sw_php_stdiop_write(php_stream *stream, const char *buf, size_t count);
+static ssize_t sw_php_stdiop_read(php_stream *stream, char *buf, size_t count);
 static int sw_php_stdiop_close(php_stream *stream, int close_handle);
 static int sw_php_stdiop_stat(php_stream *stream, php_stream_statbuf *ssb);
 static int sw_php_stdiop_flush(php_stream *stream);
@@ -313,7 +313,7 @@ static php_stream *_sw_php_stream_fopen_from_fd(int fd, const char *mode, const 
     return stream;
 }
 
-static php_stream_size_t sw_php_stdiop_write(php_stream *stream, const char *buf, size_t count) {
+static ssize_t sw_php_stdiop_write(php_stream *stream, const char *buf, size_t count) {
     php_stdio_stream_data *data = (php_stdio_stream_data *) stream->abstract;
 
     assert(data != NULL);
@@ -353,7 +353,7 @@ static php_stream_size_t sw_php_stdiop_write(php_stream *stream, const char *buf
     }
 }
 
-static php_stream_size_t sw_php_stdiop_read(php_stream *stream, char *buf, size_t count) {
+static ssize_t sw_php_stdiop_read(php_stream *stream, char *buf, size_t count) {
     php_stdio_stream_data *data = (php_stdio_stream_data *) stream->abstract;
     ssize_t ret;
 
@@ -975,7 +975,7 @@ static int sw_php_stdiop_set_option(php_stream *stream, int option, int value, v
 /* }}} */
 
 /* {{{ plain files opendir/readdir implementation */
-static php_stream_size_t php_plain_files_dirstream_read(php_stream *stream, char *buf, size_t count) {
+static ssize_t php_plain_files_dirstream_read(php_stream *stream, char *buf, size_t count) {
     DIR *dir = (DIR *) stream->abstract;
     struct dirent *result;
     php_stream_dirent *ent = (php_stream_dirent *) buf;

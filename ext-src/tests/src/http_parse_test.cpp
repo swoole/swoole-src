@@ -26,7 +26,7 @@ TEST(HttpParse, ParseCookieBasic) {
 TEST(HttpParse, ParseCookieEmptyAndSingle) {
     ArrGuard cookies;
     swoole_http_parse_cookie(cookies.ptr(), "", 0);
-    EXPECT_EQ(php_swoole_array_length_safe(cookies.ptr()), 0);
+    EXPECT_EQ(zend::array_count_safe(cookies.ptr()), 0);
 
     ArrGuard one;
     swoole_http_parse_cookie(one.ptr(), ZEND_STRL("sid=abc123"));
@@ -38,7 +38,7 @@ TEST(HttpParse, ParseCookieEmptyAndSingle) {
 TEST(HttpParse, ParseCookieWithEmptyValue) {
     ArrGuard cookies;
     swoole_http_parse_cookie(cookies.ptr(), ZEND_STRL("empty=; flag"));
-    EXPECT_GE(php_swoole_array_length_safe(cookies.ptr()), 1);
+    EXPECT_GE(zend::array_count_safe(cookies.ptr()), 1);
 }
 
 // ---------------------------------------------------------------------------

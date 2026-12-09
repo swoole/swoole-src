@@ -43,6 +43,11 @@ int main(int argc, char **argv) {
         return 1;
     }
     ZEND_TSRMLS_CACHE_UPDATE();
+    // The extension creates these during MINIT. Embed has already activated a
+    // request, whose string interning handler may be a no-op without OPcache.
+    zend_interned_strings_switch_storage(false);
+    zend::known_strings_init();
+    zend_interned_strings_switch_storage(true);
 
     // These are white-box tests of pure C++ helpers. They deliberately avoid
     // running swoole's MINIT: registering the module in an embed process makes
@@ -53,6 +58,7 @@ int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     const int retval = RUN_ALL_TESTS();
 
+    zend::known_strings_dtor();
     php_embed_shutdown();
     swoole_thread_clean(true);
     swoole_clean();

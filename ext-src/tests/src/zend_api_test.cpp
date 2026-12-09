@@ -65,7 +65,7 @@ TEST(ZendApi, ArrayGetAndUnset) {
 
     zend::array_unset(arr.ptr(), ZEND_STRL("a"));
     EXPECT_EQ(zend::array_get(arr.ptr(), ZEND_STRL("a")), nullptr);
-    EXPECT_EQ(php_swoole_array_length_safe(arr.ptr()), 1);
+    EXPECT_EQ(zend::array_count_safe(arr.ptr()), 1);
 }
 
 // ---------------------------------------------------------------------------
