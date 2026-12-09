@@ -728,7 +728,7 @@ PHP_MINIT_FUNCTION(swoole) {
     zend::add_constant("SWOOLE_HAVE_BROTLI", true);
 #endif
 #ifdef SW_HAVE_ZSTD
-    SW_REGISTER_BOOL_CONSTANT("SWOOLE_HAVE_ZSTD", 1);
+    zend::add_constant("SWOOLE_HAVE_ZSTD", 1);
 #endif
     zend::add_constant("SWOOLE_USE_HTTP2", true);
     zend::add_constant("SWOOLE_USE_SHORTNAME", SWOOLE_G(use_shortname));
