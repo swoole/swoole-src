@@ -30,6 +30,18 @@ Event::wait();
 Assert::null($readRef->get(), 'read callback must be released with the event loop');
 Assert::null($cycleRef->get(), 'cycle callback must be released with the event loop');
 
+// A cycle callback cleared right before the loop ends is released as well.
+$cycle = function () {};
+$cycleRef = WeakReference::create($cycle);
+Assert::true(Event::cycle($cycle));
+unset($cycle);
+Event::defer(function () {
+    Event::cycle(null);
+    Event::exit();
+});
+Event::wait();
+Assert::null($cycleRef->get(), 'cleared cycle callback must be released with the event loop');
+
 // The same descriptor can be registered with the next event loop.
 Assert::notSame(Event::add($a, function () {}), false);
 Assert::true(Event::isset($a));

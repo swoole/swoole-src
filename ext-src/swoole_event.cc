@@ -146,10 +146,9 @@ static void event_object_free(void *data) {
 }
 
 // The reactor can be freed while user descriptors are still registered (Event::wait() returned after
-// Event::exit()) or while a cycle callback is installed. Both belong to this layer, so release them with it;
-// otherwise they leak and the stale map entry makes Event::add() on the same descriptor fail later.
+// Event::exit()). They belong to this layer, so release them with it; otherwise they leak and the stale
+// map entry makes Event::add() on the same descriptor fail later.
 static void event_release_reactor_resources(void *data) {
-    auto *reactor = static_cast<Reactor *>(data);
     // Freeing a callback can run a user destructor that calls back into Event::*; empty the map first so
     // that code can neither find a socket freed below nor modify the container being iterated.
     std::unordered_map<swSocketFd, Socket *> sockets;
@@ -165,13 +164,6 @@ static void event_release_reactor_resources(void *data) {
         socket->fd = SW_BAD_SOCKET;
         socket->free();
     }
-    for (auto *task : {&reactor->idle_task, &reactor->future_task}) {
-        auto *fn = task->callback.target<void (*)(void *)>();
-        if (fn && *fn == event_cycle_callback) {
-            sw_callable_free(task->data);
-            *task = {};
-        }
-    }
 }
 
 static int event_remove_socket(Socket *socket, bool defer_object_free) {
@@ -180,7 +172,7 @@ static int event_remove_socket(Socket *socket, bool defer_object_free) {
 
     if (peo) {
         if (defer_object_free) {
-            swoole_event_defer(event_object_free, peo);
+            swoole_event_defer(event_object_free, peo, event_object_free);
         } else {
             event_object_free(peo);
         }
@@ -750,9 +742,8 @@ static PHP_FUNCTION(swoole_event_cycle) {
         if (defer_task->callback == nullptr) {
             RETURN_FALSE;
         } else {
-            swoole_event_defer(sw_callable_free, defer_task->data);
-            defer_task->callback = nullptr;
-            defer_task->data = nullptr;
+            swoole_event_defer(sw_callable_free, defer_task->data, sw_callable_free);
+            *defer_task = {};
         }
     } else {
         auto callback = sw_callable_create(zcallback);
@@ -760,10 +751,9 @@ static PHP_FUNCTION(swoole_event_cycle) {
             RETURN_FALSE;
         }
         if (defer_task->data != nullptr) {
-            swoole_event_defer(sw_callable_free, defer_task->data);
+            swoole_event_defer(sw_callable_free, defer_task->data, sw_callable_free);
         }
-        defer_task->callback = event_cycle_callback;
-        defer_task->data = callback;
+        *defer_task = {event_cycle_callback, callback, sw_callable_free};
     }
 
     RETURN_TRUE;
