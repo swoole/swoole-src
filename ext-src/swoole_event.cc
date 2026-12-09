@@ -19,6 +19,7 @@
 #include "php_swoole_cxx.h"
 
 #include <limits>
+#include <mutex>
 
 #ifndef _WIN32
 #include "swoole_server.h"
@@ -38,7 +39,8 @@ using swoole::Reactor;
 using swoole::network::Socket;
 using zend::known_strings;
 
-static std::unordered_map<swSocketFd, Socket *> event_socket_map;
+// Every thread has its own reactor, so the descriptors registered with it are per thread as well.
+static SW_THREAD_LOCAL std::unordered_map<swSocketFd, Socket *> event_socket_map;
 
 zend_class_entry *swoole_event_ce;
 static zend_object_handlers swoole_event_handlers;
@@ -89,7 +91,6 @@ static const zend_function_entry swoole_event_methods[] =
 // clang-format on
 
 void php_swoole_event_minit(int module_number) {
-    swoole_add_hook(SW_GLOBAL_HOOK_ON_REACTOR_DESTROY, event_release_reactor_resources, 0);
     SW_INIT_CLASS_ENTRY(swoole_event, "Swoole\\Event", nullptr, swoole_event_methods);
     SW_SET_CLASS_CREATE(swoole_event, sw_zend_create_object_deny);
 
@@ -149,7 +150,11 @@ static void event_object_free(void *data) {
 // otherwise they leak and the stale map entry makes Event::add() on the same descriptor fail later.
 static void event_release_reactor_resources(void *data) {
     auto *reactor = static_cast<Reactor *>(data);
-    for (const auto &entry : event_socket_map) {
+    // Freeing a callback can run a user destructor that calls back into Event::*; empty the map first so
+    // that code can neither find a socket freed below nor modify the container being iterated.
+    std::unordered_map<swSocketFd, Socket *> sockets;
+    sockets.swap(event_socket_map);
+    for (const auto &entry : sockets) {
         Socket *socket = entry.second;
         auto *peo = static_cast<EventObject *>(socket->object);
         socket->object = nullptr;
@@ -160,7 +165,6 @@ static void event_release_reactor_resources(void *data) {
         socket->fd = SW_BAD_SOCKET;
         socket->free();
     }
-    event_socket_map.clear();
     for (auto *task : {&reactor->idle_task, &reactor->future_task}) {
         auto *fn = task->callback.target<void (*)(void *)>();
         if (fn && *fn == event_cycle_callback) {
@@ -455,6 +459,12 @@ php_socket *php_swoole_convert_to_socket(swSocketFd sock) {
 
 static void event_check_reactor() {
     php_swoole_check_reactor();
+
+    // Registered on first use, so reactors of programs that never use Event::* do not run the hook.
+    static std::once_flag hook_once;
+    std::call_once(hook_once, [] {
+        swoole_add_hook(SW_GLOBAL_HOOK_ON_REACTOR_DESTROY, event_release_reactor_resources, 0);
+    });
 
     if (!swoole_event_isset_handler(SW_FD_USER, SW_EVENT_READ)) {
         swoole_event_set_handler(SW_FD_USER, SW_EVENT_READ, event_readable_callback);
