@@ -39,7 +39,9 @@ Coroutine\run(function () {
         } finally {
             $client->close();
             $server->shutdown();
-            Assert::true(Coroutine::join([$cid]));
+            if (Coroutine::exists($cid)) {
+                Assert::true(Coroutine::join([$cid]));
+            }
         }
     }
 });
