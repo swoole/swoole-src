@@ -1566,43 +1566,42 @@ PHP_FUNCTION(swoole_client_select) {
         php_swoole_fatal_error(E_WARNING, "no resource arrays were passed to select");
         RETURN_FALSE;
     }
-    auto *fds = static_cast<struct pollfd *>(ecalloc(maxevents, sizeof(struct pollfd)));
+    zend::MemoryPtr<pollfd[]> fds(static_cast<pollfd *>(ecalloc(maxevents, sizeof(pollfd))));
 
     if (r_array != nullptr && zend::array_count(r_array) > 0) {
-        index = client_poll_add(r_array, index, fds, POLLIN);
+        index = client_poll_add(r_array, index, fds.get(), POLLIN);
     }
     if (w_array != nullptr && zend::array_count(w_array) > 0) {
-        index = client_poll_add(w_array, index, fds, POLLOUT);
+        index = client_poll_add(w_array, index, fds.get(), POLLOUT);
     }
     if (e_array != nullptr && zend::array_count(e_array) > 0) {
-        index = client_poll_add(e_array, index, fds, POLLHUP);
+        index = client_poll_add(e_array, index, fds.get(), POLLHUP);
     }
     if (index == 0) {
-        efree(fds);
+        fds.reset();
         php_swoole_fatal_error(E_WARNING, "no resource arrays were passed to select");
         RETURN_FALSE;
     }
 
     do {
-        retval = poll(fds, index, (int) (timeout * 1000));
+        retval = poll(fds.get(), index, (int) (timeout * 1000));
     } while (retval < 0 && errno == EINTR);
 
     if (retval == -1) {
-        efree(fds);
+        fds.reset();
         php_swoole_sys_error(E_WARNING, "unable to poll()");
         RETURN_FALSE;
     }
 
     if (r_array != nullptr && zend::array_count(r_array) > 0) {
-        client_poll_wait(r_array, fds, index, retval, POLLIN);
+        client_poll_wait(r_array, fds.get(), index, retval, POLLIN);
     }
     if (w_array != nullptr && zend::array_count(w_array) > 0) {
-        client_poll_wait(w_array, fds, index, retval, POLLOUT);
+        client_poll_wait(w_array, fds.get(), index, retval, POLLOUT);
     }
     if (e_array != nullptr && zend::array_count(e_array) > 0) {
-        client_poll_wait(e_array, fds, index, retval, POLLHUP);
+        client_poll_wait(e_array, fds.get(), index, retval, POLLHUP);
     }
-    efree(fds);
     RETURN_LONG(retval);
 }
 

@@ -367,7 +367,7 @@ static PHP_METHOD(swoole_client_coro, sendto) {
 
 static PHP_METHOD(swoole_client_coro, recvfrom) {
     zend_long length;
-    zval *address, *port;
+    zval *address, *port = nullptr;
 
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "lz/|z/", &length, &address, &port) == FAILURE) {
         RETURN_FALSE;
@@ -388,23 +388,25 @@ static PHP_METHOD(swoole_client_coro, recvfrom) {
         RETURN_FALSE;
     }
 
-    zend_string *retval = zend_string_alloc(length, false);
-    ssize_t n_bytes = socket->recvfrom(ZSTR_VAL(retval), length);
+    zend::Variable socket_guard(&client->zsocket);
+    zend::String buffer(zend_string_alloc(length, false), false);
+    ssize_t n_bytes = socket->recvfrom(buffer.val(), length);
     if (n_bytes < 0) {
-        zend_string_free(retval);
         php_swoole_socket_set_error_properties(ZEND_THIS, socket);
         RETURN_FALSE;
     } else {
-        zval_ptr_dtor(address);
-        ZVAL_STRING(address, socket->get_addr());
+        // Replacing an output can call PHP destructors that close this client.
+        zend::Variable peer_address(socket->get_addr());
+        const zend_long peer_port = socket->get_port();
+        peer_address.move_to(address);
         if (port) {
-            zval_ptr_dtor(port);
-            ZVAL_LONG(port, socket->get_port());
+            zend::Variable port_value;
+            ZVAL_LONG(port_value.ptr(), peer_port);
+            port_value.move_to(port);
         }
 
-        ZSTR_LEN(retval) = n_bytes;
-        ZSTR_VAL(retval)[ZSTR_LEN(retval)] = '\0';
-        RETURN_STR(retval);
+        buffer.truncate(n_bytes);
+        RETURN_STR(buffer.detach());
     }
 }
 
@@ -493,7 +495,6 @@ static PHP_METHOD(swoole_client_coro, recv) {
 
 static PHP_METHOD(swoole_client_coro, peek) {
     zend_long buf_len = SW_PHP_CLIENT_BUFFER_SIZE;
-    char *buf = nullptr;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
@@ -507,16 +508,15 @@ static PHP_METHOD(swoole_client_coro, peek) {
         RETURN_FALSE;
     }
 
-    buf = static_cast<char *>(emalloc((size_t) buf_len + 1));
-    auto ret = cli->peek(buf, buf_len);
+    zend::String buf(zend_string_alloc(static_cast<size_t>(buf_len), false), false);
+    auto ret = cli->peek(buf.val(), buf_len);
     if (ret < 0) {
         php_swoole_socket_set_error_properties(ZEND_THIS, cli);
-        efree(buf);
         RETURN_FALSE;
+    } else if (ret == 0) {
+        RETURN_EMPTY_STRING();
     } else {
-        buf[ret] = 0;
-        RETVAL_STRINGL(buf, ret);
-        efree(buf);
+        RETURN_STR(zend::string_recycle(buf.detach(), buf_len, ret));
     }
 }
 

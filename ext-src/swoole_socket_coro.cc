@@ -1412,18 +1412,16 @@ static PHP_METHOD(swoole_socket_coro, peek) {
 
     swoole_get_socket_coro(sock, ZEND_THIS);
 
-    zend_string *buf = zend_string_alloc(length, false);
+    zend::String buf(zend_string_alloc(length, false), false);
     SocketImpl::TimeoutSetter ts(sock->socket, timeout, SW_TIMEOUT_READ);
-    ssize_t bytes = sock->socket->peek(ZSTR_VAL(buf), length, (int) flags);
+    ssize_t bytes = sock->socket->peek(buf.val(), length, (int) flags);
     socket_coro_sync_properties(ZEND_THIS, sock);
     if (UNEXPECTED(bytes < 0)) {
-        zend_string_free(buf);
         RETURN_FALSE;
     } else if (UNEXPECTED(bytes == 0)) {
-        zend_string_free(buf);
         RETURN_EMPTY_STRING();
     } else {
-        RETURN_STR(zend::string_recycle(buf, length, bytes));
+        RETURN_STR(zend::string_recycle(buf.detach(), length, bytes));
     }
 }
 
@@ -1450,21 +1448,21 @@ static inline void socket_coro_recv(INTERNAL_FUNCTION_PARAMETERS, RecvMode type)
 
     swoole_get_socket_coro(sock, ZEND_THIS);
 
-    zend_string *buf = zend_string_alloc(length, false);
+    zend::String buf(zend_string_alloc(length, false), false);
     SocketImpl::TimeoutSetter ts(sock->socket, timeout, SW_TIMEOUT_READ);
     ssize_t bytes = -1;
     switch (type) {
     case SOCKET_RECV:
-        bytes = sock->socket->recv(ZSTR_VAL(buf), length);
+        bytes = sock->socket->recv(buf.val(), length);
         break;
     case SOCKET_RECV_ALL:
-        bytes = sock->socket->recv_all(ZSTR_VAL(buf), length);
+        bytes = sock->socket->recv_all(buf.val(), length);
         break;
     case SOCKET_RECV_LINE:
-        bytes = sock->socket->recv_line(ZSTR_VAL(buf), length);
+        bytes = sock->socket->recv_line(buf.val(), length);
         break;
     case SOCKET_RECV_WITH_BUFFER:
-        bytes = sock->socket->recv_with_buffer(ZSTR_VAL(buf), length);
+        bytes = sock->socket->recv_with_buffer(buf.val(), length);
         break;
     default:
         assert(0);
@@ -1472,13 +1470,11 @@ static inline void socket_coro_recv(INTERNAL_FUNCTION_PARAMETERS, RecvMode type)
     }
     socket_coro_sync_properties(ZEND_THIS, sock);
     if (UNEXPECTED(bytes < 0)) {
-        zend_string_free(buf);
         RETURN_FALSE;
     } else if (UNEXPECTED(bytes == 0)) {
-        zend_string_free(buf);
         RETURN_EMPTY_STRING();
     } else {
-        RETURN_STR(zend::string_recycle(buf, length, bytes));
+        RETURN_STR(zend::string_recycle(buf.detach(), length, bytes));
     }
 }
 
@@ -1790,12 +1786,11 @@ static PHP_METHOD(swoole_socket_coro, recvfrom) {
 
     swoole_get_socket_coro(sock, ZEND_THIS);
 
-    zend_string *buf = zend_string_alloc(SW_BUFFER_SIZE_BIG, false);
+    zend::String buf(zend_string_alloc(SW_BUFFER_SIZE_BIG, false), false);
     SocketImpl::TimeoutSetter ts(sock->socket, timeout, SW_TIMEOUT_READ);
-    ssize_t bytes = sock->socket->recvfrom(ZSTR_VAL(buf), SW_BUFFER_SIZE_BIG);
+    ssize_t bytes = sock->socket->recvfrom(buf.val(), SW_BUFFER_SIZE_BIG);
     socket_coro_sync_properties(ZEND_THIS, sock);
     if (bytes < 0) {
-        zend_string_free(buf);
         RETURN_FALSE;
     }
 
@@ -1805,12 +1800,10 @@ static PHP_METHOD(swoole_socket_coro, recvfrom) {
     zend::array_set(peername, known_strings.Port, sock->socket->get_port());
 
     if (bytes == 0) {
-        zend_string_free(buf);
         RETURN_EMPTY_STRING();
     } else {
-        ZSTR_LEN(buf) = bytes;
-        ZSTR_VAL(buf)[bytes] = 0;
-        RETURN_STR(buf);
+        buf.truncate(bytes);
+        RETURN_STR(buf.detach());
     }
 }
 

@@ -1057,16 +1057,16 @@ bool swoole_http2_server_goaway(HttpContext *ctx, zend_long error_code, zend_str
         return false;
     }
     size_t length = SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_GOAWAY_SIZE + debug_data_len;
-    char *frame = (char *) ecalloc(1, length);
+    zend::MemoryPtr<char[]> frame(static_cast<char *>(ecalloc(1, length)));
     uint32_t last_stream_id = client->last_stream_id;
-    Http2::set_frame_header(frame, SW_HTTP2_TYPE_GOAWAY, SW_HTTP2_GOAWAY_SIZE + debug_data_len, SW_HTTP2_FLAG_NONE, 0);
-    *(uint32_t *) (frame + SW_HTTP2_FRAME_HEADER_SIZE) = htonl(last_stream_id);
-    *(uint32_t *) (frame + SW_HTTP2_FRAME_HEADER_SIZE + 4) = htonl(error_code);
+    Http2::set_frame_header(
+        frame.get(), SW_HTTP2_TYPE_GOAWAY, SW_HTTP2_GOAWAY_SIZE + debug_data_len, SW_HTTP2_FLAG_NONE, 0);
+    *(uint32_t *) (frame.get() + SW_HTTP2_FRAME_HEADER_SIZE) = htonl(last_stream_id);
+    *(uint32_t *) (frame.get() + SW_HTTP2_FRAME_HEADER_SIZE + 4) = htonl(error_code);
     if (debug_data_len > 0) {
-        memcpy(frame + SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_GOAWAY_SIZE, debug_data, debug_data_len);
+        memcpy(frame.get() + SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_GOAWAY_SIZE, debug_data, debug_data_len);
     }
-    bool rv = ctx->send(ctx, frame, length);
-    efree(frame);
+    bool rv = ctx->send(ctx, frame.get(), length);
     if (rv) {
         client->shutting_down = true;
     }

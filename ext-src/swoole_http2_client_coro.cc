@@ -1799,10 +1799,10 @@ ssize_t Client::build_header(zval *zrequest, SocketImpl *socket, String *&buffer
             header_buffer->clear();
             header_buffer->append(ZSTR_VAL(key), ZSTR_LEN(key));
             header_buffer->append("=", 1);
-            char *encoded_value = php_swoole_url_encode(str_value.val(), str_value.len(), &encoded_value_len);
+            zend::MemoryPtr<char> encoded_value(
+                php_swoole_url_encode(str_value.val(), str_value.len(), &encoded_value_len));
             if (encoded_value) {
-                header_buffer->append(encoded_value, encoded_value_len);
-                efree(encoded_value);
+                header_buffer->append(encoded_value.get(), encoded_value_len);
                 headers.add(ZEND_STRL("cookie"), header_buffer->str, header_buffer->length);
             }
         }
@@ -2176,19 +2176,19 @@ bool Client::send_goaway_frame(zend_long error_code, const char *debug_data, siz
         return false;
     }
     size_t length = SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_GOAWAY_SIZE + debug_data_len;
-    auto frame = (char *) ecalloc(1, length);
-    Http2::set_frame_header(frame, SW_HTTP2_TYPE_GOAWAY, SW_HTTP2_GOAWAY_SIZE + debug_data_len, SW_HTTP2_FLAG_NONE, 0);
-    *(uint32_t *) (frame + SW_HTTP2_FRAME_HEADER_SIZE) = htonl(last_stream_id);
-    *(uint32_t *) (frame + SW_HTTP2_FRAME_HEADER_SIZE + 4) = htonl(error_code);
+    zend::MemoryPtr<char[]> frame(static_cast<char *>(ecalloc(1, length)));
+    Http2::set_frame_header(
+        frame.get(), SW_HTTP2_TYPE_GOAWAY, SW_HTTP2_GOAWAY_SIZE + debug_data_len, SW_HTTP2_FLAG_NONE, 0);
+    *(uint32_t *) (frame.get() + SW_HTTP2_FRAME_HEADER_SIZE) = htonl(last_stream_id);
+    *(uint32_t *) (frame.get() + SW_HTTP2_FRAME_HEADER_SIZE + 4) = htonl(error_code);
     if (debug_data_len > 0) {
-        memcpy(frame + SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_GOAWAY_SIZE, debug_data, debug_data_len);
+        memcpy(frame.get() + SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_GOAWAY_SIZE, debug_data, debug_data_len);
     }
     swoole_http2_send_trace_log("[" SW_ECHO_RED "] last-sid=%u, error-code=" ZEND_LONG_FMT,
                                 Http2::get_type(SW_HTTP2_TYPE_GOAWAY),
                                 last_stream_id,
                                 error_code);
-    bool ret = send(frame, length);
-    efree(frame);
+    bool ret = send(frame.get(), length);
     return ret;
 }
 

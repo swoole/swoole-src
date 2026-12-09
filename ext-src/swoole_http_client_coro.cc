@@ -1594,7 +1594,6 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
         buffer->append(ZEND_STRL("Cookie: "));
         int n_cookie = zend::array_count(zcookies);
         int i = 0;
-        char *encoded_value;
 
         SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zcookies), key, keylen, keytype, zvalue) {
             i++;
@@ -1614,10 +1613,10 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
             buffer->append("=", 1);
 
             size_t encoded_value_len;
-            encoded_value = php_swoole_url_encode(str_value.val(), str_value.len(), &encoded_value_len);
+            zend::MemoryPtr<char> encoded_value(
+                php_swoole_url_encode(str_value.val(), str_value.len(), &encoded_value_len));
             if (encoded_value) {
-                buffer->append(encoded_value, encoded_value_len);
-                efree(encoded_value);
+                buffer->append(encoded_value.get(), encoded_value_len);
             }
             if (i < n_cookie) {
                 buffer->append("; ", 2);

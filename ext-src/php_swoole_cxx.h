@@ -24,6 +24,7 @@
 #include "swoole_util.h"
 
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -422,12 +423,20 @@ class String {
         return result;
     }
 
+    // @ownership MUTATE  Shorten a uniquely owned, non-interned string in place,
+    // including its NUL terminator. Never grows or reallocates the buffer.
+    void truncate(size_t length) noexcept {
+        ZEND_ASSERT(str && !ZSTR_IS_INTERNED(str) && GC_REFCOUNT(str) == 1);
+        ZEND_ASSERT(length <= ZSTR_LEN(str));
+        ZSTR_LEN(str) = length;
+        ZSTR_VAL(str)[length] = '\0';
+    }
+
     void rtrim() {
         size_t trimmed_len = swoole::rtrim(static_cast<const char *>(val()), len());
         if (trimmed_len < len()) {
             str = zend_string_separate(str, false);
-            ZSTR_LEN(str) = trimmed_len;
-            ZSTR_VAL(str)[trimmed_len] = '\0';
+            truncate(trimmed_len);
         }
     }
 
@@ -645,11 +654,13 @@ class Variable {
     zval value;
 
     Variable() {
-        value = {};
+        value.value.ptr = nullptr;
+        ZVAL_UNDEF(&value);
     }
 
-    Variable(zval *zvalue) {
-        assign(zvalue);
+    // @ownership BORROW  Keep an independent reference; the caller keeps its value.
+    Variable(const zval *zvalue) {
+        ZVAL_COPY(&value, zvalue);
     }
 
     Variable(const char *str, size_t l_str) {
@@ -664,38 +675,69 @@ class Variable {
         ZVAL_STRINGL(&value, str.c_str(), str.length());
     }
 
-    Variable(const Variable &&src) noexcept {
-        value = src.value;
-        add_ref();
-    }
+    Variable(const Variable &src) noexcept : Variable(&src.value) {}
 
     Variable(Variable &&src) noexcept {
-        value = src.value;
+        ZVAL_COPY_VALUE(&value, &src.value);
         src.reset();
     }
 
-    Variable &operator=(zval *zvalue) {
+    Variable &operator=(const zval *zvalue) {
         assign(zvalue);
         return *this;
     }
 
     Variable &operator=(const Variable &src) {
-        value = src.value;
-        add_ref();
+        assign(&src.value);
         return *this;
     }
 
-    void assign(zval *zvalue) {
-        value = *zvalue;
-        add_ref();
+    Variable &operator=(Variable &&src) noexcept {
+        src.move_to(&value);
+        return *this;
+    }
+
+    // @ownership BORROW  Retain the replacement before releasing the old value,
+    // including when the source is an element of the old array. Self-assignment is a no-op.
+    void assign(const zval *zvalue) {
+        if (zvalue == &value) {
+            return;
+        }
+        zval previous;
+        ZVAL_COPY_VALUE(&previous, &value);
+        ZVAL_COPY(&value, zvalue);
+        i_zval_ptr_dtor(&previous);
     }
 
     zval *ptr() {
         return &value;
     }
 
-    void reset() {
+    // @ownership TRANSFER  Forget the value after its reference has been transferred.
+    // This does not destroy it. Use release() to discard an owned value instead.
+    void reset() noexcept {
         ZVAL_UNDEF(&value);
+    }
+
+    // @ownership RELEASE  Destroy the owned value and leave an empty, reusable wrapper.
+    void release() {
+        zval previous;
+        ZVAL_COPY_VALUE(&previous, &value);
+        reset();
+        i_zval_ptr_dtor(&previous);
+    }
+
+    // @ownership TRANSFER  Replace an initialized output zval without retaining
+    // an extra reference. Empty this wrapper before destroying the output's old value.
+    void move_to(zval *target) noexcept {
+        if (target == &value) {
+            return;
+        }
+        zval previous;
+        ZVAL_COPY_VALUE(&previous, target);
+        ZVAL_COPY_VALUE(target, &value);
+        reset();
+        i_zval_ptr_dtor(&previous);
     }
 
     void add_ref() {
@@ -707,9 +749,24 @@ class Variable {
     }
 
     ~Variable() {
-        zval_ptr_dtor(&value);
+        i_zval_ptr_dtor(&value);
     }
 };
+
+// @ownership ADOPT  Free raw Zend-allocated storage without an extra allocation
+// or a stored function pointer. This deleter does not run C++ object destructors.
+struct MemoryDeleter {
+    template <typename T>
+    // @ownership RELEASE  Accept only trivial objects in Zend-allocated storage.
+    void operator()(T *value) const noexcept {
+        static_assert(std::is_trivially_destructible<T>::value, "Zend memory must contain trivial objects");
+        efree(value);
+    }
+};
+
+// Move-only owner of emalloc/ecalloc storage; use get() to borrow and release() to transfer.
+template <typename T>
+using MemoryPtr = std::unique_ptr<T, MemoryDeleter>;
 
 class CharPtr {
   private:

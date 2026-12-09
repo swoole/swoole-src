@@ -707,20 +707,18 @@ static int multipart_body_process_header(multipart_parser *p) {
             return ret;
         }
 
-        zval tmp_array;
-        array_init(&tmp_array);
-        swoole_http_parse_cookie(&tmp_array, at + offset, length - offset);
+        zend::Variable parameters;
+        array_init(parameters.ptr());
+        swoole_http_parse_cookie(parameters.ptr(), at + offset, length - offset);
 
         zval *zform_name;
-        if (!(zform_name = zend::array_get(&tmp_array, known_strings.Name))) {
-            zval_ptr_dtor(&tmp_array);
+        if (!(zform_name = zend::array_get(parameters.ptr(), known_strings.Name))) {
             return ret;
         }
 
         if (Z_STRLEN_P(zform_name) >= SW_HTTP_FORM_KEYLEN) {
             swoole_warning("form_name[%s] is too large", Z_STRVAL_P(zform_name));
             ret = -1;
-            zval_ptr_dtor(&tmp_array);
             return ret;
         }
 
@@ -730,13 +728,12 @@ static int multipart_body_process_header(multipart_parser *p) {
 
         ctx->multipart->field_name = zend_string_init(tmp, value_len, false);
 
-        zval *zfilename = zend::array_get(&tmp_array, known_strings.Filename);
+        zval *zfilename = zend::array_get(parameters.ptr(), known_strings.Filename);
         // Upload file
         if (zfilename) {
             if (Z_STRLEN_P(zfilename) >= SW_HTTP_FORM_KEYLEN) {
                 swoole_warning("filename[%s] is too large", Z_STRVAL_P(zfilename));
                 ret = -1;
-                zval_ptr_dtor(&tmp_array);
                 return ret;
             }
             ctx->multipart->is_file = 1;
@@ -768,7 +765,6 @@ static int multipart_body_process_header(multipart_parser *p) {
                 zend::array_set(z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_OK));
             }
         }
-        zval_ptr_dtor(&tmp_array);
     } else if (SW_STRCASEEQ(header_name_ptr, header_len, "content-type")) {
         if (!Z_ISUNDEF(ctx->multipart->file)) {
             zval *z_multipart_header = &ctx->multipart->file;

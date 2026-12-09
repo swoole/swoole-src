@@ -70,7 +70,10 @@ def collect():
         for name, documented in list_functions(header).items():
             if not documented:
                 gaps.add(f"{header}:{name}:doc")
-            if not re.search(r"(?<![\w])" + re.escape(name) + r"\b", tests):
+            # ctags spells operators as "operator ()"; C++ permits "operator()".
+            # A word boundary cannot follow ')' or other operator punctuation.
+            reference = r"\s*".join(re.escape(part) for part in name.split())
+            if not re.search(r"(?<![\w])" + reference + r"(?![\w])", tests):
                 gaps.add(f"{header}:{name}:test")
     return gaps
 
