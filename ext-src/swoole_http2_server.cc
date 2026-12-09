@@ -2115,10 +2115,7 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
             ctx->request.path =
                 v_str ? zend_string_init((char *) nv.value, nv.valuelen, false) : zend_string_copy(zstr_path);
             zend::array_set_adopt(zserver, known_strings.RequestUri, zstr_path);
-            // path_info should be decoded
-            zstr_path = zend_string_dup(zstr_path, false);
-            ZSTR_LEN(zstr_path) = php_url_decode(ZSTR_VAL(zstr_path), ZSTR_LEN(zstr_path));
-            zend::array_set_adopt(zserver, known_strings.PathInfo, zstr_path);
+            zend::array_set_adopt(zserver, known_strings.PathInfo, swoole::http::decode_path(zstr_path));
         } else if (SW_STRCASEEQ((char *) nv.name + 1, nv.namelen - 1, "authority")) {
             zval *zheader = zend::object_array(&ctx->request.zobject, request_properties.header);
             zend::array_set(zheader, known_strings.Host, (char *) nv.value, nv.valuelen);
