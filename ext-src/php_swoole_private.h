@@ -565,17 +565,6 @@ void sw_php_print_backtrace(zend_long cid = 0,
                             zval *return_value = nullptr);
 void sw_php_print_backtrace_impl(int skip_last = 1, int options = 0, int limit = 0, bool include_main = false);
 
-//----------------------------------Constant API------------------------------------
-
-#define SW_REGISTER_NULL_CONSTANT(name) REGISTER_NULL_CONSTANT(name, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_BOOL_CONSTANT(name, value) REGISTER_BOOL_CONSTANT(name, value, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_LONG_CONSTANT(name, value) REGISTER_LONG_CONSTANT(name, value, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_DOUBLE_CONSTANT(name, value) REGISTER_DOUBLE_CONSTANT(name, value, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_STRING_CONSTANT(name, value)                                                                       \
-    REGISTER_STRING_CONSTANT(name, (char *) value, CONST_CS | CONST_PERSISTENT)
-#define SW_REGISTER_STRINGL_CONSTANT(name, value)                                                                      \
-    REGISTER_STRINGL_CONSTANT(name, (char *) value, CONST_CS | CONST_PERSISTENT)
-
 //----------------------------------Number API-----------------------------------
 
 #define sw_php_math_round(value, places, mode) _php_math_round(value, places, mode)

@@ -1856,12 +1856,40 @@ static inline void print_error(zend_object *exception, int severity) {
 }
 
 // Registers a persistent, case-sensitive constant for the Swoole module. Call from MINIT only.
+// Integer and enum values use the same zend_long conversion as REGISTER_LONG_CONSTANT;
+// bool and floating-point values keep their PHP types. nullptr registers null.
+// String values are copied into persistent storage; the caller keeps its buffer.
 static inline void add_constant(const char *name, zend_long value) {
     zend_register_long_constant(name, strlen(name), value, CONST_CS | CONST_PERSISTENT, sw_module_number());
 }
 
+template <
+    typename T,
+    std::enable_if_t<(std::is_integral<T>::value && !std::is_same<T, bool>::value) || std::is_enum<T>::value, int> = 0>
+static inline void add_constant(const char *name, T value) {
+    add_constant(name, static_cast<zend_long>(value));
+}
+
+static inline void add_constant(const char *name, bool value) {
+    zend_register_bool_constant(name, strlen(name), value, CONST_CS | CONST_PERSISTENT, sw_module_number());
+}
+
+template <typename T, std::enable_if_t<std::is_floating_point<T>::value, int> = 0>
+static inline void add_constant(const char *name, T value) {
+    zend_register_double_constant(
+        name, strlen(name), static_cast<double>(value), CONST_CS | CONST_PERSISTENT, sw_module_number());
+}
+
+static inline void add_constant(const char *name, std::nullptr_t) {
+    zend_register_null_constant(name, strlen(name), CONST_CS | CONST_PERSISTENT, sw_module_number());
+}
+
+static inline void add_constant(const char *name, const char *value, size_t length) {
+    zend_register_stringl_constant(name, strlen(name), value, length, CONST_CS | CONST_PERSISTENT, sw_module_number());
+}
+
 static inline void add_constant(const char *name, const char *value) {
-    zend_register_string_constant(name, strlen(name), value, CONST_CS | CONST_PERSISTENT, sw_module_number());
+    add_constant(name, value, strlen(value));
 }
 
 //-----------------------------------namespace end--------------------------------------------

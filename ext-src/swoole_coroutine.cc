@@ -1065,12 +1065,12 @@ void php_swoole_coroutine_minit(int module_number) {
     SW_INIT_CLASS_ENTRY_BASE(
         swoole_coroutine_context, "Swoole\\Coroutine\\Context", "Co\\Context", nullptr, spl_ce_ArrayObject);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DEFAULT_MAX_CORO_NUM", SW_DEFAULT_MAX_CORO_NUM);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_CORO_MAX_NUM_LIMIT", Coroutine::MAX_NUM_LIMIT);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_CORO_INIT", Coroutine::STATE_INIT);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_CORO_WAITING", Coroutine::STATE_WAITING);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_CORO_RUNNING", Coroutine::STATE_RUNNING);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_CORO_END", Coroutine::STATE_END);
+    zend::add_constant("SWOOLE_DEFAULT_MAX_CORO_NUM", SW_DEFAULT_MAX_CORO_NUM);
+    zend::add_constant("SWOOLE_CORO_MAX_NUM_LIMIT", Coroutine::MAX_NUM_LIMIT);
+    zend::add_constant("SWOOLE_CORO_INIT", Coroutine::STATE_INIT);
+    zend::add_constant("SWOOLE_CORO_WAITING", Coroutine::STATE_WAITING);
+    zend::add_constant("SWOOLE_CORO_RUNNING", Coroutine::STATE_RUNNING);
+    zend::add_constant("SWOOLE_CORO_END", Coroutine::STATE_END);
 
     // prohibit exit in coroutine
     SW_INIT_CLASS_ENTRY_EX(
@@ -1095,8 +1095,8 @@ void php_swoole_coroutine_minit(int module_number) {
                             zend_get_std_object_handlers());
     swoole_coroutine_timeout_exception_ce->ce_flags |= ZEND_ACC_FINAL;
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_EXIT_IN_COROUTINE", SW_EXIT_IN_COROUTINE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_EXIT_IN_SERVER", SW_EXIT_IN_SERVER);
+    zend::add_constant("SWOOLE_EXIT_IN_COROUTINE", SW_EXIT_IN_COROUTINE);
+    zend::add_constant("SWOOLE_EXIT_IN_SERVER", SW_EXIT_IN_SERVER);
 
     if (SWOOLE_G(cli)) {
 #if PHP_VERSION_ID < 80400

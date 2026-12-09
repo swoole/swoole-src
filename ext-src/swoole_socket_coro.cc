@@ -754,10 +754,10 @@ void php_swoole_socket_coro_minit(int module_number) {
         socket_coro_register_constants(module_number);
     }
 #ifdef ECANCELED
-    SW_REGISTER_LONG_CONSTANT("SOCKET_ECANCELED", ECANCELED);
+    zend::add_constant("SOCKET_ECANCELED", ECANCELED);
 #endif
 #ifdef TCP_INFO
-    SW_REGISTER_LONG_CONSTANT("TCP_INFO", TCP_INFO);
+    zend::add_constant("TCP_INFO", TCP_INFO);
 #endif
 }
 

@@ -106,10 +106,10 @@ void php_swoole_timer_minit(int module_number) {
                       "swoole_timer_clear_all",
                       arginfo_swoole_timer_clear_all);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TIMER_MIN_MS", SW_TIMER_MIN_MS);
-    SW_REGISTER_DOUBLE_CONSTANT("SWOOLE_TIMER_MIN_SEC", SW_TIMER_MIN_SEC);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TIMER_MAX_MS", SW_TIMER_MAX_MS);
-    SW_REGISTER_DOUBLE_CONSTANT("SWOOLE_TIMER_MAX_SEC", SW_TIMER_MAX_SEC);
+    zend::add_constant("SWOOLE_TIMER_MIN_MS", SW_TIMER_MIN_MS);
+    zend::add_constant("SWOOLE_TIMER_MIN_SEC", SW_TIMER_MIN_SEC);
+    zend::add_constant("SWOOLE_TIMER_MAX_MS", SW_TIMER_MAX_MS);
+    zend::add_constant("SWOOLE_TIMER_MAX_SEC", SW_TIMER_MAX_SEC);
 }
 
 void php_swoole_timer_rshutdown() {
