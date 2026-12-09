@@ -42,6 +42,22 @@ Event::defer(function () {
 Event::wait();
 Assert::null($cycleRef->get(), 'cleared cycle callback must be released with the event loop');
 
+// So are a replaced cycle callback and its replacement.
+$old = function () {};
+$new = function () {};
+$oldRef = WeakReference::create($old);
+$newRef = WeakReference::create($new);
+Assert::true(Event::cycle($old));
+unset($old);
+Event::defer(function () use (&$new) {
+    Event::cycle($new);
+    $new = null;
+    Event::exit();
+});
+Event::wait();
+Assert::null($oldRef->get(), 'replaced cycle callback must be released with the event loop');
+Assert::null($newRef->get(), 'replacement cycle callback must be released with the event loop');
+
 // The same descriptor can be registered with the next event loop.
 Assert::notSame(Event::add($a, function () {}), false);
 Assert::true(Event::isset($a));
