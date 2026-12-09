@@ -142,9 +142,9 @@ static sw_inline int socket_coro_public_error_code(int code);
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "must call constructor first");                                   \
     }                                                                                                                  \
     if (UNEXPECTED(_sock->socket->is_closed())) {                                                                      \
-        zend_update_property_long(                                                                                     \
-            swoole_socket_coro_ce, Z_OBJ_P(_zobject), ZEND_STRL("errCode"), socket_coro_public_error_code(EBADF));     \
-        zend_update_property_string(swoole_socket_coro_ce, Z_OBJ_P(_zobject), ZEND_STRL("errMsg"), strerror(EBADF));   \
+        zend::object_update(                                                                                           \
+            _zobject, known_strings.ErrCode, static_cast<zend_long>(socket_coro_public_error_code(EBADF)));            \
+        zend::object_update(_zobject, known_strings.ErrMsg, strerror(EBADF));                                          \
         RETURN_FALSE;                                                                                                  \
     }
 
@@ -786,22 +786,18 @@ static sw_inline int socket_coro_public_error_code(int code) {
 }
 
 static sw_inline void socket_coro_sync_properties(const zval *zobject, const SocketObject *sock) {
-    zend_update_property_long(swoole_socket_coro_ce,
-                              Z_OBJ_P(zobject),
-                              ZEND_STRL("errCode"),
-                              socket_coro_public_error_code(sock->socket->errCode));
-    zend_update_property_string(swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("errMsg"), sock->socket->errMsg);
+    zend::object_update(
+        zobject, known_strings.ErrCode, static_cast<zend_long>(socket_coro_public_error_code(sock->socket->errCode)));
+    zend::object_update(zobject, known_strings.ErrMsg, sock->socket->errMsg);
 }
 
 static void sw_inline socket_coro_init(const zval *zobject, const SocketObject *sock) {
     sock->socket->set_zero_copy(true);
     sock->socket->set_buffer_allocator(sw_zend_string_allocator());
     zend::object_set(zobject, known_strings.Fd, sock->socket->get_fd());
-    zend_update_property_long(
-        swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("domain"), sock->socket->get_sock_domain());
+    zend::object_update(zobject, known_strings.Domain, static_cast<zend_long>(sock->socket->get_sock_domain()));
     zend::object_set(zobject, known_strings.Type, sock->socket->get_sock_type());
-    zend_update_property_long(
-        swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("protocol"), sock->socket->get_sock_protocol());
+    zend::object_update(zobject, known_strings.Protocol, static_cast<zend_long>(sock->socket->get_sock_protocol()));
 }
 
 SW_API zend_object *php_swoole_dup_socket(swSocketFd fd, swSocketType type) {
@@ -836,8 +832,8 @@ SW_API zend_object *php_swoole_create_socket(swSocketType type) {
 SW_API void php_swoole_socket_set_error_properties(const zval *zobject, int code, const char *msg) {
     code = socket_coro_public_error_code(code);
     swoole_set_last_error(code);
-    zend_update_property_long(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("errCode"), code);
-    zend_update_property_string(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("errMsg"), msg);
+    zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(code));
+    zend::object_update(zobject, known_strings.ErrMsg, msg);
 }
 
 SW_API void php_swoole_socket_set_error_properties(const zval *zobject, int code) {

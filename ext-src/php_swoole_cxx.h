@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 namespace zend {
 
@@ -153,6 +154,24 @@ struct KnownStrings {
     zend_string *Upgrade;
     zend_string *UploadContentLength;
     zend_string *Http2;
+    zend_string *ErrCode;
+    zend_string *Reuse;
+    zend_string *ReuseCount;
+    zend_string *Connected;
+    zend_string *ErrMsg;
+    zend_string *Domain;
+    zend_string *Protocol;
+    zend_string *StatusCode;
+    zend_string *Body;
+    zend_string *SetCookieHeaders;
+    zend_string *Stats;
+    zend_string *ServerLastStreamId;
+    zend_string *StreamId;
+    zend_string *WorkerId;
+    zend_string *SourceWorkerId;
+    zend_string *ReactorId;
+    zend_string *TaskId;
+    zend_string *TaskWorkerId;
 };
 
 extern KnownStrings known_strings;
@@ -1042,6 +1061,17 @@ static inline void array_set_adopt(zval *arg, const char *key, size_t l_key, zva
     add_assoc_zval_ex(arg, key, l_key, zvalue);
 }
 
+// @ownership ADOPT  The array takes the value's reference without incrementing it.
+static inline void array_set_adopt(zval *arg, zend_string *key, zval *value) {
+    zend_hash_update(Z_ARRVAL_P(arg), key, value);
+}
+
+static inline void array_set_adopt(zval *arg, zend_string *key, zend_string *value) {
+    zval tmp;
+    ZVAL_STR(&tmp, value);
+    array_set_adopt(arg, key, &tmp);
+}
+
 // @ownership BORROW  Returns the element count. The caller guarantees arg is a
 // non-NULL array zval; no checks are performed (replaces php_swoole_array_length).
 static inline uint32_t array_count(const zval *arg) {
@@ -1412,6 +1442,19 @@ static inline bool object_set(const zval *obj, zend_string *name, T value) {
     return object_set(Z_OBJ_P(obj), name, value);
 }
 
+// Match floating-point arguments exactly so integer calls still select the zend_long overload.
+template <typename T, typename std::enable_if<std::is_floating_point<T>::value, int>::type = 0>
+static inline bool object_set(zend_object *obj, zend_string *name, T value) {
+    zval tmp;
+    ZVAL_DOUBLE(&tmp, value);
+    return object_write(obj, name, &tmp);
+}
+
+template <typename T, typename std::enable_if<std::is_floating_point<T>::value, int>::type = 0>
+static inline bool object_set(const zval *obj, zend_string *name, T value) {
+    return object_set(Z_OBJ_P(obj), name, value);
+}
+
 static inline bool object_set(zend_object *obj, zend_string *name, std::nullptr_t) {
     zval tmp;
     ZVAL_NULL(&tmp);
@@ -1461,6 +1504,60 @@ static inline bool object_set(zend_object *obj, zend_string *name, zend_string *
 
 static inline bool object_set(const zval *obj, zend_string *name, zend_string *value) {
     return object_set(Z_OBJ_P(obj), name, value);
+}
+
+// @ownership BORROW  Write through Zend's property handlers using the object's actual class as scope.
+// Unlike object_set(), this preserves hooks, __set and readonly checks. The caller keeps value;
+// the engine takes any reference it needs. Return false when a handler or type check throws.
+static inline bool object_update(const zval *obj, zend_string *name, zval *value) {
+    zend_update_property_ex(Z_OBJCE_P(obj), Z_OBJ_P(obj), name, value);
+    return !EG(exception);
+}
+
+template <typename T, typename std::enable_if<std::is_arithmetic<T>::value, int>::type = 0>
+static inline bool object_update(const zval *obj, zend_string *name, T value) {
+    zval tmp;
+    if (std::is_same<T, bool>::value) {
+        ZVAL_BOOL(&tmp, value);
+    } else if (std::is_floating_point<T>::value) {
+        ZVAL_DOUBLE(&tmp, value);
+    } else {
+        ZVAL_LONG(&tmp, static_cast<zend_long>(value));
+    }
+    return object_update(obj, name, &tmp);
+}
+
+static inline bool object_update(const zval *obj, zend_string *name, std::nullptr_t) {
+    zval tmp;
+    ZVAL_NULL(&tmp);
+    return object_update(obj, name, &tmp);
+}
+
+static inline bool object_update(const zval *obj, zend_string *name, zend_string *value) {
+    zval tmp;
+    ZVAL_STR(&tmp, value);
+    return object_update(obj, name, &tmp);
+}
+
+static inline bool object_update(const zval *obj, zend_string *name, const char *value, size_t length) {
+    zval tmp;
+    ZVAL_STRINGL(&tmp, value, length);
+    bool success = object_update(obj, name, &tmp);
+    zval_ptr_dtor(&tmp);
+    return success;
+}
+
+static inline bool object_update(const zval *obj, zend_string *name, const char *value) {
+    return object_update(obj, name, value, strlen(value));
+}
+
+// The char-name variant retains engine semantics; hot literal names should use known_strings fields.
+template <typename... Args>
+static inline bool object_update(const zval *obj, const char *name, size_t length, Args &&...args) {
+    zend_string *key = zend_string_init(name, length, false);
+    bool success = object_update(obj, key, std::forward<Args>(args)...);
+    zend_string_release(key);
+    return success;
 }
 
 // @ownership BORROW  Returns a persistent pointer into the object's property

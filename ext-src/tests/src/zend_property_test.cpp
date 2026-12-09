@@ -131,6 +131,85 @@ TEST(ZendProperty, WriteRefcountOwnership) {
     zval_ptr_dtor(&value);
 }
 
+TEST(ZendProperty, ObjectSetFloatingPointKeepsIntegerAndBooleanTypes) {
+    ZvalGuard obj;
+    new_object(obj.ptr(), base_class());
+    ZstrGuard key("plain");
+    ASSERT_TRUE(zend::object_set(obj.ptr(), key.get(), 1.25));
+    EXPECT_EQ(Z_TYPE_P(zend::object_get(obj.ptr(), key.get())), IS_DOUBLE);
+    EXPECT_DOUBLE_EQ(Z_DVAL_P(zend::object_get(obj.ptr(), key.get())), 1.25);
+    ASSERT_TRUE(zend::object_set(Z_OBJ_P(obj.ptr()), key.get(), 2.5f));
+    EXPECT_DOUBLE_EQ(Z_DVAL_P(zend::object_get(obj.ptr(), key.get())), 2.5);
+    ASSERT_TRUE(zend::object_set(obj.ptr(), key.get(), 7));
+    EXPECT_EQ(Z_TYPE_P(zend::object_get(obj.ptr(), key.get())), IS_LONG);
+    ASSERT_TRUE(zend::object_set(obj.ptr(), key.get(), true));
+    EXPECT_EQ(Z_TYPE_P(zend::object_get(obj.ptr(), key.get())), IS_TRUE);
+}
+
+TEST(ZendProperty, ObjectUpdateCopiesValuesAndKeepsScalarTypes) {
+    ZvalGuard obj;
+    new_object(obj.ptr(), base_class());
+    ZstrGuard key("plain");
+    ZvalGuard value;
+    ZVAL_STRING(value.ptr(), "owned by test");
+    ASSERT_TRUE(zend::object_update(obj.ptr(), key.get(), value.ptr()));
+    EXPECT_ZVAL_REFCOUNT(value.ptr(), 2);
+    ASSERT_TRUE(zend::object_update(obj.ptr(), key.get(), 1.25));
+    EXPECT_ZVAL_REFCOUNT(value.ptr(), 1);
+    EXPECT_EQ(Z_TYPE_P(zend::object_get(obj.ptr(), key.get())), IS_DOUBLE);
+    EXPECT_DOUBLE_EQ(Z_DVAL_P(zend::object_get(obj.ptr(), key.get())), 1.25);
+    ASSERT_TRUE(zend::object_update(obj.ptr(), key.get(), true));
+    EXPECT_EQ(Z_TYPE_P(zend::object_get(obj.ptr(), key.get())), IS_TRUE);
+    ASSERT_TRUE(zend::object_update(obj.ptr(), key.get(), 7));
+    EXPECT_EQ(Z_TYPE_P(zend::object_get(obj.ptr(), key.get())), IS_LONG);
+    ASSERT_TRUE(zend::object_update(obj.ptr(), key.get(), nullptr));
+    EXPECT_EQ(Z_TYPE_P(zend::object_get(obj.ptr(), key.get())), IS_NULL);
+    ZstrGuard text("borrowed");
+    ASSERT_TRUE(zend::object_update(obj.ptr(), key.get(), text.get()));
+    EXPECT_ZSTR_REFCOUNT(text.get(), 2);
+    ASSERT_TRUE(zend::object_update(obj.ptr(), key.get(), "a\0b", 3));
+    EXPECT_ZSTR_REFCOUNT(text.get(), 1);
+    EXPECT_EQ(Z_STRLEN_P(zend::object_get(obj.ptr(), key.get())), 3u);
+    EXPECT_EQ(memcmp(Z_STRVAL_P(zend::object_get(obj.ptr(), key.get())), "a\0b", 3), 0);
+    ASSERT_TRUE(zend::object_update(obj.ptr(), ZEND_STRL("plain"), "literal"));
+    EXPECT_STREQ(Z_STRVAL_P(zend::object_get(obj.ptr(), key.get())), "literal");
+}
+
+TEST(ZendProperty, ObjectUpdateUsesActualClassScopeAndMagicSetter) {
+    define_class("class ZpUpdateParent { private $parentValue = 1; }", "ZpUpdateParent");
+    auto *ce = define_class("class ZpUpdateChild extends ZpUpdateParent {"
+                            " private $childValue = 0; public $seen = [];"
+                            " public function __set($name, $value) { $this->seen[$name] = $value; } }",
+                            "ZpUpdateChild");
+    ZvalGuard obj;
+    new_object(obj.ptr(), ce);
+    ASSERT_TRUE(zend::object_update(obj.ptr(), ZEND_STRL("childValue"), 9));
+    EXPECT_EQ(zend::object_get_long(obj.ptr(), ZEND_STRL("childValue")), 9);
+    ASSERT_TRUE(zend::object_update(obj.ptr(), ZEND_STRL("parentValue"), 11));
+    zval *seen = zend::object_get(obj.ptr(), ZEND_STRL("seen"));
+    ASSERT_EQ(Z_TYPE_P(seen), IS_ARRAY);
+    zval *parent_value = zend::array_get(seen, ZEND_STRL("parentValue"));
+    ASSERT_NE(parent_value, nullptr);
+    EXPECT_EQ(Z_LVAL_P(parent_value), 11);
+}
+
+#if PHP_VERSION_ID >= 80400
+TEST(ZendProperty, ObjectUpdateRunsVirtualPropertySetter) {
+    define_class("class ZpUpdateHookBase { public $value = null; }", "ZpUpdateHookBase");
+    auto *ce = define_class("class ZpUpdateHookChild extends ZpUpdateHookBase {"
+                            " public $seen = null;"
+                            " public $value { get => $this->seen; set { $this->seen = $value; } } }",
+                            "ZpUpdateHookChild");
+    ZvalGuard obj;
+    new_object(obj.ptr(), ce);
+    ZstrGuard key("value");
+    ASSERT_TRUE(zend::object_update(obj.ptr(), key.get(), "hook ran"));
+    zval *seen = zend::object_get(obj.ptr(), ZEND_STRL("seen"));
+    ASSERT_EQ(Z_TYPE_P(seen), IS_STRING);
+    EXPECT_STREQ(Z_STRVAL_P(seen), "hook ran");
+}
+#endif
+
 TEST(ZendProperty, ObjectArrayCreatesReplacesAndSeparates) {
     ZvalGuard obj;
     new_object(obj.ptr(), base_class());

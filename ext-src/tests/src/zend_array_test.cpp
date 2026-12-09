@@ -263,6 +263,36 @@ TEST(ZendArray, ArraySetAdopt) {
     // arr's destructor releases the adopted value; src must NOT be destroyed.
 }
 
+TEST(ZendArray, ArraySetAdoptNamedStringReleasesReplacedValue) {
+    ArrGuard arr;
+    ZstrGuard key("owned");
+    ZvalGuard previous;
+    make_string(previous.ptr(), "previous");
+    zend::array_set(arr.ptr(), key.get(), previous.ptr());
+    EXPECT_ZVAL_REFCOUNT(previous.ptr(), 2);
+
+    zend_string *value = zend_string_init("replacement", 11, false);
+    zend::array_set_adopt(arr.ptr(), key.get(), value);
+    EXPECT_ZVAL_REFCOUNT(previous.ptr(), 1);
+    EXPECT_ZSTR_REFCOUNT(value, 1);
+    EXPECT_EQ(Z_STR_P(zend::array_get(arr.ptr(), key.get())), value);
+}
+
+TEST(ZendArray, ArraySetAdoptNamedZvalKeepsSingleOwnership) {
+    ArrGuard arr;
+    ZstrGuard key("nested");
+    zval value;
+    array_init(&value);
+    zend::array_set(&value, ZEND_STRL("field"), "value");
+    zend::array_set_adopt(arr.ptr(), key.get(), &value);
+    EXPECT_ZVAL_REFCOUNT(&value, 1);
+    ZvalGuard alias;
+    ZVAL_COPY(alias.ptr(), &value);
+    arr.release();
+    EXPECT_ZVAL_REFCOUNT(alias.ptr(), 1);
+    EXPECT_STREQ(Z_STRVAL_P(zend::array_get(alias.ptr(), ZEND_STRL("field"))), "value");
+}
+
 // ---------------------------------------------------------------------------
 // array_add_or_merge : ADOPT, 0 (implicit). Both the first add and the merge
 // path move new_element by value via zend_hash_*_add / ZVAL_COPY_VALUE.

@@ -585,7 +585,7 @@ void Client::socket_dtor() {
         nghttp2_hd_deflate_del(deflater);
         deflater = nullptr;
     }
-    zend_update_property_bool(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("connected"), 0);
+    zend::object_update(zobject, known_strings.Connected, static_cast<bool>(0));
     zend::object_set(zobject, known_strings.Socket, nullptr);
     zval_ptr_dtor(&zsocket);
     ZVAL_NULL(&zsocket);
@@ -676,8 +676,8 @@ bool Client::connect() {
         return false;
     }
 
-    zend_update_property_ex(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), known_strings.Socket, &zsocket);
-    zend_update_property_bool(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("connected"), 1);
+    zend::object_update(zobject, known_strings.Socket, &zsocket);
+    zend::object_update(zobject, known_strings.Connected, static_cast<bool>(1));
 
     return true;
 }
@@ -695,7 +695,7 @@ bool Client::close() const {
     // Retain the PHP Socket until the close barrier and error-property updates have completed.
     zend::Variable socket_guard;
     ZVAL_COPY(socket_guard.ptr(), &zsocket);
-    zend_update_property_bool(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("connected"), 0);
+    zend::object_update(zobject, known_strings.Connected, static_cast<bool>(0));
     if (!_socket->close()) {
         update_error_properties(_socket->errCode, _socket->errMsg);
         return false;
@@ -810,9 +810,9 @@ ReturnCode Client::receive_goaway(const char *payload, size_t length, zval *retu
         }
     }
 
-    zend_update_property_long(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("errCode"), error);
-    zend_update_property_str(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("errMsg"), message.get());
-    zend_update_property_long(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("serverLastStreamId"), last);
+    zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(error));
+    zend::object_update(zobject, known_strings.ErrMsg, message.get());
+    zend::object_update(zobject, known_strings.ServerLastStreamId, static_cast<zend_long>(last));
     if (!upload_read && pop_pending_response(return_value)) {
         return SW_READY;
     }
@@ -1414,8 +1414,7 @@ void Client::return_response(Stream *stream, zval *return_value, bool end, size_
     } else {
         zend::object_set(return_value, known_strings.Pipeline, (bool) (1));
         object_init_ex(&stream->zresponse, swoole_http2_response_ce);
-        zend_update_property_long(
-            swoole_http2_response_ce, Z_OBJ_P(&stream->zresponse), ZEND_STRL("streamId"), stream->stream_id);
+        zend::object_update(&stream->zresponse, known_strings.StreamId, static_cast<zend_long>(stream->stream_id));
     }
 }
 
@@ -1853,7 +1852,7 @@ Stream *Client::create_stream(uint32_t _stream_id, uint8_t flags) {
     streams.emplace(_stream_id, stream);
     // create response object
     object_init_ex(&stream->zresponse, swoole_http2_response_ce);
-    zend_update_property_long(swoole_http2_response_ce, Z_OBJ_P(&stream->zresponse), ZEND_STRL("streamId"), _stream_id);
+    zend::object_update(&stream->zresponse, known_strings.StreamId, static_cast<zend_long>(_stream_id));
 
     return stream;
 }

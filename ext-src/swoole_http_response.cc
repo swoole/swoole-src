@@ -1898,7 +1898,7 @@ static PHP_METHOD(swoole_http_response, create) {
     ZVAL_COPY_VALUE(&ctx->response.zobject, return_value);
     zend::object_set(return_value, known_strings.Fd, fd);
     if (ctx->is_co_socket()) {
-        zend_update_property_ex(swoole_http_response_ce, Z_OBJ(ctx->response.zobject), known_strings.Socket, zobject);
+        zend::object_update(&ctx->response.zobject, known_strings.Socket, zobject);
     }
     if (zrequest) {
         zend::object_set(Z_OBJ(ctx->request.zobject), known_strings.Fd, fd);

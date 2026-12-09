@@ -171,7 +171,7 @@ class HttpServer {
         llhttp_t *parser = &ctx->parser;
         swoole_llhttp_parser_init(parser, HTTP_REQUEST, (void *) ctx);
 
-        zend_update_property_ex(swoole_http_response_ce, Z_OBJ(ctx->response.zobject), known_strings.Socket, zconn);
+        zend::object_update(&ctx->response.zobject, known_strings.Socket, zconn);
 
         return ctx;
     }
@@ -292,8 +292,8 @@ static HashTable *http_server_coro_get_gc(zend_object *object, zval **table, int
 }
 
 static void http_server_coro_set_error(const zval *zobject, const SocketImpl *sock) {
-    zend_update_property_long(swoole_http_server_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("errCode"), sock->errCode);
-    zend_update_property_string(swoole_http_server_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("errMsg"), sock->errMsg);
+    zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(sock->errCode));
+    zend::object_update(zobject, known_strings.ErrMsg, sock->errMsg);
 }
 
 static bool http_context_send_data(HttpContext *ctx, const char *data, size_t length) {

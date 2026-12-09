@@ -362,7 +362,7 @@ Client *php_swoole_client_get_cli_safe(const zval *zobject) {
         }
     }
     swoole_set_last_error(SW_ERROR_CLIENT_NO_CONNECTION);
-    zend_update_property_long(swoole_client_ce, Z_OBJ_P(zobject), ZEND_STRL("errCode"), swoole_get_last_error());
+    zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(swoole_get_last_error()));
     php_swoole_error(E_WARNING, "client is not connected to server");
     return nullptr;
 }
@@ -818,7 +818,7 @@ static Client *php_swoole_client_new(
         cli = new Client(socket_type, false);
         if (cli->socket == nullptr) {
             php_swoole_sys_error(E_WARNING, "Client_create() failed");
-            zend_update_property_long(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("errCode"), errno);
+            zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(errno));
             delete cli;
             return nullptr;
         }
@@ -922,8 +922,8 @@ static PHP_METHOD(swoole_client, connect) {
         object->connecting = false;
     };
 
-    zend_update_property_bool(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("reuse"), false);
-    zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("reuseCount"), 0);
+    zend::object_update(ZEND_THIS, known_strings.Reuse, static_cast<bool>(false));
+    zend::object_update(ZEND_THIS, known_strings.ReuseCount, static_cast<zend_long>(0));
 
     const int socket_flags = static_cast<int>(sock_flag);
     std::unique_ptr<Client, ClientDeleter> connection(
@@ -956,16 +956,15 @@ static PHP_METHOD(swoole_client, connect) {
             valid = php_swoole_client_check_setting(cli, &settings);
         }
         if (!valid || EG(exception)) {
-            zend_update_property_long(
-                swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+            zend::object_update(ZEND_THIS, known_strings.ErrCode, static_cast<zend_long>(swoole_get_last_error()));
             RETURN_FALSE;
         }
     }
 
     if (reused) {
         cli->reuse_count++;
-        zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("reuseCount"), cli->reuse_count);
-        zend_update_property_bool(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("reuse"), 1);
+        zend::object_update(ZEND_THIS, known_strings.ReuseCount, static_cast<zend_long>(cli->reuse_count));
+        zend::object_update(ZEND_THIS, known_strings.Reuse, static_cast<bool>(1));
         object->cli = connection.release();
         RETURN_TRUE;
     } else if (cli->active == 1) {
@@ -974,7 +973,7 @@ static PHP_METHOD(swoole_client, connect) {
     }
 
     if (cli->connect(host, port, timeout, socket_flags) < 0) {
-        zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, static_cast<zend_long>(swoole_get_last_error()));
         // async connect
         if (cli->async_connect) {
             object->cli = connection.release();
@@ -1022,7 +1021,7 @@ static PHP_METHOD(swoole_client, send) {
     }
     if (ret < 0) {
         php_swoole_sys_error(E_WARNING, "failed to send(%d) %zu bytes", cli->socket->fd, data_len);
-        zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, static_cast<zend_long>(swoole_get_last_error()));
         RETVAL_FALSE;
     } else {
         RETURN_LONG(ret);
@@ -1110,7 +1109,7 @@ static PHP_METHOD(swoole_client, sendfile) {
                                "sendfile() failed. Error: %s [%d]",
                                swoole_strerror(swoole_get_last_error()),
                                swoole_get_last_error());
-        zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, static_cast<zend_long>(swoole_get_last_error()));
         RETVAL_FALSE;
     } else {
         RETVAL_TRUE;
@@ -1173,8 +1172,7 @@ static PHP_METHOD(swoole_client, recv) {
             if (ret < 0) {
                 client_discard_read_buffer(cli);
                 php_swoole_sys_error(E_WARNING, "recv() failed");
-                zend_update_property_long(
-                    swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+                zend::object_update(ZEND_THIS, known_strings.ErrCode, static_cast<zend_long>(swoole_get_last_error()));
                 RETURN_FALSE;
             } else if (ret == 0) {
                 client_discard_read_buffer(cli);
@@ -1247,8 +1245,8 @@ static PHP_METHOD(swoole_client, recv) {
                 // A custom length callback may close the client and release this buffer.
                 if (object->generation != generation) {
                     swoole_set_last_error(SW_ERROR_CLIENT_NO_CONNECTION);
-                    zend_update_property_long(
-                        swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), SW_ERROR_CLIENT_NO_CONNECTION);
+                    zend::object_update(
+                        ZEND_THIS, known_strings.ErrCode, static_cast<zend_long>(SW_ERROR_CLIENT_NO_CONNECTION));
                     RETURN_FALSE;
                 }
                 if (status == swoole::PackageLengthStatus::MALFORMED) {
@@ -1269,8 +1267,7 @@ static PHP_METHOD(swoole_client, recv) {
             if (retval < 0) {
                 client_discard_read_buffer(cli);
                 php_swoole_sys_error(E_WARNING, "recv() failed");
-                zend_update_property_long(
-                    swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+                zend::object_update(ZEND_THIS, known_strings.ErrCode, static_cast<zend_long>(swoole_get_last_error()));
                 RETURN_FALSE;
             } else if (retval == 0) {
                 client_discard_read_buffer(cli);
@@ -1323,7 +1320,7 @@ static PHP_METHOD(swoole_client, recv) {
 
     if (ret < 0) {
         php_swoole_sys_error(E_WARNING, "recv() failed");
-        zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), swoole_get_last_error());
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, static_cast<zend_long>(swoole_get_last_error()));
         if (strbuf) {
             zend_string_free(strbuf);
         }

@@ -594,35 +594,34 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
     }
 #endif
 _add_header:
-    zval tmp;
-    ZVAL_STRINGL(&tmp, (char *) at, length);
-
-    /**
-     * some common request header key
-     */
+    zend_string *key;
     if (SW_STRCASEEQ(header_name, header_len, "host")) {
-        zend_hash_update(Z_ARR_P(zheader), known_strings.Host, &tmp);
+        key = known_strings.Host;
     } else if (SW_STRCASEEQ(header_name, header_len, "user-agent")) {
-        zend_hash_update(Z_ARR_P(zheader), known_strings.UserAgent, &tmp);
+        key = known_strings.UserAgent;
     } else if (SW_STRCASEEQ(header_name, header_len, "accept")) {
-        zend_hash_update(Z_ARR_P(zheader), known_strings.Accept, &tmp);
+        key = known_strings.Accept;
     } else if (SW_STRCASEEQ(header_name, header_len, "content-type")) {
-        zend_hash_update(Z_ARR_P(zheader), known_strings.ContentType, &tmp);
+        key = known_strings.ContentType;
     } else if (SW_STRCASEEQ(header_name, header_len, "content-length")) {
-        zend_hash_update(Z_ARR_P(zheader), known_strings.ContentLength, &tmp);
+        key = known_strings.ContentLength;
     } else if (SW_STRCASEEQ(header_name, header_len, "authorization")) {
-        zend_hash_update(Z_ARR_P(zheader), known_strings.Authorization, &tmp);
+        key = known_strings.Authorization;
     } else if (SW_STRCASEEQ(header_name, header_len, "connection")) {
-        zend_hash_update(Z_ARR_P(zheader), known_strings.Connection, &tmp);
+        key = known_strings.Connection;
     } else if (SW_STRCASEEQ(header_name, header_len, "accept-encoding")) {
-        zend_hash_update(Z_ARR_P(zheader), known_strings.AcceptEncoding, &tmp);
+        key = known_strings.AcceptEncoding;
     } else {
+        zval tmp;
+        ZVAL_STRINGL(&tmp, at, length);
         zend_string *new_header_name = zend_string_alloc(header_len, false);
         zend_str_tolower_copy(ZSTR_VAL(new_header_name), header_name, header_len);
         ZSTR_VAL(new_header_name)[header_len] = '\0';
         zend::array_add_or_merge(zheader, new_header_name, &tmp);
         zend_string_release(new_header_name);
+        return 0;
     }
+    zend::array_set(zheader, key, at, length);
 
     return 0;
 }
