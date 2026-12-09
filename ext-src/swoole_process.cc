@@ -1139,7 +1139,7 @@ static PHP_METHOD(swoole_process, set) {
     if (UNEXPECTED(!po->worker)) {
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "must call constructor first");
     }
-    if (php_swoole_array_get_value(vht, "enable_coroutine", ztmp)) {
+    if (swoole::get_setting(vht, "enable_coroutine", ztmp)) {
         po->enable_coroutine = zval_is_true(ztmp);
     }
 }

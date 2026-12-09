@@ -2228,15 +2228,15 @@ static PHP_METHOD(swoole_server, set) try {
     vht = Z_ARRVAL_P(zset);
 
     std::string chroot, user, group;
-    const bool has_chroot = php_swoole_array_get_value(vht, "chroot", ztmp);
+    const bool has_chroot = swoole::get_setting(vht, "chroot", ztmp);
     if (has_chroot) {
         chroot = zend::setting::get_string(ztmp).to_std_string();
     }
-    const bool has_user = php_swoole_array_get_value(vht, "user", ztmp);
+    const bool has_user = swoole::get_setting(vht, "user", ztmp);
     if (has_user) {
         user = zend::setting::get_string(ztmp).to_std_string();
     }
-    const bool has_group = php_swoole_array_get_value(vht, "group", ztmp);
+    const bool has_group = swoole::get_setting(vht, "group", ztmp);
     if (has_group) {
         group = zend::setting::get_string(ztmp).to_std_string();
     }
@@ -2247,7 +2247,7 @@ static PHP_METHOD(swoole_server, set) try {
     }
 
     // Reject an invalid task directory before applying any other Server options.
-    if (php_swoole_array_get_value(vht, "task_tmpdir", ztmp)) {
+    if (swoole::get_setting(vht, "task_tmpdir", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         if (!swoole_set_task_tmpdir(str_v.to_std_string())) {
             RETURN_FALSE;
@@ -2267,63 +2267,63 @@ static PHP_METHOD(swoole_server, set) try {
         RETURN_THROWS();
     }
 
-    if (php_swoole_array_get_value(vht, "daemonize", ztmp)) {
+    if (swoole::get_setting(vht, "daemonize", ztmp)) {
         serv->daemonize = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "pid_file", ztmp)) {
+    if (swoole::get_setting(vht, "pid_file", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         serv->pid_file = str_v.to_std_string();
     }
-    if (php_swoole_array_get_value(vht, "reactor_num", ztmp)) {
+    if (swoole::get_setting(vht, "reactor_num", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->reactor_num = SW_MAX(0, SW_MIN(v, UINT16_MAX));
         if (serv->reactor_num == 0) {
             serv->reactor_num = SW_CPU_NUM;
         }
     }
-    if (php_swoole_array_get_value(vht, "single_thread", ztmp)) {
+    if (swoole::get_setting(vht, "single_thread", ztmp)) {
         serv->single_thread = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "worker_num", ztmp)) {
+    if (swoole::get_setting(vht, "worker_num", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->worker_num = SW_MAX(0, SW_MIN(v, UINT32_MAX));
         if (serv->worker_num == 0) {
             serv->worker_num = SW_CPU_NUM;
         }
     }
-    if (php_swoole_array_get_value(vht, "max_wait_time", ztmp)) {
+    if (swoole::get_setting(vht, "max_wait_time", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->max_wait_time = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
-    if (php_swoole_array_get_value(vht, "max_queued_bytes", ztmp)) {
+    if (swoole::get_setting(vht, "max_queued_bytes", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         serv->max_queued_bytes = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
-    if (php_swoole_array_get_value(vht, "max_concurrency", ztmp)) {
+    if (swoole::get_setting(vht, "max_concurrency", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->set_max_concurrency(SW_MAX(1, SW_MIN(v, UINT32_MAX)));
         if (serv->get_worker_max_concurrency() == UINT_MAX) {
             serv->set_worker_max_concurrency(serv->get_max_concurrency());
         }
     }
-    if (php_swoole_array_get_value(vht, "worker_max_concurrency", ztmp)) {
+    if (swoole::get_setting(vht, "worker_max_concurrency", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->set_worker_max_concurrency(SW_MAX(1, SW_MIN(v, UINT32_MAX)));
     }
-    if (php_swoole_array_get_value(vht, "enable_coroutine", ztmp)) {
+    if (swoole::get_setting(vht, "enable_coroutine", ztmp)) {
         serv->enable_coroutine = zval_is_true(ztmp);
     } else {
         serv->enable_coroutine = SwooleG.enable_coroutine;
     }
-    if (php_swoole_array_get_value(vht, "send_timeout", ztmp)) {
+    if (swoole::get_setting(vht, "send_timeout", ztmp)) {
         double v = zend::setting::get_double(ztmp);
         serv->send_timeout = v;
     }
-    if (php_swoole_array_get_value(vht, "dispatch_mode", ztmp)) {
+    if (swoole::get_setting(vht, "dispatch_mode", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->dispatch_mode = SW_MAX(0, SW_MIN(v, UINT8_MAX));
     }
-    if (php_swoole_array_get_value(vht, "send_yield", ztmp)) {
+    if (swoole::get_setting(vht, "send_yield", ztmp)) {
         serv->send_yield = zval_is_true(ztmp);
         if (serv->send_yield &&
             !(serv->dispatch_mode == Server::DISPATCH_FDMOD || serv->dispatch_mode == Server::DISPATCH_IPMOD)) {
@@ -2333,7 +2333,7 @@ static PHP_METHOD(swoole_server, set) try {
     } else {
         serv->send_yield = serv->enable_coroutine;
     }
-    if (php_swoole_array_get_value(vht, "dispatch_func", ztmp)) {
+    if (swoole::get_setting(vht, "dispatch_func", ztmp)) {
         if (!serv->is_process_mode()) {
             php_swoole_throw_setting_exception("dispatch_func is only supported in PROCESS mode");
             RETURN_THROWS();
@@ -2356,53 +2356,52 @@ static PHP_METHOD(swoole_server, set) try {
     /**
      * for dispatch_mode = 1/3
      */
-    if (php_swoole_array_get_value(vht, "discard_timeout_request", ztmp)) {
+    if (swoole::get_setting(vht, "discard_timeout_request", ztmp)) {
         serv->discard_timeout_request = zval_is_true(ztmp);
     }
     // onConnect/onClose event
-    if (php_swoole_array_get_value(vht, "enable_unsafe_event", ztmp)) {
+    if (swoole::get_setting(vht, "enable_unsafe_event", ztmp)) {
         serv->enable_unsafe_event = zval_is_true(ztmp);
     }
     // delay receive
-    if (php_swoole_array_get_value(vht, "enable_delay_receive", ztmp)) {
+    if (swoole::get_setting(vht, "enable_delay_receive", ztmp)) {
         serv->enable_delay_receive = zval_is_true(ztmp);
     }
 #if defined(__linux__) and defined(HAVE_REUSEPORT)
-    if (php_swoole_array_get_value(vht, "enable_reuse_port", ztmp)) {
+    if (swoole::get_setting(vht, "enable_reuse_port", ztmp)) {
         serv->enable_reuse_port = zval_is_true(ztmp);
     }
 #endif
     // task use object
-    if (php_swoole_array_get_value(vht, "task_use_object", ztmp) ||
-        php_swoole_array_get_value(vht, "task_object", ztmp)) {
+    if (swoole::get_setting(vht, "task_use_object", ztmp) || swoole::get_setting(vht, "task_object", ztmp)) {
         serv->task_object = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "event_object", ztmp)) {
+    if (swoole::get_setting(vht, "event_object", ztmp)) {
         serv->event_object = zval_is_true(ztmp);
         if (serv->event_object) {
             serv->task_object = true;
         }
     }
     // task coroutine
-    if (php_swoole_array_get_value(vht, "task_enable_coroutine", ztmp)) {
+    if (swoole::get_setting(vht, "task_enable_coroutine", ztmp)) {
         serv->task_enable_coroutine = zval_is_true(ztmp);
     }
     // task_worker_num
-    if (php_swoole_array_get_value(vht, "task_worker_num", ztmp)) {
+    if (swoole::get_setting(vht, "task_worker_num", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->task_worker_num = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
     // task ipc mode, 1,2,3
-    if (php_swoole_array_get_value(vht, "task_ipc_mode", ztmp)) {
+    if (swoole::get_setting(vht, "task_ipc_mode", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->task_ipc_mode = SW_MAX(0, SW_MIN(v, UINT8_MAX));
     }
     // task_max_request
-    if (php_swoole_array_get_value(vht, "task_max_request", ztmp)) {
+    if (swoole::get_setting(vht, "task_max_request", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->task_max_request = SW_MAX(0, SW_MIN(v, UINT32_MAX));
         // task_max_request_grace
-        if (php_swoole_array_get_value(vht, "task_max_request_grace", ztmp)) {
+        if (swoole::get_setting(vht, "task_max_request_grace", ztmp)) {
             zend_long v2 = zend::setting::get_long(ztmp);
             serv->task_max_request_grace = SW_MAX(0, SW_MIN(v2, UINT32_MAX));
         } else if (serv->task_max_request > SW_WORKER_MIN_REQUEST) {
@@ -2410,28 +2409,28 @@ static PHP_METHOD(swoole_server, set) try {
         }
     }
     // max_connection
-    if (php_swoole_array_get_value(vht, "max_connection", ztmp) || php_swoole_array_get_value(vht, "max_conn", ztmp)) {
+    if (swoole::get_setting(vht, "max_connection", ztmp) || swoole::get_setting(vht, "max_conn", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->set_max_connection(SW_MAX(0, SW_MIN(v, UINT32_MAX)));
     }
-    if (php_swoole_array_get_value(vht, "start_session_id", ztmp)) {
+    if (swoole::get_setting(vht, "start_session_id", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->set_start_session_id(v);
     }
     // heartbeat_check_interval
-    if (php_swoole_array_get_value(vht, "heartbeat_check_interval", ztmp)) {
+    if (swoole::get_setting(vht, "heartbeat_check_interval", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->heartbeat_check_interval = SW_MAX(0, SW_MIN(v, UINT16_MAX));
-    } else if (php_swoole_array_get_value(vht, "heartbeat_idle_time", ztmp)) {
+    } else if (swoole::get_setting(vht, "heartbeat_idle_time", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->heartbeat_check_interval = v > 2 ? v / 2 : 1;
     }
     // max_request
-    if (php_swoole_array_get_value(vht, "max_request", ztmp)) {
+    if (swoole::get_setting(vht, "max_request", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->max_request = SW_MAX(0, SW_MIN(v, UINT32_MAX));
         // max_request_grace
-        if (php_swoole_array_get_value(vht, "max_request_grace", ztmp)) {
+        if (swoole::get_setting(vht, "max_request_grace", ztmp)) {
             zend_long v2 = zend::setting::get_long(ztmp);
             serv->max_request_grace = SW_MAX(0, SW_MIN(v2, UINT32_MAX));
         } else if (serv->max_request > SW_WORKER_MIN_REQUEST) {
@@ -2439,16 +2438,16 @@ static PHP_METHOD(swoole_server, set) try {
         }
     }
     // reload async
-    if (php_swoole_array_get_value(vht, "reload_async", ztmp)) {
+    if (swoole::get_setting(vht, "reload_async", ztmp)) {
         serv->reload_async = zval_is_true(ztmp);
     }
     // cpu affinity
-    if (php_swoole_array_get_value(vht, "open_cpu_affinity", ztmp)) {
+    if (swoole::get_setting(vht, "open_cpu_affinity", ztmp)) {
         serv->open_cpu_affinity = zval_is_true(ztmp);
     }
 #ifdef HAVE_CPU_AFFINITY
     // cpu affinity set
-    if (php_swoole_array_get_value(vht, "cpu_affinity_ignore", ztmp)) {
+    if (swoole::get_setting(vht, "cpu_affinity_ignore", ztmp)) {
         if (!php_swoole_server_set_cpu_affinity_ignore(serv, ztmp)) {
             if (UNEXPECTED(EG(exception))) {
                 RETURN_THROWS();
@@ -2457,29 +2456,28 @@ static PHP_METHOD(swoole_server, set) try {
         }
     }
 #endif
-    if (php_swoole_array_get_value(vht, "http2_cancel_on_stream_reset", ztmp)) {
+    if (swoole::get_setting(vht, "http2_cancel_on_stream_reset", ztmp)) {
         serv->http2_cancel_on_stream_reset = zval_is_true(ztmp);
     }
     // parse cookie header
-    if (php_swoole_array_get_value(vht, "http_parse_cookie", ztmp)) {
+    if (swoole::get_setting(vht, "http_parse_cookie", ztmp)) {
         serv->http_parse_cookie = zval_is_true(ztmp);
     }
     // parse x-www-form-urlencoded form data
-    if (php_swoole_array_get_value(vht, "http_parse_post", ztmp)) {
+    if (swoole::get_setting(vht, "http_parse_post", ztmp)) {
         serv->http_parse_post = zval_is_true(ztmp);
     }
     // parse multipart/form-data file uploads
-    if (php_swoole_array_get_value(vht, "http_parse_files", ztmp)) {
+    if (swoole::get_setting(vht, "http_parse_files", ztmp)) {
         serv->http_parse_files = zval_is_true(ztmp);
     }
 #ifdef SW_HAVE_COMPRESSION
     // http content compression
-    if (php_swoole_array_get_value(vht, "http_compression", ztmp)) {
+    if (swoole::get_setting(vht, "http_compression", ztmp)) {
         serv->http_compression = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "http_compression_level", ztmp) ||
-        php_swoole_array_get_value(vht, "compression_level", ztmp) ||
-        php_swoole_array_get_value(vht, "http_gzip_level", ztmp)) {
+    if (swoole::get_setting(vht, "http_compression_level", ztmp) ||
+        swoole::get_setting(vht, "compression_level", ztmp) || swoole::get_setting(vht, "http_gzip_level", ztmp)) {
         zend_long level = zend::setting::get_long(ztmp);
         if (level > UINT8_MAX) {
             level = UINT8_MAX;
@@ -2488,8 +2486,8 @@ static PHP_METHOD(swoole_server, set) try {
         }
         serv->http_compression_level = level;
     }
-    if (php_swoole_array_get_value(vht, "http_compression_min_length", ztmp) ||
-        php_swoole_array_get_value(vht, "compression_min_length", ztmp)) {
+    if (swoole::get_setting(vht, "http_compression_min_length", ztmp) ||
+        swoole::get_setting(vht, "compression_min_length", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         if (v < 0) {
             php_swoole_throw_setting_exception(
@@ -2502,13 +2500,13 @@ static PHP_METHOD(swoole_server, set) try {
 #endif
 
 #ifdef SW_HAVE_ZLIB
-    if (php_swoole_array_get_value(vht, "websocket_compression", ztmp)) {
+    if (swoole::get_setting(vht, "websocket_compression", ztmp)) {
         serv->websocket_compression = zval_is_true(ztmp);
     }
 #endif
 
     // temporary directory for HTTP uploaded file.
-    if (php_swoole_array_get_value(vht, "upload_tmp_dir", ztmp)) {
+    if (swoole::get_setting(vht, "upload_tmp_dir", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         if (php_swoole_create_dir(str_v.val(), str_v.len()) < 0) {
             php_swoole_throw_setting_exception("Unable to create upload_tmp_dir[%s]", str_v.val());
@@ -2516,7 +2514,7 @@ static PHP_METHOD(swoole_server, set) try {
         }
         serv->upload_tmp_dir = str_v.to_std_string();
     }
-    if (php_swoole_array_get_value(vht, "upload_max_filesize", ztmp)) {
+    if (swoole::get_setting(vht, "upload_max_filesize", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         if (v < 0) {
             php_swoole_throw_setting_exception(
@@ -2529,10 +2527,10 @@ static PHP_METHOD(swoole_server, set) try {
     /**
      * http static file handler
      */
-    if (php_swoole_array_get_value(vht, "enable_static_handler", ztmp)) {
+    if (swoole::get_setting(vht, "enable_static_handler", ztmp)) {
         serv->enable_static_handler = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "document_root", ztmp)) {
+    if (swoole::get_setting(vht, "document_root", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         if (str_v.len() >= PATH_MAX) {
             php_swoole_throw_setting_exception("The length of document_root must be less than %d", PATH_MAX);
@@ -2545,10 +2543,10 @@ static PHP_METHOD(swoole_server, set) try {
             RETURN_FALSE;
         }
     }
-    if (php_swoole_array_get_value(vht, "http_autoindex", ztmp)) {
+    if (swoole::get_setting(vht, "http_autoindex", ztmp)) {
         serv->http_autoindex = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "http_index_files", ztmp)) {
+    if (swoole::get_setting(vht, "http_index_files", ztmp)) {
         if (ZVAL_IS_ARRAY(ztmp)) {
             zval *_http_index_files;
             SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(ztmp), _http_index_files)
@@ -2562,8 +2560,8 @@ static PHP_METHOD(swoole_server, set) try {
             RETURN_THROWS();
         }
     }
-    if (php_swoole_array_get_value(vht, "http_compression_types", ztmp) ||
-        php_swoole_array_get_value(vht, "compression_types", ztmp)) {
+    if (swoole::get_setting(vht, "http_compression_types", ztmp) ||
+        swoole::get_setting(vht, "compression_types", ztmp)) {
         if (ZVAL_IS_ARRAY(ztmp)) {
             zval *ztype;
             SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(ztmp), ztype)
@@ -2580,7 +2578,7 @@ static PHP_METHOD(swoole_server, set) try {
     /**
      * [static_handler] locations
      */
-    if (php_swoole_array_get_value(vht, "static_handler_locations", ztmp)) {
+    if (swoole::get_setting(vht, "static_handler_locations", ztmp)) {
         if (ZVAL_IS_ARRAY(ztmp)) {
             zval *_location;
             SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(ztmp), _location)
@@ -2597,7 +2595,7 @@ static PHP_METHOD(swoole_server, set) try {
     /**
      * [url_rewrite] rules
      */
-    if (php_swoole_array_get_value(vht, "url_rewrite_rules", ztmp)) {
+    if (swoole::get_setting(vht, "url_rewrite_rules", ztmp)) {
         if (ZVAL_IS_ARRAY(ztmp)) {
             zval *replacement;
             zend_string *pattern;
@@ -2620,21 +2618,19 @@ static PHP_METHOD(swoole_server, set) try {
     /**
      * buffer input size
      */
-    if (php_swoole_array_get_value(vht, "input_buffer_size", ztmp) ||
-        php_swoole_array_get_value(vht, "buffer_input_size", ztmp)) {
+    if (swoole::get_setting(vht, "input_buffer_size", ztmp) || swoole::get_setting(vht, "buffer_input_size", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         serv->input_buffer_size = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
     /**
      * buffer output size
      */
-    if (php_swoole_array_get_value(vht, "output_buffer_size", ztmp) ||
-        php_swoole_array_get_value(vht, "buffer_output_size", ztmp)) {
+    if (swoole::get_setting(vht, "output_buffer_size", ztmp) || swoole::get_setting(vht, "buffer_output_size", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         serv->output_buffer_size = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
     // message queue key
-    if (php_swoole_array_get_value(vht, "message_queue_key", ztmp)) {
+    if (swoole::get_setting(vht, "message_queue_key", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         if (v > 0 && !php_swoole_msgqueue_key_is_valid(v)) {
             php_swoole_throw_setting_exception("message_queue_key is out of range");
@@ -2644,11 +2640,11 @@ static PHP_METHOD(swoole_server, set) try {
     }
 #ifdef SW_THREAD
     // bootstrap
-    if (php_swoole_array_get_value(vht, "bootstrap", ztmp)) {
+    if (swoole::get_setting(vht, "bootstrap", ztmp)) {
         bootstrap = zend::setting::get_string(ztmp);
     }
     // thread arguments
-    if (php_swoole_array_get_value(vht, "init_arguments", ztmp) && !ZVAL_IS_NULL(ztmp)) {
+    if (swoole::get_setting(vht, "init_arguments", ztmp) && !ZVAL_IS_NULL(ztmp)) {
         bool callable = zend_is_callable(ztmp, 0, nullptr);
         if (UNEXPECTED(EG(exception))) {
             RETURN_THROWS();
@@ -2690,7 +2686,7 @@ static PHP_METHOD(swoole_server, set) try {
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
 
 #ifdef SW_THREAD
-    if (php_swoole_array_get_value(Z_ARRVAL_P(zsetting), "init_arguments", ztmp)) {
+    if (swoole::get_setting(Z_ARRVAL_P(zsetting), "init_arguments", ztmp)) {
         server_object->init_arguments = *ztmp;
     }
 #endif

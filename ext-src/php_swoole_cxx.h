@@ -29,6 +29,26 @@
 #include <type_traits>
 #include <utility>
 
+namespace swoole {
+
+// @ownership BORROW  Read a configuration entry without retaining a reference.
+// Swoole configuration options do not accept null: missing keys and null values,
+// including references to null, are ignored. False, zero and empty strings are valid.
+// Always return the raw table entry through value, including on failure (nullptr
+// for a missing key). settings must be a valid table; value never owns a reference.
+// strlen also accepts dynamic keys; literal lengths are folded by the compiler.
+static inline bool get_setting(const HashTable *settings, const char *key, zval *&value) {
+    value = zend_hash_str_find(settings, key, strlen(key));
+    if (!value) {
+        return false;
+    }
+    zval *resolved = value;
+    ZVAL_DEREF(resolved);
+    return !ZVAL_IS_NULL(resolved);
+}
+
+}  // namespace swoole
+
 namespace zend {
 
 // Borrowed permanent interned strings, populated during MINIT and shared read-only by workers.

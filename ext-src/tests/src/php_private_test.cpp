@@ -88,31 +88,110 @@ TEST(PhpPrivate, ArrayCountSafe) {
 }
 
 // ---------------------------------------------------------------------------
-// php_swoole_array_get_value (literal-key macro)
+// swoole::get_setting
 // ---------------------------------------------------------------------------
-TEST(PhpPrivate, ArrayGetValueMacro) {
+TEST(PhpPrivate, GetSettingLiteralKey) {
     ArrGuard arr;
     zend::array_set(arr.ptr(), ZEND_STRL("present"), static_cast<zend_long>(9));
     zval *v = nullptr;
 
-    EXPECT_TRUE(php_swoole_array_get_value(Z_ARRVAL_P(arr.ptr()), "present", v));
+    EXPECT_TRUE(swoole::get_setting(Z_ARRVAL_P(arr.ptr()), "present", v));
     ASSERT_NE(v, nullptr);
     EXPECT_EQ(Z_LVAL_P(v), 9);
 
-    EXPECT_FALSE(php_swoole_array_get_value(Z_ARRVAL_P(arr.ptr()), "missing", v));
+    EXPECT_FALSE(swoole::get_setting(Z_ARRVAL_P(arr.ptr()), "missing", v));
+    EXPECT_EQ(v, nullptr);
 }
 
-// The macro used to compute the key length with sizeof(str)-1, which is 7 for a
-// const char* pointer instead of the real string length. strlen() fixes that.
-TEST(PhpPrivate, ArrayGetValueMacroAcceptsPointerKey) {
+// Pointer keys must use their actual length, not sizeof(pointer) - 1.
+TEST(PhpPrivate, GetSettingAcceptsPointerKey) {
     ArrGuard arr;
     const char *key = "dynamic_key";
     zend::array_set(arr.ptr(), key, strlen(key), static_cast<zend_long>(5));
     zval *v = nullptr;
 
-    EXPECT_TRUE(php_swoole_array_get_value(Z_ARRVAL_P(arr.ptr()), key, v));
+    EXPECT_TRUE(swoole::get_setting(Z_ARRVAL_P(arr.ptr()), key, v));
     ASSERT_NE(v, nullptr);
     EXPECT_EQ(Z_LVAL_P(v), 5);
+}
+
+TEST(PhpPrivate, GetSettingDistinguishesMissingNullAndFalsyValues) {
+    ArrGuard arr;
+    zend::array_set(arr.ptr(), ZEND_STRL("null_value"), nullptr);
+    zend::array_set(arr.ptr(), ZEND_STRL("false_value"), false);
+    zend::array_set(arr.ptr(), ZEND_STRL("zero"), 0);
+    zend::array_set(arr.ptr(), ZEND_STRL("empty_string"), "");
+    const HashTable *settings = Z_ARRVAL_P(arr.ptr());
+    zval *null_value = zend_hash_str_find(settings, ZEND_STRL("null_value"));
+    ASSERT_NE(null_value, nullptr);
+    EXPECT_EQ(Z_TYPE_P(null_value), IS_NULL);
+    EXPECT_EQ(zend_hash_str_find(settings, ZEND_STRL("absent")), nullptr);
+
+    zval *value = nullptr;
+    EXPECT_FALSE(swoole::get_setting(settings, "null_value", value));
+    EXPECT_EQ(value, null_value);
+    EXPECT_TRUE(swoole::get_setting(settings, "false_value", value));
+    EXPECT_EQ(Z_TYPE_P(value), IS_FALSE);
+    EXPECT_TRUE(swoole::get_setting(settings, "zero", value));
+    EXPECT_EQ(Z_TYPE_P(value), IS_LONG);
+    EXPECT_EQ(Z_LVAL_P(value), 0);
+    EXPECT_TRUE(swoole::get_setting(settings, "empty_string", value));
+    EXPECT_EQ(Z_TYPE_P(value), IS_STRING);
+    EXPECT_EQ(Z_STRLEN_P(value), 0u);
+    EXPECT_FALSE(swoole::get_setting(settings, "absent", value));
+    EXPECT_EQ(value, nullptr);
+
+    EXPECT_TRUE(swoole::get_setting(settings, "null_value", value) || swoole::get_setting(settings, "zero", value));
+    EXPECT_EQ(Z_LVAL_P(value), 0);
+}
+
+TEST(PhpPrivate, GetSettingBorrowsWithoutDereferencingOrRetainingValues) {
+    ArrGuard arr;
+    ZstrGuard text("borrowed setting");
+    zend::array_set(arr.ptr(), ZEND_STRL("text"), text.get());
+    zval *value = nullptr;
+    EXPECT_ZSTR_REFCOUNT(text.get(), 2);
+    ASSERT_TRUE(swoole::get_setting(Z_ARRVAL_P(arr.ptr()), "text", value));
+    EXPECT_EQ(Z_STR_P(value), text.get());
+    EXPECT_ZSTR_REFCOUNT(text.get(), 2);
+
+    ZvalGuard reference;
+    ZVAL_NULL(reference.ptr());
+    ZVAL_MAKE_REF(reference.ptr());
+    zend::array_set(arr.ptr(), ZEND_STRL("reference"), reference.ptr());
+    EXPECT_FALSE(swoole::get_setting(Z_ARRVAL_P(arr.ptr()), "reference", value));
+    EXPECT_EQ(Z_TYPE_P(value), IS_REFERENCE);
+    EXPECT_EQ(Z_TYPE_P(Z_REFVAL_P(value)), IS_NULL);
+    EXPECT_ZVAL_REFCOUNT(reference.ptr(), 2);
+    ZVAL_FALSE(Z_REFVAL_P(reference.ptr()));
+    EXPECT_TRUE(swoole::get_setting(Z_ARRVAL_P(arr.ptr()), "reference", value));
+    EXPECT_EQ(Z_TYPE_P(value), IS_REFERENCE);
+    EXPECT_EQ(Z_TYPE_P(Z_REFVAL_P(value)), IS_FALSE);
+    EXPECT_ZVAL_REFCOUNT(reference.ptr(), 2);
+}
+
+TEST(PhpPrivate, GetSettingEvaluatesArgumentsOnce) {
+    ArrGuard arr;
+    zend::array_set(arr.ptr(), ZEND_STRL("option"), true);
+    int table_calls = 0, key_calls = 0, output_calls = 0;
+    zval *value = nullptr;
+    auto table = [&]() {
+        ++table_calls;
+        return Z_ARRVAL_P(arr.ptr());
+    };
+    auto key = [&]() {
+        ++key_calls;
+        return "option";
+    };
+    auto output = [&]() -> zval *& {
+        ++output_calls;
+        return value;
+    };
+    EXPECT_TRUE(swoole::get_setting(table(), key(), output()));
+    EXPECT_EQ(table_calls, 1);
+    EXPECT_EQ(key_calls, 1);
+    EXPECT_EQ(output_calls, 1);
+    EXPECT_EQ(Z_TYPE_P(value), IS_TRUE);
 }
 
 // ---------------------------------------------------------------------------

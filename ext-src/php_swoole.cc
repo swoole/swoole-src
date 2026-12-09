@@ -432,42 +432,42 @@ void php_swoole_set_global_option(HashTable *vht) try {
     zval *ztmp;
 
 #ifdef SW_DEBUG
-    if (php_swoole_array_get_value(vht, "debug_mode", ztmp) && zval_is_true(ztmp)) {
+    if (swoole::get_setting(vht, "debug_mode", ztmp) && zval_is_true(ztmp)) {
         swoole_set_log_level(0);
     }
 #endif
     // [EventLoop]
     // ======================================================================
-    if (php_swoole_array_get_value(vht, "enable_signalfd", ztmp)) {
+    if (swoole::get_setting(vht, "enable_signalfd", ztmp)) {
         SwooleG.enable_signalfd = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "enable_kqueue", ztmp)) {
+    if (swoole::get_setting(vht, "enable_kqueue", ztmp)) {
         SwooleG.enable_kqueue = zval_is_true(ztmp);
     }
     // [Logger]
     // ======================================================================
-    if (php_swoole_array_get_value(vht, "trace_flags", ztmp)) {
+    if (swoole::get_setting(vht, "trace_flags", ztmp)) {
         swoole_set_trace_flags(zend::setting::get_long(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "log_file", ztmp)) {
+    if (swoole::get_setting(vht, "log_file", ztmp)) {
         swoole_set_log_file(zend::setting::get_string(ztmp).val());
     }
-    if (php_swoole_array_get_value(vht, "log_level", ztmp)) {
+    if (swoole::get_setting(vht, "log_level", ztmp)) {
         swoole_set_log_level(zend::setting::get_long(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "log_date_format", ztmp)) {
+    if (swoole::get_setting(vht, "log_date_format", ztmp)) {
         sw_logger()->set_date_format(zend::setting::get_string(ztmp).val());
     }
-    if (php_swoole_array_get_value(vht, "log_date_with_microseconds", ztmp)) {
+    if (swoole::get_setting(vht, "log_date_with_microseconds", ztmp)) {
         sw_logger()->set_date_with_microseconds(zval_is_true(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "log_rotation", ztmp)) {
+    if (swoole::get_setting(vht, "log_rotation", ztmp)) {
         sw_logger()->set_rotation(zend::setting::get_long(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "display_errors", ztmp)) {
+    if (swoole::get_setting(vht, "display_errors", ztmp)) {
         SWOOLE_G(display_errors) = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "print_backtrace_on_error", ztmp)) {
+    if (swoole::get_setting(vht, "print_backtrace_on_error", ztmp)) {
 #if !defined(HAVE_BOOST_STACKTRACE) && !defined(HAVE_EXECINFO)
         php_swoole_throw_setting_exception(
             "The `print_backtrace_on_error` option requires `boost stacktrace` or `execinfo.h` to be installed");
@@ -478,7 +478,7 @@ void php_swoole_set_global_option(HashTable *vht) try {
     }
     // [DNS]
     // ======================================================================
-    if (php_swoole_array_get_value(vht, "dns_server", ztmp)) {
+    if (swoole::get_setting(vht, "dns_server", ztmp)) {
         swoole_set_dns_server(zend::setting::get_string(ztmp).to_std_string());
     }
     // [Socket]
@@ -491,25 +491,25 @@ void php_swoole_set_global_option(HashTable *vht) try {
             return timeout;
         }
     };
-    if (php_swoole_array_get_value(vht, "socket_dns_timeout", ztmp)) {
+    if (swoole::get_setting(vht, "socket_dns_timeout", ztmp)) {
         double timeout = timeout_format(ztmp);
         Socket::default_dns_timeout = timeout;
     }
-    if (php_swoole_array_get_value(vht, "socket_connect_timeout", ztmp)) {
+    if (swoole::get_setting(vht, "socket_connect_timeout", ztmp)) {
         double timeout = timeout_format(ztmp);
         Socket::default_connect_timeout = timeout;
     }
-    if (php_swoole_array_get_value(vht, "socket_write_timeout", ztmp) ||
-        php_swoole_array_get_value(vht, "socket_send_timeout", ztmp)) {
+    if (swoole::get_setting(vht, "socket_write_timeout", ztmp) ||
+        swoole::get_setting(vht, "socket_send_timeout", ztmp)) {
         double timeout = timeout_format(ztmp);
         Socket::default_write_timeout = timeout;
     }
-    if (php_swoole_array_get_value(vht, "socket_read_timeout", ztmp) ||
-        php_swoole_array_get_value(vht, "socket_recv_timeout", ztmp)) {
+    if (swoole::get_setting(vht, "socket_read_timeout", ztmp) ||
+        swoole::get_setting(vht, "socket_recv_timeout", ztmp)) {
         double timeout = timeout_format(ztmp);
         Socket::default_read_timeout = timeout;
     }
-    if (php_swoole_array_get_value(vht, "socket_buffer_size", ztmp)) {
+    if (swoole::get_setting(vht, "socket_buffer_size", ztmp)) {
         zend_long v;
         if (php_swoole_parse_nonnegative_size(ztmp, "socket_buffer_size", &v)) {
             Socket::default_buffer_size = SW_MIN(v, UINT32_MAX);
@@ -517,13 +517,13 @@ void php_swoole_set_global_option(HashTable *vht) try {
             return;
         }
     }
-    if (php_swoole_array_get_value(vht, "socket_timeout", ztmp)) {
+    if (swoole::get_setting(vht, "socket_timeout", ztmp)) {
         double timeout = timeout_format(ztmp);
         Socket::default_read_timeout = Socket::default_write_timeout = timeout;
     }
     // [HTTP2]
     // ======================================================================
-    if (php_swoole_array_get_value(vht, "http2_header_table_size", ztmp)) {
+    if (swoole::get_setting(vht, "http2_header_table_size", ztmp)) {
         zend_long v;
         if (php_swoole_parse_nonnegative_size(ztmp, "http2_header_table_size", &v)) {
             swoole::http2::put_default_setting(SW_HTTP2_SETTING_HEADER_TABLE_SIZE, SW_MIN(v, UINT32_MAX));
@@ -531,7 +531,7 @@ void php_swoole_set_global_option(HashTable *vht) try {
             return;
         }
     }
-    if (php_swoole_array_get_value(vht, "http2_enable_push", ztmp)) {
+    if (swoole::get_setting(vht, "http2_enable_push", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         if (v < 0) {
             php_swoole_throw_setting_exception(
@@ -541,7 +541,7 @@ void php_swoole_set_global_option(HashTable *vht) try {
             swoole::http2::put_default_setting(SW_HTTP2_SETTINGS_ENABLE_PUSH, SW_MIN(v, UINT32_MAX));
         }
     }
-    if (php_swoole_array_get_value(vht, "http2_max_concurrent_streams", ztmp)) {
+    if (swoole::get_setting(vht, "http2_max_concurrent_streams", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         if (v < 0) {
             php_swoole_throw_setting_exception(
@@ -551,7 +551,7 @@ void php_swoole_set_global_option(HashTable *vht) try {
             swoole::http2::put_default_setting(SW_HTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, SW_MIN(v, UINT32_MAX));
         }
     }
-    if (php_swoole_array_get_value(vht, "http2_init_window_size", ztmp)) {
+    if (swoole::get_setting(vht, "http2_init_window_size", ztmp)) {
         zend_long v;
         if (php_swoole_parse_nonnegative_size(ztmp, "http2_init_window_size", &v)) {
             swoole::http2::put_default_setting(SW_HTTP2_SETTINGS_INIT_WINDOW_SIZE, SW_MIN(v, UINT32_MAX));
@@ -559,7 +559,7 @@ void php_swoole_set_global_option(HashTable *vht) try {
             return;
         }
     }
-    if (php_swoole_array_get_value(vht, "http2_max_frame_size", ztmp)) {
+    if (swoole::get_setting(vht, "http2_max_frame_size", ztmp)) {
         zend_long v;
         if (php_swoole_parse_nonnegative_size(ztmp, "http2_max_frame_size", &v)) {
             swoole::http2::put_default_setting(SW_HTTP2_SETTINGS_MAX_FRAME_SIZE, SW_MIN(v, UINT32_MAX));
@@ -567,7 +567,7 @@ void php_swoole_set_global_option(HashTable *vht) try {
             return;
         }
     }
-    if (php_swoole_array_get_value(vht, "http2_max_header_list_size", ztmp)) {
+    if (swoole::get_setting(vht, "http2_max_header_list_size", ztmp)) {
         zend_long v;
         if (php_swoole_parse_nonnegative_size(ztmp, "http2_max_header_list_size", &v)) {
             swoole::http2::put_default_setting(SW_HTTP2_SETTINGS_MAX_HEADER_LIST_SIZE, SW_MIN(v, UINT32_MAX));
@@ -575,7 +575,7 @@ void php_swoole_set_global_option(HashTable *vht) try {
             return;
         }
     }
-    if (php_swoole_array_get_value(vht, "http2_max_headers", ztmp)) {
+    if (swoole::get_setting(vht, "http2_max_headers", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         swoole::http2::set_http2_max_headers(SW_MIN(v, UINT32_MAX));
     }
@@ -2136,9 +2136,11 @@ static PHP_FUNCTION(swoole_implicit_fn) {
         double sleep_time = 0;
         if (zargs) {
             if (Z_TYPE_P(zargs) == IS_ARRAY) {
-                zval *ztmp = nullptr;
-                if (php_swoole_array_get_value(Z_ARRVAL_P(zargs), "sleep", ztmp) ||
-                    php_swoole_array_get_value(Z_ARRVAL_P(zargs), "time", ztmp)) {
+                zval *ztmp = zend::array_get(zargs, ZEND_STRL("sleep"));
+                if (!ztmp || ZVAL_IS_NULL(ztmp)) {
+                    ztmp = zend::array_get(zargs, ZEND_STRL("time"));
+                }
+                if (ztmp && !ZVAL_IS_NULL(ztmp)) {
                     sleep_time = zval_get_double(ztmp);
                 }
             } else {

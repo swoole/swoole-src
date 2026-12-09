@@ -1535,7 +1535,7 @@ static bool socket_ssl_set_options(SocketImpl *sock, php_stream_context *context
     zend_array *options = nullptr;
     zval *ztmp;
     if (context && ZVAL_IS_ARRAY(&context->options) &&
-        php_swoole_array_get_value(Z_ARRVAL_P(&context->options), "ssl", ztmp) && ZVAL_IS_ARRAY(ztmp)) {
+        swoole::get_setting(Z_ARRVAL_P(&context->options), "ssl", ztmp) && ZVAL_IS_ARRAY(ztmp)) {
         options = Z_ARRVAL_P(ztmp);
     }
     if (options == nullptr && !is_client) {
@@ -1550,7 +1550,7 @@ static bool socket_ssl_set_options(SocketImpl *sock, php_stream_context *context
 
     auto get_option = [options](const char *name) -> zval * {
         zval *v;
-        return options && php_swoole_array_get_value_ex(options, name, v) ? v : nullptr;
+        return options && swoole::get_setting(options, name, v) ? v : nullptr;
     };
     auto add_alias = [&zalias, &get_option](const char *name, const char *alias) {
         if (auto *v = get_option(name)) {

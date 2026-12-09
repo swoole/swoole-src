@@ -498,25 +498,24 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
     HashTable *vht = Z_ARRVAL_P(zsettings);
     zval *ztmp;
     // parse cookie header
-    if (php_swoole_array_get_value(vht, "http_parse_cookie", ztmp)) {
+    if (swoole::get_setting(vht, "http_parse_cookie", ztmp)) {
         hs->parse_cookie = zval_is_true(ztmp);
     }
     // parse x-www-form-urlencoded form data
-    if (php_swoole_array_get_value(vht, "http_parse_post", ztmp)) {
+    if (swoole::get_setting(vht, "http_parse_post", ztmp)) {
         hs->parse_post = zval_is_true(ztmp);
     }
     // parse multipart/form-data file uploads
-    if (php_swoole_array_get_value(vht, "http_parse_files", ztmp)) {
+    if (swoole::get_setting(vht, "http_parse_files", ztmp)) {
         hs->parse_files = zval_is_true(ztmp);
     }
 #ifdef SW_HAVE_COMPRESSION
     // http content compression
-    if (php_swoole_array_get_value(vht, "http_compression", ztmp)) {
+    if (swoole::get_setting(vht, "http_compression", ztmp)) {
         hs->compression = zval_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "http_compression_level", ztmp) ||
-        php_swoole_array_get_value(vht, "compression_level", ztmp) ||
-        php_swoole_array_get_value(vht, "http_gzip_level", ztmp)) {
+    if (swoole::get_setting(vht, "http_compression_level", ztmp) ||
+        swoole::get_setting(vht, "compression_level", ztmp) || swoole::get_setting(vht, "http_gzip_level", ztmp)) {
         zend_long level = zend::setting::get_long(ztmp);
         if (level > UINT8_MAX) {
             level = UINT8_MAX;
@@ -525,8 +524,8 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
         }
         hs->compression_level = level;
     }
-    if (php_swoole_array_get_value(vht, "http_compression_min_length", ztmp) ||
-        php_swoole_array_get_value(vht, "compression_min_length", ztmp)) {
+    if (swoole::get_setting(vht, "http_compression_min_length", ztmp) ||
+        swoole::get_setting(vht, "compression_min_length", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         if (v < 0) {
             php_swoole_throw_setting_exception(
@@ -536,8 +535,8 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
             hs->compression_min_length = SW_MIN(v, UINT32_MAX);
         }
     }
-    if (php_swoole_array_get_value(vht, "http_compression_types", ztmp) ||
-        php_swoole_array_get_value(vht, "compression_types", ztmp)) {
+    if (swoole::get_setting(vht, "http_compression_types", ztmp) ||
+        swoole::get_setting(vht, "compression_types", ztmp)) {
         hs->compression_types = std::make_shared<std::unordered_set<std::string>>();
         if (ZVAL_IS_ARRAY(ztmp)) {
             zval *ztype;
@@ -558,7 +557,7 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
         RETURN_THROWS();
     }
     // temporary directory for HTTP uploaded file.
-    if (php_swoole_array_get_value(vht, "upload_tmp_dir", ztmp)) {
+    if (swoole::get_setting(vht, "upload_tmp_dir", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         if (php_swoole_create_dir(str_v.val(), str_v.len()) < 0) {
             php_swoole_throw_setting_exception("Unable to create upload_tmp_dir[%s]", str_v.val());
