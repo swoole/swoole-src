@@ -27,145 +27,137 @@
 #include <string>
 #include <type_traits>
 
-// clang-format off
-//----------------------------------Swoole known string------------------------------------
+namespace zend {
 
-#define SW_ZEND_KNOWN_STRINGS(_) \
-    _(SW_ZEND_STR_TYPE,                     "type") \
-    _(SW_ZEND_STR_HOST,                     "host") \
-    _(SW_ZEND_STR_USER_AGENT,               "user-agent") \
-    _(SW_ZEND_STR_ACCEPT,                   "accept") \
-    _(SW_ZEND_STR_CONTENT_TYPE,             "content-type") \
-    _(SW_ZEND_STR_CONTENT_LENGTH,           "content-length") \
-    _(SW_ZEND_STR_AUTHORIZATION,            "authorization") \
-    _(SW_ZEND_STR_CONNECTION,               "connection") \
-    _(SW_ZEND_STR_ACCEPT_ENCODING,          "accept-encoding") \
-    _(SW_ZEND_STR_PORT,                     "port") \
-    _(SW_ZEND_STR_SETTING,                  "setting") \
-    _(SW_ZEND_STR_ID,                       "id") \
-    _(SW_ZEND_STR_FD,                       "fd") \
-    _(SW_ZEND_STR_SOCK,                     "sock") \
-    _(SW_ZEND_STR_PIPE,                     "pipe") \
-    _(SW_ZEND_STR_HEADERS,                  "headers") \
-    _(SW_ZEND_STR_REQUEST_METHOD,           "requestMethod") \
-    _(SW_ZEND_STR_REQUEST_HEADERS,          "requestHeaders") \
-    _(SW_ZEND_STR_REQUEST_BODY,             "requestBody") \
-    _(SW_ZEND_STR_UPLOAD_FILES,             "uploadFiles") \
-    _(SW_ZEND_STR_COOKIES,                  "cookies") \
-    _(SW_ZEND_STR_DOWNLOAD_FILE,            "downloadFile") \
-    _(SW_ZEND_STR_DOWNLOAD_OFFSET,          "downloadOffset") \
-    _(SW_ZEND_STR_SERVER,                   "server") \
-    _(SW_ZEND_STR_HEADER,                   "header") \
-    _(SW_ZEND_STR_GET,                      "get") \
-    _(SW_ZEND_STR_POST,                     "post") \
-    _(SW_ZEND_STR_FILES,                    "files") \
-    _(SW_ZEND_STR_TMPFILES,                 "tmpfiles") \
-    _(SW_ZEND_STR_COOKIE,                   "cookie") \
-    _(SW_ZEND_STR_METHOD,                   "method") \
-    _(SW_ZEND_STR_PATH,                     "path") \
-    _(SW_ZEND_STR_DATA,                     "data") \
-    _(SW_ZEND_STR_PIPELINE,                 "pipeline") \
-    _(SW_ZEND_STR_USE_PIPELINE_READ,        "usePipelineRead") \
-    _(SW_ZEND_STR_TRAILER,                  "trailer") \
-    _(SW_ZEND_STR_MASTER_PID,               "master_pid") \
-    _(SW_ZEND_STR_CALLBACK,                 "callback") \
-    _(SW_ZEND_STR_OPCODE,                   "opcode") \
-    _(SW_ZEND_STR_CODE,                     "code") \
-    _(SW_ZEND_STR_REASON,                   "reason") \
-    _(SW_ZEND_STR_FLAGS,                    "flags") \
-    _(SW_ZEND_STR_FINISH,                   "finish") \
-    _(SW_ZEND_STR_IN_COROUTINE,             "in_coroutine") \
-    _(SW_ZEND_STR_PRIVATE_DATA,             "private_data") \
-    _(SW_ZEND_STR_CLASS_NAME_RESOLVER,      "Swoole\\NameResolver") \
-    _(SW_ZEND_STR_CLASS_NAME_RESOLVER_CLUSTER, "Swoole\\NameResolver\\Cluster") \
-    _(SW_ZEND_STR_SOCKET,                   "socket") \
-    _(SW_ZEND_STR_ADDR_LOOPBACK_V4,         "127.0.0.1") \
-    _(SW_ZEND_STR_ADDR_LOOPBACK_V6,         "::1")  \
-    _(SW_ZEND_STR_REQUEST_METHOD2,          "request_method")  \
-    _(SW_ZEND_STR_REQUEST_URI,              "request_uri")  \
-    _(SW_ZEND_STR_PATH_INFO,                "path_info")  \
-    _(SW_ZEND_STR_REQUEST_TIME,             "request_time")  \
-    _(SW_ZEND_STR_REQUEST_TIME_FLOAT,       "request_time_float")  \
-    _(SW_ZEND_STR_SERVER_PROTOCOL,          "server_protocol")  \
-    _(SW_ZEND_STR_SERVER_PORT,              "server_port")  \
-    _(SW_ZEND_STR_SERVER_ADDR,              "server_addr")  \
-    _(SW_ZEND_STR_REMOTE_PORT,              "remote_port")  \
-    _(SW_ZEND_STR_REMOTE_ADDR,              "remote_addr")  \
-    _(SW_ZEND_STR_MASTER_TIME,              "master_time") \
-    _(SW_ZEND_STR_QUERY_STRING,             "query_string") \
-    _(SW_ZEND_STR_HTTP10,                   "HTTP/1.0") \
-    _(SW_ZEND_STR_HTTP11,                   "HTTP/1.1") \
-    _(SW_ZEND_STR_ADDRESS,                  "address") \
-    _(SW_ZEND_STR_ERROR,                    "error") \
-    _(SW_ZEND_STR_SIZE,                     "size") \
-    _(SW_ZEND_STR_NAME,                     "name") \
-    _(SW_ZEND_STR_FILENAME,                 "filename") \
-    _(SW_ZEND_STR_TMP_NAME,                 "tmp_name") \
-    _(SW_ZEND_STR_SIGNAL,                   "signal") \
-    _(SW_ZEND_STR_NUM,                      "num") \
-    _(SW_ZEND_STR_ROUND,                    "round") \
-    _(SW_ZEND_STR_PID,                      "pid") \
-    _(SW_ZEND_STR_ACCEPT_RANGES_CAPITALIZED,      "Accept-Ranges") \
-    _(SW_ZEND_STR_CONNECTION_CAPITALIZED,         "Connection") \
-    _(SW_ZEND_STR_CONTENT_LENGTH_CAPITALIZED,     "Content-Length") \
-    _(SW_ZEND_STR_CONTENT_RANGE_CAPITALIZED,      "Content-Range") \
-    _(SW_ZEND_STR_CONTENT_TYPE_CAPITALIZED,       "Content-Type") \
-    _(SW_ZEND_STR_ETAG_CAPITALIZED,               "ETag") \
-    _(SW_ZEND_STR_HOST_CAPITALIZED,               "Host") \
-    _(SW_ZEND_STR_LAST_MODIFIED_CAPITALIZED,      "Last-Modified") \
-    _(SW_ZEND_STR_LOCATION_CAPITALIZED,           "Location") \
-    _(SW_ZEND_STR_SEC_WEBSOCKET_ACCEPT_CAPITALIZED, "Sec-WebSocket-Accept") \
-    _(SW_ZEND_STR_SEC_WEBSOCKET_KEY_CAPITALIZED,  "Sec-WebSocket-Key") \
-    _(SW_ZEND_STR_SEC_WEBSOCKET_PROTOCOL_CAPITALIZED, "Sec-WebSocket-Protocol") \
-    _(SW_ZEND_STR_SEC_WEBSOCKET_VERSION_CAPITALIZED, "Sec-WebSocket-Version") \
-    _(SW_ZEND_STR_SEC_WEBSOCKET_EXTENSIONS_CAPITALIZED, "Sec-Websocket-Extensions") \
-    _(SW_ZEND_STR_UPGRADE_CAPITALIZED,            "Upgrade") \
-    _(SW_ZEND_STR_CONTENT,                        "content") \
-    _(SW_ZEND_STR_CONTENT_ENCODING,               "content-encoding") \
-    _(SW_ZEND_STR_DISPATCH_TIME,                  "dispatch_time") \
-    _(SW_ZEND_STR_DOWNLOAD_CONTENT_LENGTH,        "download_content_length") \
-    _(SW_ZEND_STR_EXPECT,                         "expect") \
-    _(SW_ZEND_STR_HEADER_SIZE,                    "header_size") \
-    _(SW_ZEND_STR_HTTP_VERSION,                   "http_version") \
-    _(SW_ZEND_STR_IF_MATCH,                       "if-match") \
-    _(SW_ZEND_STR_IF_MODIFIED_SINCE,              "if-modified-since") \
-    _(SW_ZEND_STR_IF_NONE_MATCH,                  "if-none-match") \
-    _(SW_ZEND_STR_IF_RANGE,                       "if-range") \
-    _(SW_ZEND_STR_IF_UNMODIFIED_SINCE,            "if-unmodified-since") \
-    _(SW_ZEND_STR_LOCAL_IP,                       "local_ip") \
-    _(SW_ZEND_STR_LOCAL_PORT,                     "local_port") \
-    _(SW_ZEND_STR_OFFSET,                         "offset") \
-    _(SW_ZEND_STR_PRETRANSFER_TIME,               "pretransfer_time") \
-    _(SW_ZEND_STR_PRIMARY_IP,                     "primary_ip") \
-    _(SW_ZEND_STR_PRIMARY_PORT,                   "primary_port") \
-    _(SW_ZEND_STR_RANGE,                          "range") \
-    _(SW_ZEND_STR_REQUEST_SIZE,                   "request_size") \
-    _(SW_ZEND_STR_SEC_WEBSOCKET_ACCEPT,           "sec-websocket-accept") \
-    _(SW_ZEND_STR_SEC_WEBSOCKET_EXTENSIONS,       "sec-websocket-extensions") \
-    _(SW_ZEND_STR_SEC_WEBSOCKET_KEY,              "sec-websocket-key") \
-    _(SW_ZEND_STR_SEC_WEBSOCKET_PROTOCOL,         "sec-websocket-protocol") \
-    _(SW_ZEND_STR_SERVER_SOCKET,                  "server_socket") \
-    _(SW_ZEND_STR_SIZE_DOWNLOAD,                  "size_download") \
-    _(SW_ZEND_STR_SIZE_UPLOAD,                    "size_upload") \
-    _(SW_ZEND_STR_STARTTRANSFER_TIME,             "starttransfer_time") \
-    _(SW_ZEND_STR_TOTAL_TIME,                     "total_time") \
-    _(SW_ZEND_STR_UPGRADE,                        "upgrade") \
-    _(SW_ZEND_STR_UPLOAD_CONTENT_LENGTH,          "upload_content_length") \
-    _(SW_ZEND_STR_HTTP2,                    "HTTP/2") \
+// Borrowed permanent interned strings, populated during MINIT and shared read-only by workers.
+// Value-initialize instances with {} to set every field to nullptr.
+struct KnownStrings {
+    zend_string *Type;
+    zend_string *Host;
+    zend_string *UserAgent;
+    zend_string *Accept;
+    zend_string *ContentType;
+    zend_string *ContentLength;
+    zend_string *Authorization;
+    zend_string *Connection;
+    zend_string *AcceptEncoding;
+    zend_string *Port;
+    zend_string *Setting;
+    zend_string *Id;
+    zend_string *Fd;
+    zend_string *Sock;
+    zend_string *Pipe;
+    zend_string *Headers;
+    zend_string *RequestMethod;
+    zend_string *RequestHeaders;
+    zend_string *RequestBody;
+    zend_string *UploadFiles;
+    zend_string *Cookies;
+    zend_string *DownloadFile;
+    zend_string *DownloadOffset;
+    zend_string *Server;
+    zend_string *Header;
+    zend_string *Get;
+    zend_string *Post;
+    zend_string *Files;
+    zend_string *Tmpfiles;
+    zend_string *Cookie;
+    zend_string *Method;
+    zend_string *Path;
+    zend_string *Data;
+    zend_string *Pipeline;
+    zend_string *UsePipelineRead;
+    zend_string *Trailer;
+    zend_string *MasterPid;
+    zend_string *Callback;
+    zend_string *Opcode;
+    zend_string *Code;
+    zend_string *Reason;
+    zend_string *Flags;
+    zend_string *Finish;
+    zend_string *InCoroutine;
+    zend_string *PrivateData;
+    zend_string *ClassNameResolver;
+    zend_string *ClassNameResolverCluster;
+    zend_string *Socket;
+    zend_string *AddrLoopbackV4;
+    zend_string *AddrLoopbackV6;
+    zend_string *RequestMethod2;
+    zend_string *RequestUri;
+    zend_string *PathInfo;
+    zend_string *RequestTime;
+    zend_string *RequestTimeFloat;
+    zend_string *ServerProtocol;
+    zend_string *ServerPort;
+    zend_string *ServerAddr;
+    zend_string *RemotePort;
+    zend_string *RemoteAddr;
+    zend_string *MasterTime;
+    zend_string *QueryString;
+    zend_string *Http10;
+    zend_string *Http11;
+    zend_string *Address;
+    zend_string *Error;
+    zend_string *Size;
+    zend_string *Name;
+    zend_string *Filename;
+    zend_string *TmpName;
+    zend_string *Signal;
+    zend_string *Num;
+    zend_string *Round;
+    zend_string *Pid;
+    zend_string *AcceptRangesCapitalized;
+    zend_string *ConnectionCapitalized;
+    zend_string *ContentLengthCapitalized;
+    zend_string *ContentRangeCapitalized;
+    zend_string *ContentTypeCapitalized;
+    zend_string *EtagCapitalized;
+    zend_string *HostCapitalized;
+    zend_string *LastModifiedCapitalized;
+    zend_string *LocationCapitalized;
+    zend_string *SecWebSocketAcceptCapitalized;
+    zend_string *SecWebSocketKeyCapitalized;
+    zend_string *SecWebSocketProtocolCapitalized;
+    zend_string *SecWebSocketVersionCapitalized;
+    zend_string *SecWebSocketExtensionsCapitalized;
+    zend_string *UpgradeCapitalized;
+    zend_string *Content;
+    zend_string *ContentEncoding;
+    zend_string *DispatchTime;
+    zend_string *DownloadContentLength;
+    zend_string *Expect;
+    zend_string *HeaderSize;
+    zend_string *HttpVersion;
+    zend_string *IfMatch;
+    zend_string *IfModifiedSince;
+    zend_string *IfNoneMatch;
+    zend_string *IfRange;
+    zend_string *IfUnmodifiedSince;
+    zend_string *LocalIp;
+    zend_string *LocalPort;
+    zend_string *Offset;
+    zend_string *PretransferTime;
+    zend_string *PrimaryIp;
+    zend_string *PrimaryPort;
+    zend_string *Range;
+    zend_string *RequestSize;
+    zend_string *SecWebSocketAccept;
+    zend_string *SecWebSocketExtensions;
+    zend_string *SecWebSocketKey;
+    zend_string *SecWebSocketProtocol;
+    zend_string *ServerSocket;
+    zend_string *SizeDownload;
+    zend_string *SizeUpload;
+    zend_string *StarttransferTime;
+    zend_string *TotalTime;
+    zend_string *Upgrade;
+    zend_string *UploadContentLength;
+    zend_string *Http2;
+};
 
-typedef enum sw_zend_known_string_id {
-#define _SW_ZEND_STR_ID(id, str) id,
-SW_ZEND_KNOWN_STRINGS(_SW_ZEND_STR_ID)
-#undef _SW_ZEND_STR_ID
-    SW_ZEND_STR_LAST_KNOWN
-} sw_zend_known_string_id;
+extern KnownStrings known_strings;
 
-// clang-format on
-
-#define SW_ZSTR_KNOWN(idx) sw_zend_known_strings[idx]
-extern zend_string **sw_zend_known_strings;
-
-//----------------------------------Swoole known string------------------------------------
+}  // namespace zend
 
 #define SW_SET_CLASS_CREATE_WITH_ITS_OWN_HANDLERS(module)                                                              \
     module##_ce->create_object = [](zend_class_entry *ce) { return sw_zend_create_object(ce, &module##_handlers); }
@@ -858,7 +850,9 @@ struct Function {
     }
 };
 
+// Populate the named fields with permanent interned strings during MINIT.
 void known_strings_init();
+// Clear borrowed fields during MSHUTDOWN; Zend owns the interned strings.
 void known_strings_dtor();
 
 // @ownership OUTPUT  Writes a newly owned zval into return_value; the caller
@@ -955,7 +949,7 @@ static inline void array_set(zval *arg, const char *key, size_t l_key, std::null
 }
 
 // ---------------------------------------------------------------------------
-// zend_string* key overloads (SW_ZSTR_KNOWN). Value ownership matches the
+// zend_string* key overloads (known_strings fields). Value ownership matches the
 // const char* key variants. Pass a typed index (e.g. zend_long zero = 0)
 // instead of the literal 0 to distinguish it from a null pointer constant.
 // ---------------------------------------------------------------------------

@@ -18,10 +18,10 @@ void new_object(zval *zv, zend_class_entry *ce) {
 }
 
 zend_class_entry *base_class() {
-    static zend_class_entry *ce = define_class(
-        "class ZpBase { public $setting = null; public ?string $name = null; public array $list = [];"
-        " public int $count = 0; public $plain; }",
-        "ZpBase");
+    static zend_class_entry *ce =
+        define_class("class ZpBase { public $setting = null; public ?string $name = null; public array $list = [];"
+                     " public int $count = 0; public $plain; }",
+                     "ZpBase");
     return ce;
 }
 
@@ -111,7 +111,7 @@ TEST(ZendProperty, SetOverloadsAndTypeEnforcement) {
     EXPECT_TRUE(zend::object_set(Z_OBJ_P(obj.ptr()), count, static_cast<zend_long>(3)));
     EXPECT_EQ(zend::object_get_long(obj.ptr(), count), 3);
 
-    // zval* overload with a zend_string name (used by SW_ZSTR_KNOWN key paths)
+    // zval* overload with a zend_string name (used by known_strings field paths)
     EXPECT_TRUE(zend::object_set(obj.ptr(), count, static_cast<zend_long>(4)));
     EXPECT_EQ(zend::object_get_long(obj.ptr(), count), 4);
 
@@ -212,12 +212,11 @@ TEST(ZendProperty, SubclassDeclaredPropertyResolvedViaObjectClass) {
 
 #if PHP_VERSION_ID >= 80400
 TEST(ZendProperty, HookedSubclassIsBypassed) {
-    define_class(
-        "class ZpHooked extends ZpBase {"
-        "  public $setting { get => 'hooked'; set => throw new Exception('set hook'); }"
-        "  public $plain { get => 'virtual-get'; set { $this->plain = $value; } }"
-        "}",
-        "ZpHooked");
+    define_class("class ZpHooked extends ZpBase {"
+                 "  public $setting { get => 'hooked'; set => throw new Exception('set hook'); }"
+                 "  public $plain { get => 'virtual-get'; set { $this->plain = $value; } }"
+                 "}",
+                 "ZpHooked");
     zend_string *cname = zend_string_init("ZpHooked", 8, false);
     zend_class_entry *child = zend_lookup_class(cname);
     zend_string_release(cname);

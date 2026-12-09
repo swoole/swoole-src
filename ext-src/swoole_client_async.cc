@@ -27,6 +27,7 @@ using swoole::SocketType;
 using swoole::network::Address;
 using swoole::network::Client;
 using swoole::network::Socket;
+using zend::known_strings;
 
 static PHP_METHOD(swoole_client_async, __construct);
 static PHP_METHOD(swoole_client_async, __destruct);
@@ -133,7 +134,7 @@ static sw_inline void client_execute_callback(zval *zobject, AsyncClientCallback
 static void client_release(zval *zobject, Client *cli) {
     php_swoole_client_free(zobject, cli);
     // The fd is closed, do not leave a stale number that may be reused by another socket.
-    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCK), -1);
+    zend::object_set(zobject, known_strings.Sock, -1);
 }
 
 static sw_inline void client_execute_callback_and_dtor(Client *cli, zval *zobject, AsyncClientCallbackType type) {
@@ -247,7 +248,7 @@ static PHP_METHOD(swoole_client_async, __construct) {
 
     php_swoole_check_reactor();
 
-    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE), type);
+    zend::object_set(ZEND_THIS, known_strings.Type, type);
     RETURN_TRUE;
 }
 
@@ -270,7 +271,7 @@ static PHP_METHOD(swoole_client_async, __destruct) {
 }
 
 static Client *php_swoole_client_async_new(zval *zobject, int port) {
-    zval *ztype = zend::object_get_not_null(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE));
+    zval *ztype = zend::object_get_not_null(zobject, known_strings.Type);
     if (ztype == nullptr) {
         php_swoole_fatal_error(E_ERROR, "failed to get client type");
         return nullptr;
@@ -292,7 +293,7 @@ static Client *php_swoole_client_async_new(zval *zobject, int port) {
         return nullptr;
     }
 
-    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCK), cli->socket->fd);
+    zend::object_set(zobject, known_strings.Sock, cli->socket->fd);
 
     if (type & SW_SOCK_SSL) {
         cli->enable_ssl_encrypt();
@@ -340,7 +341,7 @@ static PHP_METHOD(swoole_client_async, connect) {
     // From here on the object owns the client, so every early return releases it through client_release().
     client_obj->cli = cli;
 
-    zval *zset = zend::object_get(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
+    zval *zset = zend::object_get(ZEND_THIS, known_strings.Setting);
     if (zset && ZVAL_IS_ARRAY(zset)) {
         if (!php_swoole_client_check_setting(cli, zset)) {
             client_release(ZEND_THIS, cli);

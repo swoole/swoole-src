@@ -39,6 +39,7 @@ using swoole::String;
 using swoole::http2::get_default_setting;
 using swoole::network::Address;
 using swoole::network::Socket;
+using zend::known_strings;
 
 namespace Http2 = swoole::http2;
 
@@ -585,7 +586,7 @@ void Client::socket_dtor() {
         deflater = nullptr;
     }
     zend_update_property_bool(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("connected"), 0);
-    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCKET), nullptr);
+    zend::object_set(zobject, known_strings.Socket, nullptr);
     zval_ptr_dtor(&zsocket);
     ZVAL_NULL(&zsocket);
 }
@@ -621,8 +622,7 @@ bool Client::connect() {
     socket_->protocol.package_body_offset = 0;
     socket_->protocol.get_package_length = Http2::get_frame_length;
 
-    if (!apply_setting(
-            zend::object_get(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING)))) {
+    if (!apply_setting(zend::object_get(zobject, known_strings.Setting))) {
         close();
         return false;
     }
@@ -676,7 +676,7 @@ bool Client::connect() {
         return false;
     }
 
-    zend_update_property_ex(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), SW_ZSTR_KNOWN(SW_ZEND_STR_SOCKET), &zsocket);
+    zend_update_property_ex(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), known_strings.Socket, &zsocket);
     zend_update_property_bool(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("connected"), 1);
 
     return true;
@@ -801,10 +801,8 @@ ReturnCode Client::receive_goaway(const char *payload, size_t length, zval *retu
             if (!(timeout > 0 && timeout < SW_SOCKET_DEFAULT_READ_TIMEOUT)) {
                 timeout = SW_SOCKET_DEFAULT_READ_TIMEOUT;
             }
-            drain_timer =
-                swoole_timer_after(std::max(1L, static_cast<long>(timeout * 1000)), [this](Timer *, TimerNode *) {
-                    on_drain_timeout();
-                });
+            drain_timer = swoole_timer_after(std::max(1L, static_cast<long>(timeout * 1000)),
+                                             [this](Timer *, TimerNode *) { on_drain_timeout(); });
             if (drain_timer <= 0) {
                 close();
                 closed = true;
@@ -1388,7 +1386,7 @@ bool Client::replenish_connection_window(uint32_t length) {
 void Client::transfer_response(Stream *stream, zval *return_value, size_t *pending_bytes) {
     zval *zresponse = &stream->zresponse;
     if (stream->buffer && !stream->buffer->empty()) {
-        zend::object_set(zresponse, SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), stream->buffer->str, stream->buffer->length);
+        zend::object_set(zresponse, known_strings.Data, stream->buffer->str, stream->buffer->length);
         stream->buffer->clear();
     }
     if (pending_bytes) {
@@ -1414,7 +1412,7 @@ void Client::return_response(Stream *stream, zval *return_value, bool end, size_
             stream->release_receive_buffers();
         }
     } else {
-        zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPELINE), (bool) (1));
+        zend::object_set(return_value, known_strings.Pipeline, (bool) (1));
         object_init_ex(&stream->zresponse, swoole_http2_response_ce);
         zend_update_property_long(
             swoole_http2_response_ce, Z_OBJ_P(&stream->zresponse), ZEND_STRL("streamId"), stream->stream_id);
@@ -1527,8 +1525,8 @@ static PHP_METHOD(swoole_http2_client_coro, __construct) {
     auto *client = new Client(type, std::move(host_string), port, ssl, ZEND_THIS);
     http2_client_coro_fetch_object(Z_OBJ_P(ZEND_THIS))->client = client;
 
-    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_HOST), host, host_len);
-    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_PORT), client->port);
+    zend::object_set(ZEND_THIS, known_strings.Host, host, host_len);
+    zend::object_set(ZEND_THIS, known_strings.Port, client->port);
     zend_update_property_bool(swoole_http2_client_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("ssl"), ssl);
 }
 
@@ -1545,7 +1543,7 @@ static PHP_METHOD(swoole_http2_client_coro, set) {
         RETURN_THROWS();
     }
 
-    zval *zsetting = zend::object_array(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
+    zval *zsetting = zend::object_array(ZEND_THIS, known_strings.Setting);
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
 
     RETURN_TRUE;
@@ -1603,8 +1601,8 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
     zval *zset_cookie_headers = nullptr;
     if (stream) {
         zresponse = &stream->zresponse;
-        zheaders = zend::object_array(zresponse, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADERS));
-        zcookies = zend::object_array(zresponse, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIES));
+        zheaders = zend::object_array(zresponse, known_strings.Headers);
+        zcookies = zend::object_array(zresponse, known_strings.Cookies);
         zset_cookie_headers = zend::object_array(zresponse, ZEND_STRL("set_cookie_headers"));
     }
 
@@ -1720,10 +1718,10 @@ ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inle
 }
 
 ssize_t Client::build_header(zval *zrequest, SocketImpl *socket, String *&buffer) {
-    zval *zmethod = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_METHOD));
-    zval *zpath = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_PATH));
-    zval *zheaders = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADERS));
-    zval *zcookies = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIES));
+    zval *zmethod = zend::object_get(zrequest, known_strings.Method);
+    zval *zpath = zend::object_get(zrequest, known_strings.Path);
+    zval *zheaders = zend::object_get(zrequest, known_strings.Headers);
+    zval *zcookies = zend::object_get(zrequest, known_strings.Cookies);
     HeaderSet headers(8 + zend::array_count_safe(zheaders) + zend::array_count_safe(zcookies));
     bool find_host = false;
 
@@ -1987,11 +1985,10 @@ uint32_t Client::send_request(zval *zrequest) {
     }
     auto *socket = socket_;
 
-    zval *zheaders = zend::object_array(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADERS));
-    zval *zdata = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_DATA));
-    zval *zpipeline = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPELINE));
-    zval *zuse_pipeline_read =
-        zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_USE_PIPELINE_READ));
+    zval *zheaders = zend::object_array(zrequest, known_strings.Headers);
+    zval *zdata = zend::object_get(zrequest, known_strings.Data);
+    zval *zpipeline = zend::object_get(zrequest, known_strings.Pipeline);
+    zval *zuse_pipeline_read = zend::object_get(zrequest, known_strings.UsePipelineRead);
     bool is_data_empty = Z_TYPE_P(zdata) == IS_STRING ? Z_STRLEN_P(zdata) == 0 : !zval_is_true(zdata);
 
     smart_str formstr_s = {};
@@ -2008,11 +2005,7 @@ uint32_t Client::send_request(zval *zrequest) {
         // A nonempty PHP array can encode to an empty form (for example ['field' => null]).
         // Decide END_STREAM before changing HPACK state or publishing a request stream.
         is_data_empty = length == 0;
-        {
-            zval _known_tmp;
-            ZVAL_STRINGL(&_known_tmp, (char *) "application/x-www-form-urlencoded", sizeof("application/x-www-form-urlencoded") - 1);
-            zend_hash_update(Z_ARRVAL_P(zheaders), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE), &_known_tmp);
-        }
+        zend::array_set(zheaders, known_strings.ContentType, ZEND_STRL("application/x-www-form-urlencoded"));
     }
 
     uint8_t flags = 0;
@@ -2025,7 +2018,7 @@ uint32_t Client::send_request(zval *zrequest) {
 
 #ifdef SW_HAVE_ZLIB
     // Capture the method before header value conversions can run PHP code and mutate the request.
-    zval *zmethod = zend::object_get(zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_METHOD));
+    zval *zmethod = zend::object_get(zrequest, known_strings.Method);
     const bool request_is_head = ZVAL_IS_STRING(zmethod) && SW_STREQ(Z_STRVAL_P(zmethod), Z_STRLEN_P(zmethod), "HEAD");
 #endif
     String *buffer;

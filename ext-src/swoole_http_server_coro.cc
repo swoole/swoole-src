@@ -31,6 +31,7 @@ using swoole::PHPCoroutine;
 using swoole::Server;
 using swoole::String;
 using swoole::coroutine::System;
+using zend::known_strings;
 
 namespace WebSocket = swoole::websocket;
 
@@ -170,8 +171,7 @@ class HttpServer {
         llhttp_t *parser = &ctx->parser;
         swoole_llhttp_parser_init(parser, HTTP_REQUEST, (void *) ctx);
 
-        zend_update_property_ex(
-            swoole_http_response_ce, Z_OBJ(ctx->response.zobject), SW_ZSTR_KNOWN(SW_ZEND_STR_SOCKET), zconn);
+        zend_update_property_ex(swoole_http_response_ce, Z_OBJ(ctx->response.zobject), known_strings.Socket, zconn);
 
         return ctx;
     }
@@ -389,7 +389,7 @@ static PHP_METHOD(swoole_http_server_coro, __construct) {
         RETURN_FALSE;
     }
 
-    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_HOST), host, l_host);
+    zend::object_set(ZEND_THIS, known_strings.Host, host, l_host);
     zend_update_property_bool(swoole_http_server_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("ssl"), ssl);
 
     // check host
@@ -424,8 +424,8 @@ static PHP_METHOD(swoole_http_server_coro, __construct) {
         RETURN_FALSE;
     }
 
-    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), sock->get_fd());
-    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_PORT), sock->get_port());
+    zend::object_set(ZEND_THIS, known_strings.Fd, sock->get_fd());
+    zend::object_set(ZEND_THIS, known_strings.Port, sock->get_port());
 }
 
 static PHP_METHOD(swoole_http_server_coro, handle) {
@@ -770,7 +770,7 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
             }
             // This block runs once per request, so the interim response is not repeated while the body arrives.
             if (!ctx->completed && ctx->request.version == 101) {
-                zval *zexpect = zend::array_get(&ctx->request.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_EXPECT));
+                zval *zexpect = zend::array_get(&ctx->request.zheader, known_strings.Expect);
                 if (zexpect && Z_TYPE_P(zexpect) == IS_STRING &&
                     SW_STRCASEEQ(Z_STRVAL_P(zexpect), Z_STRLEN_P(zexpect), "100-continue")) {
                     sock->send_all(SW_STRL(SW_HTTP_100_CONTINUE_PACKET));
@@ -829,11 +829,11 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
         zval *zserver = &ctx->request.zserver;
         HashTable *ht = Z_ARRVAL_P(zserver);
 
-        http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_REMOTE_ADDR), remote_addr.ptr());
-        http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_REMOTE_PORT), (zend_long) remote_port);
+        http_server_add_server_array(ht, known_strings.RemoteAddr, remote_addr.ptr());
+        http_server_add_server_array(ht, known_strings.RemotePort, (zend_long) remote_port);
 
-        http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER_ADDR), server_addr.ptr());
-        http_server_add_server_array(ht, SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER_PORT), (zend_long) server_port);
+        http_server_add_server_array(ht, known_strings.ServerAddr, server_addr.ptr());
+        http_server_add_server_array(ht, known_strings.ServerPort, (zend_long) server_port);
 
         remote_addr.add_ref();
         server_addr.add_ref();
@@ -920,8 +920,7 @@ static void http2_server_onRequest(const std::shared_ptr<Http2Session> &session,
     }
     ZEND_HASH_FOREACH_END();
 
-    http_server_add_server_array(
-        Z_ARRVAL_P(zserver_http2), SW_ZSTR_KNOWN(SW_ZEND_STR_SERVER_PROTOCOL), SW_ZSTR_KNOWN(SW_ZEND_STR_HTTP2));
+    http_server_add_server_array(Z_ARRVAL_P(zserver_http2), known_strings.ServerProtocol, known_strings.Http2);
 
     auto *hs = static_cast<HttpServer *>(session->private_data);
     zend::Callable *cb = hs->get_handler(ctx);

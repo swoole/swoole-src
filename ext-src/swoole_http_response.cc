@@ -31,6 +31,7 @@ using swoole::substr_len;
 using swoole::WebSocketFrameSettings;
 using swoole::http::response_properties;
 using swoole::websocket::FrameObject;
+using zend::known_strings;
 
 using HttpResponse = swoole::http::Response;
 using HttpContext = swoole::http::Context;
@@ -818,10 +819,9 @@ bool HttpContext::send_file(zend_string *file, off_t offset, size_t length, bool
     }
 
     zval *zheader = zend::object_array(&response.zobject, response_properties.header);
-    if (!zend_hash_exists(Z_ARRVAL_P(zheader), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE_CAPITALIZED))) {
+    if (!zend_hash_exists(Z_ARRVAL_P(zheader), known_strings.ContentTypeCapitalized)) {
         auto mime_type = swoole::mime_type::get({file->val, file->len});
-        zend::array_set(
-            zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE_CAPITALIZED), mime_type.c_str(), mime_type.length());
+        zend::array_set(zheader, known_strings.ContentTypeCapitalized, mime_type.c_str(), mime_type.length());
     }
 
     if (!send_header_) {
@@ -983,11 +983,11 @@ void HttpContext::end(zend_string *sdata, zval *return_value) {
             bool accept_websocket_compression = false;
             zval *pData;
             if (enable_websocket_compression && !Z_ISUNDEF(request.zobject) && Z_TYPE(request.zheader) == IS_ARRAY &&
-                ((pData = zend::array_get(&request.zheader, SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_EXTENSIONS)))) &&
+                ((pData = zend::array_get(&request.zheader, known_strings.SecWebSocketExtensions))) &&
                 Z_TYPE_P(pData) == IS_STRING) {
                 if (http_response_offers_websocket_compression(Z_STRVAL_P(pData), Z_STRLEN_P(pData))) {
                     accept_websocket_compression = true;
-                    set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_SEC_WEBSOCKET_EXTENSIONS_CAPITALIZED),
+                    set_header(known_strings.SecWebSocketExtensionsCapitalized,
                                ZEND_STRL(SW_WEBSOCKET_EXTENSION_DEFLATE));
                 }
             }
@@ -1660,7 +1660,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
             ZVAL_STRINGL(&zpayload, frame.payload, frame.payload_length);
             WebSocket::construct_frame(return_value, opcode, &zpayload, WebSocket::FLAG_FIN);
             zval_ptr_dtor(&zpayload);
-            zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), sock->get_fd());
+            zend::object_set(return_value, known_strings.Fd, sock->get_fd());
             return;
         }
 
@@ -1700,7 +1700,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
 
                 sw_set_bit(complete_flags, WebSocket::FLAG_FIN);
                 WebSocket::construct_frame(return_value, complete_opcode, &zpayload, complete_flags);
-                zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), sock->get_fd());
+                zend::object_set(return_value, known_strings.Fd, sock->get_fd());
                 zval_ptr_dtor(&zpayload);
                 /**
                  * The final frame of the continuous frame sequence has been received,
@@ -1726,7 +1726,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
                     ZVAL_STRINGL(&zpayload, frame.payload, frame.payload_length);
                 }
                 WebSocket::construct_frame(return_value, frame.header.OPCODE, &zpayload, frame.get_flags());
-                zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), sock->get_fd());
+                zend::object_set(return_value, known_strings.Fd, sock->get_fd());
                 zval_ptr_dtor(&zpayload);
                 return;
             } else {
@@ -1896,13 +1896,12 @@ static PHP_METHOD(swoole_http_response, create) {
     php_swoole_http_response_set_context(return_value, ctx);
     ctx->fd = fd;
     ZVAL_COPY_VALUE(&ctx->response.zobject, return_value);
-    zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), fd);
+    zend::object_set(return_value, known_strings.Fd, fd);
     if (ctx->is_co_socket()) {
-        zend_update_property_ex(
-            swoole_http_response_ce, Z_OBJ(ctx->response.zobject), SW_ZSTR_KNOWN(SW_ZEND_STR_SOCKET), zobject);
+        zend_update_property_ex(swoole_http_response_ce, Z_OBJ(ctx->response.zobject), known_strings.Socket, zobject);
     }
     if (zrequest) {
-        zend::object_set(Z_OBJ(ctx->request.zobject), SW_ZSTR_KNOWN(SW_ZEND_STR_FD), fd);
+        zend::object_set(Z_OBJ(ctx->request.zobject), known_strings.Fd, fd);
     }
 }
 
@@ -1928,6 +1927,6 @@ static PHP_METHOD(swoole_http_response, redirect) {
         ctx->response.status = 302;
     }
     // header
-    ctx->set_header(SW_ZSTR_KNOWN(SW_ZEND_STR_LOCATION_CAPITALIZED), zurl);
+    ctx->set_header(known_strings.LocationCapitalized, zurl);
     ctx->end(nullptr, return_value);
 }

@@ -27,6 +27,7 @@ END_EXTERN_C()
 using swoole::SSLContext;
 using swoole::String;
 using swoole::network::Address;
+using zend::known_strings;
 
 static zend_class_entry *swoole_client_coro_ce;
 static zend_object_handlers swoole_client_coro_handlers;
@@ -130,7 +131,7 @@ static void client_coro_socket_dtor(ClientCoroObject *client) {
         client->socket->protocol.private_data_1 = nullptr;
     }
     client->socket = nullptr;
-    zend::object_set(&client->zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCKET), nullptr);
+    zend::object_set(&client->zobject, known_strings.Socket, nullptr);
     zend_update_property_bool(Z_OBJCE_P(&client->zobject), Z_OBJ_P(&client->zobject), ZEND_STRL("connected"), 0);
     zval_ptr_dtor(&client->zsocket);
     ZVAL_NULL(&client->zsocket);
@@ -149,8 +150,8 @@ static SocketImpl *client_coro_create_socket(zval *zobject, zend_long type) {
 
     socket->set_dtor([client](CoSocket *_socket) { client_coro_socket_dtor(client); });
 
-    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), socket->get_fd());
-    zend_update_property_ex(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), SW_ZSTR_KNOWN(SW_ZEND_STR_SOCKET), &client->zsocket);
+    zend::object_set(zobject, known_strings.Fd, socket->get_fd());
+    zend_update_property_ex(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), known_strings.Socket, &client->zsocket);
 
     socket->set_buffer_allocator(sw_zend_string_allocator());
     socket->set_zero_copy(true);
@@ -193,7 +194,7 @@ static sw_inline SocketImpl *client_coro_get_socket_for_connect(zval *zobject, i
         return nullptr;
     }
 
-    zval *ztype = zend::object_get(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE));
+    zval *ztype = zend::object_get(zobject, known_strings.Type);
     auto socket_type = php_swoole_client_get_type(zval_get_long(ztype));
     if (NetSocket::is_tcp(socket_type) && !Address::verify_port(port, true)) {
         php_swoole_fatal_error(E_WARNING, "The port is invalid");
@@ -205,7 +206,7 @@ static sw_inline SocketImpl *client_coro_get_socket_for_connect(zval *zobject, i
         return nullptr;
     }
     client->socket = sock;
-    zval *zset = zend::object_get(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
+    zval *zset = zend::object_get(zobject, known_strings.Setting);
     if (ZVAL_IS_ARRAY(zset)) {
         if (!php_swoole_socket_set(sock, zset)) {
             sock->close();
@@ -234,7 +235,7 @@ static PHP_METHOD(swoole_client_coro, __construct) {
         RETURN_FALSE;
     }
     php_swoole_check_reactor();
-    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE), type);
+    zend::object_set(ZEND_THIS, known_strings.Type, type);
     RETURN_TRUE;
 }
 
@@ -252,7 +253,7 @@ static PHP_METHOD(swoole_client_coro, set) {
         php_swoole_throw_setting_exception("failed to apply coroutine client settings");
         RETURN_THROWS();
     }
-    zval *zsetting = zend::object_array(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
+    zval *zsetting = zend::object_array(ZEND_THIS, known_strings.Setting);
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
     RETURN_TRUE;
 }
@@ -600,7 +601,7 @@ static PHP_METHOD(swoole_client_coro, enableSSL) {
         php_swoole_socket_set_error_properties(ZEND_THIS, EISCONN);
         RETURN_FALSE;
     }
-    zval *zset = zend::object_get(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
+    zval *zset = zend::object_get(ZEND_THIS, known_strings.Setting);
     if (zend::array_count_safe(zset) > 0) {
         if (!php_swoole_socket_set_ssl(cli, zset)) {
             RETURN_THROWS();

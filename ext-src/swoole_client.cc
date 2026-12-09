@@ -45,6 +45,7 @@ using swoole::String;
 using swoole::network::Address;
 using swoole::network::Client;
 using swoole::network::Socket;
+using zend::known_strings;
 
 static void client_release_length_callback(Protocol &protocol) {
     if (auto *callback = std::exchange(protocol.private_data_1, nullptr)) {
@@ -789,7 +790,7 @@ ClientConnectionPool::Key ClientConnectionPool::make_key(
 
 static Client *php_swoole_client_new(
     zval *zobject, const char *host, size_t host_len, int port, const int *socket_flags = nullptr) {
-    zval *ztype = zend::object_get_not_null(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE));
+    zval *ztype = zend::object_get_not_null(zobject, known_strings.Type);
     if (ztype == nullptr) {
         php_swoole_fatal_error(E_ERROR, "failed to get swoole_client->type");
         return nullptr;
@@ -809,7 +810,7 @@ static Client *php_swoole_client_new(
     Client *cli = nullptr;
     // sendto() can create an unconnected datagram socket, which has no persistent peer.
     if (keep && socket_flags && client_pool.enabled) {
-        auto *id = zend::object_get_not_null(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_ID));
+        auto *id = zend::object_get_not_null(zobject, known_strings.Id);
         key = ClientConnectionPool::make_key(host, host_len, port, socket_type, ssl, id, *socket_flags);
         cli = client_pool.take(key, ssl, *socket_flags).release();
     }
@@ -830,7 +831,7 @@ static Client *php_swoole_client_new(
     }
 
     php_swoole_client_fetch_object(zobject)->pool_shared = key.shared;
-    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCK), cli->socket->fd);
+    zend::object_set(zobject, known_strings.Sock, cli->socket->fd);
     return cli;
 }
 
@@ -862,9 +863,9 @@ static PHP_METHOD(swoole_client, __construct) {
         RETURN_FALSE;
     }
 
-    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE), type);
+    zend::object_set(ZEND_THIS, known_strings.Type, type);
     if (id) {
-        zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_ID), id, len);
+        zend::object_set(ZEND_THIS, known_strings.Id, id, len);
     }
     RETURN_TRUE;
 }
@@ -885,7 +886,7 @@ static PHP_METHOD(swoole_client, set) {
     Z_PARAM_ARRAY(zset)
     ZEND_PARSE_PARAMETERS_END();
 
-    zval *zsetting = zend::object_array(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
+    zval *zsetting = zend::object_array(ZEND_THIS, known_strings.Setting);
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
 
     RETURN_TRUE;
@@ -936,7 +937,7 @@ static PHP_METHOD(swoole_client, connect) {
     const bool needs_callback = reused && cli->protocol.get_package_length == php_swoole_length_func;
     if (!reused || needs_callback) {
         zval settings;
-        ZVAL_COPY(&settings, zend::object_get(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING)));
+        ZVAL_COPY(&settings, zend::object_get(ZEND_THIS, known_strings.Setting));
         ON_SCOPE_EXIT {
             zval_ptr_dtor(&settings);
         };
@@ -1189,7 +1190,6 @@ static PHP_METHOD(swoole_client, recv) {
         _find_eof:
             eof = protocol->find_eof_end(buffer->str, buffer->length);
             if (eof >= 0) {
-
                 if ((ssize_t) buffer->length > eof) {
                     cli->buffer = swoole::make_string(SW_BUFFER_SIZE_BIG, sw_zend_string_allocator());
                     cli->buffer->length = buffer->length - eof;
@@ -1462,7 +1462,7 @@ bool php_swoole_client_enable_ssl_encryption(Client *cli, zval *zobject) {
     if (cli->enable_ssl_encrypt() != SW_OK) {
         return false;
     }
-    zval *zset = zend::object_get(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING));
+    zval *zset = zend::object_get(zobject, known_strings.Setting);
     if (ZVAL_IS_ARRAY(zset)) {
         php_swoole_client_check_ssl_setting(cli, zset);
         if (UNEXPECTED(EG(exception))) {
@@ -1563,8 +1563,8 @@ PHP_FUNCTION(swoole_client_select) {
     ZEND_PARSE_PARAMETERS_END();
 
     // The three arrays are merged into one pollfd list, so the upper bound is the sum of their lengths.
-    size_t maxevents = (size_t) zend::array_count_safe(r_array) + zend::array_count_safe(w_array) +
-                       zend::array_count_safe(e_array);
+    size_t maxevents =
+        (size_t) zend::array_count_safe(r_array) + zend::array_count_safe(w_array) + zend::array_count_safe(e_array);
     if (maxevents == 0) {
         php_swoole_fatal_error(E_WARNING, "no resource arrays were passed to select");
         RETURN_FALSE;

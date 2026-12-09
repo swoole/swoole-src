@@ -29,6 +29,7 @@ using swoole::NameResolver;
 using swoole::PHPCoroutine;
 using swoole::Reactor;
 using swoole::coroutine::System;
+using zend::known_strings;
 
 struct SchedulerTask {
     zend_long count;
@@ -164,7 +165,7 @@ void php_swoole_set_coroutine_option(zend_array *vht) try {
             zval *resolver;
             ZEND_HASH_FOREACH_VAL(Z_ARR_P(ztmp), resolver) {
                 ZVAL_DEREF(resolver);
-                auto *ce = zend_lookup_class(SW_ZSTR_KNOWN(SW_ZEND_STR_CLASS_NAME_RESOLVER));
+                auto *ce = zend_lookup_class(known_strings.ClassNameResolver);
                 if (!ce || Z_TYPE_P(resolver) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(resolver), ce)) {
                     php_swoole_throw_setting_exception("name_resolver entries must be NameResolver objects");
                     return;

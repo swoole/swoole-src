@@ -30,6 +30,7 @@ using swoole::RecvData;
 using swoole::SignalGuard;
 using swoole::Worker;
 using swoole::coroutine::System;
+using zend::known_strings;
 static zend_class_entry *swoole_process_pool_ce;
 static zend_object_handlers swoole_process_pool_handlers;
 static ProcessPool *current_pool = nullptr;
@@ -294,7 +295,7 @@ static void process_pool_onStart(ProcessPool *pool) {
     ProcessPoolObject *pp = process_pool_fetch_object(zobject);
     zval args[1];
 
-    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_MASTER_PID), getpid());
+    zend::object_set(zobject, known_strings.MasterPid, getpid());
     zend_update_property_bool(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("running"), true);
 
     swoole_set_worker_type(SW_MASTER);
@@ -763,7 +764,7 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
         auto *worker = new Worker(current_pool->workers[worker_id]);
 
         object_init_ex(zprocess, swoole_process_ce);
-        zend::object_set(zprocess, SW_ZSTR_KNOWN(SW_ZEND_STR_ID), worker->id);
+        zend::object_set(zprocess, known_strings.Id, worker->id);
         zend_update_property_long(swoole_process_ce, Z_OBJ_P(zprocess), ZEND_STRL("pid"), worker->pid);
         if (current_pool->ipc_mode == SW_IPC_UNIXSOCK) {
             // current process
@@ -777,7 +778,7 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
              */
             worker->pipe_object = nullptr;
             worker->shared = true;
-            zend::object_set(zprocess, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPE), worker->pipe_current->fd);
+            zend::object_set(zprocess, known_strings.Pipe, worker->pipe_current->fd);
         }
         /**
          * The message bus is enabled and forbid to read/write/close the pipeline in the php layer
@@ -795,7 +796,8 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
             worker->msgqueue_mode = SW_MSGQUEUE_BALANCE;
             worker->shared = true;
         }
-        // Pool pipes are SOCK_DGRAM unix sockets; the arguments used to be swapped (always coroutine, pipe type = async).
+        // Pool pipes are SOCK_DGRAM unix sockets; the arguments used to be swapped (always coroutine, pipe type =
+        // async).
         php_swoole_process_set_worker(zprocess, worker, current_pool->async, PIPE_TYPE_DGRAM);
         (void) add_index_zval(zworkers, worker_id, zprocess);
     } else {

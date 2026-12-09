@@ -46,6 +46,7 @@ static struct {
 TSRMLS_CACHE_EXTERN();
 
 using swoole::Thread;
+using zend::known_strings;
 
 struct PhpThread {
     std::shared_ptr<Thread> thread;
@@ -334,7 +335,7 @@ static PHP_METHOD(swoole_thread, __construct) {
 
     transferred = true;
     pt->constructed = true;
-    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_ID), (zend_long) pt->thread->get_id());
+    zend::object_set(ZEND_THIS, known_strings.Id, (zend_long) pt->thread->get_id());
 }
 
 static PHP_METHOD(swoole_thread, isAlive) {
@@ -901,7 +902,7 @@ void php_swoole_thread_stream_create(zval *return_value, swSocketFd sockfd) {
         php_stream_to_zval(stream, return_value);
     } else {
         object_init_ex(return_value, swoole_thread_error_ce);
-        zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_CODE), errno);
+        zend::object_set(return_value, known_strings.Code, errno);
     }
 }
 
@@ -910,7 +911,7 @@ void php_swoole_thread_co_socket_create(zval *return_value, swSocketFd sockfd, s
     if (newfd == SW_BAD_SOCKET) {
     _error:
         object_init_ex(return_value, swoole_thread_error_ce);
-        zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_CODE), errno);
+        zend::object_set(return_value, known_strings.Code, errno);
         return;
     }
     zend_object *sockobj = php_swoole_create_socket_from_fd(newfd, type);
@@ -927,7 +928,7 @@ void php_swoole_thread_php_socket_create(zval *return_value, swSocketFd sockfd) 
     if (newfd == SW_BAD_SOCKET) {
     _error:
         object_init_ex(return_value, swoole_thread_error_ce);
-        zend::object_set(return_value, SW_ZSTR_KNOWN(SW_ZEND_STR_CODE), errno);
+        zend::object_set(return_value, known_strings.Code, errno);
         return;
     }
     object_init_ex(return_value, socket_ce);

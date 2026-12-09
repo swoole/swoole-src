@@ -36,6 +36,7 @@ using swoole::Event;
 using swoole::make_socket;
 using swoole::Reactor;
 using swoole::network::Socket;
+using zend::known_strings;
 
 static std::unordered_map<swSocketFd, Socket *> event_socket_map;
 
@@ -351,12 +352,12 @@ swSocketFd php_swoole_convert_to_fd(zval *zsocket) {
     case IS_OBJECT: {
         zval *zfd = nullptr;
         if (sw_zval_is_co_socket(zsocket)) {
-            zfd = zend::object_get(zsocket, SW_ZSTR_KNOWN(SW_ZEND_STR_FD));
+            zfd = zend::object_get(zsocket, known_strings.Fd);
         } else if (sw_zval_is_client(zsocket)) {
-            zfd = zend::object_get(zsocket, SW_ZSTR_KNOWN(SW_ZEND_STR_SOCK));
+            zfd = zend::object_get(zsocket, known_strings.Sock);
 #ifndef _WIN32
         } else if (sw_zval_is_process(zsocket)) {
-            zfd = zend::object_get(zsocket, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPE));
+            zfd = zend::object_get(zsocket, known_strings.Pipe);
 #endif
 #ifdef SWOOLE_SOCKETS_SUPPORT
         } else if (sw_zval_is_php_socket(zsocket)) {

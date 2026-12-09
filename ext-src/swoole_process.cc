@@ -34,6 +34,7 @@ using swoole::Reactor;
 using swoole::Server;
 using swoole::UnixSocket;
 using swoole::Worker;
+using zend::known_strings;
 
 zend_class_entry *swoole_process_ce;
 static zend_object_handlers swoole_process_handlers;
@@ -350,12 +351,13 @@ static PHP_METHOD(swoole_process, __construct) {
             process->pipe_object = _pipe;
             process->pipe_current = process->pipe_master;
 
-            zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPE), process->pipe_master->fd);
+            zend::object_set(ZEND_THIS, known_strings.Pipe, process->pipe_master->fd);
         }
     }
 
-    zend::object_set(ZEND_THIS, SW_ZSTR_KNOWN(SW_ZEND_STR_ID), process->id);
-    zend_update_property_ex(swoole_process_ce, Z_OBJ_P(ZEND_THIS), SW_ZSTR_KNOWN(SW_ZEND_STR_CALLBACK), ZEND_CALL_ARG(execute_data, 1));
+    zend::object_set(ZEND_THIS, known_strings.Id, process->id);
+    zend_update_property_ex(
+        swoole_process_ce, Z_OBJ_P(ZEND_THIS), known_strings.Callback, ZEND_CALL_ARG(execute_data, 1));
     php_swoole_process_set_worker(ZEND_THIS, process, enable_coroutine, pipe_type);
 }
 
@@ -694,7 +696,7 @@ void php_swoole_process_rshutdown() {
 }
 
 int php_swoole_process_start(Worker *process, zval *zobject) {
-    zval *zcallback = zend::object_get(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_CALLBACK));
+    zval *zcallback = zend::object_get(zobject, known_strings.Callback);
     auto fci_cache = sw_callable_create(zcallback);
     if (!fci_cache) {
         return SW_ERR;
@@ -729,7 +731,7 @@ int php_swoole_process_start(Worker *process, zval *zobject) {
 
     zend_update_property_long(swoole_process_ce, Z_OBJ_P(zobject), ZEND_STRL("pid"), process->pid);
     if (process->pipe_current) {
-        zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPE), process->pipe_current->fd);
+        zend::object_set(zobject, known_strings.Pipe, process->pipe_current->fd);
     }
     auto po = php_swoole_process_fetch_object(zobject);
     // eventloop create

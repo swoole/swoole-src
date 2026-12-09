@@ -42,6 +42,7 @@ using swoole::PacketLength;
 using swoole::Protocol;
 using swoole::Socks5Proxy;
 using swoole::network::Address;
+using zend::known_strings;
 
 zend_class_entry *swoole_socket_coro_ce;
 static zend_object_handlers swoole_socket_coro_handlers;
@@ -795,10 +796,10 @@ static sw_inline void socket_coro_sync_properties(const zval *zobject, const Soc
 static void sw_inline socket_coro_init(const zval *zobject, const SocketObject *sock) {
     sock->socket->set_zero_copy(true);
     sock->socket->set_buffer_allocator(sw_zend_string_allocator());
-    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_FD), sock->socket->get_fd());
+    zend::object_set(zobject, known_strings.Fd, sock->socket->get_fd());
     zend_update_property_long(
         swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("domain"), sock->socket->get_sock_domain());
-    zend::object_set(zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE), sock->socket->get_sock_type());
+    zend::object_set(zobject, known_strings.Type, sock->socket->get_sock_type());
     zend_update_property_long(
         swoole_socket_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("protocol"), sock->socket->get_sock_protocol());
 }
@@ -1806,8 +1807,8 @@ static PHP_METHOD(swoole_socket_coro, recvfrom) {
 
     zval_dtor(peername);
     array_init(peername);
-    zend::array_set(peername, SW_ZSTR_KNOWN(SW_ZEND_STR_ADDRESS), (char *) sock->socket->get_addr());
-    zend::array_set(peername, SW_ZSTR_KNOWN(SW_ZEND_STR_PORT), static_cast<zend_long>(sock->socket->get_port()));
+    zend::array_set(peername, known_strings.Address, (char *) sock->socket->get_addr());
+    zend::array_set(peername, known_strings.Port, static_cast<zend_long>(sock->socket->get_port()));
 
     if (bytes == 0) {
         zend_string_free(buf);

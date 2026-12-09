@@ -3,6 +3,7 @@
 #include <cstring>
 #include <ctime>
 
+using zend::known_strings;
 using namespace swoole::test;
 using swoole::http::Context;
 using swoole::http::Cookie;
@@ -198,12 +199,12 @@ TEST(HttpContextHeaders, KnownKeysPreserveCaseAndValueOwnership) {
 
     ZvalGuard value;
     make_string(value.ptr(), "original");
-    zend_string *key = SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE_CAPITALIZED);
+    zend_string *key = known_strings.ContentTypeCapitalized;
     ASSERT_TRUE(g.ctx->set_header(key, value.ptr()));
     EXPECT_ZVAL_REFCOUNT(value.ptr(), 2);
 
-    zval *headers = zend::object_array(response.ptr(), SW_ZSTR_KNOWN(SW_ZEND_STR_HEADER));
-    EXPECT_EQ(zend_hash_find(Z_ARRVAL_P(headers), SW_ZSTR_KNOWN(SW_ZEND_STR_CONTENT_TYPE)), nullptr);
+    zval *headers = zend::object_array(response.ptr(), known_strings.Header);
+    EXPECT_EQ(zend_hash_find(Z_ARRVAL_P(headers), known_strings.ContentType), nullptr);
     ASSERT_TRUE(g.ctx->set_header(key, "a\0b", 3));
     EXPECT_ZVAL_REFCOUNT(value.ptr(), 1);
     zval *stored = zend_hash_find(Z_ARRVAL_P(headers), key);

@@ -16,29 +16,92 @@ using namespace swoole::test;
 // ---------------------------------------------------------------------------
 // known strings
 // ---------------------------------------------------------------------------
-TEST(ZendRuntime, KnownStringsLifecycle) {
-    zend_string **saved = sw_zend_known_strings;
-    sw_zend_known_strings = nullptr;
+namespace {
 
+struct KnownStringsGuard {
+    zend::KnownStrings saved = zend::known_strings;
+
+    KnownStringsGuard() {
+        zend::known_strings = {};
+    }
+
+    ~KnownStringsGuard() {
+        zend::known_strings = saved;
+    }
+};
+
+void init_permanent_known_strings() {
     // Match the permanent interned-string storage used during MINIT.
     zend_interned_strings_switch_storage(false);
     zend::known_strings_init();
     zend_interned_strings_switch_storage(true);
-    ASSERT_NE(sw_zend_known_strings, nullptr);
+}
 
-    zend_string *setting = SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING);
+}  // namespace
+
+TEST(ZendRuntime, KnownStringsLifecycle) {
+    KnownStringsGuard guard;
+    EXPECT_EQ(zend::known_strings.Type, nullptr);
+    EXPECT_EQ(zend::known_strings.ContentType, nullptr);
+    EXPECT_EQ(zend::known_strings.Http2, nullptr);
+
+    init_permanent_known_strings();
+    zend_string *setting = zend::known_strings.Setting;
     ASSERT_NE(setting, nullptr);
     EXPECT_STREQ(ZSTR_VAL(setting), "setting");
     EXPECT_TRUE(ZSTR_IS_INTERNED(setting));
-    EXPECT_STREQ(ZSTR_VAL(SW_ZSTR_KNOWN(SW_ZEND_STR_HTTP2)), "HTTP/2");
-    EXPECT_STREQ(ZSTR_VAL(SW_ZSTR_KNOWN(SW_ZEND_STR_CLASS_NAME_RESOLVER)), "Swoole\\NameResolver");
-    // The last id is the table size, not an entry.
-    EXPECT_STREQ(ZSTR_VAL(SW_ZSTR_KNOWN(SW_ZEND_STR_LAST_KNOWN - 1)), ZSTR_VAL(SW_ZSTR_KNOWN(SW_ZEND_STR_HTTP2)));
+    EXPECT_STREQ(ZSTR_VAL(zend::known_strings.Http2), "HTTP/2");
+    EXPECT_STREQ(ZSTR_VAL(zend::known_strings.ClassNameResolver), "Swoole\\NameResolver");
 
     zend::known_strings_dtor();
-    EXPECT_EQ(sw_zend_known_strings, nullptr);
+    EXPECT_EQ(zend::known_strings.Type, nullptr);
+    EXPECT_EQ(zend::known_strings.ContentType, nullptr);
+    EXPECT_EQ(zend::known_strings.Http2, nullptr);
+    EXPECT_EQ(zend::known_strings.ClassNameResolver, nullptr);
+}
 
-    sw_zend_known_strings = saved;
+TEST(ZendRuntime, KnownStringsPreserveCaseLengthsAndCachedHashes) {
+    struct ExpectedString {
+        zend_string *value;
+        const char *literal;
+    };
+    const ExpectedString cases[] = {
+        {zend::known_strings.ContentType, "content-type"},
+        {zend::known_strings.ContentTypeCapitalized, "Content-Type"},
+        {zend::known_strings.RequestMethod, "requestMethod"},
+        {zend::known_strings.RequestMethod2, "request_method"},
+        {zend::known_strings.SecWebSocketExtensionsCapitalized, "Sec-Websocket-Extensions"},
+        {zend::known_strings.AddrLoopbackV4, "127.0.0.1"},
+        {zend::known_strings.AddrLoopbackV6, "::1"},
+        {zend::known_strings.ClassNameResolverCluster, "Swoole\\NameResolver\\Cluster"},
+        {zend::known_strings.Http10, "HTTP/1.0"},
+        {zend::known_strings.Http11, "HTTP/1.1"},
+        {zend::known_strings.Http2, "HTTP/2"},
+    };
+    for (const auto &expected : cases) {
+        ASSERT_NE(expected.value, nullptr) << expected.literal;
+        EXPECT_STREQ(ZSTR_VAL(expected.value), expected.literal);
+        EXPECT_EQ(ZSTR_LEN(expected.value), strlen(expected.literal));
+        EXPECT_TRUE(ZSTR_IS_INTERNED(expected.value));
+        EXPECT_TRUE(GC_FLAGS(expected.value) & IS_STR_PERSISTENT);
+        EXPECT_NE(ZSTR_H(expected.value), 0u);
+        EXPECT_EQ(ZSTR_H(expected.value), zend_hash_func(expected.literal, strlen(expected.literal)));
+    }
+    EXPECT_NE(zend::known_strings.ContentType, zend::known_strings.ContentTypeCapitalized);
+}
+
+TEST(ZendRuntime, KnownStringsReinitializeWithoutChangingInternedIdentity) {
+    KnownStringsGuard guard;
+    init_permanent_known_strings();
+    zend_string *content_type = zend::known_strings.ContentType;
+    ASSERT_NE(content_type, nullptr);
+    zend::known_strings_dtor();
+    EXPECT_EQ(zend::known_strings.ContentType, nullptr);
+    init_permanent_known_strings();
+    EXPECT_EQ(zend::known_strings.ContentType, content_type);
+    zend::known_strings_dtor();
+    // Clearing the aggregate must leave ownership with Zend's permanent interned-string pool.
+    EXPECT_STREQ(ZSTR_VAL(content_type), "content-type");
 }
 
 // ---------------------------------------------------------------------------
@@ -70,7 +133,8 @@ TEST(ZendRuntime, AssignZendStringByValAdoptsBuffer) {
 // ---------------------------------------------------------------------------
 TEST(ZendRuntime, AppendPartsRecordsPointerLengthPairs) {
     zend_string_append_part parts[3];
-    zend_string_append_parts(parts, "ab", static_cast<size_t>(2), "cde", static_cast<size_t>(3), "", static_cast<size_t>(0));
+    zend_string_append_parts(
+        parts, "ab", static_cast<size_t>(2), "cde", static_cast<size_t>(3), "", static_cast<size_t>(0));
     EXPECT_STREQ(parts[0].value, "ab");
     EXPECT_EQ(parts[0].length, 2u);
     EXPECT_STREQ(parts[1].value, "cde");

@@ -1,11 +1,12 @@
 #include "test_zend.h"
 
+using zend::known_strings;
 using namespace swoole::test;
 
 TEST(ZendArray, KnownKeyAndZeroIndexRemainDistinct) {
     zend_long zero = 0;
     ArrGuard arr;
-    zend_string *key = SW_ZSTR_KNOWN(SW_ZEND_STR_HOST);
+    zend_string *key = known_strings.Host;
     zend::array_set(arr.ptr(), key, "named");
     zend::array_set(arr.ptr(), zero, "indexed");
     ASSERT_NE(zend::array_get(arr.ptr(), key), nullptr);
@@ -21,7 +22,7 @@ TEST(ZendArray, KnownKeyAndZeroIndexRemainDistinct) {
 }
 
 // ---------------------------------------------------------------------------
-// array_set(zend_string* key, ...): SW_ZSTR_KNOWN key path. Ownership must
+// array_set(zend_string* key, ...): known_strings field path. Ownership must
 // match the const char* key overloads exactly.
 // ---------------------------------------------------------------------------
 TEST(ZendArray, ArraySetZendStringKeyOwnership) {
