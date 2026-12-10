@@ -15,7 +15,7 @@
  */
 
 #include "swoole_server.h"
-#include "swoole_hash.h"
+#include "swoole_simd.h"
 #include "swoole_util.h"
 
 #include <cassert>
@@ -159,12 +159,12 @@ _do_recvfrom:
         // Hash only the 16-byte address, without formatting into the shared TLS text buffer
         // or including the sender's port, sockaddr padding and unrelated buffer contents.
         const auto &addr = pkt->socket_addr.addr.inet_v6.sin6_addr;
-        task.info.fd = swoole_crc32(reinterpret_cast<const char *>(&addr), sizeof(addr));
+        task.info.fd = swoole::simd::hash_crc32c(reinterpret_cast<const char *>(&addr), sizeof(addr));
     } else {
         // A Unix sockaddr length includes its header and possibly pathname padding.
-        // Hash only the peer path; unnamed senders use the empty-path CRC32 (zero).
+        // Hash only the peer path; unnamed senders use the empty-path CRC32C (zero).
         const auto &addr = pkt->socket_addr;
-        task.info.fd = swoole_crc32(addr.get_unix_path(), addr.get_unix_path_length());
+        task.info.fd = swoole::simd::hash_crc32c(addr.get_unix_path(), addr.get_unix_path_length());
     }
 
     pkt->length = ret;

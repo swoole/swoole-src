@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "swoole_simd.h"
+
 #include "swoole_http.h"
 #include "swoole_http2.h"
 #include "swoole_llhttp.h"
@@ -438,19 +440,16 @@ swoole::http::Context *swoole_http_context_new(swoole::SessionId fd);
 swoole::http::Cookie *php_swoole_http_get_cooke_safety(const zval *zobject);
 
 static sw_inline bool swoole_http_has_crlf(const char *value, size_t length) {
-    /* new line/NUL character safety check */
-    for (size_t i = 0; i < length; i++) {
-        /* RFC 7230 ch. 3.2.4 deprecates folding support */
-        if (value[i] == '\n' || value[i] == '\r') {
-            php_swoole_error(E_WARNING, "Header may not contain more than a single header, new line detected");
-            return true;
-        }
-        if (value[i] == '\0') {
-            php_swoole_error(E_WARNING, "Header may not contain NUL bytes");
-            return true;
-        }
+    switch (swoole::simd::http_find_header_error(value, length)) {
+    case swoole::simd::HttpHeaderError::Newline:
+        php_swoole_error(E_WARNING, "Header may not contain more than a single header, new line detected");
+        return true;
+    case swoole::simd::HttpHeaderError::Nul:
+        php_swoole_error(E_WARNING, "Header may not contain NUL bytes");
+        return true;
+    case swoole::simd::HttpHeaderError::None:
+        return false;
     }
-
     return false;
 }
 

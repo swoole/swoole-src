@@ -2013,6 +2013,40 @@ TEST(http_server, has_expect_header) {
     ASSERT_TRUE(req.has_expect_header());
 }
 
+TEST(http_server, header_scan_rejects_an_offset_beyond_the_buffer) {
+    String buffer("GET / HTTP/1.1\r\n\r\n");
+    swoole::http_server::Request request;
+    request.buffer_ = &buffer;
+    buffer.offset = buffer.length + 1;
+    EXPECT_EQ(request.get_header_length(), SW_ERR);
+    EXPECT_EQ(buffer.offset, buffer.length + 1);
+    request.buffer_ = nullptr;
+}
+
+TEST(http_server, fragmented_header_terminator_preserves_scan_offset) {
+    for (const size_t prefix : {size_t(0), size_t(31), size_t(64), size_t(255)}) {
+        const std::string header = "GET / HTTP/1.1\r\nX-Test: " + std::string(prefix, 'x') + "\r\n\r\n";
+        const std::string packet = header + "body\r\n\r\n";
+        for (size_t split = 0; split <= packet.size(); split++) {
+            String buffer(packet.substr(0, split));
+            swoole::http_server::Request request;
+            request.buffer_ = &buffer;
+            const int result = request.get_header_length();
+            if (split < header.size()) {
+                ASSERT_EQ(result, SW_ERR);
+                ASSERT_EQ(buffer.offset, split >= 4 ? split - 3 : 0);
+                buffer.append(packet.data() + split, packet.size() - split);
+                ASSERT_EQ(request.get_header_length(), SW_OK);
+            } else {
+                ASSERT_EQ(result, SW_OK);
+            }
+            EXPECT_EQ(request.header_length_, header.size());
+            EXPECT_EQ(buffer.offset, header.size());
+            request.buffer_ = nullptr;
+        }
+    }
+}
+
 TEST(http_server, duplicate_content_type) {
     do {
         swoole::http_server::Request request;

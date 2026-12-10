@@ -15,6 +15,7 @@
  */
 
 #include "swoole_http.h"
+#include "swoole_simd.h"
 #include "swoole_proxy.h"
 #include "swoole_base64.h"
 
@@ -56,8 +57,8 @@ std::string HttpProxy::get_auth_str() const {
     const std::string credentials = username + ":" + password;
     // Base64 expands every 3 bytes to 4, plus room for padding and the terminator.
     std::string encoded((credentials.length() + 2) / 3 * 4 + 4, '\0');
-    const size_t n = base64_encode(
-        reinterpret_cast<const unsigned char *>(credentials.c_str()), credentials.length(), &encoded[0]);
+    const size_t n =
+        base64_encode(reinterpret_cast<const unsigned char *>(credentials.c_str()), credentials.length(), &encoded[0]);
     encoded.resize(n);
     return encoded;
 }
@@ -1080,18 +1081,20 @@ bool Request::has_expect_header() const {
 }
 
 int Request::get_header_length() {
-    char *p = buffer_->str + buffer_->offset;
-    char *pe = buffer_->str + buffer_->length;
-
-    for (; p <= pe - (sizeof("\r\n\r\n") - 1); p++) {
-        if (memcmp(p, SW_STRL("\r\n\r\n")) == 0) {
-            // strlen(header) + strlen("\r\n\r\n")
-            header_length_ = buffer_->offset = p - buffer_->str + (sizeof("\r\n\r\n") - 1);
-            return SW_OK;
-        }
+    if (buffer_->offset > buffer_->length) {
+        return SW_ERR;
     }
-
-    buffer_->offset = p - buffer_->str;
+    const size_t remaining = buffer_->length - buffer_->offset;
+    if (remaining < 4) {
+        return SW_ERR;
+    }
+    const size_t end = simd::http_find_header_end(buffer_->str + buffer_->offset, remaining);
+    if (end != simd::not_found) {
+        header_length_ = buffer_->offset = buffer_->offset + end;
+        return SW_OK;
+    }
+    // A fragmented terminator may start in any of the last three bytes.
+    buffer_->offset = buffer_->length - 3;
     return SW_ERR;
 }
 

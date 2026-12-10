@@ -492,3 +492,100 @@ roughly **0.2%** in its separate comparison. These small component results do
 not establish a stable application throughput improvement and must not be
 added together. Workloads, allocation behavior and surrounding PHP work can
 change the benefit.
+
+### Bounded scans and optional vector backends
+
+HTTP header termination uses bounded searches, retaining the final three bytes
+across fragmented input. The x86 path skips between newlines with `memchr`;
+dense malformed input falls back to vector scanning. AArch64 uses NEON scanning
+directly. Response header validation scans full SSE2/NEON blocks, then uses
+scalar order to preserve the first CR/LF-versus-NUL warning. Tiny values retain
+the scalar path.
+
+WebSocket masking keeps small payloads on the original word-sized loop, uses
+SSE2/NEON for larger blocks, and selects AVX2 only when supported at runtime.
+llhttp likewise uses runtime-selected SSE4.2 or baseline AArch64 NEON scanners
+for sufficiently large input, leaving small fragments in its scalar loop.
+
+Autoconf and CMake test compiler support for individual x86 target functions.
+They do not add global SSE4.2/AVX2 flags or raise the extension's ISA baseline;
+unsupported compilers and CPUs retain the compatible backends. On one x86-64
+host, a roughly 1 KiB browser-shaped header block scanned about six times faster,
+and masking hot buffers of 1–64 KiB gained about two to three times. Small frames
+and tiny parser fragments regressed. With the constant-step SSE loops described
+below, the full-request llhttp comparison retired about one-third fewer
+instructions and took roughly 12% less time for the tested browser request.
+
+A matched single-process BASE comparison used PHP 8.5 NTS, disabled coroutines,
+128 KeepAlive connections and alternating wrk runs. Server user instructions per
+request fell by about 9%, but user cycles were roughly unchanged and throughput
+changes crossed zero. These results do not establish a stable aggregate HTTP
+throughput improvement.
+
+Swoole runtime implementations, CPU selection policy and ordinary-instruction
+fallbacks are kept together under `src/simd/`. Their public entry points use
+`swoole::simd::http_*`, `websocket_*`, `hash_*` and `string_*`; protocol and
+PHP binding code call byte-range interfaces without instruction-set types or intrinsics.
+The llhttp backends remain with the parser under `thirdparty/llhttp/`.
+Compiler capability detection only makes an optional backend available;
+runtime CPU checks still decide whether it may execute.
+
+
+### Datagram hashes and bounded delimiter searches
+
+Datagram routing now uses one CRC32C algorithm for IPv6 address keys and Unix
+peer-path keys. The numeric routing key can change; equal-input consistency
+between hardware and ordinary backends is retained. This internal hash is
+separate from PHP's standard IEEE `crc32()` checksum. x86 uses runtime-selected
+SSE4.2 CRC instructions; little-endian ARM64 Linux checks HWCAP before using its
+CRC32C instructions. A constexpr C++14 lookup table provides the same CRC32C on
+unsupported targets. There is no retained IEEE backend or generic CRC framework.
+Compiler probes do not raise the extension's ISA baseline.
+
+Short-key component measurements on one x86-64 host improve by roughly five
+times for a 16-byte key and twenty times for a 108-byte key compared with the
+previous byte-wise CRC32 dispatch hash. This comparison includes the authorized
+algorithm change; it is not an IEEE CRC32 compatibility or datagram QPS claim.
+
+EOF framing and HTTP-client delimiter searches use SSE2/NEON to filter candidate
+positions by the delimiter's first and last bytes, followed by bounded `memcmp`
+for exact binary matching. Short buffers retain an inline path; an immediate
+match precedes vector selection. Dense candidate blocks fall back for the whole
+remaining input to avoid repeated per-block helper calls. Large-buffer component
+cases gain roughly three to four times; short and dense controls remain part of
+validation and can have small regressions. These timings are not TCP throughput.
+
+Further candidates need separate profiles and boundary tests:
+
+- `Request::get_protocol()`: find the request-target terminator with a combined
+  space/CR/LF scan, retaining fragmented-input state and invalid-line behavior.
+- `Request::parse_header_info()`: skip ignored values by line rather than checking
+  every byte; preserve Content-Length and Transfer-Encoding validation.
+- Chunk extensions and trailers: combine CR/LF searches for long lines while
+  preserving the first invalid bare-LF result and the tiny-line path.
+
+Base64 currently serves short handshake/authentication and random-string paths,
+so it has lower priority than per-packet framing. Locale-sensitive case conversion
+needs a separate semantics audit. Existing libc byte-search and case-comparison
+calls should be profiled before replacing their own CPU-dispatched backends.
+
+
+### Constant full-vector steps in llhttp SSE scanning
+
+The vendored llhttp 9.3.0 already contains the NEON loop from
+[llparse #74](https://github.com/nodejs/llparse/pull/74) and the WASM pattern from
+[#75](https://github.com/nodejs/llparse/pull/75). The latter explains why a full
+vector should advance the input pointer by a constant after branching on the
+match result: the next input address should not wait for vector-to-scalar
+conversion. This same optimization is now applied to Swoole's SSE value and
+field scanners, while preserving partial-range field rescans.
+
+Disassembly confirms immediate 16-byte advances on successful full blocks.
+An isolated parser comparison shows roughly 8% less time for a browser-shaped
+request and roughly half the time for a request with a 1 KiB header value.
+The browser case retires slightly more instructions while using fewer cycles;
+instruction counts alone do not capture this dependency-chain improvement.
+Short fragments do not enter SIMD and their varying controls are not credited
+as gains. A subsequent end-to-end comparison including these loops again found
+roughly 9% fewer server user instructions per request, with no stable change in
+cycles, CPU time, memory or aggregate HTTP throughput.
