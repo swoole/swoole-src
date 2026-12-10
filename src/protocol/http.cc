@@ -218,6 +218,21 @@ bool collect_upload_tmpfiles(const multipart_parser *source,
     return completed;
 }
 
+// Framing rebuilt around the parts counts toward the request limit too: parts without headers or data
+// reach neither the header nor the data check, so every append to the reconstructed request is bounded here.
+static bool multipart_append(Request *request, const char *str, size_t length) {
+    auto *buffer = request->form_data_->multipart_buffer_;
+    if (buffer->length > request->max_length_ || length > request->max_length_ - buffer->length) {
+        request->excepted = 1;
+        request->too_large = 1;
+        swoole_error_log(
+            SW_LOG_NOTICE, SW_ERROR_SERVER_INVALID_REQUEST, "reconstructed multipart request is too large");
+        return false;
+    }
+    buffer->append(str, length);
+    return true;
+}
+
 static int multipart_on_header_field(multipart_parser *p, const char *at, size_t length) {
     auto *request = static_cast<Request *>(p->data);
     if (!request->form_data_->header.append(request->form_data_->header.name, at, length)) {
@@ -361,28 +376,27 @@ static int multipart_on_header_complete(multipart_parser *p) {
     swoole_trace("on_header_complete");
     auto *request = static_cast<Request *>(p->data);
     auto *form_data = request->form_data_;
-    if (p->fp) {
-        form_data->multipart_buffer_->append(SW_STRL(SW_HTTP_UPLOAD_FILE ": "));
-        form_data->multipart_buffer_->append(form_data->upload_tmpfile->str, strlen(form_data->upload_tmpfile->str));
+    if (p->fp && !(multipart_append(request, SW_STRL(SW_HTTP_UPLOAD_FILE ": ")) &&
+                   multipart_append(request, form_data->upload_tmpfile->str, strlen(form_data->upload_tmpfile->str)))) {
+        return MPPE_PAUSED;
     }
-    form_data->multipart_buffer_->append(SW_STRL("\r\n"));
-    return 0;
+    return multipart_append(request, SW_STRL("\r\n")) ? 0 : MPPE_PAUSED;
 }
 
 static int multipart_on_data_end(multipart_parser *p) {
     swoole_trace("on_data_end\n");
     auto *request = static_cast<Request *>(p->data);
-    auto *form_data = request->form_data_;
     if (p->fp) {
         if (!close_upload_file(p->fp)) {
             request->excepted = 1;
             request->unavailable = 1;
             return MPPE_PAUSED;
         }
-        form_data->multipart_buffer_->append(SW_STRL("\r\n" SW_HTTP_UPLOAD_FILE));
+        if (!multipart_append(request, SW_STRL("\r\n" SW_HTTP_UPLOAD_FILE))) {
+            return MPPE_PAUSED;
+        }
     }
-    form_data->multipart_buffer_->append(SW_STRL("\r\n"));
-    return 0;
+    return multipart_append(request, SW_STRL("\r\n")) ? 0 : MPPE_PAUSED;
 }
 
 static int multipart_on_part_begin(multipart_parser *p) {
@@ -391,16 +405,17 @@ static int multipart_on_part_begin(multipart_parser *p) {
     auto *form_data = request->form_data_;
     form_data->disposition_seen = false;
     form_data->header.clear();
-    form_data->multipart_buffer_->append(p->boundary, p->boundary_length);
-    form_data->multipart_buffer_->append(SW_STRL("\r\n"));
-    return 0;
+    return multipart_append(request, p->boundary, p->boundary_length) && multipart_append(request, SW_STRL("\r\n"))
+               ? 0
+               : MPPE_PAUSED;
 }
 
 static int multipart_on_body_end(multipart_parser *p) {
     auto *request = static_cast<Request *>(p->data);
     auto *form_data = request->form_data_;
-    form_data->multipart_buffer_->append(p->boundary, p->boundary_length);
-    form_data->multipart_buffer_->append(SW_STRL("--"));
+    if (!multipart_append(request, p->boundary, p->boundary_length) || !multipart_append(request, SW_STRL("--"))) {
+        return MPPE_PAUSED;
+    }
 
     request->content_length_ = form_data->multipart_buffer_->length - request->header_length_;
     request->tried_to_dispatch = 1;

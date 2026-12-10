@@ -18,6 +18,7 @@
 #include "swoole_base64.h"
 #include "swoole_http.h"
 #include "swoole_proxy.h"
+#include "swoole_server.h"
 
 #include <array>
 #include <limits>
@@ -229,4 +230,33 @@ TEST(http_request, parse_decimal_u64) {
     const char buf[] = "42\r\n";
     EXPECT_TRUE(parse_decimal_u64(buf, buf + 2, &v));
     EXPECT_FALSE(parse_decimal_u64(buf, buf + 3, &v));
+}
+
+TEST(http_request, multipart_framing_counts_toward_the_request_limit) {
+    swoole::Server server(swoole::Server::MODE_BASE);
+    swoole::http_server::Request request;
+    request.buffer_ = new swoole::String("POST / HTTP/1.1\r\nHost: localhost\r\n"
+                                         "Content-Type: multipart/form-data; boundary=b\r\n"
+                                         "Content-Length: 1048576\r\n\r\n");
+
+    ASSERT_EQ(request.get_protocol(), SW_OK);
+    ASSERT_EQ(request.get_header_length(), SW_OK);
+    request.parse_header_info();
+    ASSERT_NE(request.form_data_, nullptr);
+    request.max_length_ = 4096;
+    ASSERT_TRUE(request.init_multipart_parser(&server));
+
+    // Parts with neither headers nor data reach no header or data callback.
+    std::string body = "--b\r\n";
+    while (body.size() < 4 * request.max_length_) {
+        body += "\r\n\r\n--b\r\n";
+    }
+    swoole::String chunk(body.data(), body.size());
+    request.parse_multipart_data(&chunk);
+    EXPECT_TRUE(request.too_large);
+    EXPECT_LE(request.form_data_->multipart_buffer_->length, request.max_length_);
+
+    request.destroy_multipart_parser();
+    delete request.buffer_;
+    request.buffer_ = nullptr;
 }
