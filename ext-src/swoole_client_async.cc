@@ -140,6 +140,8 @@ static void client_release(zval *zobject, Client *cli) {
 static sw_inline void client_execute_callback_and_dtor(Client *cli, zval *zobject, AsyncClientCallbackType type) {
     // Transfer the connection's reference out of AsyncClientObject before releasing its storage.
     zval object = *zobject;
+    // A close() issued from the callback must not release the client a second time.
+    cli->closed = true;
     // The onClose/onError callbacks are optional for datagram clients.
     client_execute_callback(&object, type, true);
     client_release(&object, cli);
@@ -394,48 +396,30 @@ static PHP_METHOD(swoole_client_async, connect) {
 
     // nonblock async
     if (cli->connect(host, port, timeout, sock_flag) < 0) {
-        // Save errno in advance to prevent it from being modified by subsequent changes.
         const int saved_errno = errno;
+        const int error = saved_errno ? saved_errno : swoole_get_last_error();
         // If onError ran, the client has already been released; otherwise nobody was notified.
         auto _cli = php_swoole_client_get_cli(ZEND_THIS);
-
-        int error;
-        bool show_warning = false;
-        if (saved_errno == 0) {
-            error = swoole_get_last_error();
-            /**
-             * `_cli != nullptr` indicates that `onError` was not taken in the current path,
-             * because `onError` releases `_cli`. Therefore, a warning needs to be added here.
-             */
-            show_warning = error == SW_ERROR_DNSLOOKUP_RESOLVE_FAILED || _cli != nullptr;
-        } else {
-            error = saved_errno;
-        }
-
+        const bool warn = saved_errno || error == SW_ERROR_DNSLOOKUP_RESOLVE_FAILED || _cli;
         if (_cli) {
             client_release(ZEND_THIS, _cli);
             zval_delref_p(ZEND_THIS);
         }
-
-        // Property updates and warning handlers can run PHP code.
         zend::object_update(ZEND_THIS, known_strings.ErrCode, error);
-
-        /**
-         * Delay throwing the warning to avoid a situation where a program sets `set_error_handler`
-         * and executes the `close` method in the callback, causing `_cli` to become a dangling pointer.
-         */
-        if (saved_errno != 0) {
-            errno = saved_errno;
-            php_swoole_sys_error(E_WARNING, "connect to server[%s:%d] failed", host, static_cast<int>(port));
-        } else if (show_warning) {
-            php_swoole_error(E_WARNING,
-                             "connect to server[%s:%d] failed. Error: %s[%d]",
-                             host,
-                             static_cast<int>(port),
-                             swoole_strerror(error),
-                             error);
+        // Warn last: an error handler may call close(), so the client must be released already.
+        if (warn) {
+            if (saved_errno) {
+                errno = saved_errno;
+                php_swoole_sys_error(E_WARNING, "connect to server[%s:%d] failed", host, (int) port);
+            } else {
+                php_swoole_error(E_WARNING,
+                                 "connect to server[%s:%d] failed. Error: %s[%d]",
+                                 host,
+                                 (int) port,
+                                 swoole_strerror(error),
+                                 error);
+            }
         }
-
         RETURN_FALSE;
     }
     RETURN_TRUE;
@@ -459,13 +443,14 @@ static PHP_METHOD(swoole_client_async, close) {
         RETURN_FALSE;
     }
 
-    if (!cli->object || cli->closed) {
+    // closed is also set while onClose/onError run, which release the client themselves.
+    if (cli->closed) {
         RETURN_FALSE;
     }
 
-    const bool release_here = !cli->active;
+    const bool pending = !cli->active;
     const int result = cli->close();
-    if (release_here) {
+    if (result == 0 && pending) {
         client_release(ZEND_THIS, cli);
         zval_delref_p(ZEND_THIS);
     }
