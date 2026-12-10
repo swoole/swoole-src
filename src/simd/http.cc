@@ -144,5 +144,39 @@ HttpHeaderError http_find_header_error(const char *data, size_t length) {
     return length < 16 ? http_find_header_error_scalar(data, length) : http_find_header_error_large(data, length);
 }
 
+size_t http_find_request_target_end(const char *data, size_t length) {
+    size_t i = 0;
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+    const auto space = _mm_set1_epi8(' ');
+    const auto cr = _mm_set1_epi8('\r');
+    const auto lf = _mm_set1_epi8('\n');
+    for (; length - i >= 16; i += 16) {
+        const auto input = _mm_loadu_si128(reinterpret_cast<const __m128i *>(data + i));
+        const auto line = _mm_or_si128(_mm_cmpeq_epi8(input, cr), _mm_cmpeq_epi8(input, lf));
+        if (_mm_movemask_epi8(_mm_or_si128(line, _mm_cmpeq_epi8(input, space)))) {
+            break;
+        }
+    }
+#elif defined(__ARM_NEON)
+    const auto space = vdupq_n_u8(' ');
+    const auto cr = vdupq_n_u8('\r');
+    const auto lf = vdupq_n_u8('\n');
+    for (; length - i >= 16; i += 16) {
+        const auto input = vld1q_u8(reinterpret_cast<const uint8_t *>(data + i));
+        const auto line = vorrq_u8(vceqq_u8(input, cr), vceqq_u8(input, lf));
+        const auto matches = vreinterpretq_u64_u8(vorrq_u8(line, vceqq_u8(input, space)));
+        if (vgetq_lane_u64(matches, 0) || vgetq_lane_u64(matches, 1)) {
+            break;
+        }
+    }
+#endif
+    for (; i < length; i++) {
+        if (data[i] == ' ' || data[i] == '\r' || data[i] == '\n') {
+            return i;
+        }
+    }
+    return not_found;
+}
+
 }  // namespace simd
 }  // namespace swoole

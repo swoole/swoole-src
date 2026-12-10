@@ -589,3 +589,24 @@ Short fragments do not enter SIMD and their varying controls are not credited
 as gains. A subsequent end-to-end comparison including these loops again found
 roughly 9% fewer server user instructions per request, with no stable change in
 cycles, CPU time, memory or aggregate HTTP throughput.
+
+### Request framing and small-frame dispatch
+
+HTTP method names carry compile-time lengths. Request-target scanning finds the
+first space, CR or LF in bounded SSE2/NEON blocks, with a scalar tail and fallback.
+Header pre-parsing skips ignored values with bounded newline searches while
+retaining CRLF boundaries and the existing framing rules. In a browser-shaped
+component comparison, request-line cycles fell by roughly 80% and header
+pre-parsing cycles by roughly 40%; their combined framing cost roughly halved.
+Short request lines remained approximately unchanged.
+
+WebSocket masking isolates the small word loop from vector dispatch and its
+initialization. The private AVX2 function is aligned to avoid an unfavorable
+instruction-fetch boundary observed during testing. Small-frame component costs
+fell by roughly 10%–35%, although the 128-byte boundary still regressed. This is
+local code layout and does not raise the binary's instruction-set baseline.
+
+An incremental single-process BASE comparison against the first SIMD version
+retired roughly 7% fewer server user instructions per request. Cycles, CPU time,
+memory and aggregate throughput remained broadly unchanged within the observed
+variation. These component improvements do not establish a server QPS gain.

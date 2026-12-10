@@ -27,6 +27,7 @@ enum class HttpHeaderError { None, Newline, Nul };
 
 // SIMD-optimized byte-range operations. Callers do not select an ISA.
 // Unsupported build targets and CPUs retain compatible fallback implementations.
+size_t http_find_request_target_end(const char *data, size_t length);
 size_t http_find_header_end(const char *data, size_t length);
 HttpHeaderError http_find_header_error(const char *data, size_t length);
 void websocket_mask(char *data, size_t length, const char *mask_key);

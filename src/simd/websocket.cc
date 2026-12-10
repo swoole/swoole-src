@@ -61,7 +61,7 @@ static inline size_t mask_blocks128(char *data, size_t len, uint32_t key) {
 }
 
 #if defined(SW_HAVE_X86_TARGET_INTRINSICS) && SW_HAVE_X86_TARGET_INTRINSICS
-__attribute__((target("avx2"))) static size_t mask_blocks256(char *data, size_t len, uint32_t key) {
+__attribute__((target("avx2"), aligned(32))) static size_t mask_blocks256(char *data, size_t len, uint32_t key) {
     const auto pattern = _mm256_set1_epi32(static_cast<int32_t>(key));
     size_t i = 0;
     for (; len - i >= 32; i += 32) {
@@ -101,19 +101,41 @@ static inline size_t mask_blocks(char *data, size_t len, uint32_t key) {
     return 0;
 }
 
-void websocket_mask(char *data, size_t len, const char *mask_key) {
+// Keep vector selection and its initialization off the small-frame path.
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static void websocket_mask_large(char *data, size_t len, const char *mask_key) {
     const uint32_t mask_value = load_uint32(mask_key);
     const uint64_t mask_key64 = (static_cast<uint64_t>(mask_value) << 32) | mask_value;
-    size_t i = 0;
-    if (len >= 128) {
-        i = mask_blocks(data, len, mask_value);
-    }
+    size_t i = mask_blocks(data, len, mask_value);
     for (; len - i >= 8; i += 8) {
         uint64_t block = load_uint64(data + i);
         block ^= mask_key64;
         memcpy(data + i, &block, sizeof(block));
     }
     for (; i < len; i++) {
+        data[i] ^= mask_key[i % SW_WEBSOCKET_MASK_LEN];
+    }
+}
+
+void websocket_mask(char *data, size_t len, const char *mask_key) {
+    if (len >= 128) {
+        websocket_mask_large(data, len, mask_key);
+        return;
+    }
+    const uint32_t mask_value = load_uint32(mask_key);
+    const uint64_t mask_key64 = (static_cast<uint64_t>(mask_value) << 32) | mask_value;
+    const size_t words = len / sizeof(uint64_t);
+    size_t i = 0;
+    for (; i < words; i++) {
+        uint64_t block = load_uint64(data + i * sizeof(uint64_t));
+        block ^= mask_key64;
+        memcpy(data + i * sizeof(uint64_t), &block, sizeof(block));
+    }
+    for (i = words * sizeof(uint64_t); i < len; i++) {
         data[i] ^= mask_key[i % SW_WEBSOCKET_MASK_LEN];
     }
 }

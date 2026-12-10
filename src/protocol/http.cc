@@ -33,8 +33,16 @@ using swoole::http_server::StaticHandler;
 using swoole::network::SendfileTask;
 using swoole::network::Socket;
 
+struct HttpMethod {
+    const char *name;
+    size_t length;
+
+    template <size_t N>
+    constexpr HttpMethod(const char (&value)[N]) : name(value), length(N - 1) {}
+};
+
 // clang-format off
-static const char *method_strings[] = {
+static constexpr HttpMethod http_methods[] = {
     "DELETE", "GET", "HEAD", "POST", "PUT", "PATCH", "CONNECT", "OPTIONS", "TRACE", "COPY", "LOCK", "MKCOL", "MOVE",
     "PROPFIND", "PROPPATCH", "UNLOCK", "REPORT", "MKACTIVITY", "CHECKOUT", "MERGE", "M-SEARCH", "NOTIFY",
     "SUBSCRIBE", "UNSUBSCRIBE", "PURGE", "QUERY", "PRI",
@@ -767,17 +775,17 @@ char *url_encode(const char *str, size_t len) {
 int Request::get_protocol() {
     char *p = buffer_->str;
     char *pe = p + buffer_->length;
-    char state = 0;
+    size_t target_end;
 
     if (buffer_->length < (sizeof("GET / HTTP/1.x\r\n") - 1)) {
         return SW_ERR;
     }
 
     // HTTP Method
-    SW_LOOP_N(sizeof(method_strings) / sizeof(char *) - 1) {
-        auto method_str = method_strings[i];
-        auto n = strlen(method_str);
-        if (memcmp(p, method_str, n) == 0) {
+    SW_LOOP_N(sizeof(http_methods) / sizeof(http_methods[0]) - 1) {
+        const auto &candidate = http_methods[i];
+        const size_t n = candidate.length;
+        if (*p == candidate.name[0] && memcmp(p, candidate.name, n) == 0) {
             method = i + 1;
             p += n;
             goto _found_method;
@@ -800,46 +808,40 @@ int Request::get_protocol() {
 
     // HTTP Version
 _found_method:
-    for (; p < pe; p++) {
-        switch (state) {
-        case 0:
-            if (*p == ' ') {
-                continue;
-            }
-            state = 1;
-            url_offset_ = p - buffer_->str;
-            break;
-        case 1:
-            if (*p == ' ') {
-                state = 2;
-                url_length_ = p - buffer_->str - url_offset_;
-                continue;
-            } else if (*p == '\r' || *p == '\n') {
-                goto _excepted;
-            }
-            break;
-        case 2:
-            if (*p == ' ') {
-                continue;
-            }
-            if ((size_t) (pe - p) < (sizeof("HTTP/1.x") - 1)) {
-                method = 0;
-                return SW_ERR;
-            }
-            if (memcmp(p, SW_STRL("HTTP/1.1")) == 0) {
-                version = SW_HTTP_VERSION_11;
-                goto _end;
-            } else if (memcmp(p, SW_STRL("HTTP/1.0")) == 0) {
-                version = SW_HTTP_VERSION_10;
-                goto _end;
-            } else {
-                goto _excepted;
-            }
-        default:
-            break;
-        }
+    while (p < pe && *p == ' ') {
+        p++;
     }
-    // the request line is incomplete, parse it again when more data arrives
+    if (p == pe) {
+        goto _incomplete;
+    }
+    url_offset_ = p - buffer_->str;
+    // The first byte starts the target, matching the existing state machine.
+    target_end = simd::http_find_request_target_end(p + 1, pe - p - 1);
+    if (target_end == simd::not_found) {
+        goto _incomplete;
+    }
+    p += target_end + 1;
+    if (*p != ' ') {
+        goto _excepted;
+    }
+    url_length_ = p - buffer_->str - url_offset_;
+    do {
+        p++;
+    } while (p < pe && *p == ' ');
+    if (pe - p < static_cast<ptrdiff_t>(sizeof("HTTP/1.x") - 1)) {
+        goto _incomplete;
+    }
+    if (memcmp(p, SW_STRL("HTTP/1.1")) == 0) {
+        version = SW_HTTP_VERSION_11;
+        goto _end;
+    }
+    if (memcmp(p, SW_STRL("HTTP/1.0")) == 0) {
+        version = SW_HTTP_VERSION_10;
+        goto _end;
+    }
+    goto _excepted;
+_incomplete:
+    // The request line is incomplete; parse it again when more data arrives.
     method = 0;
     return SW_ERR;
 _end:
@@ -891,7 +893,7 @@ void Request::parse_header_info() {
     bool chunked_seen = false;
     bool after_chunked = false;
 
-    for (; p < pe; p++) {
+    for (; p < pe;) {
         if (*(p - 1) == '\n' && *(p - 2) == '\r') {
             if (SW_STR_ISTARTS_WITH(p, pe - p, "Content-Length:")) {
                 // strlen("Content-Length:")
@@ -910,7 +912,7 @@ void Request::parse_header_info() {
                 // strlen("Connection:")
                 p += (sizeof("Connection:") - 1);
                 // skip OWS
-                while (*p == ' ' || *p == '\t') {
+                while (p < pe && (*p == ' ' || *p == '\t')) {
                     p++;
                 }
                 if (SW_STR_ISTARTS_WITH(p, pe - p, "keep-alive")) {
@@ -946,7 +948,7 @@ void Request::parse_header_info() {
                 delete form_data_;
                 form_data_ = nullptr;
                 p += (sizeof("Content-Type:") - 1);
-                while (*p == ' ' || *p == '\t') {
+                while (p < pe && (*p == ' ' || *p == '\t')) {
                     p++;
                 }
                 if (SW_STR_ISTARTS_WITH(p, pe - p, "multipart/form-data")) {
@@ -957,6 +959,13 @@ void Request::parse_header_info() {
                 }
             }
         }
+        // Only line starts need classification. Skip ignored values in one
+        // bounded search; a bare LF does not establish a CRLF header boundary.
+        const char *newline = static_cast<const char *>(memchr(p, '\n', pe - p));
+        if (!newline) {
+            break;
+        }
+        p = const_cast<char *>(newline) + 1;
     }
 
     if (transfer_encoding) {
@@ -1382,7 +1391,7 @@ std::string Request::get_header(const char *name) const {
 int get_method(const char *method_str, size_t method_len) {
     int i = 0;
     for (; i < SW_HTTP_PRI; i++) {
-        if (swoole_strcaseeq(method_strings[i], strlen(method_strings[i]), method_str, method_len)) {
+        if (swoole_strcaseeq(http_methods[i].name, http_methods[i].length, method_str, method_len)) {
             return i + 1;
         }
     }
@@ -1393,7 +1402,7 @@ const char *get_method_string(int method) {
     if (method <= 0 || method > SW_HTTP_PRI) {
         return nullptr;
     }
-    return method_strings[method - 1];
+    return http_methods[method - 1].name;
 }
 
 #ifndef _WIN32

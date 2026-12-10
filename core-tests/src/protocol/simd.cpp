@@ -40,6 +40,24 @@ TEST(simd, missing_cpu_capabilities_select_scalar_fallback) {
     EXPECT_EQ(websocket_select_mask_backend(128, {false, true}), MaskBackend::Scalar);
 }
 
+TEST(simd, request_target_scan_preserves_first_delimiter_and_binary_bytes) {
+    std::mt19937 random(20261212);
+    for (size_t n = 0; n < 6000; n++) {
+        std::string data(random() % 1025, 'x');
+        for (auto &byte : data) {
+            byte = static_cast<char>(random());
+        }
+        size_t expected = swoole::simd::not_found;
+        for (size_t i = 0; i < data.size(); i++) {
+            if (data[i] == ' ' || data[i] == '\r' || data[i] == '\n') {
+                expected = i;
+                break;
+            }
+        }
+        EXPECT_EQ(swoole::simd::http_find_request_target_end(data.data(), data.size()), expected);
+    }
+}
+
 TEST(simd, scans_match_scalar_for_binary_and_dense_input) {
     std::mt19937 random(20261209);
     for (size_t i = 0; i < 30000; i++) {
@@ -161,6 +179,7 @@ TEST(simd, scans_and_masks_stay_inside_guarded_buffers) {
     for (size_t length = 0; length <= 512; length++) {
         char *data = memory + page_size - length;
         memset(data, 'x', length);
+        EXPECT_EQ(swoole::simd::http_find_request_target_end(data, length), swoole::simd::not_found);
         EXPECT_EQ(swoole::simd::http_find_header_end(data, length), swoole::simd::not_found);
         EXPECT_EQ(swoole::simd::http_find_header_error(data, length), HttpHeaderError::None);
         if (length > 0) {
