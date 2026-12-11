@@ -954,8 +954,11 @@ void Request::parse_header_info() {
                 if (SW_STR_ISTARTS_WITH(p, pe - p, "multipart/form-data")) {
                     form_data_ = new FormData();
                     form_data_->multipart_boundary_buf = p + (sizeof("multipart/form-data") - 1);
-                    form_data_->multipart_boundary_len = rtrim_ows(
-                        form_data_->multipart_boundary_buf, strchr(p, '\r') - form_data_->multipart_boundary_buf);
+                    // The buffer is not a C string: a NUL before the line end must not end the search.
+                    // `pe` points at the CR of the terminating CRLFCRLF, so the search always succeeds.
+                    const char *value_end = static_cast<const char *>(memchr(p, '\r', pe - p + 1));
+                    form_data_->multipart_boundary_len =
+                        rtrim_ows(form_data_->multipart_boundary_buf, value_end - form_data_->multipart_boundary_buf);
                 }
             }
         }
