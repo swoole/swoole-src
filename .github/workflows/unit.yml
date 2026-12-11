@@ -5,7 +5,7 @@ on:
 
 jobs:
   linux:
-    if: "!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[unit]')"
+    if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[unit]')"
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -48,7 +48,7 @@ jobs:
   macos:
     needs: linux
     runs-on: macos-latest
-    if: "always() && (!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[macos-unit]'))"
+    if: "always() && (!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[macos-unit]'))"
     timeout-minutes: 30
     strategy:
       fail-fast: false

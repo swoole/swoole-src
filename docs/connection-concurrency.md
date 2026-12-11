@@ -68,8 +68,7 @@ neither individual atomics nor a slot lock on every recv operation.
 | `close_worker_started` | Worker records that close processing started; PROCESS receive handling checks under the same lock |
 | `close_worker_claimed` | Worker claims the close command; only dispatch failure releases the claim |
 | `session_released` | Reactor retires under the lock; other workers read under that lock; owner may read directly |
-| `ssl_client_cert` | Worker installs/removes its private certificate object under the lock; snapshot readers use the same lock |
-| `ssl_client_cert_pid` | Accessed with the certificate pointer under the lock; another process must not dereference private certificate memory |
+| `has_ssl_client_cert` | Owning reactor publishes a certificate-file presence flag under the lock. The file is keyed by session ID within the server namespace. Snapshot readers open it under the lock and read outside it; retirement clears the flag and unlinks it. |
 | `protect` | Worker protect API, background heartbeat snapshots, and owner idle checks share the lock; owner publishes timeout close_reason before unlocking |
 
 These fields do not require separate atomics. Release the slot lock before calling

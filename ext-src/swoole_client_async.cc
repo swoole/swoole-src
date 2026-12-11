@@ -27,6 +27,7 @@ using swoole::SocketType;
 using swoole::network::Address;
 using swoole::network::Client;
 using swoole::network::Socket;
+using zend::known_strings;
 
 static PHP_METHOD(swoole_client_async, __construct);
 static PHP_METHOD(swoole_client_async, __destruct);
@@ -133,12 +134,14 @@ static sw_inline void client_execute_callback(zval *zobject, AsyncClientCallback
 static void client_release(zval *zobject, Client *cli) {
     php_swoole_client_free(zobject, cli);
     // The fd is closed, do not leave a stale number that may be reused by another socket.
-    zend_update_property_long(swoole_client_async_ce, Z_OBJ_P(zobject), ZEND_STRL("sock"), -1);
+    zend::object_set(zobject, known_strings.Sock, -1);
 }
 
 static sw_inline void client_execute_callback_and_dtor(Client *cli, zval *zobject, AsyncClientCallbackType type) {
     // Transfer the connection's reference out of AsyncClientObject before releasing its storage.
     zval object = *zobject;
+    // A close() issued from the callback must not release the client a second time.
+    cli->closed = true;
     // The onClose/onError callbacks are optional for datagram clients.
     client_execute_callback(&object, type, true);
     client_release(&object, cli);
@@ -211,7 +214,7 @@ static void client_onClose(Client *cli) {
 
 static void client_onError(Client *cli) {
     auto zobject = static_cast<zval *>(cli->object);
-    zend_update_property_long(swoole_client_async_ce, Z_OBJ_P(zobject), ZEND_STRL("errCode"), swoole_get_last_error());
+    zend::object_update(zobject, known_strings.ErrCode, sw_socket_public_error(swoole_get_last_error()));
     client_execute_callback_and_dtor(cli, zobject, CLIENT_CB_onError);
 }
 
@@ -247,7 +250,7 @@ static PHP_METHOD(swoole_client_async, __construct) {
 
     php_swoole_check_reactor();
 
-    zend_update_property_long(swoole_client_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("type"), type);
+    zend::object_set(ZEND_THIS, known_strings.Type, type);
     RETURN_TRUE;
 }
 
@@ -270,8 +273,8 @@ static PHP_METHOD(swoole_client_async, __destruct) {
 }
 
 static Client *php_swoole_client_async_new(zval *zobject, int port) {
-    zval *ztype = sw_zend_read_property_ex(Z_OBJCE_P(zobject), zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_TYPE), 0);
-    if (ztype == nullptr || ZVAL_IS_NULL(ztype)) {
+    zval *ztype = zend::object_get_not_null(zobject, known_strings.Type);
+    if (ztype == nullptr) {
         php_swoole_fatal_error(E_ERROR, "failed to get client type");
         return nullptr;
     }
@@ -286,13 +289,14 @@ static Client *php_swoole_client_async_new(zval *zobject, int port) {
 
     auto *cli = new Client(php_swoole_client_get_type(type), true);
     if (!cli->ready()) {
-        php_swoole_sys_error(E_WARNING, "failed to create client");
-        zend_update_property_long(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("errCode"), errno);
+        const int error = sw_errno();
+        php_swoole_error_ex(E_WARNING, error, "failed to create client. Error: %s[%d]", swoole_strerror(error), error);
+        zend::object_update(zobject, known_strings.ErrCode, sw_socket_public_error(error));
         delete cli;
         return nullptr;
     }
 
-    zend_update_property_long(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("sock"), cli->socket->fd);
+    zend::object_set(zobject, known_strings.Sock, cli->socket->fd);
 
     if (type & SW_SOCK_SSL) {
         cli->enable_ssl_encrypt();
@@ -340,7 +344,7 @@ static PHP_METHOD(swoole_client_async, connect) {
     // From here on the object owns the client, so every early return releases it through client_release().
     client_obj->cli = cli;
 
-    zval *zset = sw_zend_read_property(swoole_client_async_ce, ZEND_THIS, ZEND_STRL("setting"), 0);
+    zval *zset = zend::object_get(ZEND_THIS, known_strings.Setting);
     if (zset && ZVAL_IS_ARRAY(zset)) {
         if (!php_swoole_client_check_setting(cli, zset)) {
             client_release(ZEND_THIS, cli);
@@ -393,11 +397,27 @@ static PHP_METHOD(swoole_client_async, connect) {
 
     // nonblock async
     if (cli->connect(host, port, timeout, sock_flag) < 0) {
+        const int saved_errno = sw_errno();
+        const int error = saved_errno ? saved_errno : swoole_get_last_error();
         // If onError ran, the client has already been released; otherwise nobody was notified.
         auto _cli = php_swoole_client_get_cli(ZEND_THIS);
-        if (errno == 0) {
-            const auto error = swoole_get_last_error();
-            if (error == SW_ERROR_DNSLOOKUP_RESOLVE_FAILED || _cli) {
+        const bool warn = saved_errno || error == SW_ERROR_DNSLOOKUP_RESOLVE_FAILED || _cli;
+        if (_cli) {
+            client_release(ZEND_THIS, _cli);
+            zval_delref_p(ZEND_THIS);
+        }
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, sw_socket_public_error(error));
+        // Warn last: an error handler may call close(), so the client must be released already.
+        if (warn) {
+            if (saved_errno) {
+                php_swoole_error_ex(E_WARNING,
+                                    saved_errno,
+                                    "connect to server[%s:%d] failed. Error: %s[%d]",
+                                    host,
+                                    (int) port,
+                                    swoole_strerror(saved_errno),
+                                    saved_errno);
+            } else {
                 php_swoole_error(E_WARNING,
                                  "connect to server[%s:%d] failed. Error: %s[%d]",
                                  host,
@@ -405,14 +425,6 @@ static PHP_METHOD(swoole_client_async, connect) {
                                  swoole_strerror(error),
                                  error);
             }
-            zend_update_property_long(swoole_client_async_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), error);
-        } else {
-            php_swoole_sys_error(E_WARNING, "connect to server[%s:%d] failed", host, (int) port);
-            zend_update_property_long(swoole_client_async_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("errCode"), errno);
-        }
-        if (_cli) {
-            client_release(ZEND_THIS, _cli);
-            zval_delref_p(ZEND_THIS);
         }
         RETURN_FALSE;
     }
@@ -436,7 +448,20 @@ static PHP_METHOD(swoole_client_async, close) {
         php_swoole_fatal_error(E_WARNING, "client is not connected to the server");
         RETURN_FALSE;
     }
-    SW_CHECK_RETURN(cli->close());
+
+    // closed is also set while onClose/onError run, which release the client themselves.
+    if (cli->closed) {
+        RETURN_FALSE;
+    }
+
+    const bool pending = !cli->active;
+    const int result = cli->close();
+    if (result == 0 && pending) {
+        client_release(ZEND_THIS, cli);
+        zval_delref_p(ZEND_THIS);
+    }
+
+    SW_CHECK_RETURN(result);
 }
 
 static PHP_METHOD(swoole_client_async, on) {

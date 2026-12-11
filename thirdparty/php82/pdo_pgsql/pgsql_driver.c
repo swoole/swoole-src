@@ -32,6 +32,12 @@
 #include "ext/standard/file.h"
 #include "php_pdo_pgsql_int.h"
 #include "zend_exceptions.h"
+// Declare COPY entry points before arginfo so its declarations inherit internal linkage.
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray);
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile);
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray);
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile);
+
 #include "pgsql_driver_arginfo.h"
 
 static bool pgsql_handle_in_transaction(pdo_dbh_t *dbh);
@@ -598,7 +604,7 @@ static bool pgsql_handle_rollback(pdo_dbh_t *dbh)
 }
 
 /* {{{ Returns true if the copy worked fine or false if error */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray)
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray)
 {
 	pdo_dbh_t *dbh;
 	pdo_pgsql_db_handle *H;
@@ -691,13 +697,7 @@ PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray)
 			RETURN_FALSE;
 		}
 
-		while ((pgsql_result = PQgetResult(H->server))) {
-			if (PGRES_COMMAND_OK != PQresultStatus(pgsql_result)) {
-				pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(pgsql_result));
-				command_failed = 1;
-			}
-			PQclear(pgsql_result);
-		}
+		command_failed = !php_swoole_pgsql_copy_complete(dbh);
 
 		PDO_HANDLE_DBH_ERR();
 		RETURN_BOOL(!command_failed);
@@ -711,7 +711,7 @@ PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray)
 /* }}} */
 
 /* {{{ Returns true if the copy worked fine or false if error */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile)
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile)
 {
 	pdo_dbh_t *dbh;
 	pdo_pgsql_db_handle *H;
@@ -787,13 +787,7 @@ PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile)
 			RETURN_FALSE;
 		}
 
-		while ((pgsql_result = PQgetResult(H->server))) {
-			if (PGRES_COMMAND_OK != PQresultStatus(pgsql_result)) {
-				pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(pgsql_result));
-				command_failed = 1;
-			}
-			PQclear(pgsql_result);
-		}
+		command_failed = !php_swoole_pgsql_copy_complete(dbh);
 
 		PDO_HANDLE_DBH_ERR();
 		RETURN_BOOL(!command_failed);
@@ -809,7 +803,7 @@ PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile)
 
 
 /* {{{ Returns true if the copy worked fine or false if error */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile)
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile)
 {
 	pdo_dbh_t *dbh;
 	pdo_pgsql_db_handle *H;
@@ -888,8 +882,9 @@ PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile)
 		}
 		php_stream_close(stream);
 
-		while ((pgsql_result = PQgetResult(H->server))) {
-			PQclear(pgsql_result);
+		if (!php_swoole_pgsql_copy_complete(dbh)) {
+			PDO_HANDLE_DBH_ERR();
+			RETURN_FALSE;
 		}
 		RETURN_TRUE;
 	} else {
@@ -903,7 +898,7 @@ PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile)
 /* }}} */
 
 /* {{{ Returns true if the copy worked fine or false if error */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray)
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray)
 {
 	pdo_dbh_t *dbh;
 	pdo_pgsql_db_handle *H;
@@ -959,14 +954,17 @@ PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray)
 				add_next_index_stringl(return_value, csv, ret);
 				PQfreemem(csv);
 			} else {
+				zval_ptr_dtor(return_value);
 				pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
 				PDO_HANDLE_DBH_ERR();
 				RETURN_FALSE;
 			}
 		}
 
-		while ((pgsql_result = PQgetResult(H->server))) {
-			PQclear(pgsql_result);
+		if (!php_swoole_pgsql_copy_complete(dbh)) {
+			zval_ptr_dtor(return_value);
+			PDO_HANDLE_DBH_ERR();
+			RETURN_FALSE;
 		}
 	} else {
 		pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(pgsql_result));

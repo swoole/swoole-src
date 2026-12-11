@@ -30,6 +30,8 @@ namespace swoole {
 struct DeferCallback {
     Callback callback;
     void *data;
+    // Releases `data` when the reactor is destroyed with the task still installed.
+    Cleanup discard;
 };
 
 class Reactor;
@@ -260,7 +262,7 @@ class Reactor {
     // An empty function denotes an unregistered slot.
     std::array<std::function<void(Reactor *)>, PRIORITY_IOURING_SUBMIT + 1> end_callbacks;
     std::array<std::function<bool(Reactor *, size_t &)>, EXIT_CONDITION_USER_AFTER_DEFAULT + 1> exit_conditions;
-    std::unordered_map<int, network::Socket *> sockets_;
+    std::unordered_map<swSocketFd, network::Socket *> sockets_;
     void discard_defer_tasks();
 
   public:
@@ -359,7 +361,7 @@ class Reactor {
         return !_socket->removed && _socket->events;
     }
 
-    bool exists(const int fd) const {
+    bool exists(swSocketFd fd) const {
         return sockets_.find(fd) != sockets_.end();
     }
 
@@ -375,11 +377,11 @@ class Reactor {
         return sockets_.size();
     }
 
-    const std::unordered_map<int, network::Socket *> &get_sockets() {
+    const std::unordered_map<swSocketFd, network::Socket *> &get_sockets() {
         return sockets_;
     }
 
-    network::Socket *get_socket(const int fd) const {
+    network::Socket *get_socket(swSocketFd fd) const {
         auto i = sockets_.find(fd);
         if (i == sockets_.end()) {
             return nullptr;
@@ -387,7 +389,7 @@ class Reactor {
         return i->second;
     }
 
-    void foreach_socket(const std::function<void(int, network::Socket *)> &callback) const {
+    void foreach_socket(const std::function<void(swSocketFd, network::Socket *)> &callback) const {
         for (auto &kv : sockets_) {
             callback(kv.first, kv.second);
         }

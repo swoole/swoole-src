@@ -17,6 +17,7 @@
   +----------------------------------------------------------------------+
 */
 
+#include "swoole_simd.h"
 #include "test_core.h"
 #include "swoole_websocket.h"
 
@@ -141,17 +142,17 @@ TEST(websocket, encode_matches_wire_at_payload_length_boundaries) {
 
 TEST(websocket, mask_handles_unaligned_blocks_and_tails) {
     const char key[] = {0x12, 0x34, 0x56, 0x78};
-    for (size_t offset = 0; offset < 8; ++offset) {
-        for (size_t length = 0; length <= 33; ++length) {
+    for (size_t offset = 0; offset < 32; ++offset) {
+        for (size_t length = 0; length <= 513; ++length) {
             std::string data(offset + length + 8, 'g');
             const auto original = data;
             auto expected = data;
             for (size_t i = 0; i < length; ++i) {
                 expected[offset + i] ^= key[i % 4];
             }
-            websocket::mask(&data[0] + offset, length, key);
+            swoole::simd::websocket_mask(&data[0] + offset, length, key);
             EXPECT_EQ(data, expected);
-            websocket::mask(&data[0] + offset, length, key);
+            swoole::simd::websocket_mask(&data[0] + offset, length, key);
             EXPECT_EQ(data, original);
         }
     }

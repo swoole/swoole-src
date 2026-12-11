@@ -16,7 +16,7 @@ env:
 
 jobs:
   coverity-scan:
-    if: "github.repository_owner == 'swoole' && (!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[coverity]'))"
+    if: "github.repository_owner == 'swoole' && (!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[coverity]'))"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

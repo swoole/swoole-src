@@ -29,10 +29,10 @@ foreach ($matches_error[0] as $match) {
     // convert error code to define
     $constant_name = str_replace('SW_', 'SWOOLE_', $match);
     $constant_value = $match;
-    $define_output .= space(4) . "SW_REGISTER_LONG_CONSTANT(\"{$constant_name}\", {$constant_value});\n";
+    $define_output .= space(4) . "zend::add_constant(\"{$constant_name}\", {$constant_value});\n";
 }
 $swoole_c_content = preg_replace(
-    '/ *?(?:SW_REGISTER_LONG_CONSTANT\("SWOOLE_ERROR_[0-9A-Z_]+?", SW_ERROR_[0-9A-Z_]+?\);\n *)+/',
+    '/ *?(?:zend::add_constant\("SWOOLE_ERROR_[0-9A-Z_]+?", SW_ERROR_[0-9A-Z_]+?\);\n *)+/',
     $define_output, $swoole_c_content, 1, $is_ok
 );
 swoole_check($is_ok, 'Generate ERROR constants');
@@ -50,10 +50,10 @@ foreach ($matches_trace[0] as $match) {
     // convert error code to define
     $constant_name = str_replace('SW_', 'SWOOLE_', $match);
     $constant_value = $match;
-    $define_output .= space(4) . "SW_REGISTER_LONG_CONSTANT(\"{$constant_name}\", {$constant_value});\n";
+    $define_output .= space(4) . "zend::add_constant(\"{$constant_name}\", {$constant_value});\n";
 }
 $swoole_c_content = preg_replace(
-    '/ *?(?:SW_REGISTER_LONG_CONSTANT\("SWOOLE_TRACE_[0-9A-Z_]+?", SW_TRACE_[0-9A-Z_]+?\);\n *)+/',
+    '/ *?(?:zend::add_constant\("SWOOLE_TRACE_[0-9A-Z_]+?", SW_TRACE_[0-9A-Z_]+?\);\n *)+/',
     $define_output, $swoole_c_content, 1, $is_ok
 );
 swoole_check($is_ok, 'Generate TRACE constants');
