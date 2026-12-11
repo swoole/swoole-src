@@ -179,6 +179,29 @@ SP or HTAB. Connection-specific fields (`connection`, `keep-alive`,
 contain only `trailers` (case-insensitive).
 [RFC 9113 §8](https://www.rfc-editor.org/rfc/rfc9113.html#section-8)
 
+### Client response length validation
+
+On `master`, `Swoole\Coroutine\Http2\Client` checks declared response lengths
+against DATA content bytes, excluding padding and before gzip decompression.
+Excess content is rejected before decompression or buffering; a short response
+is rejected when END_STREAM arrives, including through a trailing header block.
+`recv()` or `read()` returns a response with
+`SWOOLE_HTTP_CLIENT_ESTATUS_SERVER_RESET` and `SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR`.
+The affected stream is reset, while other streams remain usable.
+
+Content-Length must be a nonempty decimal value within the unsigned 64-bit
+range. Repeated values must agree numerically. Invalid response header blocks
+are fully HPACK-decoded before the stream is reset, preserving the connection's
+compression state. Trailers cannot supply Content-Length or pseudo-headers.
+
+HEAD, 204 and 304 responses can advertise a representation length without
+sending content; this length is not compared to the received byte count, but
+nonempty DATA is rejected. Successful CONNECT responses carry tunnel data:
+the client ignores Content-Length and does not decompress the tunnel bytes.
+CONNECT requests omit `:path` and `:scheme` and use `:authority` for the target.
+[RFC 9113 §8.1.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1.1),
+[RFC 9110 §9.3.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.6)
+
 ### Request trailers
 
 On `master`, HTTP/2 request trailers are available through
