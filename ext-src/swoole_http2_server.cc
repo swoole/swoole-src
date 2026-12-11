@@ -591,8 +591,8 @@ static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
     if (!method || Z_TYPE_P(method) != IS_STRING) {
         return false;
     }
-    const bool head = SW_STRCASEEQ(Z_STRVAL_P(method), Z_STRLEN_P(method), "HEAD");
-    if (!head && !SW_STRCASEEQ(Z_STRVAL_P(method), Z_STRLEN_P(method), "GET")) {
+    const bool head = SW_STREQ(Z_STRVAL_P(method), Z_STRLEN_P(method), "HEAD");
+    if (!head && !SW_STREQ(Z_STRVAL_P(method), Z_STRLEN_P(method), "GET")) {
         return false;
     }
     zval *uri = zend::array_get(zserver, known_strings.RequestUri);
@@ -1970,27 +1970,151 @@ static bool http2_server_onBeforeRequest(HttpContext *ctx) {
     return swoole_http_server_onBeforeRequest(ctx);
 }
 
-// A semantic field error must not interrupt HPACK decoding of this connection's header block.
-static bool http2_server_valid_trailer(const nghttp2_nv &nv) {
-    for (size_t i = 0; i < nv.namelen; i++) {
-        auto c = nv.name[i];
-        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-            continue;
-        }
-        if (c == 0 || !strchr("!#$%&'*+-.^_`|~", c)) {
+static bool http2_server_token_char(uint8_t c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+           (c != 0 && strchr("!#$%&'*+-.^_`|~", c));
+}
+
+static bool http2_server_valid_authority(const nghttp2_nv &nv) {
+    for (size_t i = 0; i < nv.valuelen; i++) {
+        auto c = nv.value[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+              (c != 0 && strchr("-._~!$&'()*+,;=:%[]@", c)))) {
             return false;
         }
+    }
+    return true;
+}
+
+static bool http2_server_valid_field(const nghttp2_nv &nv) {
+    if (nv.namelen == 0) {
+        return false;
     }
     if (nv.valuelen > 0 && (nv.value[0] == ' ' || nv.value[0] == '\t' || nv.value[nv.valuelen - 1] == ' ' ||
                             nv.value[nv.valuelen - 1] == '\t')) {
         return false;
+    }
+    const char *name = reinterpret_cast<const char *>(nv.name);
+    if (nv.name[0] != ':') {
+        for (size_t i = 0; i < nv.namelen; i++) {
+            auto c = nv.name[i];
+            if ((c >= 'A' && c <= 'Z') || !http2_server_token_char(c)) {
+                return false;
+            }
+        }
     }
     for (size_t i = 0; i < nv.valuelen; i++) {
         if ((nv.value[i] < 0x20 && nv.value[i] != '\t') || nv.value[i] == 0x7f) {
             return false;
         }
     }
-    return true;
+    return !(SW_STREQ(name, nv.namelen, "connection") || SW_STREQ(name, nv.namelen, "keep-alive") ||
+             SW_STREQ(name, nv.namelen, "proxy-connection") || SW_STREQ(name, nv.namelen, "transfer-encoding") ||
+             SW_STREQ(name, nv.namelen, "upgrade") ||
+             (SW_STREQ(name, nv.namelen, "te") &&
+              !SW_STRCASEEQ(reinterpret_cast<const char *>(nv.value), nv.valuelen, "trailers")));
+}
+
+Http2::RequestHeaders::Field Http2::RequestHeaders::parse(const nghttp2_nv &nv) {
+    if (!http2_server_valid_field(nv)) {
+        return Field::INVALID;
+    }
+    const char *name = reinterpret_cast<const char *>(nv.name);
+    const char *value = reinterpret_cast<const char *>(nv.value);
+    if (nv.name[0] != ':') {
+        flags_ |= REGULAR;
+        if (!SW_STREQ(name, nv.namelen, "host")) {
+            return Field::REGULAR;
+        }
+        if ((flags_ & HOST) || nv.valuelen == 0 || memchr(value, '@', nv.valuelen) ||
+            !http2_server_valid_authority(nv)) {
+            return Field::INVALID;
+        }
+        flags_ |= HOST;
+        return Field::HOST;
+    }
+    if (flags_ & REGULAR) {
+        return Field::INVALID;
+    }
+    Flag flag;
+    Field field;
+    if (SW_STREQ(name, nv.namelen, ":method")) {
+        flag = METHOD;
+        field = Field::METHOD;
+        if (nv.valuelen == 0) {
+            return Field::INVALID;
+        }
+        for (size_t i = 0; i < nv.valuelen; i++) {
+            if (!http2_server_token_char(nv.value[i])) {
+                return Field::INVALID;
+            }
+        }
+        if (SW_STREQ(value, nv.valuelen, "CONNECT")) {
+            flags_ |= CONNECT;
+        } else if (SW_STREQ(value, nv.valuelen, "OPTIONS")) {
+            flags_ |= OPTIONS;
+        }
+    } else if (SW_STREQ(name, nv.namelen, ":path")) {
+        flag = PATH;
+        field = Field::PATH;
+        if (nv.valuelen > 0) {
+            if (memchr(value, ' ', nv.valuelen) || memchr(value, '\t', nv.valuelen) ||
+                memchr(value, '#', nv.valuelen)) {
+                return Field::INVALID;
+            }
+            if (value[0] == '/') {
+                flags_ |= ORIGIN_PATH;
+            } else if (SW_STREQ(value, nv.valuelen, "*")) {
+                flags_ |= ASTERISK_PATH;
+            }
+        }
+    } else if (SW_STREQ(name, nv.namelen, ":scheme")) {
+        flag = SCHEME;
+        field = Field::SCHEME;
+        if (nv.valuelen == 0) {
+            return Field::INVALID;
+        }
+        for (size_t i = 0; i < nv.valuelen; i++) {
+            auto c = nv.value[i];
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (i > 0 && ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')))) {
+                return Field::INVALID;
+            }
+        }
+        if (SW_STRCASEEQ(value, nv.valuelen, "http") || SW_STRCASEEQ(value, nv.valuelen, "https")) {
+            flags_ |= HTTP_SCHEME;
+        }
+    } else if (SW_STREQ(name, nv.namelen, ":authority")) {
+        flag = AUTHORITY;
+        field = Field::AUTHORITY;
+        if (nv.valuelen == 0 || !http2_server_valid_authority(nv)) {
+            return Field::INVALID;
+        }
+        if (memchr(value, '@', nv.valuelen)) {
+            flags_ |= USERINFO;
+        }
+    } else {
+        return Field::INVALID;
+    }
+    if (flags_ & flag) {
+        return Field::INVALID;
+    }
+    flags_ |= flag;
+    return field;
+}
+
+bool Http2::RequestHeaders::complete() const {
+    if (flags_ & CONNECT) {
+        // RFC 9113 §8.5: CONNECT carries :method and :authority, without :scheme or :path.
+        return (flags_ & AUTHORITY) && !(flags_ & (SCHEME | PATH | USERINFO));
+    }
+    constexpr uint16_t required = METHOD | SCHEME | PATH;
+    if ((flags_ & required) != required) {
+        return false;
+    }
+    // Custom URI schemes need not carry authority information or a non-empty path.
+    return !(flags_ & HTTP_SCHEME) || ((flags_ & (AUTHORITY | HOST)) && !(flags_ & USERINFO) &&
+                                       ((flags_ & ORIGIN_PATH) || ((flags_ & OPTIONS) && (flags_ & ASTERISK_PATH))));
 }
 
 static bool http2_server_reject_request(const std::shared_ptr<Http2Session> &client,
@@ -2066,22 +2190,26 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
         stream->header_error = SW_HTTP2_ERROR_ENHANCE_YOUR_CALM;
         return SW_OK;
     }
-    if (nv.namelen == 0 || (SW_STRCASEEQ((char *) nv.name, nv.namelen, "te") &&
-                            !SW_STRCASEEQ((char *) nv.value, nv.valuelen, "trailers"))) {
+    // Keep decoding HPACK after a semantic error so later streams retain the correct dynamic table.
+    const bool is_trailer = stream->receive_phase == Http2Stream::ReceivePhase::TRAILERS;
+    if (is_trailer && (!http2_server_valid_field(nv) || nv.name[0] == ':')) {
         stream->header_error = SW_HTTP2_ERROR_PROTOCOL_ERROR;
         return SW_OK;
     }
-    if (stream->receive_phase == Http2Stream::ReceivePhase::TRAILERS) {
-        if (!http2_server_valid_trailer(nv)) {
-            stream->header_error = SW_HTTP2_ERROR_PROTOCOL_ERROR;
-            return SW_OK;
-        }
+    if (is_trailer) {
         zval value;
         ZVAL_STRINGL(&value, reinterpret_cast<const char *>(nv.value), nv.valuelen);
         zend::array_add_or_merge(zend::object_array(&ctx->request.zobject, request_properties.trailer),
                                  reinterpret_cast<const char *>(nv.name),
                                  nv.namelen,
                                  &value);
+        return SW_OK;
+    }
+
+    using Field = Http2::RequestHeaders::Field;
+    auto field = stream->request_headers.parse(nv);
+    if (field == Field::INVALID) {
+        stream->header_error = SW_HTTP2_ERROR_PROTOCOL_ERROR;
         return SW_OK;
     }
 
@@ -2092,15 +2220,15 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
                      nv.valuelen,
                      nv.value);
 
-    if (nv.name[0] == ':') {
-        if (SW_STRCASEEQ((char *) nv.name + 1, nv.namelen - 1, "method")) {
+    if (field != Field::REGULAR && field != Field::HOST) {
+        if (field == Field::METHOD) {
             zval *zserver = zend::object_array(&ctx->request.zobject, request_properties.server);
             zend::array_set(zserver, known_strings.RequestMethod2, (char *) nv.value, nv.valuelen);
             // The response may be ended after the request object and its server array are freed.
-            if (SW_STRCASEEQ((char *) nv.value, nv.valuelen, "HEAD")) {
+            if (SW_STREQ((char *) nv.value, nv.valuelen, "HEAD")) {
                 ctx->parser.method = HTTP_HEAD;
             }
-        } else if (SW_STRCASEEQ((char *) nv.name + 1, nv.namelen - 1, "path")) {
+        } else if (field == Field::PATH) {
             zval *zserver = zend::object_array(&ctx->request.zobject, request_properties.server);
             const char *v_str = (const char *) memchr(nv.value, '?', nv.valuelen);
             zend_string *zstr_path;
@@ -2125,13 +2253,16 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
                 v_str ? zend_string_init((char *) nv.value, nv.valuelen, false) : zend_string_copy(zstr_path);
             zend::array_set_adopt(zserver, known_strings.RequestUri, zstr_path);
             zend::array_set_adopt(zserver, known_strings.PathInfo, swoole::http::decode_path(zstr_path));
-        } else if (SW_STRCASEEQ((char *) nv.name + 1, nv.namelen - 1, "authority")) {
+        } else if (field == Field::AUTHORITY) {
             zval *zheader = zend::object_array(&ctx->request.zobject, request_properties.header);
             swoole_http_request_add_header(zheader, ZEND_STRL("host"), (const char *) nv.value, nv.valuelen);
         }
     } else {
+        if (field == Field::HOST && stream->request_headers.has_authority()) {
+            return SW_OK;
+        }
         zval *zheader = zend::object_array(&ctx->request.zobject, request_properties.header);
-        if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "cookie")) {
+        if (SW_STREQ((char *) nv.name, nv.namelen, "cookie")) {
             swoole_http_parse_cookie(zend::object_array(&ctx->request.zobject, request_properties.cookie),
                                      reinterpret_cast<const char *>(nv.value),
                                      nv.valuelen);
@@ -2145,7 +2276,7 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
                 zend::array_set(zheader, known_strings.Cookie, reinterpret_cast<const char *>(nv.value), nv.valuelen);
             }
             return SW_OK;
-        } else if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-length")) {
+        } else if (SW_STREQ((char *) nv.name, nv.namelen, "content-length")) {
             if (!Http2::parse_content_length((char *) nv.value, nv.valuelen, client->max_body_size, nullptr)) {
                 // The rest of the block is still decoded for HPACK; the stream is reset after it. The 413's header
                 // block is already encoded, so if it isn't sent the connection's HPACK state is out of sync.
@@ -2156,7 +2287,7 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
             }
         }
 #ifdef SW_HAVE_COMPRESSION
-        else if (ctx->enable_compression && SW_STRCASEEQ((char *) nv.name, nv.namelen, "accept-encoding")) {
+        else if (ctx->enable_compression && SW_STREQ((char *) nv.name, nv.namelen, "accept-encoding")) {
             ctx->set_compression_method((char *) nv.value, nv.valuelen);
         }
 #endif
@@ -2405,6 +2536,10 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
         client->continuation_stream_id = 0;
         if (!stream) {
             break;
+        }
+        if (stream->header_error == SW_HTTP2_ERROR_NO_ERROR &&
+            stream->receive_phase == Http2Stream::ReceivePhase::HEADERS && !stream->request_headers.complete()) {
+            stream->header_error = SW_HTTP2_ERROR_PROTOCOL_ERROR;
         }
         // The response has already ended when the content-length is over the limit.
         if (stream->header_error != SW_HTTP2_ERROR_NO_ERROR || stream->ctx->end_) {

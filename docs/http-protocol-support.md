@@ -157,6 +157,28 @@ and requests parsed through `Swoole\Http\Request::create()->parse()`.
 
 ## HTTP/2
 
+### Request header validation
+
+On `master`, malformed HTTP/2 request headers are rejected before the request
+callback runs. The server resets the affected stream with `PROTOCOL_ERROR` and
+continues decoding its HPACK block so other streams retain the correct
+compression state. Validation also applies to blocks split across HEADERS and
+CONTINUATION frames.
+
+Requests require exactly one `:method`, `:scheme`, and `:path`, except that
+`CONNECT` requires `:method` and `:authority` and omits `:scheme` and `:path`.
+Pseudo-headers must precede ordinary fields and cannot repeat. Methods are
+case-sensitive: only `GET` and `HEAD` use the built-in static handler. For HTTP(S), `:path` starts with `/`,
+except for `OPTIONS *`, and either `:authority` or `host` supplies the host.
+When both are present, `:authority` supplies `$request->header['host']`.
+
+Ordinary field names must be lowercase tokens. Field values cannot contain
+CR, LF, NUL or other control characters except interior HTAB, or start/end with
+SP or HTAB. Connection-specific fields (`connection`, `keep-alive`,
+`proxy-connection`, `transfer-encoding`, and `upgrade`) are rejected; `te` may
+contain only `trailers` (case-insensitive).
+[RFC 9113 §8](https://www.rfc-editor.org/rfc/rfc9113.html#section-8)
+
 ### Request trailers
 
 On `master`, HTTP/2 request trailers are available through

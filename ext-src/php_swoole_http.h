@@ -337,6 +337,38 @@ class Cookie {
 namespace http2 {
 class WriteOperation;
 
+// Request semantics are tracked independently of PHP arrays and HPACK decoding.
+class RequestHeaders {
+  public:
+    enum class Field : uint8_t { INVALID, REGULAR, AUTHORITY, METHOD, PATH, SCHEME, HOST };
+
+    // Validate and classify one initial field, recording pseudo-header presence and order.
+    Field parse(const nghttp2_nv &nv);
+    // Check required pseudo-headers after the entire initial field block has been decoded.
+    bool complete() const;
+    // An explicit :authority takes precedence over an ordinary Host field.
+    bool has_authority() const {
+        return flags_ & AUTHORITY;
+    }
+
+  private:
+    enum Flag : uint16_t {
+        AUTHORITY = 1 << 0,
+        METHOD = 1 << 1,
+        PATH = 1 << 2,
+        SCHEME = 1 << 3,
+        HOST = 1 << 4,
+        REGULAR = 1 << 5,
+        CONNECT = 1 << 6,
+        OPTIONS = 1 << 7,
+        HTTP_SCHEME = 1 << 8,
+        ORIGIN_PATH = 1 << 9,
+        ASTERISK_PATH = 1 << 10,
+        USERINFO = 1 << 11,
+    };
+    uint16_t flags_ = 0;
+};
+
 class Stream {
   public:
     enum class ReceivePhase : uint8_t { HEADERS, BODY, TRAILERS, COMPLETE };
@@ -350,6 +382,7 @@ class Stream {
     ReceivePhase receive_phase = ReceivePhase::HEADERS;
     uint32_t header_count = 0;
     uint32_t header_error = SW_HTTP2_ERROR_NO_ERROR;
+    RequestHeaders request_headers;
     bool header_end_stream = false;
     // CID of the opted-in Request coroutine, recorded when it yields to its worker.
     long request_cid = 0;
