@@ -1374,6 +1374,20 @@ TEST(reactor, priority_idle_task) {
     reactor_test_func(&reactor);
 }
 
+TEST(reactor, installed_cycle_tasks_are_discarded_on_destroy) {
+    int released = 0;
+    const auto discard = [](void *data) { ++*static_cast<int *>(data); };
+    {
+        Reactor reactor(16, Reactor::TYPE_POLL);
+        reactor.idle_task = {[](void *) {}, &released, discard};
+        reactor.future_task = {[](void *) {}, &released, discard};
+        // A task without a cleanup keeps its data untouched.
+        Reactor plain(16, Reactor::TYPE_POLL);
+        plain.idle_task = {[](void *) {}, &released, nullptr};
+    }
+    EXPECT_EQ(released, 2);
+}
+
 TEST(reactor, hook) {
     reactor_create_count = 0;
     reactor_destroy_count = 0;
