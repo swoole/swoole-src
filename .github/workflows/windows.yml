@@ -116,10 +116,12 @@ jobs:
         shell: powershell
         run: |
           $tests = @(
+            'tests\swoole_client_async\enableSSL.phpt',
             'tests\swoole_client_async\native_base_client.phpt',
             'tests\swoole_client_async\native_connect_error.phpt',
             'tests\swoole_client_async\native_tcp.phpt',
             'tests\swoole_client_async\native_udp.phpt',
+            'tests\swoole_client_coro\ssl_verify.phpt',
             'tests\swoole_http_server\create_request_multipart_limits.phpt',
             'tests\swoole_http_server_coro\sendfile_object.phpt',
             'tests\swoole_http_server_coro\websocket_compression.phpt',

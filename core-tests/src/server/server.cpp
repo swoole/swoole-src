@@ -5263,6 +5263,8 @@ TEST(server, no_idle_task_worker) {
     serv.task_worker_num = 4;
     serv.dispatch_mode = 3;
 
+    test::counter_init();
+
     swoole_set_log_file(TEST_LOG_FILE);
     swoole_set_log_level(SW_LOG_WARNING);
 
@@ -5287,10 +5289,18 @@ TEST(server, no_idle_task_worker) {
             ListenPort *port = serv->get_primary_port();
 
             network::SyncClient c(SW_SOCK_TCP);
-            c.connect(TEST_HOST, port->port);
-            c.send(packet, strlen(packet));
+            EXPECT_TRUE(c.connect(TEST_HOST, port->port));
+            EXPECT_EQ(c.send(packet, strlen(packet)), strlen(packet));
 
-            sleep(3);
+            // The master emits scheduler warnings from its timer. Wait for that
+            // observation rather than assuming it runs within a fixed sleep.
+            for (int i = 0; i < 500; i++) {
+                auto log = swoole::file_get_contents(TEST_LOG_FILE);
+                if (log && log->contains("No idle task worker is available")) {
+                    break;
+                }
+                usleep(10000);
+            }
             c.close();
 
             kill(serv->get_master_pid(), SIGTERM);
@@ -5298,7 +5308,9 @@ TEST(server, no_idle_task_worker) {
     };
 
     serv.onWorkerStart = [&lock](Server *serv, Worker *worker) {
-        if (worker->id == 0) {
+        // Worker::init() resets the shared status to idle. Every task worker
+        // must finish initialization before onReceive marks the pool busy.
+        if (test::counter_incr(0) == static_cast<int>(serv->worker_num + serv->task_worker_num)) {
             lock->unlock();
         }
     };
