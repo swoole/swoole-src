@@ -70,6 +70,19 @@ jobs:
         run: |
           php -d extension=php_swoole --ri swoole
 
+      - name: Preserve Windows test runtime
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-php-runtime-${{ github.sha }}
+          retention-days: 3
+          path: |
+            C:\tools\php\php.exe
+            C:\tools\php\*.dll
+            C:\tools\php\ext\php_swoole.dll
+            C:\tools\php\ext\php_sockets.dll
+            C:\tools\php\ext\php_curl.dll
+            C:\tools\php\ext\php_openssl.dll
+
       - name: Keep compilers inside PHPT workers serial
         shell: powershell
         run: |
@@ -324,3 +337,16 @@ jobs:
             Write-Error "One or more Windows PHPT suites failed: $($outcomes -join ', ')"
             exit 1
           }
+
+      - name: Preserve Windows PHPT failure output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-phpt-failures-${{ github.sha }}
+          if-no-files-found: ignore
+          retention-days: 3
+          path: |
+            tests/**/*.diff
+            tests/**/*.exp
+            tests/**/*.out
+            tests/**/*.log
