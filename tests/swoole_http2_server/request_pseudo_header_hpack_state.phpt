@@ -12,16 +12,19 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
     $pm->parentFunc = function () use ($pm) {
         $socket = http2_trailer_connect($pm->getFreePort());
         try {
-            // Insert x-dynamic into the dynamic table (index 62), then send an invalid pseudo-header.
-            $invalid = http2_trailer_headers('/', 'GET')
-                . http2_trailer_field('x-dynamic', 'retained', true)
-                . http2_trailer_field(':path', '/dup');
-            http2_trailer_send($socket, 1, 5, 1, $invalid);
-            Assert::same(http2_trailer_response($socket, 1), ['reset' => SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR]);
+            foreach (['pseudo', 'value'] as $index => $error) {
+                $id = $index * 4 + 1;
+                // The dynamic entry is deliberately AFTER the invalid field: decoding must continue.
+                $invalid = http2_trailer_headers('/', 'GET')
+                    . ($error === 'pseudo' ? http2_trailer_field(':path', '/dup') : http2_trailer_field('x-bad', "a\r\nb"))
+                    . http2_trailer_field('x-dynamic', 'retained-' . $index, true);
+                http2_trailer_send($socket, 1, 5, $id, $invalid);
+                Assert::same(http2_trailer_response($socket, $id), ['reset' => SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR]);
 
-            // A later request on the same connection still resolves index 62 to the retained field.
-            http2_trailer_send($socket, 1, 5, 3, http2_trailer_headers('/', 'GET') . "\xbe");
-            Assert::same(http2_trailer_response($socket, 3)['body'], 'retained');
+                // Index 62 must resolve even when it was inserted after the stream's semantic error.
+                http2_trailer_send($socket, 1, 5, $id + 2, http2_trailer_headers('/', 'GET') . "\xbe");
+                Assert::same(http2_trailer_response($socket, $id + 2)['body'], 'retained-' . $index);
+            }
         } finally {
             fclose($socket);
         }

@@ -42,7 +42,7 @@ typedef swoole::network::Client NetClient;
 
 struct ClientObject {
     NetClient *cli;
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
     zval *zsocket;
 #endif
     AsyncClientObject *async;

@@ -790,7 +790,9 @@ void Server::destroy_task_workers() {
 
 bool Server::create_event_workers() {
     SW_LOOP_N(worker_num) {
-        create_worker(get_worker(i));
+        if (!create_worker(get_worker(i))) {
+            return false;
+        }
     }
     return true;
 }
@@ -811,7 +813,9 @@ bool Server::create_user_workers() {
     int i = 0;
     for (const auto worker : user_worker_list) {
         memcpy(&user_workers[i], worker, sizeof(user_workers[i]));
-        create_worker(worker);
+        if (!create_worker(worker)) {
+            return false;
+        }
         worker->type = SW_USER_WORKER;
         i++;
     }
@@ -822,11 +826,12 @@ bool Server::create_user_workers() {
 /**
  * [Master]
  */
-void Server::create_worker(Worker *worker) {
+bool Server::create_worker(Worker *worker) {
     worker->lock = new Mutex(true);
-    if (worker->pipe_object) {
-        store_pipe_fd(worker->pipe_object);
+    if (worker->pipe_object && !store_pipe_fd(worker->pipe_object)) {
+        return false;
     }
+    return true;
 }
 
 void Server::destroy_worker(Worker *worker) {
@@ -974,6 +979,9 @@ Server::~Server() {
     if (!is_shutdown() && getpid() == gs->master_pid) {
         destroy();
     }
+    if (ssl_client_cert_file_creator_ == getpid() && !ssl_client_cert_file_prefix_.empty()) {
+        unlink(ssl_client_cert_file_prefix_.c_str());
+    }
     if (SwooleG.server == this) {
         SwooleG.server = nullptr;
     }
@@ -1037,6 +1045,34 @@ int Server::create() {
 
     assert(!ports.empty());
 
+    // Reserve one namespace before forking. Session IDs are unique inside it;
+    // the empty marker prevents another server from choosing the same prefix.
+    for (auto *port : ports) {
+        if (port->ssl_is_enable() && !port->get_ssl_client_cert_file().empty()) {
+            auto marker = make_tmpfile();
+            if (!marker.ready()) {
+                return SW_ERR;
+            }
+            ssl_client_cert_file_prefix_ = marker.get_path();
+            ssl_client_cert_file_creator_ = getpid();
+            break;
+        }
+    }
+    ssl_client_cert_uid_ = geteuid();
+    ssl_client_cert_gid_ = getegid();
+    if (swoole_is_root_user()) {
+        if (!user_.empty()) {
+            if (auto *user = getpwnam(user_.c_str())) {
+                ssl_client_cert_uid_ = user->pw_uid;
+            }
+        }
+        if (!group_.empty()) {
+            if (auto *group = getgrnam(group_.c_str())) {
+                ssl_client_cert_gid_ = group->gr_gid;
+            }
+        }
+    }
+
     if (swoole_isset_hook(SW_GLOBAL_HOOK_BEFORE_SERVER_CREATE)) {
         swoole_call_hook(SW_GLOBAL_HOOK_BEFORE_SERVER_CREATE, this);
     }
@@ -1073,8 +1109,9 @@ int Server::create() {
 
     // Max Connections
     uint32_t minimum_connection = (worker_num + task_worker_num) * 2 + 32;
-    if (!ports.empty()) {
-        minimum_connection += ports.back()->get_fd();
+    // Listen fds are stored in connection_list by fd, so max_connection must exceed the largest one.
+    for (const auto port : ports) {
+        minimum_connection = SW_MAX(minimum_connection, (worker_num + task_worker_num) * 2 + 32 + port->get_fd());
     }
     if (max_connection < minimum_connection) {
         auto real_max_connection = SW_MAX(minimum_connection + 1, SwooleG.max_sockets);
@@ -1096,7 +1133,7 @@ int Server::create() {
         reactor_num = 1;
     }
     // Worker Process Num
-    if (worker_num > max_worker_num) {
+    if (worker_num > static_cast<uint32_t>(max_worker_num)) {
         swoole_warning("worker_num == %d, Too many processes, reset to max value %d", worker_num, max_worker_num);
         worker_num = max_worker_num;
     }
@@ -1104,7 +1141,7 @@ int Server::create() {
         reactor_num = worker_num;
     }
     // TaskWorker Process Num
-    if (task_worker_num > max_worker_num) {
+    if (task_worker_num > static_cast<uint32_t>(max_worker_num)) {
         swoole_warning(
             "task_worker_num == %d, Too many processes, reset to max value %d", task_worker_num, max_worker_num);
         task_worker_num = max_worker_num;
@@ -1400,6 +1437,11 @@ void Server::destroy() {
     delete factory_;
     factory_ = nullptr;
 
+    if (!ssl_client_cert_file_prefix_.empty()) {
+        unlink(ssl_client_cert_file_prefix_.c_str());
+        ssl_client_cert_file_prefix_.clear();
+    }
+
     SwooleG.server = nullptr;
 }
 
@@ -1600,9 +1642,22 @@ bool Server::command(WorkerId process_id,
     return true;
 }
 
-void Server::store_pipe_fd(UnixSocket *p) {
+bool Server::store_pipe_fd(UnixSocket *p) {
     Socket *master_socket = p->get_socket(true);
     Socket *worker_socket = p->get_socket(false);
+
+    // Pipes are created before any client connects, so their fds are small. Check once here so the
+    // connection_list lookups on the hot paths need no bounds check.
+    if (static_cast<uint32_t>(master_socket->fd) >= max_connection ||
+        static_cast<uint32_t>(worker_socket->fd) >= max_connection) {
+        swoole_error_log(SW_LOG_WARNING,
+                         SW_ERROR_SERVER_TOO_MANY_SOCKET,
+                         "pipe fd [%d, %d] exceeds max_connection=%u",
+                         master_socket->fd,
+                         worker_socket->fd,
+                         max_connection);
+        return false;
+    }
 
     connection_list[master_socket->fd].object = p;
     connection_list[worker_socket->fd].object = p;
@@ -1613,6 +1668,7 @@ void Server::store_pipe_fd(UnixSocket *p) {
     if (worker_socket->fd > get_maxfd()) {
         set_maxfd(worker_socket->fd);
     }
+    return true;
 }
 
 /**
@@ -1641,7 +1697,7 @@ bool Server::send(SessionId session_id, const void *data, uint32_t length) const
 }
 
 bool Server::has_kernel_nobufs_error(SessionId session_id) const {
-    auto conn = get_connection(session_id);
+    auto conn = get_connection_verify_no_ssl(session_id);
     if (!conn || !conn->socket) {
         return false;
     }
@@ -2523,6 +2579,45 @@ std::vector<SessionId> Server::heartbeat(bool close_connection) const {
     return expired_sessions;
 }
 
+// The master sees the host path; isolated PROCESS workers see the path
+// relative to their configured chroot. BASE creates and removes files locally.
+std::string Server::get_ssl_client_cert_file(const Connection *conn) const {
+    std::string path = ssl_client_cert_file_prefix_ + "." + std::to_string(conn->session_id) + ".pem";
+    if (is_process_mode() && !is_event_worker() && !chroot_.empty()) {
+        path = chroot_ + path;
+    }
+    return path;
+}
+
+bool Server::store_ssl_client_cert(Connection *conn, const String &certificate) const {
+    const auto path = get_ssl_client_cert_file(conn);
+    File file(path, File::WRITE | File::CREATE | File::EXCL | File::BINARY, 0600);
+    if (!file.ready()) {
+        return false;
+    }
+    bool published = false;
+    ON_SCOPE_EXIT {
+        if (!published) {
+            unlink(path.c_str());
+        }
+    };
+#ifndef _WIN32
+    // Keep the 0600 file readable after worker isolation.
+    if (is_process_mode() && swoole_is_root_user() &&
+        fchown(file.get_fd(), ssl_client_cert_uid_, ssl_client_cert_gid_) < 0) {
+        return false;
+    }
+#endif
+    if (file.write_all(certificate.str, certificate.length) != certificate.length) {
+        return false;
+    }
+    sw_spinlock(&conn->lock);
+    conn->has_ssl_client_cert = true;
+    sw_spinlock_release(&conn->lock);
+    published = true;
+    return true;
+}
+
 // Read API callable from workers and server-control contexts. The slot lock pins this generation
 // while copying shared metadata/certificates; return a value snapshot, never a lifetime-bearing conn pointer.
 bool Server::get_client_info(SessionId session_id, ClientInfoSnapshot &snapshot) const {
@@ -2530,49 +2625,58 @@ bool Server::get_client_info(SessionId session_id, ClientInfoSnapshot &snapshot)
     if (!conn) {
         return false;
     }
-    sw_spinlock(&conn->lock);
-    ON_SCOPE_EXIT {
-        sw_spinlock_release(&conn->lock);
-    };
-    if (!conn->is_current_session(session_id) || !conn->is_ssl_ready()) {
-        return false;
+    File certificate(-1);
+    {
+        sw_spinlock(&conn->lock);
+        ON_SCOPE_EXIT {
+            sw_spinlock_release(&conn->lock);
+        };
+        if (!conn->is_current_session(session_id) || !conn->is_ssl_ready()) {
+            return false;
+        }
+
+        snapshot.session_id = session_id;
+        snapshot.server_fd = conn->server_fd;
+        snapshot.socket_fd = conn->fd;
+        snapshot.socket_type = conn->socket_type;
+        snapshot.reactor_id = conn->reactor_id;
+        snapshot.worker_id = conn->worker_id;
+        snapshot.uid = conn->uid;
+        snapshot.websocket_status = conn->websocket_status;
+        snapshot.close_errno = conn->close_errno;
+        snapshot.recv_queued_bytes = conn->get_recv_queued_bytes();
+        snapshot.send_queued_bytes = conn->send_queued_bytes;
+        snapshot.connect_time = conn->connect_time;
+        snapshot.last_recv_time = conn->get_last_recv_time();
+        snapshot.last_send_time = conn->last_send_time;
+        snapshot.last_dispatch_time = conn->last_dispatch_time;
+        snapshot.remote_port = conn->info.get_port();
+        snapshot.remote_ip = conn->info.get_addr();
+
+        if (conn->has_ssl_client_cert && !conn->is_close_worker_started() && (!is_process_mode() || is_event_worker())) {
+            // Pin the inode before releasing the slot. Retirement may unlink the
+            // name while read_content() runs, but cannot invalidate this descriptor.
+            certificate.open(get_ssl_client_cert_file(conn), File::READ | File::BINARY);
+        }
+
+        Connection *server_socket = get_connection(conn->server_fd);
+        if (server_socket) {
+            snapshot.server_port = server_socket->info.get_port();
+            snapshot.has_server_port = true;
+        } else {
+            snapshot.server_port = 0;
+            snapshot.has_server_port = false;
+        }
     }
-
-    snapshot.session_id = session_id;
-    snapshot.server_fd = conn->server_fd;
-    snapshot.socket_fd = conn->fd;
-    snapshot.socket_type = conn->socket_type;
-    snapshot.reactor_id = conn->reactor_id;
-    snapshot.worker_id = conn->worker_id;
-    snapshot.uid = conn->uid;
-    snapshot.websocket_status = conn->websocket_status;
-    snapshot.close_errno = conn->close_errno;
-    snapshot.recv_queued_bytes = conn->get_recv_queued_bytes();
-    snapshot.send_queued_bytes = conn->send_queued_bytes;
-    snapshot.connect_time = conn->connect_time;
-    snapshot.last_recv_time = conn->get_last_recv_time();
-    snapshot.last_send_time = conn->last_send_time;
-    snapshot.last_dispatch_time = conn->last_dispatch_time;
-    snapshot.remote_port = conn->info.get_port();
-    snapshot.remote_ip = conn->info.get_addr();
-
-    if (conn->ssl_client_cert && conn->ssl_client_cert_pid == swoole_get_worker_pid()) {
-        snapshot.ssl_client_cert = std::string(conn->ssl_client_cert->str, conn->ssl_client_cert->length);
-        snapshot.has_ssl_client_cert = true;
-    } else {
-        snapshot.ssl_client_cert.clear();
-        snapshot.has_ssl_client_cert = false;
+    snapshot.ssl_client_cert.clear();
+    snapshot.has_ssl_client_cert = false;
+    if (certificate.ready()) {
+        auto content = certificate.read_content();
+        if (content) {
+            snapshot.ssl_client_cert.assign(content->str, content->length);
+            snapshot.has_ssl_client_cert = true;
+        }
     }
-
-    Connection *server_socket = get_connection(conn->server_fd);
-    if (server_socket) {
-        snapshot.server_port = server_socket->info.get_port();
-        snapshot.has_server_port = true;
-    } else {
-        snapshot.server_port = 0;
-        snapshot.has_server_port = false;
-    }
-
     return true;
 }
 

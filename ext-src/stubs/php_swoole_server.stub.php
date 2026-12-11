@@ -39,7 +39,7 @@ namespace Swoole {
         public function getWorkerStatus(int $worker_id = -1): int|false {}
         public function getManagerPid(): int {}
         public function getMasterPid(): int {}
-        #ifdef SWOOLE_SOCKETS_SUPPORT
+        #ifdef SW_SOCKETS
         public function getSocket(int $port = 0): false|\Socket {}
         #endif
         public function getLastError(): int {}

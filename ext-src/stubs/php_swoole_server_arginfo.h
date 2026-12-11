@@ -173,7 +173,7 @@ ZEND_END_ARG_INFO()
 
 #define arginfo_class_Swoole_Server_getMasterPid arginfo_class_Swoole_Server_getManagerPid
 
-#if defined(SWOOLE_SOCKETS_SUPPORT)
+#if defined(SW_SOCKETS)
 ZEND_BEGIN_ARG_WITH_RETURN_OBJ_TYPE_MASK_EX(arginfo_class_Swoole_Server_getSocket, 0, 0, Socket, MAY_BE_FALSE)
 	ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, port, IS_LONG, 0, "0")
 ZEND_END_ARG_INFO()

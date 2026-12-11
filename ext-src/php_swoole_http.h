@@ -18,12 +18,15 @@
 
 #pragma once
 
+#include "swoole_simd.h"
+
 #include "swoole_http.h"
 #include "swoole_http2.h"
 #include "swoole_llhttp.h"
 #include "swoole_websocket.h"
 
 #include "thirdparty/multipart_parser.h"
+#include "thirdparty/php/standard/url.h"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -63,32 +66,6 @@ enum swHttpHeaderFlag {
     HTTP_HEADER_TRANSFER_ENCODING = 1u << 6,
     HTTP_HEADER_ACCEPT_ENCODING = 1u << 7,
     HTTP_HEADER_CONTENT_ENCODING = 1u << 8,
-};
-
-enum swHttp2RequestHeaderType {
-    INVALID,
-    REGULAR,
-    AUTHORITY,
-    METHOD,
-    PATH,
-    SCHEME,
-    HOST,
-};
-
-enum swHttp2Flags {
-    HTTP2_HTTP_FLAG__AUTHORITY = 1,
-    HTTP2_HTTP_FLAG__PATH = 1 << 1,
-    HTTP2_HTTP_FLAG__METHOD = 1 << 2,
-    HTTP2_HTTP_FLAG__SCHEME = 1 << 3,
-    HTTP2_HTTP_FLAG_HOST = 1 << 4,
-    HTTP2_HTTP_FLAG_REQ_HEADERS = HTTP2_HTTP_FLAG__METHOD | HTTP2_HTTP_FLAG__PATH | HTTP2_HTTP_FLAG__SCHEME,
-    HTTP2_HTTP_FLAG_PSEUDO_HEADER_DISALLOWED = 1 << 6,
-    HTTP2_HTTP_FLAG_METH_CONNECT = 1 << 7,
-    HTTP2_HTTP_FLAG_METH_HEAD = 1 << 8,
-    HTTP2_HTTP_FLAG_METH_OPTIONS = 1 << 9,
-    HTTP2_HTTP_FLAG_PATH_REGULAR = 1 << 11,
-    HTTP2_HTTP_FLAG_PATH_ASTERISK = 1 << 12,
-    HTTP2_HTTP_FLAG_SCHEME_HTTP = 1 << 13,
 };
 
 enum swHttpCompressMethod {
@@ -131,6 +108,7 @@ struct RequestParserState {
 struct Request {
     int version;
     uint8_t post_form_urlencoded;
+    bool has_uploaded_files;
     zend_string *path;
 
     zval zdata;
@@ -142,15 +120,6 @@ struct Request {
     RequestParserState *parser_state;
 
     zval zobject;
-    // Borrowed property values; the PHP request object owns their references.
-    zval zserver;
-    zval zheader;
-    zval ztrailer;
-    zval zget;
-    zval zpost;
-    zval zcookie;
-    zval zfiles;
-    zval ztmpfiles;
 };
 
 struct Response {
@@ -158,10 +127,6 @@ struct Response {
     zend_string *reason;
 
     zval zobject;
-    // Borrowed property values; the PHP response object owns their references.
-    zval zheader;
-    zval zcookie;
-    zval ztrailer;
 };
 
 struct MultipartState {
@@ -274,6 +239,10 @@ struct Context {
     HTTP_API bool set_header(const char *, size_t, zval *, bool);
     HTTP_API bool set_header(const char *, size_t, const char *, size_t, bool);
     HTTP_API bool set_header(const char *, size_t, const std::string &, bool);
+    // Store an already formatted key without allocating or hashing it again.
+    HTTP_API bool set_header(zend_string *, zval *);
+    HTTP_API bool set_header(zend_string *, const char *, size_t);
+    HTTP_API bool set_header(zend_string *, const std::string &);
     HTTP_API void end(zend_string *sdata, zval *return_value);
     HTTP_API void write(zend_string *sdata, zval *return_value);
     HTTP_API bool send_file(zend_string *file, off_t offset, size_t length, bool delete_file);
@@ -368,6 +337,38 @@ class Cookie {
 namespace http2 {
 class WriteOperation;
 
+// Request semantics are tracked independently of PHP arrays and HPACK decoding.
+class RequestHeaders {
+  public:
+    enum class Field : uint8_t { INVALID, REGULAR, AUTHORITY, METHOD, PATH, SCHEME, HOST };
+
+    // Validate and classify one initial field, recording pseudo-header presence and order.
+    Field parse(const nghttp2_nv &nv);
+    // Check required pseudo-headers after the entire initial field block has been decoded.
+    bool complete() const;
+    // An explicit :authority takes precedence over an ordinary Host field.
+    bool has_authority() const {
+        return flags_ & AUTHORITY;
+    }
+
+  private:
+    enum Flag : uint16_t {
+        AUTHORITY = 1 << 0,
+        METHOD = 1 << 1,
+        PATH = 1 << 2,
+        SCHEME = 1 << 3,
+        HOST = 1 << 4,
+        REGULAR = 1 << 5,
+        CONNECT = 1 << 6,
+        OPTIONS = 1 << 7,
+        HTTP_SCHEME = 1 << 8,
+        ORIGIN_PATH = 1 << 9,
+        ASTERISK_PATH = 1 << 10,
+        USERINFO = 1 << 11,
+    };
+    uint16_t flags_ = 0;
+};
+
 class Stream {
   public:
     enum class ReceivePhase : uint8_t { HEADERS, BODY, TRAILERS, COMPLETE };
@@ -381,8 +382,7 @@ class Stream {
     ReceivePhase receive_phase = ReceivePhase::HEADERS;
     uint32_t header_count = 0;
     uint32_t header_error = SW_HTTP2_ERROR_NO_ERROR;
-    // RFC 9113 §8.3 pseudo-header state, see HTTP2_HTTP_FLAG_* above
-    uint32_t http_flags = 0;
+    RequestHeaders request_headers;
     bool header_end_stream = false;
     // CID of the opted-in Request coroutine, recorded when it yields to its worker.
     long request_cid = 0;
@@ -472,51 +472,24 @@ extern zend_class_entry *swoole_http_cookie_ce;
 swoole::http::Context *swoole_http_context_new(swoole::SessionId fd);
 swoole::http::Cookie *php_swoole_http_get_cooke_safety(const zval *zobject);
 
-/**
- *  These class properties cannot be modified by the user before assignment, such as Swoole\\Http\\Request.
- *  So we can use this function to init property.
- */
-static sw_inline zval *swoole_http_init_and_read_property(
-    const zend_class_entry *ce, const zval *zobject, zval *zproperty_store, zend_string *name, int size = HT_MIN_SIZE) {
-    if (UNEXPECTED(Z_ISUNDEF_P(zproperty_store))) {
-        zval *zv = zend_hash_find(&ce->properties_info, name);
-        auto *property_info = (zend_property_info *) Z_PTR_P(zv);
-        zval *property = OBJ_PROP(Z_OBJ_P(zobject), property_info->offset);
-        array_init_size(property, size);
-        ZVAL_COPY_VALUE(zproperty_store, property);
-    }
-    return zproperty_store;
-}
-
-static sw_inline zval *swoole_http_init_and_read_property(
-    zend_class_entry *ce, const zval *zobject, zval *zproperty_store, const char *name, size_t name_len) {
-    if (UNEXPECTED(Z_ISUNDEF_P(zproperty_store))) {
-        // Notice: swoole http server properties can not be unset anymore, so we can read it without checking
-        zval rv, *property = zend_read_property(ce, Z_OBJ_P(zobject), name, name_len, false, &rv);
-        array_init(property);
-        ZVAL_COPY_VALUE(zproperty_store, property);
-    }
-    return zproperty_store;
-}
-
 static sw_inline bool swoole_http_has_crlf(const char *value, size_t length) {
-    /* new line/NUL character safety check */
-    for (size_t i = 0; i < length; i++) {
-        /* RFC 7230 ch. 3.2.4 deprecates folding support */
-        if (value[i] == '\n' || value[i] == '\r') {
-            php_swoole_error(E_WARNING, "Header may not contain more than a single header, new line detected");
-            return true;
-        }
-        if (value[i] == '\0') {
-            php_swoole_error(E_WARNING, "Header may not contain NUL bytes");
-            return true;
-        }
+    switch (swoole::simd::http_find_header_error(value, length)) {
+    case swoole::simd::HttpHeaderError::Newline:
+        php_swoole_error(E_WARNING, "Header may not contain more than a single header, new line detected");
+        return true;
+    case swoole::simd::HttpHeaderError::Nul:
+        php_swoole_error(E_WARNING, "Header may not contain NUL bytes");
+        return true;
+    case swoole::simd::HttpHeaderError::None:
+        return false;
     }
-
     return false;
 }
 
 void swoole_http_parse_cookie(zval *array, const char *at, size_t length);
+// Copy a request field under its lowercase name; common headers overwrite, other repeated fields become arrays.
+void swoole_http_request_add_header(
+    zval *headers, const char *name, size_t name_length, const char *value, size_t length);
 int swoole_http_token_list_contains_value(const char *at, size_t length, const char *value);
 
 swoole::http::Context *php_swoole_http_request_get_context(const zval *zobject);
@@ -536,7 +509,8 @@ void php_brotli_free(void *opaque, void *address);
 #endif
 
 #ifdef SW_HAVE_COMPRESSION
-bool http_response_vary_contains_encoding(const char *value, size_t length);
+// @ownership BORROW  Scan an already validated Vary header for accept-encoding or '*'.
+bool swoole_http_response_vary_contains_encoding(const char *value, size_t length);
 #endif
 
 static sw_inline nghttp2_mem *php_nghttp2_mem() {
@@ -561,8 +535,9 @@ class HeaderSet {
         return nvs;
     }
 
+    // A rejected add() still advances index; never expose more entries than were allocated.
     size_t len() const {
-        return index;
+        return index < size ? index : size;
     }
 
     void reserve_one() {
@@ -575,7 +550,7 @@ class HeaderSet {
              const char *value,
              size_t value_len,
              const uint8_t flags = NGHTTP2_NV_FLAG_NONE) const {
-        if (sw_likely(index < size || nvs[index].name == nullptr)) {
+        if (sw_likely(index < size && nvs[index].name == nullptr)) {
             nghttp2_nv *nv = &nvs[index];
             name = zend_str_tolower_dup(name, name_len);  // auto to lower
             nv->name = (uchar *) name;

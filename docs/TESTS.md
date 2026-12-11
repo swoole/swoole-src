@@ -45,6 +45,62 @@ docker compose up -d
 ./bin/core_tests --gtest_list_tests
 ```
 
+## ext-src White-box Tests (ext-tests)
+
+White-box tests for the basic C++ helpers in `ext-src/` (the `zend::` wrappers,
+`http::Cookie`, `http2::HeaderSet`, ...). They call the C++ functions directly
+inside a PHP **embed SAPI** process and lock down the ownership / refcount
+contracts that ZEND_API implements inconsistently: `add_assoc_str_ex()` adopts
+a `zend_string*` (no addref), while `zend_update_property*()` adds a reference
+to it. Functional and protocol behaviour stays in the `.phpt` suite; these tests
+run no PHP userland code and start no servers.
+
+Requires PHP built with `--enable-embed` (`libphp.so`), googletest, and the cmake
+build of `ext-swoole`. The binary links `ext-swoole`, `lib-swoole` and
+`libphp.so`, and ignores the host `php.ini` so a second `swoole.so` is never
+loaded.
+
+The harness starts the embed runtime and initialises `SwooleTG` but **does not
+run swoole's MINIT**: registering the module in an embed process makes
+`php_embed_shutdown()` tear down class entries and known strings the tests never
+use, and `SWOOLE_G`'s TSRM cache is only consistent inside the extension's own
+startup path. Code paths that report errors through `SWOOLE_G`
+(`php_swoole_error` / `php_swoole_fatal_error`) therefore stay in `.phpt`;
+the gtests cover the pure, warning-free helpers.
+
+### Build ext-tests
+
+```shell
+cd swoole-src
+cmake -S . -B cmake-build-debug -Dphp_dir=$(php-config --prefix)
+cmake --build cmake-build-debug --target ext-swoole --parallel 1
+cmake --build cmake-build-debug --target ext-tests --parallel 1
+```
+
+Add new cases as `.cpp` files under `ext-src/tests/src/`; the test target uses
+`file(GLOB ... CONFIGURE_DEPENDS)`, so the build picks them up automatically.
+
+### CI
+
+`.github/workflows/ext-gtest.yml` runs these tests on every push / PR from
+`ci.yml` (after `core`). It installs PHP 8.4 with the **embed** SAPI via
+`shivammathur/setup-php` (`extensions: embed`), resolves `libphp.so` explicitly
+and passes it to cmake as `PHP_EMBED_LIB`, generates `config.h` with `phpize`,
+then builds `ext-swoole` + `ext-tests` and runs `./bin/ext-tests`. Build
+concurrency follows the runner's `nproc`; no jobs are hard-coded.
+
+### Run ext-tests
+
+```shell
+./bin/ext-tests
+./bin/ext-tests --gtest_filter='ArraySet*:Cookie*'
+./bin/ext-tests --gtest_list_tests
+```
+
+Use `USE_ZEND_ALLOC=0` under ASan/Valgrind so a missing `zend_string_copy()`
+surfaces as a real use-after-free. `ASAN_OPTIONS=detect_leaks=0` suppresses
+PHP's own persistent-global leak report from the shutdown path.
+
 ## PHP Tests
 Used to test the php extension code in the `ext-src/` directory. The swoole php test depends on php environment.
 The `php-dev` related components must be installed.

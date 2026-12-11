@@ -272,8 +272,8 @@ TEST(coroutine_system, wait_event_readable) {
         // timeout
         auto pipe_sock_2 = p.get_socket(true);
         EXPECT_EQ(System::wait_event(pipe_sock_2->get_fd(), SW_EVENT_READ, 0.1), -1);
-        EXPECT_EQ(errno, SW_ERROR_CO_TIMEDOUT);
-        EXPECT_ERREQ(SW_ERROR_CO_TIMEDOUT);
+        EXPECT_EQ(errno, ETIMEDOUT);
+        EXPECT_ERREQ(ETIMEDOUT);
     });
 }
 
@@ -342,6 +342,42 @@ TEST(coroutine_system, wait_event_fail) {
 
         ASSERT_EQ(System::wait_event(9999, SW_EVENT_WRITE, 1.0), -1);
         ASSERT_ERREQ(EBADF);
+
+        ASSERT_EQ(System::wait_event(-1, SW_EVENT_READ, 0), -1);
+        ASSERT_ERREQ(EBADF);
+
+        ASSERT_EQ(System::wait_event(-1, SW_EVENT_READ, 1.0), -1);
+        ASSERT_ERREQ(EBADF);
+    });
+}
+
+TEST(coroutine_system, wait_event_regular_file) {
+    test::coroutine::run([&](void *arg) {
+        int fd = open(__FILE__, O_RDONLY);
+        ASSERT_GE(fd, 0);
+        // epoll rejects regular files, they are always ready
+        EXPECT_EQ(System::wait_event(fd, SW_EVENT_READ, 1), SW_EVENT_READ);
+        EXPECT_EQ(System::wait_event(fd, SW_EVENT_READ, 0), SW_EVENT_READ);
+        EXPECT_EQ(System::wait_event(fd, SW_EVENT_READ | SW_EVENT_WRITE, -1), SW_EVENT_READ | SW_EVENT_WRITE);
+        close(fd);
+    });
+}
+
+TEST(coroutine_system, wait_event_busy_fd) {
+    UnixSocket p(true, SOCK_DGRAM);
+    ASSERT_TRUE(p.ready());
+
+    test::coroutine::run([&](void *arg) {
+        int fd = p.get_socket(false)->get_fd();
+        Coroutine::create([fd](void *) {
+            EXPECT_EQ(System::wait_event(fd, SW_EVENT_READ, 0.05), SW_ERR);
+            EXPECT_ERREQ(ETIMEDOUT);
+        });
+        // the first waiter is registered with the reactor, the fd cannot be watched twice
+        EXPECT_EQ(System::wait_event(fd, SW_EVENT_READ, 0.05), SW_ERR);
+        EXPECT_EQ(errno, EBUSY);
+        EXPECT_ERREQ(EBUSY);
+        System::sleep(0.1);
     });
 }
 

@@ -117,10 +117,10 @@ void php_swoole_channel_coro_minit(int module_number) {
     zend_declare_property_long(swoole_channel_coro_ce, ZEND_STRL("capacity"), 0, ZEND_ACC_PUBLIC);
     zend_declare_property_long(swoole_channel_coro_ce, ZEND_STRL("errCode"), 0, ZEND_ACC_PUBLIC);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_CHANNEL_OK", PHPChannel::ERROR_OK);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_CHANNEL_TIMEOUT", PHPChannel::ERROR_TIMEOUT);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_CHANNEL_CLOSED", PHPChannel::ERROR_CLOSED);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_CHANNEL_CANCELED", PHPChannel::ERROR_CANCELED);
+    zend::add_constant("SWOOLE_CHANNEL_OK", PHPChannel::ERROR_OK);
+    zend::add_constant("SWOOLE_CHANNEL_TIMEOUT", PHPChannel::ERROR_TIMEOUT);
+    zend::add_constant("SWOOLE_CHANNEL_CLOSED", PHPChannel::ERROR_CLOSED);
+    zend::add_constant("SWOOLE_CHANNEL_CANCELED", PHPChannel::ERROR_CANCELED);
 }
 
 static PHP_METHOD(swoole_channel_coro, __construct) {

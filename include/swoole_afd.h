@@ -29,6 +29,7 @@ static constexpr ULONG POLL_SEND = 0x0004;
 static constexpr ULONG POLL_DISCONNECT = 0x0008;
 static constexpr ULONG POLL_ABORT = 0x0010;
 static constexpr ULONG POLL_LOCAL_CLOSE = 0x0020;
+static constexpr ULONG POLL_ACCEPT = 0x0080;
 static constexpr ULONG POLL_CONNECT_FAIL = 0x0100;
 
 static constexpr ULONG POLL_ERROR_EVENTS = POLL_CONNECT_FAIL | POLL_ABORT | POLL_LOCAL_CLOSE;

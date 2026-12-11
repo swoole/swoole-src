@@ -92,7 +92,7 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
     $pm->childFunc = function () use ($pm, $mode) {
         http2_trailer_server($pm, $mode, function ($request, $response) {
             if ($request->server['request_uri'] === '/head-empty') {
-                $response->header('x-method', $request->server['request_method']);
+                $response->header = ['x-method' => $request->server['request_method']];
                 $response->end();
                 return;
             }

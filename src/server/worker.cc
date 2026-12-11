@@ -152,20 +152,11 @@ void Server::worker_accept_event(DataHead *info) {
         if (!conn) {
             break;
         }
-        std::unique_ptr<String> certificate;
-        if (info->len > 0) {
-            auto packet = get_worker_message_bus()->get_packet();
-            certificate.reset(new String(packet.data, packet.length));
-        }
         bool claimed = false;
         sw_spinlock(&conn->lock);
         if (conn->active && conn->session_id == info->fd && !conn->is_close_worker_started()) {
             claimed = !conn->connect_callback_claimed;
             conn->connect_callback_claimed = true;
-            if (claimed && certificate) {
-                conn->ssl_client_cert = certificate.release();
-                conn->ssl_client_cert_pid = swoole_get_worker_pid();
-            }
         }
         sw_spinlock_release(&conn->lock);
         if (claimed && onConnect) {

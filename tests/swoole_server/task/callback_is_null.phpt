@@ -33,7 +33,9 @@ $pm->childFunc = function () use ($pm) {
         'log_file' => '/dev/null',
     ));
     $serv->on("WorkerStart", function (Server $serv) use ($pm) {
-        $pm->wakeup();
+        if (!$serv->taskworker) {
+            $pm->wakeup();
+        }
     });
     $serv->on('receive', function (Server $serv, $fd, $rid, $data) {
         $serv->task(['type' => 'array', 'value' => $data, 'fd' => $fd], -1, null);
