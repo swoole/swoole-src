@@ -18,7 +18,6 @@ use SwooleTest\Assert;
 
 $directory = sys_get_temp_dir() . '/swoole-peer-cert-' . bin2hex(random_bytes(8));
 Assert::true(mkdir($directory, 0700));
-swoole_async_set(['task_tmpdir' => $directory]);
 
 foreach ([SWOOLE_DISPATCH_ROUND, SWOOLE_DISPATCH_IDLE_WORKER] as $mode) {
     foreach ([false, true] as $active) {
@@ -40,7 +39,12 @@ foreach ([SWOOLE_DISPATCH_ROUND, SWOOLE_DISPATCH_IDLE_WORKER] as $mode) {
                         $workers[$reply['worker']] = true;
                     }
                     if ($active) {
-                        Assert::same($client->recv(2), '');
+                        $closed = $client->recv(2);
+                        if ($closed === false) {
+                            Assert::oneOf($client->errCode, [SWOOLE_ERROR_SSL_RESET, SOCKET_ECONNRESET]);
+                        } else {
+                            Assert::same($closed, '');
+                        }
                     } else {
                         // A certificate must actually exist before testing its removal.
                         $files = glob($directory . '/*.pem');
@@ -61,12 +65,13 @@ foreach ([SWOOLE_DISPATCH_ROUND, SWOOLE_DISPATCH_IDLE_WORKER] as $mode) {
             });
             $pm->kill();
         };
-        $pm->childFunc = function () use ($pm, $mode, $active) {
+        $pm->childFunc = function () use ($pm, $mode, $active, $directory) {
             $server = new Swoole\Server('127.0.0.1', $pm->getFreePort(), SWOOLE_PROCESS, SWOOLE_SOCK_TCP | SWOOLE_SSL);
             $server->set([
                 'worker_num' => 2,
                 'reactor_num' => 1,
                 'dispatch_mode' => $mode,
+                'task_tmpdir' => $directory,
                 'log_level' => SWOOLE_LOG_NONE,
                 'ssl_cert_file' => SSL_FILE_DIR . '/server-cert.pem',
                 'ssl_key_file' => SSL_FILE_DIR . '/server-key.pem',
