@@ -153,6 +153,9 @@ void php_swoole_set_coroutine_option(zend_array *vht) try {
     if (swoole::get_setting(vht, "enable_preemptive_scheduler", ztmp)) {
         PHPCoroutine::enable_preemptive_scheduler(zval_is_true(ztmp));
     }
+    if (swoole::get_setting(vht, "enable_error_handler_isolation", ztmp)) {
+        PHPCoroutine::set_error_handler_isolation(zval_is_true(ztmp));
+    }
     if (swoole::get_setting(vht, "c_stack_size", ztmp) || swoole::get_setting(vht, "stack_size", ztmp)) {
         Coroutine::set_stack_size(zend::setting::get_size(ztmp));
     }

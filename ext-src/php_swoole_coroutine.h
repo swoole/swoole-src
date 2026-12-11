@@ -61,6 +61,10 @@ struct PHPContext {
     uint32_t jit_trace_num;
     zend_error_handling_t error_handling;
     zend_class_entry *exception_class;
+    zval user_error_handler;
+    int user_error_handler_error_reporting;
+    zend_stack user_error_handlers;
+    zend_stack user_error_handlers_error_reporting;
     zend_object *exception;
     const zend_op *opline_before_exception;
     zend_output_globals *output_ptr;
@@ -116,6 +120,7 @@ class PHPCoroutine {
         uint32_t hook_flags;
         bool enable_preemptive_scheduler;
         bool enable_deadlock_check;
+        bool enable_error_handler_isolation;
     };
 
     static SW_THREAD_LOCAL zend_array *options;
@@ -219,6 +224,10 @@ class PHPCoroutine {
 
     static inline void set_deadlock_check(bool value = true) {
         config.enable_deadlock_check = value;
+    }
+
+    static inline void set_error_handler_isolation(bool value = true) {
+        config.enable_error_handler_isolation = value;
     }
 
     static inline bool is_schedulable(PHPContext *ctx) {
