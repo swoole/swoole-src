@@ -235,6 +235,7 @@ set(ext_src_list  ${ext_cxx_files}
         thirdparty/pdo_sqlite/sqlite_driver.c
         thirdparty/pdo_sqlite/sqlite_statement.c
         thirdparty/pdo_sqlite/sqlite_sql_parser.c
+        thirdparty/pdo_sqlite/pdo_sqlite.c
         thirdparty/php84/pdo_firebird/firebird_driver.c
         thirdparty/php84/pdo_firebird/firebird_statement.c
         thirdparty/php84/pdo_firebird/pdo_firebird_utils.cpp
