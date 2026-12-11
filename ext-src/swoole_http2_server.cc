@@ -556,7 +556,13 @@ static ssize_t http2_server_build_trailer(const HttpContext *ctx, String *buffer
             if (UNEXPECTED(!key || ZVAL_IS_NULL(zvalue))) {
                 continue;
             }
+            if (swoole_http_has_crlf(ZSTR_VAL(key), ZSTR_LEN(key))) {
+                continue;
+            }
             zend::String str_value(zvalue);
+            if (swoole_http_has_crlf(str_value.val(), str_value.len())) {
+                continue;
+            }
             trailer.add(ZSTR_VAL(key), ZSTR_LEN(key), str_value.val(), str_value.len());
         }
         ZEND_HASH_FOREACH_END();
@@ -902,6 +908,9 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
             if (UNEXPECTED(!key || ZVAL_IS_NULL(zvalue))) {
                 continue;
             }
+            if (swoole_http_has_crlf(key, keylen)) {
+                continue;
+            }
             if (ZVAL_IS_ARRAY(zvalue)) {
                 zend::Variable owned_values(zvalue);
                 zval *zvalue_2;
@@ -947,7 +956,7 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
     if (ZVAL_IS_ARRAY(zcookie)) {
         zval *zvalue;
         SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(zcookie), zvalue) {
-            if (Z_TYPE_P(zvalue) != IS_STRING) {
+            if (Z_TYPE_P(zvalue) != IS_STRING || swoole_http_has_crlf(Z_STRVAL_P(zvalue), Z_STRLEN_P(zvalue))) {
                 continue;
             }
             headers.add(ZEND_STRL("set-cookie"), Z_STRVAL_P(zvalue), Z_STRLEN_P(zvalue));

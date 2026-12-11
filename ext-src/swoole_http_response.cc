@@ -325,9 +325,6 @@ static void http_response_add_custom_header(String *http_buffer, const char *key
 
 #ifdef SW_HAVE_COMPRESSION
 bool swoole_http_response_vary_contains_encoding(const char *value, size_t length) {
-    if (swoole_http_has_crlf(value, length)) {
-        return false;
-    }
     const char *end = value + length;
     for (const char *token = value; token < end;) {
         const char *comma = static_cast<const char *>(memchr(token, ',', end - token));
@@ -447,6 +444,11 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
                 zend_string_addref(string_key);
             }
             zend::String key(string_key, false);
+
+            // Public response arrays may bypass header(); validate the final key before using it.
+            if (swoole_http_has_crlf(key.val(), key.len())) {
+                continue;
+            }
 
             int key_header = http_response_parse_header_name(ZSTR_VAL(string_key), ZSTR_LEN(string_key));
 
@@ -633,17 +635,18 @@ ssize_t HttpContext::build_trailer(String *http_buffer) const {
                 continue;
             }
 
-            if (!ZVAL_IS_NULL(zvalue)) {
-                zend::String str_value(zvalue);
-                // The trailer array is a public property, so entries may bypass trailer(): check again.
-                if (swoole_http_has_crlf(key, keylen) || swoole_http_has_crlf(str_value.val(), str_value.len())) {
-                    continue;
-                }
-                size_t n = sw_snprintf(
-                    buf, l_buf, "%.*s: %.*s\r\n", (int) keylen, key, (int) str_value.len(), str_value.val());
-                http_buffer->append(buf, n);
-                ret += n;
+            if (swoole_http_has_crlf(key, keylen)) {
+                continue;
             }
+
+            zend::String str_value(zvalue);
+            if (swoole_http_has_crlf(str_value.val(), str_value.len())) {
+                continue;
+            }
+            size_t n = sw_snprintf(
+                buf, l_buf, "%.*s: %.*s\r\n", (int) keylen, key, (int) str_value.len(), str_value.val());
+            http_buffer->append(buf, n);
+            ret += n;
         }
         SW_HASHTABLE_FOREACH_END();
         (void) type;
@@ -1135,15 +1138,12 @@ bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool form
         return false;
     }
 
-    if (swoole_http_has_crlf(k, klen)) {
-        return false;
-    }
-
     // Replacing a user-assigned value can run its destructor inside array_set().
     zend::Variable owned_header(zend::object_array(&response.zobject, response_properties.header));
     zval *zheader = owned_header.ptr();
     if (format) {
-        swoole_strlcpy(sw_tg_buffer()->str, k, SW_HTTP_HEADER_KEY_SIZE);
+        memcpy(sw_tg_buffer()->str, k, klen);
+        sw_tg_buffer()->str[klen] = '\0';
         if (http2) {
             swoole_strtolower(sw_tg_buffer()->str, klen);
         } else {
@@ -1158,9 +1158,6 @@ bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool form
 bool HttpContext::set_header(zend_string *key, zval *value) {
     if (UNEXPECTED(ZSTR_LEN(key) > SW_HTTP_HEADER_KEY_SIZE - 1)) {
         php_swoole_error(E_WARNING, "header key is too long");
-        return false;
-    }
-    if (swoole_http_has_crlf(ZSTR_VAL(key), ZSTR_LEN(key))) {
         return false;
     }
     zend::Variable owned_header(zend::object_array(&response.zobject, response_properties.header));
@@ -1485,13 +1482,10 @@ static PHP_METHOD(swoole_http_response, trailer) {
         php_swoole_error(E_WARNING, "trailer key is too long");
         RETURN_FALSE;
     }
-    // Trailers end the chunked message: a CRLF inside one would terminate it early and smuggle a second response.
-    if (UNEXPECTED(swoole_http_has_crlf(k, klen) || (v && swoole_http_has_crlf(v, vlen)))) {
-        RETURN_FALSE;
-    }
     zend::Variable owned_trailer(zend::object_array(&ctx->response.zobject, response_properties.trailer));
     zval *ztrailer = owned_trailer.ptr();
-    swoole_strlcpy(key_buf, k, sizeof(key_buf));
+    memcpy(key_buf, k, klen);
+    key_buf[klen] = '\0';
     swoole_strtolower(key_buf, klen);
     if (UNEXPECTED(!v)) {
         zend::array_set(ztrailer, key_buf, klen, nullptr);

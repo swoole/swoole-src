@@ -36,9 +36,10 @@ $pm->childFunc = function () use ($pm) {
         $response->header('trailer', 'Content-MD5');
         Assert::true($response->write('hello world'));
         $smuggled = "v\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nowned";
-        Assert::false(@$response->trailer('x-sig', $smuggled));
-        Assert::false(@$response->trailer("x\r\nX-Injected: 1", '1'));
-        Assert::false(@$response->trailer('x-nul', "a\0b"));
+        // Helpers store fields; validation is deferred until the final trailer is serialized.
+        Assert::true($response->trailer('x-sig', $smuggled));
+        Assert::true($response->trailer("x\r\nX-Injected: 1", '1'));
+        Assert::true($response->trailer('x-nul', "a\0b"));
         Assert::true($response->trailer('Content-MD5', md5('hello world')));
         // Entries written straight into the public property are filtered when the trailer is built.
         $response->trailer['x-bypass'] = $smuggled;

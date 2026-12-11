@@ -473,7 +473,7 @@ void php_brotli_free(void *opaque, void *address);
 #endif
 
 #ifdef SW_HAVE_COMPRESSION
-// @ownership BORROW  Scan a Vary header for accept-encoding or '*'; CR/LF never matches.
+// @ownership BORROW  Scan an already validated Vary header for accept-encoding or '*'.
 bool swoole_http_response_vary_contains_encoding(const char *value, size_t length);
 #endif
 
