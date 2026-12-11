@@ -78,7 +78,7 @@ class ReactorIocp final : public ReactorImpl {
         ULONG poll_events = afd::POLL_DISCONNECT | afd::POLL_ABORT | afd::POLL_LOCAL_CLOSE | afd::POLL_CONNECT_FAIL;
 
         if (Reactor::isset_read_event(events)) {
-            poll_events |= afd::POLL_RECEIVE | afd::POLL_RECEIVE_EXPEDITED;
+            poll_events |= afd::POLL_RECEIVE | afd::POLL_RECEIVE_EXPEDITED | afd::POLL_ACCEPT;
         }
         if (Reactor::isset_write_event(events)) {
             poll_events |= afd::POLL_SEND;
@@ -90,7 +90,7 @@ class ReactorIocp final : public ReactorImpl {
     static int events_from_afd(ULONG events, LONG status, DWORD error) {
         int sw_events = 0;
 
-        if (events & (afd::POLL_RECEIVE | afd::POLL_RECEIVE_EXPEDITED | afd::POLL_DISCONNECT)) {
+        if (events & (afd::POLL_RECEIVE | afd::POLL_RECEIVE_EXPEDITED | afd::POLL_ACCEPT | afd::POLL_DISCONNECT)) {
             sw_events |= SW_EVENT_READ;
         }
         if (events & afd::POLL_SEND) {

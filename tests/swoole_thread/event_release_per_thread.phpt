@@ -8,12 +8,14 @@ skip_if_nts();
 --FILE--
 <?php
 require __DIR__ . '/../include/bootstrap.php';
+require __DIR__ . '/../include/api/event_tcp_pair.php';
 
 use Swoole\Event;
 use Swoole\Thread;
+use function SwooleTest\event_tcp_pair;
 
 if (empty(Thread::getArguments())) {
-    [$a, $b] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    [$a, $b] = event_tcp_pair();
     Assert::notSame(Event::add($a, function ($stream) {
         echo fread($stream, 16), "\n";
         Event::del($stream);
@@ -29,7 +31,7 @@ if (empty(Thread::getArguments())) {
     Event::wait();
     echo "DONE\n";
 } else {
-    [$c, $d] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    [$c, $d] = event_tcp_pair();
     Assert::notSame(Event::add($c, function () {}), false);
     Assert::true(Event::cycle(function () {}));
     Event::defer(function () {
