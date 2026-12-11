@@ -360,7 +360,7 @@ Client *php_swoole_client_get_cli_safe(const zval *zobject) {
         }
     }
     swoole_set_last_error(SW_ERROR_CLIENT_NO_CONNECTION);
-    zend::object_update(zobject, known_strings.ErrCode, php_swoole_socket_public_error_code(swoole_get_last_error()));
+    zend::object_update(zobject, known_strings.ErrCode, sw_socket_public_error(swoole_get_last_error()));
     php_swoole_error(E_WARNING, "client is not connected to server");
     return nullptr;
 }
@@ -816,7 +816,7 @@ static Client *php_swoole_client_new(
         cli = new Client(socket_type, false);
         if (cli->socket == nullptr) {
             php_swoole_sys_error(E_WARNING, "Client_create() failed");
-            zend::object_update(zobject, known_strings.ErrCode, php_swoole_socket_public_error_code(errno));
+            zend::object_update(zobject, known_strings.ErrCode, sw_socket_public_error(errno));
             delete cli;
             return nullptr;
         }
@@ -954,8 +954,7 @@ static PHP_METHOD(swoole_client, connect) {
             valid = php_swoole_client_check_setting(cli, &settings);
         }
         if (!valid || EG(exception)) {
-            zend::object_update(
-                ZEND_THIS, known_strings.ErrCode, php_swoole_socket_public_error_code(swoole_get_last_error()));
+            zend::object_update(ZEND_THIS, known_strings.ErrCode, sw_socket_public_error(swoole_get_last_error()));
             RETURN_FALSE;
         }
     }
@@ -972,8 +971,7 @@ static PHP_METHOD(swoole_client, connect) {
     }
 
     if (cli->connect(host, port, timeout, socket_flags) < 0) {
-        zend::object_update(
-            ZEND_THIS, known_strings.ErrCode, php_swoole_socket_public_error_code(swoole_get_last_error()));
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, sw_socket_public_error(swoole_get_last_error()));
         // async connect
         if (cli->async_connect) {
             object->cli = connection.release();
@@ -1021,8 +1019,7 @@ static PHP_METHOD(swoole_client, send) {
     }
     if (ret < 0) {
         php_swoole_sys_error(E_WARNING, "failed to send(%d) %zu bytes", cli->socket->fd, data_len);
-        zend::object_update(
-            ZEND_THIS, known_strings.ErrCode, php_swoole_socket_public_error_code(swoole_get_last_error()));
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, sw_socket_public_error(swoole_get_last_error()));
         RETVAL_FALSE;
     } else {
         RETURN_LONG(ret);
@@ -1061,7 +1058,7 @@ static PHP_METHOD(swoole_client, sendto) {
 
     auto rv = cli->sendto(std::string(host, host_len), port, data, len);
     if (rv < 0) {
-        zend::object_set(ZEND_THIS, ZEND_STRL("errCode"), php_swoole_socket_public_error_code(swoole_get_last_error()));
+        zend::object_set(ZEND_THIS, ZEND_STRL("errCode"), sw_socket_public_error(swoole_get_last_error()));
     }
     SW_CHECK_RETURN(rv);
 }
@@ -1110,8 +1107,7 @@ static PHP_METHOD(swoole_client, sendfile) {
                                "sendfile() failed. Error: %s [%d]",
                                swoole_strerror(swoole_get_last_error()),
                                swoole_get_last_error());
-        zend::object_update(
-            ZEND_THIS, known_strings.ErrCode, php_swoole_socket_public_error_code(swoole_get_last_error()));
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, sw_socket_public_error(swoole_get_last_error()));
         RETVAL_FALSE;
     } else {
         RETVAL_TRUE;
@@ -1174,8 +1170,7 @@ static PHP_METHOD(swoole_client, recv) {
             if (ret < 0) {
                 client_discard_read_buffer(cli);
                 php_swoole_sys_error(E_WARNING, "recv() failed");
-                zend::object_update(
-                    ZEND_THIS, known_strings.ErrCode, php_swoole_socket_public_error_code(swoole_get_last_error()));
+                zend::object_update(ZEND_THIS, known_strings.ErrCode, sw_socket_public_error(swoole_get_last_error()));
                 RETURN_FALSE;
             } else if (ret == 0) {
                 client_discard_read_buffer(cli);
@@ -1270,8 +1265,7 @@ static PHP_METHOD(swoole_client, recv) {
             if (retval < 0) {
                 client_discard_read_buffer(cli);
                 php_swoole_sys_error(E_WARNING, "recv() failed");
-                zend::object_update(
-                    ZEND_THIS, known_strings.ErrCode, php_swoole_socket_public_error_code(swoole_get_last_error()));
+                zend::object_update(ZEND_THIS, known_strings.ErrCode, sw_socket_public_error(swoole_get_last_error()));
                 RETURN_FALSE;
             } else if (retval == 0) {
                 client_discard_read_buffer(cli);
@@ -1324,8 +1318,7 @@ static PHP_METHOD(swoole_client, recv) {
 
     if (ret < 0) {
         php_swoole_sys_error(E_WARNING, "recv() failed");
-        zend::object_update(
-            ZEND_THIS, known_strings.ErrCode, php_swoole_socket_public_error_code(swoole_get_last_error()));
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, sw_socket_public_error(swoole_get_last_error()));
         if (strbuf) {
             zend_string_free(strbuf);
         }
@@ -1363,7 +1356,7 @@ static PHP_METHOD(swoole_client, getsockname) {
 
     if (cli->socket->get_name() < 0) {
         php_swoole_sys_error(E_WARNING, "getsockname() failed");
-        zend::object_set(ZEND_THIS, ZEND_STRL("errCode"), php_swoole_socket_public_error_code(errno));
+        zend::object_set(ZEND_THIS, ZEND_STRL("errCode"), sw_socket_public_error(errno));
         RETURN_FALSE;
     }
 
@@ -1405,7 +1398,7 @@ static PHP_METHOD(swoole_client, getpeername) {
     Address addr;
     if (cli->get_peer_name(&addr) < 0) {
         php_swoole_sys_error(E_WARNING, "getpeername() failed");
-        zend::object_set(ZEND_THIS, ZEND_STRL("errCode"), php_swoole_socket_public_error_code(errno));
+        zend::object_set(ZEND_THIS, ZEND_STRL("errCode"), sw_socket_public_error(errno));
         RETURN_FALSE;
     }
 
@@ -1498,7 +1491,7 @@ static PHP_METHOD(swoole_client, enableSSL) {
         RETURN_FALSE;
     }
     if (cli->ssl_handshake() < 0) {
-        zend::object_set(ZEND_THIS, ZEND_STRL("errCode"), php_swoole_socket_public_error_code(swoole_get_last_error()));
+        zend::object_set(ZEND_THIS, ZEND_STRL("errCode"), sw_socket_public_error(swoole_get_last_error()));
         php_swoole_client_free(ZEND_THIS, cli);
         RETURN_FALSE;
     }

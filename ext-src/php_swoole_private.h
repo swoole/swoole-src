@@ -952,12 +952,15 @@ static inline const char *php_swoole_get_last_error_file() {
     return PG(last_error_file) ? PG(last_error_file)->val : "-";
 }
 
-static sw_inline int php_swoole_socket_public_error_code(int code) {
+// Set during MINIT and read-only while PHP requests and worker threads run.
+extern bool sw_has_ext_sockets;
+
+static sw_inline int sw_socket_public_error(int code) {
 #ifdef _WIN32
     // ext/sockets exposes Winsock error constants on Windows, while Swoole
     // uses CRT errno values internally. Keep errCode comparable with the
     // visible SOCKET_E* constants when both extensions are loaded.
-    if (zend_hash_str_find_ptr(&module_registry, ZEND_STRL("sockets"))) {
+    if (sw_has_ext_sockets) {
         switch (code) {
         case EINVAL:
             return WSAEINVAL;

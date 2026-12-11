@@ -37,6 +37,8 @@ BEGIN_EXTERN_C()
 #include "stubs/php_swoole_socket_coro_arginfo.h"
 END_EXTERN_C()
 
+bool sw_has_ext_sockets = false;
+
 using swoole::HttpProxy;
 using swoole::PacketLength;
 using swoole::Protocol;
@@ -140,7 +142,7 @@ static const zend_function_entry swoole_socket_coro_methods[] =
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "must call constructor first");                                   \
     }                                                                                                                  \
     if (UNEXPECTED(_sock->socket->is_closed())) {                                                                      \
-        zend::object_update(_zobject, known_strings.ErrCode, php_swoole_socket_public_error_code(EBADF));              \
+        zend::object_update(_zobject, known_strings.ErrCode, sw_socket_public_error(EBADF));                           \
         zend::object_update(_zobject, known_strings.ErrMsg, strerror(EBADF));                                          \
         RETURN_FALSE;                                                                                                  \
     }
@@ -748,7 +750,8 @@ void php_swoole_socket_coro_minit(int module_number) {
                            nullptr,
                            swoole_exception);
 
-    if (!zend_hash_str_find_ptr(&module_registry, ZEND_STRL("sockets"))) {
+    sw_has_ext_sockets = zend_hash_str_exists(&module_registry, ZEND_STRL("sockets"));
+    if (!sw_has_ext_sockets) {
         socket_coro_register_constants(module_number);
     }
 #ifdef ECANCELED
@@ -760,7 +763,7 @@ void php_swoole_socket_coro_minit(int module_number) {
 }
 
 static sw_inline void socket_coro_sync_properties(const zval *zobject, const SocketObject *sock) {
-    zend::object_update(zobject, known_strings.ErrCode, php_swoole_socket_public_error_code(sock->socket->errCode));
+    zend::object_update(zobject, known_strings.ErrCode, sw_socket_public_error(sock->socket->errCode));
     zend::object_update(zobject, known_strings.ErrMsg, sock->socket->errMsg);
 }
 
@@ -803,7 +806,7 @@ SW_API zend_object *php_swoole_create_socket(swSocketType type) {
 }
 
 SW_API void php_swoole_socket_set_error_properties(const zval *zobject, int code, const char *msg) {
-    code = php_swoole_socket_public_error_code(code);
+    code = sw_socket_public_error(code);
     swoole_set_last_error(code);
     zend::object_update(zobject, known_strings.ErrCode, code);
     zend::object_update(zobject, known_strings.ErrMsg, msg);
