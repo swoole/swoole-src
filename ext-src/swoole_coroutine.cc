@@ -338,7 +338,7 @@ PHPContext *PHPCoroutine::create_context(const Args *args) {
     memset(EG(current_execute_data), 0, sizeof(zend_execute_data));
 
     EG(error_reporting) = default_error_reporting;
-    if (error_handler_isolation) {
+    if (sw_unlikely(error_handler_isolation)) {
         ZVAL_COPY(&EG(user_error_handler), &main_context.user_error_handler);
         EG(user_error_handler_error_reporting) = main_context.user_error_handler_error_reporting;
         zend_stack_init(&EG(user_error_handlers), sizeof(zval));
@@ -575,7 +575,7 @@ inline void PHPCoroutine::save_vm_stack(PHPContext *ctx) {
     ctx->exception_class = EG(exception_class);
     ctx->exception = EG(exception);
     ctx->opline_before_exception = EG(opline_before_exception);
-    if (error_handler_isolation) {
+    if (sw_unlikely(error_handler_isolation)) {
         ctx->user_error_handler = EG(user_error_handler);
         ctx->user_error_handler_error_reporting = EG(user_error_handler_error_reporting);
         ctx->user_error_handlers = EG(user_error_handlers);
@@ -602,7 +602,7 @@ inline void PHPCoroutine::restore_vm_stack(PHPContext *ctx) {
     EG(exception_class) = ctx->exception_class;
     EG(exception) = ctx->exception;
     EG(opline_before_exception) = ctx->opline_before_exception;
-    if (error_handler_isolation) {
+    if (sw_unlikely(error_handler_isolation)) {
         EG(user_error_handler) = ctx->user_error_handler;
         EG(user_error_handler_error_reporting) = ctx->user_error_handler_error_reporting;
         EG(user_error_handlers) = ctx->user_error_handlers;
@@ -776,7 +776,7 @@ void PHPCoroutine::destroy_context(PHPContext *ctx) {
 
     Z_TRY_DELREF(ctx->return_value);
 
-    if (error_handler_isolation) {
+    if (sw_unlikely(error_handler_isolation)) {
         // Releasing a handler may run a destructor that changes the handlers, so restore the previous one first.
         while (Z_TYPE(EG(user_error_handler)) != IS_UNDEF || !zend_stack_is_empty(&EG(user_error_handlers))) {
             zval handler = EG(user_error_handler);
