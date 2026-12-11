@@ -71,6 +71,8 @@ class ConnectionState : public testing::Test {
         return Server::MODE_BASE;
     }
 
+    virtual void configure_port(ListenPort *) {}
+
     void SetUp() override {
         saved_reactor = SwooleTG.reactor;
         saved_thread_id = swoole_get_thread_id();
@@ -81,6 +83,7 @@ class ConnectionState : public testing::Test {
         server->worker_num = server->reactor_num = 1;
         port = server->add_port(SW_SOCK_TCP, TEST_HOST, 0);
         ASSERT_NE(port, nullptr);
+        configure_port(port);
         ASSERT_EQ(server->create(), SW_OK);
         SwooleWG.worker = &worker;
         SwooleWG.pid = getpid();
@@ -196,6 +199,21 @@ class ConnectionState : public testing::Test {
         SwooleWG = saved_worker;
     }
 };
+
+// The flag consumes the existing gap, without moving the atomic queue counter.
+static_assert(offsetof(Connection, has_ssl_client_cert) == offsetof(Connection, local_addr_index) + sizeof(uint16_t),
+              "certificate flag must occupy alignment padding");
+static_assert(offsetof(Connection, recv_queued_bytes) ==
+                  (offsetof(Connection, local_addr_index) + sizeof(uint16_t) + alignof(sw_atomic_t) - 1) /
+                      alignof(sw_atomic_t) * alignof(sw_atomic_t),
+              "certificate flag must not enlarge the connection prefix");
+
+class CertificateFile : public ConnectionState {
+  protected:
+    void configure_port(ListenPort *port) override {
+        ASSERT_TRUE(port->set_ssl_client_cert_file(test::get_ssl_dir() + "/ca-cert.pem"));
+    }
+};
 }  // namespace
 
 TEST(server, sendwait_rejects_thread_mode_before_accessing_connections) {
@@ -203,6 +221,57 @@ TEST(server, sendwait_rejects_thread_mode_before_accessing_connections) {
     // A rejected mode must not inspect the connection table, even before it has been allocated.
     EXPECT_FALSE(server.sendwait(1, "blocked", 7));
     EXPECT_ERREQ(SW_ERROR_OPERATION_NOT_SUPPORT);
+}
+
+TEST_F(CertificateFile, peer_certificate_file_is_readable_across_workers_and_removed_without_notify) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    const auto id = conn->session_id;
+    String certificate("certificate-data");
+    ASSERT_TRUE(server->store_ssl_client_cert(conn, certificate));
+    const auto path = server->get_ssl_client_cert_file(conn);
+    ASSERT_TRUE(file_exists(path));
+    // Reusing a live session key must not truncate its original certificate.
+    EXPECT_FALSE(server->store_ssl_client_cert(conn, String("replacement")));
+
+    SwooleWG.type = SW_EVENT_WORKER;
+    SwooleWG.pid = getpid() + 1;  // A different process identity must not hide the certificate.
+    ClientInfoSnapshot info;
+    ASSERT_TRUE(server->get_client_info(id, info));
+    EXPECT_TRUE(info.has_ssl_client_cert);
+    EXPECT_EQ(info.ssl_client_cert, "certificate-data");
+    server->disable_notify = true;
+    server->onClose = nullptr;
+    ASSERT_EQ(server->request_close(reactor.get(), conn, ConnectionCloseReason::PEER_EOF), SW_OK);
+    EXPECT_FALSE(file_exists(path));
+    EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+    EXPECT_EQ(factory->notifications, 0u);
+}
+
+TEST_F(CertificateFile, active_close_from_another_worker_removes_peer_certificate_file) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    const auto id = conn->session_id;
+    String certificate("certificate-data");
+    ASSERT_TRUE(server->store_ssl_client_cert(conn, certificate));
+    const auto path = server->get_ssl_client_cert_file(conn);
+    SwooleWG.pid = getpid() + 1;
+    server->disable_notify = true;
+    server->onClose = nullptr;
+    ASSERT_TRUE(server->finish_close(id, Server::CLOSE_ACTIVELY));
+    EXPECT_FALSE(file_exists(path));
+    EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+}
+
+TEST_F(CertificateFile, reactor_cleanup_removes_peer_certificate_without_a_worker_acknowledgement) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    String certificate("certificate-data");
+    ASSERT_TRUE(server->store_ssl_client_cert(conn, certificate));
+    const auto path = server->get_ssl_client_cert_file(conn);
+    EXPECT_TRUE(file_exists(path));
+    ASSERT_EQ(Server::close_connection(reactor.get(), conn->socket), SW_OK);
+    EXPECT_FALSE(file_exists(path));
 }
 
 TEST_F(ConnectionState, sendwait_does_not_overtake_queued_output) {

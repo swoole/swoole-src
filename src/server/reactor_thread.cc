@@ -58,13 +58,13 @@ static inline ReturnCode ReactorThread_verify_ssl_state(Reactor *reactor, Listen
             }
         } else {
             if (!port->get_ssl_verify_peer() || _socket->ssl_verify(port->get_ssl_allow_self_signed())) {
-                SendData task;
-                task.info.fd = _socket->fd;
-                task.info.type = SW_SERVER_EVENT_CONNECT;
-                task.info.reactor_id = reactor->id;
-                task.info.len = sw_tg_buffer()->length;
-                task.data = sw_tg_buffer()->str;
-                serv->factory_->dispatch(&task);
+                if (!serv->store_ssl_client_cert(conn, *sw_tg_buffer())) {
+                    swoole_sys_warning("failed to save peer certificate for session#%ld", conn->session_id);
+                    return SW_ERROR;
+                }
+                if (serv->onConnect) {
+                    serv->notify(conn, SW_SERVER_EVENT_CONNECT);
+                }
                 goto _delay_receive;
             } else {
                 return SW_ERROR;
@@ -319,6 +319,7 @@ int Server::close_connection(Reactor *reactor, Socket *socket) {
     socket->close_wait = 1;
     ListenPort *port = serv->get_port_by_server_fd(conn->server_fd);
     const int fd = socket->fd;
+    std::string certificate_file;
     do {
         // Serialize the membership change and scan with publication on other reactors.
         // An owner waiting for a bounds scan must not hold its slot lock.
@@ -332,6 +333,10 @@ int Server::close_connection(Reactor *reactor, Socket *socket) {
         serv->get_session(conn->session_id)->fd = 0;
         conn->session_released = true;
         conn->active = 0;
+        if (conn->has_ssl_client_cert) {
+            certificate_file = serv->get_ssl_client_cert_file(conn);
+            conn->has_ssl_client_cert = false;
+        }
         sw_spinlock_release(&conn->lock);
 
         if (fd == serv->get_maxfd()) {
@@ -343,6 +348,10 @@ int Server::close_connection(Reactor *reactor, Socket *socket) {
             serv->set_maxfd(find_max_fd);
         }
     } while (0);
+
+    if (!certificate_file.empty()) {
+        unlink(certificate_file.c_str());
+    }
 
     if (conn->timer) {
         swoole_timer_del(conn->timer);

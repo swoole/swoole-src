@@ -2584,15 +2584,18 @@ static void test_ssl_client_cert(Server::Mode mode) {
         string resp = string("Server: ") + string(packet);
         serv->send(req->info.fd, resp.c_str(), resp.length());
 
-        auto conn = serv->get_connection_by_session_id(req->session_id());
-        EXPECT_NE(conn->ssl_client_cert, nullptr);
-        EXPECT_GT(conn->ssl_client_cert->length, 16);
+        ClientInfoSnapshot info;
+        if (!serv->get_client_info(req->session_id(), info) || !info.has_ssl_client_cert) {
+            ADD_FAILURE() << "peer certificate is missing from the client snapshot";
+            return SW_ERR;
+        }
+        EXPECT_GT(info.ssl_client_cert.length(), 16u);
 
         char *buffer = NULL;
         size_t size = 0;
         FILE *stream = open_memstream(&buffer, &size);
         swoole_set_stdout_stream(stream);
-        swoole::test::dump_cert_info(conn->ssl_client_cert->str, conn->ssl_client_cert->length);
+        swoole::test::dump_cert_info(info.ssl_client_cert.c_str(), info.ssl_client_cert.length());
         fflush(stream);
         swoole_set_stdout_stream(stdout);
 
