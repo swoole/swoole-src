@@ -1048,7 +1048,7 @@ int Server::create() {
     // Reserve one namespace before forking. Session IDs are unique inside it;
     // the empty marker prevents another server from choosing the same prefix.
     for (auto *port : ports) {
-        if (!port->get_ssl_client_cert_file().empty()) {
+        if (port->ssl_is_enable() && !port->get_ssl_client_cert_file().empty()) {
             auto marker = make_tmpfile();
             if (!marker.ready()) {
                 return SW_ERR;

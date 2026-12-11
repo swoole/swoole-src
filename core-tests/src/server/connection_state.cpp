@@ -211,6 +211,7 @@ static_assert(offsetof(Connection, recv_queued_bytes) ==
 class CertificateFile : public ConnectionState {
   protected:
     void configure_port(ListenPort *port) override {
+        ASSERT_TRUE(port->ssl_context_init());
         ASSERT_TRUE(port->set_ssl_client_cert_file(test::get_ssl_dir() + "/ca-cert.pem"));
     }
 };
