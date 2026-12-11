@@ -1042,7 +1042,16 @@ bool Request::parse_multipart_data(String *buffer) {
                          l_error,
                          sw_tg_buffer()->str);
         return false;
-    } else if ((size_t) n != buffer->length) {
+    }
+    // Bound framing and upload metadata once per receive chunk, allowing temporary overshoot within this chunk.
+    if (form_data_->multipart_buffer_->length > max_length_) {
+        excepted = 1;
+        too_large = 1;
+        swoole_error_log(
+            SW_LOG_NOTICE, SW_ERROR_SERVER_INVALID_REQUEST, "reconstructed multipart request is too large");
+        return true;
+    }
+    if ((size_t) n != buffer->length) {
         swoole_error_log(SW_LOG_NOTICE,
                          SW_ERROR_SERVER_INVALID_REQUEST,
                          "parse multipart body failed, %zu/%zu bytes processed",
