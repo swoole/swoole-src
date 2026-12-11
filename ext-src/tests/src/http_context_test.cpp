@@ -35,6 +35,55 @@ zval cookie_array(const Cookie &cookie) {
 
 }  // namespace
 
+TEST(HttpRequestHeaders, CommonFieldsRemainScalars) {
+    ZvalGuard headers;
+    array_init(headers.ptr());
+    for (const char *name : {"Host",
+                             "User-Agent",
+                             "Accept",
+                             "Content-Type",
+                             "Content-Length",
+                             "Authorization",
+                             "Connection",
+                             "Accept-Encoding"}) {
+        swoole_http_request_add_header(headers.ptr(), name, strlen(name), ZEND_STRL("first"));
+        swoole_http_request_add_header(headers.ptr(), name, strlen(name), ZEND_STRL("last"));
+    }
+    EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(headers.ptr())), 8u);
+    for (const char *name : {"host",
+                             "user-agent",
+                             "accept",
+                             "content-type",
+                             "content-length",
+                             "authorization",
+                             "connection",
+                             "accept-encoding"}) {
+        zval *value = zend_hash_str_find(Z_ARRVAL_P(headers.ptr()), name, strlen(name));
+        ASSERT_NE(value, nullptr);
+        ASSERT_EQ(Z_TYPE_P(value), IS_STRING);
+        EXPECT_STREQ(Z_STRVAL_P(value), "last");
+    }
+}
+
+TEST(HttpRequestHeaders, CustomFieldsPreserveCaseInsensitiveOrderAndEmptyValues) {
+    ZvalGuard headers;
+    array_init(headers.ptr());
+    for (const char *name : {"X-Metadata", "Traceparent"}) {
+        swoole_http_request_add_header(headers.ptr(), name, strlen(name), "", 0);
+    }
+    for (const char *name : {"x-metadata", "traceparent"}) {
+        swoole_http_request_add_header(headers.ptr(), name, strlen(name), ZEND_STRL("second"));
+        swoole_http_request_add_header(headers.ptr(), name, strlen(name), ZEND_STRL("third"));
+        zval *value = zend_hash_str_find(Z_ARRVAL_P(headers.ptr()), name, strlen(name));
+        ASSERT_NE(value, nullptr);
+        ASSERT_EQ(Z_TYPE_P(value), IS_ARRAY);
+        EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(value)), 3u);
+        EXPECT_STREQ(Z_STRVAL_P(zend_hash_index_find(Z_ARRVAL_P(value), 0)), "");
+        EXPECT_STREQ(Z_STRVAL_P(zend_hash_index_find(Z_ARRVAL_P(value), 1)), "second");
+        EXPECT_STREQ(Z_STRVAL_P(zend_hash_index_find(Z_ARRVAL_P(value), 2)), "third");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Cookie scalar setters and field ownership
 // ---------------------------------------------------------------------------

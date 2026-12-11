@@ -955,6 +955,7 @@ static inline const char *php_swoole_get_last_error_file() {
 // Set during MINIT and read-only while PHP requests and worker threads run.
 extern bool sw_has_ext_sockets;
 
+// Translate internal errno values to PHP sockets constants on Windows; preserve other error codes unchanged.
 static sw_inline int sw_socket_public_error(int code) {
 #ifdef _WIN32
     // ext/sockets exposes Winsock error constants on Windows, while Swoole

@@ -454,6 +454,9 @@ static sw_inline bool swoole_http_has_crlf(const char *value, size_t length) {
 }
 
 void swoole_http_parse_cookie(zval *array, const char *at, size_t length);
+// Copy a request field under its lowercase name; common headers overwrite, other repeated fields become arrays.
+void swoole_http_request_add_header(
+    zval *headers, const char *name, size_t name_length, const char *value, size_t length);
 int swoole_http_token_list_contains_value(const char *at, size_t length, const char *value);
 
 swoole::http::Context *php_swoole_http_request_get_context(const zval *zobject);

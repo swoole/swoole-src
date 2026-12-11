@@ -2127,15 +2127,11 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
             zend::array_set_adopt(zserver, known_strings.PathInfo, swoole::http::decode_path(zstr_path));
         } else if (SW_STRCASEEQ((char *) nv.name + 1, nv.namelen - 1, "authority")) {
             zval *zheader = zend::object_array(&ctx->request.zobject, request_properties.header);
-            zend::array_set(zheader, known_strings.Host, (char *) nv.value, nv.valuelen);
+            swoole_http_request_add_header(zheader, ZEND_STRL("host"), (const char *) nv.value, nv.valuelen);
         }
     } else {
         zval *zheader = zend::object_array(&ctx->request.zobject, request_properties.header);
-        if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-type")) {
-            // Only the last value configures body parsing, after the complete initial header block.
-            zend::array_set(zheader, known_strings.ContentType, reinterpret_cast<const char *>(nv.value), nv.valuelen);
-            return SW_OK;
-        } else if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "cookie")) {
+        if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "cookie")) {
             swoole_http_parse_cookie(zend::object_array(&ctx->request.zobject, request_properties.cookie),
                                      reinterpret_cast<const char *>(nv.value),
                                      nv.valuelen);
@@ -2164,11 +2160,11 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
             ctx->set_compression_method((char *) nv.value, nv.valuelen);
         }
 #endif
-        zend::array_set(zheader,
-                        reinterpret_cast<const char *>(nv.name),
-                        nv.namelen,
-                        reinterpret_cast<const char *>(nv.value),
-                        nv.valuelen);
+        swoole_http_request_add_header(zheader,
+                                       reinterpret_cast<const char *>(nv.name),
+                                       nv.namelen,
+                                       reinterpret_cast<const char *>(nv.value),
+                                       nv.valuelen);
     }
     return SW_OK;
 }
