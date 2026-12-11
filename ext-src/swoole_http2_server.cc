@@ -2196,7 +2196,8 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
     }
     // Keep decoding HPACK after a semantic error so later streams retain the correct dynamic table.
     const bool is_trailer = stream->receive_phase == Http2Stream::ReceivePhase::TRAILERS;
-    if (is_trailer && (!http2_server_valid_field(nv) || nv.name[0] == ':')) {
+    if (is_trailer && (!http2_server_valid_field(nv) || nv.name[0] == ':' ||
+                       SW_STREQ(reinterpret_cast<const char *>(nv.name), nv.namelen, "content-length"))) {
         stream->header_error = SW_HTTP2_ERROR_PROTOCOL_ERROR;
         return SW_OK;
     }
