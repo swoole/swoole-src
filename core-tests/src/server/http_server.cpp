@@ -1975,7 +1975,13 @@ TEST(http_server, EncodeDecodeWithSpecialChars) {
 
 TEST(http_server, get_method) {
     ASSERT_EQ(swoole::http_server::get_method(SW_STRL("POST")), SW_HTTP_POST);
-    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("post")), SW_HTTP_POST);
+    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("GET")), SW_HTTP_GET);
+    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("HEAD")), SW_HTTP_HEAD);
+    // Non-uppercase spellings are not the corresponding standard methods.
+    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("post")), -1);
+    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("get")), -1);
+    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("head")), -1);
+    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("HeAd")), -1);
     ASSERT_EQ(swoole::http_server::get_method(SW_STRL("OPTIONS")), SW_HTTP_OPTIONS);
 }
 

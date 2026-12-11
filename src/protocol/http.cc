@@ -1403,7 +1403,7 @@ std::string Request::get_header(const char *name) const {
 int get_method(const char *method_str, size_t method_len) {
     int i = 0;
     for (; i < SW_HTTP_PRI; i++) {
-        if (swoole_strcaseeq(http_methods[i].name, http_methods[i].length, method_str, method_len)) {
+        if (swoole_streq(http_methods[i].name, http_methods[i].length, method_str, method_len)) {
             return i + 1;
         }
     }
