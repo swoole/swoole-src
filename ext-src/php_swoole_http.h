@@ -384,6 +384,7 @@ class Stream {
     uint32_t header_error = SW_HTTP2_ERROR_NO_ERROR;
     RequestHeaders request_headers;
     bool header_end_stream = false;
+    uint64_t content_length = UINT64_MAX;  // UINT64_MAX when the request declares none.
     // CID of the opted-in Request coroutine, recorded when it yields to its worker.
     long request_cid = 0;
 

@@ -2127,9 +2127,12 @@ static bool http2_server_reject_request(const std::shared_ptr<Http2Session> &cli
     return true;
 }
 
-static void http2_server_complete_request(const std::shared_ptr<Http2Session> &client,
+static bool http2_server_complete_request(const std::shared_ptr<Http2Session> &client,
                                           const std::shared_ptr<Http2Stream> &stream) {
     auto ctx = stream->ctx;
+    if (stream->content_length != UINT64_MAX && ctx->get_http2_data_length() != stream->content_length) {
+        return http2_server_reject_request(client, stream, SW_HTTP2_ERROR_PROTOCOL_ERROR);
+    }
     if (ctx->get_http2_data_length() > 0) {
         auto buffer = ctx->get_http2_data_buffer();
         if (ctx->parse_body && ctx->request.post_form_urlencoded) {
@@ -2141,13 +2144,14 @@ static void http2_server_complete_request(const std::shared_ptr<Http2Session> &c
                 !multipart_parser_is_complete(ctx->mt_parser)) {
                 http2_server_send_status_code(ctx, SW_HTTP_BAD_REQUEST);
                 client->remove_stream(stream->id);
-                return;
+                return true;
             }
         }
     }
     // Set before dispatch: an async handler can yield while this stream receives more frames.
     stream->receive_phase = Http2Stream::ReceivePhase::COMPLETE;
     client->handle(client, stream);
+    return true;
 }
 
 static int http2_server_on_headers_complete(HttpContext *ctx) {
@@ -2277,7 +2281,8 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
             }
             return SW_OK;
         } else if (SW_STREQ((char *) nv.name, nv.namelen, "content-length")) {
-            if (!Http2::parse_content_length((char *) nv.value, nv.valuelen, client->max_body_size, nullptr)) {
+            uint64_t content_length;
+            if (!Http2::parse_content_length((char *) nv.value, nv.valuelen, client->max_body_size, &content_length)) {
                 // The rest of the block is still decoded for HPACK; the stream is reset after it. The 413's header
                 // block is already encoded, so if it isn't sent the connection's HPACK state is out of sync.
                 if (!http2_server_send_status_code(ctx, SW_HTTP_REQUEST_ENTITY_TOO_LARGE)) {
@@ -2285,6 +2290,12 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
                 }
                 return SW_OK;
             }
+            // Repeated identical values are allowed, conflicting ones are not.
+            if (stream->content_length != UINT64_MAX && stream->content_length != content_length) {
+                stream->header_error = SW_HTTP2_ERROR_PROTOCOL_ERROR;
+                return SW_OK;
+            }
+            stream->content_length = content_length;
         }
 #ifdef SW_HAVE_COMPRESSION
         else if (ctx->enable_compression && SW_STREQ((char *) nv.name, nv.namelen, "accept-encoding")) {
@@ -2553,7 +2564,9 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
             return SW_ERR;
         }
         if (stream->header_end_stream) {
-            http2_server_complete_request(client, stream);
+            if (!http2_server_complete_request(client, stream)) {
+                return SW_ERR;
+            }
         } else {
             stream->receive_phase = Http2Stream::ReceivePhase::BODY;
         }
@@ -2614,6 +2627,12 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
         }
         if (data_length > 0) {
             auto buffer = ctx->get_http2_data_buffer();
+            if (buffer->length + data_length > stream->content_length) {
+                if (!http2_server_reject_request(client, stream, SW_HTTP2_ERROR_PROTOCOL_ERROR)) {
+                    return SW_ERR;
+                }
+                break;
+            }
             if (buffer->length + data_length > client->max_body_size) {
                 if (!http2_server_send_status_code(ctx, SW_HTTP_REQUEST_ENTITY_TOO_LARGE) ||
                     !http2_server_reject_request(client, stream, SW_HTTP2_ERROR_NO_ERROR)) {
@@ -2632,8 +2651,8 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
             stream->local_window_size += increment;
         }
 
-        if (flags & SW_HTTP2_FLAG_END_STREAM) {
-            http2_server_complete_request(client, stream);
+        if ((flags & SW_HTTP2_FLAG_END_STREAM) && !http2_server_complete_request(client, stream)) {
+            return SW_ERR;
         }
         break;
     }
