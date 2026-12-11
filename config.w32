@@ -36,6 +36,7 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "ext-src\\swoole_async_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_channel_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_client.cc ";
+	swoole_source_files += "ext-src\\swoole_client_async.cc ";
 	swoole_source_files += "ext-src\\swoole_client_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_coroutine.cc ";
 	swoole_source_files += "ext-src\\swoole_coroutine_lock.cc ";
@@ -71,7 +72,6 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "src\\core\\base64.cc ";
 	swoole_source_files += "src\\core\\buffer.cc ";
 	swoole_source_files += "src\\core\\channel.cc ";
-	swoole_source_files += "src\\core\\crc32.cc ";
 	swoole_source_files += "src\\core\\error.cc ";
 	swoole_source_files += "src\\core\\log.cc ";
 	swoole_source_files += "src\\core\\misc.cc ";
@@ -125,6 +125,11 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "src\\wrapper\\event.cc ";
 	swoole_source_files += "src\\wrapper\\timer.cc ";
 
+	swoole_source_files += "src\\simd\\http.cc ";
+	swoole_source_files += "src\\simd\\hash.cc ";
+	swoole_source_files += "src\\simd\\string.cc ";
+	swoole_source_files += "src\\simd\\websocket.cc ";
+
 	// Add thirdparty files (shared)
 	swoole_source_files += "thirdparty\\php\\sockets\\conversions.cc ";
 	swoole_source_files += "thirdparty\\php\\sockets\\sockaddr_conv.cc ";
@@ -134,6 +139,7 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "thirdparty\\llhttp\\api.c ";
 	swoole_source_files += "thirdparty\\llhttp\\http.c ";
 	swoole_source_files += "thirdparty\\llhttp\\llhttp.c ";
+	swoole_source_files += "thirdparty\\llhttp\\simd.c ";
 	swoole_source_files += "thirdparty\\multipart_parser.c ";
 
 	// Add cURL support (PHP >= 8.4 uses php84 directory)
@@ -423,6 +429,7 @@ if (PHP_SWOOLE != "no") {
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_NETWORK", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\network\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\network\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_OS", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\os\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\os\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_PROTOCOL", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\protocol\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\protocol\\ ");
+	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_SIMD", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\simd\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\simd\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_REACTOR", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\reactor\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\reactor\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_WRAPPER", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\wrapper\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\wrapper\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_THIRDPARTY_PHP_SOCKETS", "/Fp$(BUILD_DIR)\\ext\\swoole\\thirdparty\\php\\sockets\\ /Fd$(BUILD_DIR)\\ext\\swoole\\thirdparty\\php\\sockets\\ ");

@@ -651,16 +651,13 @@ static int Client_tcp_connect_async(Client *cli, const char *host, int port, dou
     }
 
     do {
-        ret = cli->socket->connect(cli->server_addr);
-        if (ret < 0 && sw_errno() == EINTR) {
-            continue;
-        }
-        if ((ret < 0 && sw_errno() == EINPROGRESS) || ret == 0) {
+        const auto status = cli->socket->connect_async(cli->server_addr);
+        ret = status == SW_READY ? SW_OK : SW_ERR;
+        if (status == SW_WAIT || status == SW_READY) {
             /**
-             * A return value of 0 indicates that the connection has been successfully established,
-             * and there is no need to add a timer to check for connection timeouts.
+             * An already completed connection does not need a connect timeout timer.
              */
-            if (ret < 0 && timeout > 0) {
+            if (status == SW_WAIT && timeout > 0) {
                 cli->timer = swoole_timer_add(timeout, false, Client_onTimeout, cli);
                 if (!cli->timer) {
                     return SW_ERR;
@@ -1117,11 +1114,15 @@ static int Client_onWrite(Reactor *reactor, Event *event) {
     }
 
     ret = _socket->get_option(SOL_SOCKET, SO_ERROR, &err);
-    swoole_set_last_error(err);
     if (ret < 0) {
         swoole_sys_warning("getsockopt(%d) failed", event->fd);
         return SW_ERR;
     }
+#ifdef _WIN32
+    sw_set_errno(err);
+    err = sw_errno();
+#endif
+    swoole_set_last_error(err);
 
     // success
     if (swoole_get_last_error() == 0) {

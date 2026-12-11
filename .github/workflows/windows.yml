@@ -7,7 +7,7 @@ jobs:
     name: Unit Test on Windows
     runs-on: windows-2022
     timeout-minutes: 20
-    if: "!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[win-unit]')"
+    if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[win-unit]')"
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -25,6 +25,15 @@ jobs:
         run: |
           git config --global core.autocrlf false
           git config --global core.eol lf
+
+      - name: Configure runner concurrency
+        shell: powershell
+        run: |
+          $jobs = [Environment]::ProcessorCount
+          if ($jobs -lt 1) { throw 'Unable to detect runner logical CPU count' }
+          "SWOOLE_BUILD_JOBS=$jobs" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "SWOOLE_TEST_JOBS=$jobs" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Windows runner build/test jobs: $jobs"
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -61,6 +70,26 @@ jobs:
         run: |
           php -d extension=php_swoole --ri swoole
 
+      - name: Preserve Windows test runtime
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-php-runtime-${{ github.sha }}
+          retention-days: 3
+          path: |
+            C:\tools\php\php.exe
+            C:\tools\php\*.dll
+            C:\tools\php\ext\php_swoole.dll
+            C:\tools\php\ext\php_sockets.dll
+            C:\tools\php\ext\php_curl.dll
+            C:\tools\php\ext\php_openssl.dll
+
+      - name: Keep compilers inside PHPT workers serial
+        shell: powershell
+        run: |
+          @('CMAKE_BUILD_PARALLEL_LEVEL=1', 'PHP_COMPILER_JOBS=1', 'CARGO_BUILD_JOBS=1',
+            'MAKEFLAGS=', 'MFLAGS=', 'CL=/MP1', '_CL_=/MP1') |
+            Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Install test dependencies
         shell: cmd
         run: |
@@ -78,7 +107,7 @@ jobs:
           set TEST_PHP_EXECUTABLE=php
           set SKIP_ONLINE_TESTS=1
           set NO_INTERACTION=1
-          php tests\run-tests -P -q -d extension=php_swoole -d swoole.use_shortname=On --show-diff -g PASS,FAIL,BORK,LEAK,XLEAK --show-slow 1000 --set-timeout 10 tests\swoole_windows\iocp_curl_cancel.phpt
+          php tests\run-tests -P -q -j%SWOOLE_TEST_JOBS% -d extension=php_swoole -d swoole.use_shortname=On --show-diff -g PASS,FAIL,BORK,LEAK,XLEAK --show-slow 1000 --set-timeout 10 tests\swoole_windows\iocp_curl_cancel.phpt
 
       - name: Run core Windows IOCP tests
         id: windows-core
@@ -87,6 +116,12 @@ jobs:
         shell: powershell
         run: |
           $tests = @(
+            'tests\swoole_client_async\enableSSL.phpt',
+            'tests\swoole_client_async\native_base_client.phpt',
+            'tests\swoole_client_async\native_connect_error.phpt',
+            'tests\swoole_client_async\native_tcp.phpt',
+            'tests\swoole_client_async\native_udp.phpt',
+            'tests\swoole_client_coro\ssl_verify.phpt',
             'tests\swoole_http_server\create_request_multipart_limits.phpt',
             'tests\swoole_http_server_coro\sendfile_object.phpt',
             'tests\swoole_http_server_coro\websocket_compression.phpt',
@@ -110,7 +145,8 @@ jobs:
             'tests\swoole_windows\iocp_socket.phpt',
             'tests\swoole_windows\local_ip.phpt',
             'tests\swoole_windows\local_mac.phpt',
-            'tests\swoole_windows\socket_error_domain.phpt'
+            'tests\swoole_windows\socket_error_domain.phpt',
+            'tests\swoole_windows\wait_event_descriptor_width.phpt'
           )
           & .github\workflows\windows-phpt.ps1 -Path $tests -TimeoutSeconds 12
 
@@ -124,7 +160,7 @@ jobs:
           set TEST_PHP_EXECUTABLE=php
           set SKIP_ONLINE_TESTS=1
           set NO_INTERACTION=1
-          php tests\run-tests -P -q -d extension=php_swoole -d swoole.use_shortname=On --show-diff -g PASS,FAIL,BORK,LEAK,XLEAK --show-slow 1000 --set-timeout 10 tests\swoole_function tests\swoole_atomic\atomic.phpt tests\swoole_atomic\wait_and_wakeup.phpt
+          php tests\run-tests -P -q -j%SWOOLE_TEST_JOBS% -d extension=php_swoole -d swoole.use_shortname=On --show-diff -g PASS,FAIL,BORK,LEAK,XLEAK --show-slow 1000 --set-timeout 10 tests\swoole_function tests\swoole_atomic\atomic.phpt tests\swoole_atomic\wait_and_wakeup.phpt
 
       - name: Run Windows supported core API coverage
         id: supported-core
@@ -201,7 +237,7 @@ jobs:
           set TEST_PHP_EXECUTABLE=php
           set SKIP_ONLINE_TESTS=1
           set NO_INTERACTION=1
-          php tests\run-tests -P -q -d extension=php_swoole -d swoole.use_shortname=On --show-diff -g PASS,FAIL,BORK,LEAK,XLEAK --show-slow 1000 --set-timeout 10 tests\swoole_channel_coro tests\swoole_coroutine_lock tests\swoole_coroutine_wait_group
+          php tests\run-tests -P -q -j%SWOOLE_TEST_JOBS% -d extension=php_swoole -d swoole.use_shortname=On --show-diff -g PASS,FAIL,BORK,LEAK,XLEAK --show-slow 1000 --set-timeout 10 tests\swoole_channel_coro tests\swoole_coroutine_lock tests\swoole_coroutine_wait_group
 
       - name: Run Windows scheduler tests
         id: scheduler
@@ -237,7 +273,7 @@ jobs:
           set TEST_PHP_EXECUTABLE=php
           set SKIP_ONLINE_TESTS=1
           set NO_INTERACTION=1
-          php tests\run-tests -P -q -d extension=php_swoole -d swoole.use_shortname=On --show-diff -g PASS,FAIL,BORK,LEAK,XLEAK --show-slow 1000 --set-timeout 10 tests\swoole_timer tests\swoole_event
+          php tests\run-tests -P -q -j%SWOOLE_TEST_JOBS% -d extension=php_swoole -d swoole.use_shortname=On --show-diff -g PASS,FAIL,BORK,LEAK,XLEAK --show-slow 1000 --set-timeout 10 tests\swoole_timer tests\swoole_event
 
       - name: Run Windows IOCP socket tests (1/4)
         id: iocp-socket-1
@@ -303,3 +339,16 @@ jobs:
             Write-Error "One or more Windows PHPT suites failed: $($outcomes -join ', ')"
             exit 1
           }
+
+      - name: Preserve Windows PHPT failure output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-phpt-failures-${{ github.sha }}
+          if-no-files-found: ignore
+          retention-days: 3
+          path: |
+            tests/**/*.diff
+            tests/**/*.exp
+            tests/**/*.out
+            tests/**/*.log

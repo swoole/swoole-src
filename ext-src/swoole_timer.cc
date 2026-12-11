@@ -73,8 +73,11 @@ void php_swoole_timer_minit(int module_number) {
 
     SW_INIT_CLASS_ENTRY_BASE(swoole_timer_iterator, "Swoole\\Timer\\Iterator", nullptr, nullptr, spl_ce_ArrayIterator);
 
-    SW_FUNCTION_ALIAS(
-        &swoole_timer_ce->function_table, "after", CG(function_table), "swoole_timer_after", arginfo_swoole_timer_after);
+    SW_FUNCTION_ALIAS(&swoole_timer_ce->function_table,
+                      "after",
+                      CG(function_table),
+                      "swoole_timer_after",
+                      arginfo_swoole_timer_after);
     SW_FUNCTION_ALIAS(
         &swoole_timer_ce->function_table, "tick", CG(function_table), "swoole_timer_tick", arginfo_swoole_timer_tick);
     SW_FUNCTION_ALIAS(
@@ -103,10 +106,10 @@ void php_swoole_timer_minit(int module_number) {
                       "swoole_timer_clear_all",
                       arginfo_swoole_timer_clear_all);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TIMER_MIN_MS", SW_TIMER_MIN_MS);
-    SW_REGISTER_DOUBLE_CONSTANT("SWOOLE_TIMER_MIN_SEC", SW_TIMER_MIN_SEC);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TIMER_MAX_MS", SW_TIMER_MAX_MS);
-    SW_REGISTER_DOUBLE_CONSTANT("SWOOLE_TIMER_MAX_SEC", SW_TIMER_MAX_SEC);
+    zend::add_constant("SWOOLE_TIMER_MIN_MS", SW_TIMER_MIN_MS);
+    zend::add_constant("SWOOLE_TIMER_MIN_SEC", SW_TIMER_MIN_SEC);
+    zend::add_constant("SWOOLE_TIMER_MAX_MS", SW_TIMER_MAX_MS);
+    zend::add_constant("SWOOLE_TIMER_MAX_SEC", SW_TIMER_MAX_SEC);
 }
 
 void php_swoole_timer_rshutdown() {
@@ -300,8 +303,8 @@ static PHP_FUNCTION(swoole_timer_list) {
         }
     }
     object_init_ex(return_value, swoole_timer_iterator_ce);
-    sw_zend_call_method_with_1_params(
-        return_value, swoole_timer_iterator_ce, &swoole_timer_iterator_ce->constructor, "__construct", nullptr, &zlist);
+    zend::object_call(
+        return_value, &swoole_timer_iterator_ce->constructor, zend::known_strings.Construct, nullptr, &zlist);
     zval_ptr_dtor(&zlist);
 }
 

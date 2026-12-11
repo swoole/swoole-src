@@ -166,7 +166,6 @@ bool Server::finish_close(SessionId session_id, int flags) const {
     bool call_close = false;
     bool claimed = false;
     int duplicate_error = SW_ERROR_SESSION_CLOSED;
-    String *certificate = nullptr;
     // Claim the session generation and callback together, before releasing the slot for user code.
     sw_spinlock(&conn->lock);
     if (!conn->active || conn->session_id != session_id) {
@@ -194,16 +193,11 @@ bool Server::finish_close(SessionId session_id, int flags) const {
         info.ext_flags = (conn->is_websocket_active() ? CLOSE_CALLBACK_WEBSOCKET : 0) |
                          (conn->http2_stream ? CLOSE_CALLBACK_HTTP2 : 0) |
                          (conn->is_close_active() ? CLOSE_CALLBACK_ACTIVELY : 0);
-        if (conn->ssl_client_cert && conn->ssl_client_cert_pid == swoole_get_worker_pid()) {
-            certificate = conn->ssl_client_cert;
-            conn->ssl_client_cert = nullptr;
-        }
     }
     if (!claimed && conn->is_close_callback_dispatching()) {
         duplicate_error = SW_ERROR_SESSION_CLOSING;
     }
     sw_spinlock_release(&conn->lock);
-    delete certificate;
     if (!claimed) {
         if (flags & (CLOSE_RESET | CLOSE_ABORT)) {
             return factory_->finish(&close_event);
@@ -264,7 +258,7 @@ bool BaseFactory::end(SessionId session_id, int flags) {
     _send.info.reactor_id = swoole_get_worker_id();
 
     Session *session = server_->get_session(session_id);
-    if (!session->fd) {
+    if (!session->fd || session->id != session_id) {
         swoole_error_log(SW_LOG_TRACE,
                          SW_ERROR_SESSION_NOT_EXIST,
                          "failed to close connection, session#%ld does not exist",
@@ -290,6 +284,11 @@ bool BaseFactory::finish(SendData *data) {
     SessionId session_id = data->info.fd;
 
     Session *session = server_->get_session(session_id);
+    // The slot is shared by every id with the same remainder; reject a mismatch before forwarding it to a reactor.
+    if (session->id != session_id) {
+        swoole_set_last_error(SW_ERROR_SESSION_NOT_EXIST);
+        return false;
+    }
     if (server_->if_forward_message(session)) {
         swoole_trace_log(SW_TRACE_SERVER,
                          "session_id=%ld, fd=%d, session->reactor_id=%d",

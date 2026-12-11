@@ -878,6 +878,7 @@ TEST(reactor, wait_timeout) {
     swoole_event_free();
 }
 
+#ifdef HAVE_EPOLL
 TEST(reactor, wait_error) {
     ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
     ASSERT_NE(SwooleTG.reactor, nullptr);
@@ -889,6 +890,7 @@ TEST(reactor, wait_error) {
 
     swoole_event_free();
 }
+#endif
 
 TEST(reactor, writev) {
     network::Socket fake_sock{};
@@ -1372,6 +1374,20 @@ TEST(reactor, priority_idle_task) {
     reactor_test_func(&reactor);
 }
 
+TEST(reactor, installed_cycle_tasks_are_discarded_on_destroy) {
+    int released = 0;
+    const auto discard = [](void *data) { ++*static_cast<int *>(data); };
+    {
+        Reactor reactor(16, Reactor::TYPE_POLL);
+        reactor.idle_task = {[](void *) {}, &released, discard};
+        reactor.future_task = {[](void *) {}, &released, discard};
+        // A task without a cleanup keeps its data untouched.
+        Reactor plain(16, Reactor::TYPE_POLL);
+        plain.idle_task = {[](void *) {}, &released, nullptr};
+    }
+    EXPECT_EQ(released, 2);
+}
+
 TEST(reactor, hook) {
     reactor_create_count = 0;
     reactor_destroy_count = 0;
@@ -1423,6 +1439,9 @@ TEST(reactor, set_fd) {
     delete reactor;
 }
 
+// An SW_EVENT_ERROR-only registration fires on Linux only: kqueue has no error-only filter and
+// poll() on macOS does not report a hang-up for a descriptor with no requested events.
+#ifdef HAVE_EPOLL
 static void test_error_event(Reactor::Type type, int retval) {
     Pipe p(true);
     ASSERT_TRUE(p.ready());
@@ -1454,13 +1473,17 @@ TEST(reactor, error_event) {
     test_error_event(Reactor::TYPE_EPOLL, SW_ERR);
     test_error_event(Reactor::TYPE_POLL, SW_ERR);
 }
+#endif
 
 TEST(reactor, error) {
     UnixSocket p(true, SOCK_DGRAM);
 
     swoole_set_print_backtrace_on_error(true);
 
-    Reactor *reactor = new Reactor(1024, Reactor::TYPE_EPOLL);
+    Reactor *reactor;
+#ifdef HAVE_EPOLL
+    // The errno values below are the ones epoll_ctl() reports.
+    reactor = new Reactor(1024, Reactor::TYPE_EPOLL);
     ASSERT_EQ(reactor->add(p.get_socket(false), SW_EVENT_READ), SW_OK);
     ASSERT_EQ(reactor->add(p.get_socket(false), SW_EVENT_WRITE), SW_ERR);
     ASSERT_EQ(errno, EEXIST);
@@ -1481,6 +1504,7 @@ TEST(reactor, error) {
     ASSERT_EQ(reactor->del(&bad_sock), SW_OK);
 
     delete reactor;
+#endif
 
     reactor = new Reactor(1024, Reactor::TYPE_POLL);
     ASSERT_EQ(reactor->add(p.get_socket(false), SW_EVENT_READ), SW_OK);

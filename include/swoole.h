@@ -55,6 +55,7 @@
 #include <cstring>
 #include <climits>
 #include <inttypes.h>
+#include "swoole_simd.h"
 
 #include <string>
 #include <memory>
@@ -364,11 +365,18 @@ static inline const char *swoole_strnstr(const char *haystack,
     assert(needle_length > 0);
 
     if (sw_likely(needle_length <= haystack_length)) {
-        for (uint32_t i = 0; i < haystack_length - needle_length + 1; i++) {
-            if ((haystack[0] == needle[0]) && (0 == memcmp(haystack, needle, needle_length))) {
+        // Preserve the immediate-match path before considering a vector scan.
+        if (haystack[0] == needle[0] && memcmp(haystack, needle, needle_length) == 0) {
+            return haystack;
+        }
+        if (haystack_length >= 64 && needle_length <= 16) {
+            return swoole::simd::string_find(haystack + 1, haystack_length - 1, needle, needle_length);
+        }
+        for (uint32_t i = 1; i < haystack_length - needle_length + 1; i++) {
+            haystack++;
+            if (haystack[0] == needle[0] && memcmp(haystack, needle, needle_length) == 0) {
                 return haystack;
             }
-            haystack++;
         }
     }
 

@@ -9,6 +9,67 @@ previously released versions.
 | `master` | Silently discarded | Exposed separately through `Request::$trailer` |
 | `6.1`, `6.2` | Silently discarded | Silently discarded; no `Request::$trailer` property is added |
 
+## Repeated request headers
+
+On `master`, HTTP/1.x and HTTP/2 use the same insertion rules for ordinary
+request headers exposed through `Swoole\Http\Request::$header`. Names are
+case-insensitive and stored in lowercase.
+
+### Headers exposed as single values
+
+Send each of the following headers at most once when using Swoole. Their values
+are exposed as strings, and repeated values are not preserved as arrays:
+
+| Header | PHP array key |
+| --- | --- |
+| `Host` | `host` |
+| `User-Agent` | `user-agent` |
+| `Accept` | `accept` |
+| `Content-Type` | `content-type` |
+| `Content-Length` | `content-length` |
+| `Authorization` | `authorization` |
+| `Connection` | `connection` |
+| `Accept-Encoding` | `accept-encoding` |
+
+When a request with repeated fields in this table is accepted, the last value
+replaces earlier values in `$request->header`. Normal protocol and framing
+validation still applies; the storage rule does not make an otherwise invalid
+request acceptable. In HTTP/2, `:authority` is exposed as `host`, and
+connection-specific fields such as `Connection` must not be sent.
+[RFC 9113 §8.2.2](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.2)
+
+This table describes Swoole's PHP representation, rather than an HTTP-wide ban
+on repeating all these fields. For list-valued fields such as `Accept` and
+`Accept-Encoding`, send all choices in one comma-separated field value, such as
+`Accept: application/json, text/plain`. This preserves every choice in the
+single string exposed to PHP.
+[RFC 9110 §5.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.3)
+
+### Custom headers and Cookie
+
+Other ordinary request headers are strings when received once and ordered
+arrays when repeated. This applies to custom metadata names with or without an
+`X-` prefix. For example:
+
+```http
+X-Metadata: first
+x-metadata: second
+```
+
+```php
+$request->header['x-metadata']; // ['first', 'second']
+```
+
+Repeated `Cookie` fields have a protocol-specific representation: HTTP/1.x
+preserves them as an array in `$request->header['cookie']`, while HTTP/2 joins
+them into one string with `; ` separators. With normal Cookie parsing enabled,
+both protocols also expose parsed cookie values through `$request->cookie`.
+[RFC 9113 §8.2.3](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.3)
+
+These rules apply to `Swoole\Http\Server` and `Swoole\Coroutine\Http\Server`;
+HTTP/1 requests parsed with `Swoole\Http\Request::create()->parse()` use the
+same storage rules. This change does not apply to `6.1` or `6.2`.
+
 ## WebSocket application completion
 
 If the peer must finish processing messages before disconnecting, exchange an
@@ -95,6 +156,28 @@ This behavior applies to `Swoole\Http\Server`, `Swoole\Coroutine\Http\Server`,
 and requests parsed through `Swoole\Http\Request::create()->parse()`.
 
 ## HTTP/2
+
+### Request header validation
+
+On `master`, malformed HTTP/2 request headers are rejected before the request
+callback runs. The server resets the affected stream with `PROTOCOL_ERROR` and
+continues decoding its HPACK block so other streams retain the correct
+compression state. Validation also applies to blocks split across HEADERS and
+CONTINUATION frames.
+
+Requests require exactly one `:method`, `:scheme`, and `:path`, except that
+`CONNECT` requires `:method` and `:authority` and omits `:scheme` and `:path`.
+Pseudo-headers must precede ordinary fields and cannot repeat. Methods are
+case-sensitive: only `GET` and `HEAD` use the built-in static handler. For HTTP(S), `:path` starts with `/`,
+except for `OPTIONS *`, and either `:authority` or `host` supplies the host.
+When both are present, `:authority` supplies `$request->header['host']`.
+
+Ordinary field names must be lowercase tokens. Field values cannot contain
+CR, LF, NUL or other control characters except interior HTAB, or start/end with
+SP or HTAB. Connection-specific fields (`connection`, `keep-alive`,
+`proxy-connection`, `transfer-encoding`, and `upgrade`) are rejected; `te` may
+contain only `trailers` (case-insensitive).
+[RFC 9113 §8](https://www.rfc-editor.org/rfc/rfc9113.html#section-8)
 
 ### Request trailers
 

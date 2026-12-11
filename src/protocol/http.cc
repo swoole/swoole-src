@@ -15,6 +15,7 @@
  */
 
 #include "swoole_http.h"
+#include "swoole_simd.h"
 #include "swoole_proxy.h"
 #include "swoole_base64.h"
 
@@ -32,8 +33,16 @@ using swoole::http_server::StaticHandler;
 using swoole::network::SendfileTask;
 using swoole::network::Socket;
 
+struct HttpMethod {
+    const char *name;
+    size_t length;
+
+    template <size_t N>
+    constexpr HttpMethod(const char (&value)[N]) : name(value), length(N - 1) {}
+};
+
 // clang-format off
-static const char *method_strings[] = {
+static constexpr HttpMethod http_methods[] = {
     "DELETE", "GET", "HEAD", "POST", "PUT", "PATCH", "CONNECT", "OPTIONS", "TRACE", "COPY", "LOCK", "MKCOL", "MOVE",
     "PROPFIND", "PROPPATCH", "UNLOCK", "REPORT", "MKACTIVITY", "CHECKOUT", "MERGE", "M-SEARCH", "NOTIFY",
     "SUBSCRIBE", "UNSUBSCRIBE", "PURGE", "QUERY", "PRI",
@@ -56,8 +65,8 @@ std::string HttpProxy::get_auth_str() const {
     const std::string credentials = username + ":" + password;
     // Base64 expands every 3 bytes to 4, plus room for padding and the terminator.
     std::string encoded((credentials.length() + 2) / 3 * 4 + 4, '\0');
-    const size_t n = base64_encode(
-        reinterpret_cast<const unsigned char *>(credentials.c_str()), credentials.length(), &encoded[0]);
+    const size_t n =
+        base64_encode(reinterpret_cast<const unsigned char *>(credentials.c_str()), credentials.length(), &encoded[0]);
     encoded.resize(n);
     return encoded;
 }
@@ -766,17 +775,17 @@ char *url_encode(const char *str, size_t len) {
 int Request::get_protocol() {
     char *p = buffer_->str;
     char *pe = p + buffer_->length;
-    char state = 0;
+    size_t target_end;
 
     if (buffer_->length < (sizeof("GET / HTTP/1.x\r\n") - 1)) {
         return SW_ERR;
     }
 
     // HTTP Method
-    SW_LOOP_N(sizeof(method_strings) / sizeof(char *) - 1) {
-        auto method_str = method_strings[i];
-        auto n = strlen(method_str);
-        if (memcmp(p, method_str, n) == 0) {
+    SW_LOOP_N(sizeof(http_methods) / sizeof(http_methods[0]) - 1) {
+        const auto &candidate = http_methods[i];
+        const size_t n = candidate.length;
+        if (*p == candidate.name[0] && memcmp(p, candidate.name, n) == 0) {
             method = i + 1;
             p += n;
             goto _found_method;
@@ -799,52 +808,77 @@ int Request::get_protocol() {
 
     // HTTP Version
 _found_method:
-    for (; p < pe; p++) {
-        switch (state) {
-        case 0:
-            if (*p == ' ') {
-                continue;
-            }
-            state = 1;
-            url_offset_ = p - buffer_->str;
-            break;
-        case 1:
-            if (*p == ' ') {
-                state = 2;
-                url_length_ = p - buffer_->str - url_offset_;
-                continue;
-            } else if (*p == '\r' || *p == '\n') {
-                goto _excepted;
-            }
-            break;
-        case 2:
-            if (*p == ' ') {
-                continue;
-            }
-            if ((size_t) (pe - p) < (sizeof("HTTP/1.x") - 1)) {
-                method = 0;
-                return SW_ERR;
-            }
-            if (memcmp(p, SW_STRL("HTTP/1.1")) == 0) {
-                version = SW_HTTP_VERSION_11;
-                goto _end;
-            } else if (memcmp(p, SW_STRL("HTTP/1.0")) == 0) {
-                version = SW_HTTP_VERSION_10;
-                goto _end;
-            } else {
-                goto _excepted;
-            }
-        default:
-            break;
-        }
+    while (p < pe && *p == ' ') {
+        p++;
     }
-    // the request line is incomplete, parse it again when more data arrives
+    if (p == pe) {
+        goto _incomplete;
+    }
+    url_offset_ = p - buffer_->str;
+    // The first byte starts the target, matching the existing state machine.
+    target_end = simd::http_find_request_target_end(p + 1, pe - p - 1);
+    if (target_end == simd::not_found) {
+        goto _incomplete;
+    }
+    p += target_end + 1;
+    if (*p != ' ') {
+        goto _excepted;
+    }
+    url_length_ = p - buffer_->str - url_offset_;
+    do {
+        p++;
+    } while (p < pe && *p == ' ');
+    if (pe - p < static_cast<ptrdiff_t>(sizeof("HTTP/1.x") - 1)) {
+        goto _incomplete;
+    }
+    if (memcmp(p, SW_STRL("HTTP/1.1")) == 0) {
+        version = SW_HTTP_VERSION_11;
+        goto _end;
+    }
+    if (memcmp(p, SW_STRL("HTTP/1.0")) == 0) {
+        version = SW_HTTP_VERSION_10;
+        goto _end;
+    }
+    goto _excepted;
+_incomplete:
+    // The request line is incomplete; parse it again when more data arrives.
     method = 0;
     return SW_ERR;
 _end:
     p += sizeof("HTTP/1.x") - 1;
     request_line_length_ = buffer_->offset = p - buffer_->str;
     return SW_OK;
+}
+
+/**
+ * RFC 9110 8.6: 1*DIGIT surrounded by optional whitespace. Unlike strtoull(), signs, hex prefixes,
+ * trailing garbage and overflow are rejected, so a front proxy and this server cannot frame the body differently.
+ */
+bool parse_decimal_u64(const char *p, const char *pe, uint64_t *out) {
+    while (p < pe && (*p == ' ' || *p == '\t')) {
+        p++;
+    }
+    const char *digits = p;
+    uint64_t value = 0;
+    while (p < pe && *p >= '0' && *p <= '9') {
+        const unsigned digit = *p - '0';
+        if (value > (UINT64_MAX - digit) / 10) {
+            return false;
+        }
+        value = value * 10 + digit;
+        p++;
+    }
+    if (p == digits) {
+        return false;
+    }
+    while (p < pe && (*p == ' ' || *p == '\t')) {
+        p++;
+    }
+    if (p != pe) {
+        return false;
+    }
+    *out = value;
+    return true;
 }
 
 /**
@@ -859,22 +893,26 @@ void Request::parse_header_info() {
     bool chunked_seen = false;
     bool after_chunked = false;
 
-    for (; p < pe; p++) {
+    for (; p < pe;) {
         if (*(p - 1) == '\n' && *(p - 2) == '\r') {
             if (SW_STR_ISTARTS_WITH(p, pe - p, "Content-Length:")) {
                 // strlen("Content-Length:")
                 p += (sizeof("Content-Length:") - 1);
-                // skip spaces
-                while (*p == ' ') {
-                    p++;
+                // Repeated identical values are allowed, conflicting ones are not.
+                const char *line_end = static_cast<const char *>(memchr(p, '\r', pe - p));
+                uint64_t value;
+                if (!parse_decimal_u64(p, line_end ? line_end : pe, &value) ||
+                    (known_length && content_length_ != value)) {
+                    excepted = 1;
+                    return;
                 }
-                content_length_ = strtoull(p, nullptr, 10);
+                content_length_ = value;
                 known_length = 1;
             } else if (SW_STR_ISTARTS_WITH(p, pe - p, "Connection:")) {
                 // strlen("Connection:")
                 p += (sizeof("Connection:") - 1);
                 // skip OWS
-                while (*p == ' ' || *p == '\t') {
+                while (p < pe && (*p == ' ' || *p == '\t')) {
                     p++;
                 }
                 if (SW_STR_ISTARTS_WITH(p, pe - p, "keep-alive")) {
@@ -910,17 +948,27 @@ void Request::parse_header_info() {
                 delete form_data_;
                 form_data_ = nullptr;
                 p += (sizeof("Content-Type:") - 1);
-                while (*p == ' ' || *p == '\t') {
+                while (p < pe && (*p == ' ' || *p == '\t')) {
                     p++;
                 }
                 if (SW_STR_ISTARTS_WITH(p, pe - p, "multipart/form-data")) {
                     form_data_ = new FormData();
                     form_data_->multipart_boundary_buf = p + (sizeof("multipart/form-data") - 1);
-                    form_data_->multipart_boundary_len = rtrim_ows(
-                        form_data_->multipart_boundary_buf, strchr(p, '\r') - form_data_->multipart_boundary_buf);
+                    // The buffer is not a C string: a NUL before the line end must not end the search.
+                    // `pe` points at the CR of the terminating CRLFCRLF, so the search always succeeds.
+                    const char *value_end = static_cast<const char *>(memchr(p, '\r', pe - p + 1));
+                    form_data_->multipart_boundary_len =
+                        rtrim_ows(form_data_->multipart_boundary_buf, value_end - form_data_->multipart_boundary_buf);
                 }
             }
         }
+        // Only line starts need classification. Skip ignored values in one
+        // bounded search; a bare LF does not establish a CRLF header boundary.
+        const char *newline = static_cast<const char *>(memchr(p, '\n', pe - p));
+        if (!newline) {
+            break;
+        }
+        p = const_cast<char *>(newline) + 1;
     }
 
     if (transfer_encoding) {
@@ -994,7 +1042,16 @@ bool Request::parse_multipart_data(String *buffer) {
                          l_error,
                          sw_tg_buffer()->str);
         return false;
-    } else if ((size_t) n != buffer->length) {
+    }
+    // Bound framing and upload metadata once per receive chunk, allowing temporary overshoot within this chunk.
+    if (form_data_->multipart_buffer_->length > max_length_) {
+        excepted = 1;
+        too_large = 1;
+        swoole_error_log(
+            SW_LOG_NOTICE, SW_ERROR_SERVER_INVALID_REQUEST, "reconstructed multipart request is too large");
+        return true;
+    }
+    if ((size_t) n != buffer->length) {
         swoole_error_log(SW_LOG_NOTICE,
                          SW_ERROR_SERVER_INVALID_REQUEST,
                          "parse multipart body failed, %zu/%zu bytes processed",
@@ -1045,18 +1102,20 @@ bool Request::has_expect_header() const {
 }
 
 int Request::get_header_length() {
-    char *p = buffer_->str + buffer_->offset;
-    char *pe = buffer_->str + buffer_->length;
-
-    for (; p <= pe - (sizeof("\r\n\r\n") - 1); p++) {
-        if (memcmp(p, SW_STRL("\r\n\r\n")) == 0) {
-            // strlen(header) + strlen("\r\n\r\n")
-            header_length_ = buffer_->offset = p - buffer_->str + (sizeof("\r\n\r\n") - 1);
-            return SW_OK;
-        }
+    if (buffer_->offset > buffer_->length) {
+        return SW_ERR;
     }
-
-    buffer_->offset = p - buffer_->str;
+    const size_t remaining = buffer_->length - buffer_->offset;
+    if (remaining < 4) {
+        return SW_ERR;
+    }
+    const size_t end = simd::http_find_header_end(buffer_->str + buffer_->offset, remaining);
+    if (end != simd::not_found) {
+        header_length_ = buffer_->offset = buffer_->offset + end;
+        return SW_OK;
+    }
+    // A fragmented terminator may start in any of the last three bytes.
+    buffer_->offset = buffer_->length - 3;
     return SW_ERR;
 }
 
@@ -1344,7 +1403,7 @@ std::string Request::get_header(const char *name) const {
 int get_method(const char *method_str, size_t method_len) {
     int i = 0;
     for (; i < SW_HTTP_PRI; i++) {
-        if (swoole_strcaseeq(method_strings[i], strlen(method_strings[i]), method_str, method_len)) {
+        if (swoole_streq(http_methods[i].name, http_methods[i].length, method_str, method_len)) {
             return i + 1;
         }
     }
@@ -1355,7 +1414,7 @@ const char *get_method_string(int method) {
     if (method <= 0 || method > SW_HTTP_PRI) {
         return nullptr;
     }
-    return method_strings[method - 1];
+    return http_methods[method - 1].name;
 }
 
 #ifndef _WIN32
