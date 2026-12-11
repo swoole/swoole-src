@@ -8,7 +8,7 @@ env:
 
 jobs:
   build-ubuntu-latest:
-    if: "!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[ubuntu]')"
+    if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[ubuntu]')"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -46,7 +46,7 @@ jobs:
 
   build-macos-latest:
     needs: build-ubuntu-latest
-    if: "always() && (!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[macos]'))"
+    if: "always() && (!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[macos]'))"
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -76,7 +76,7 @@ jobs:
 
   build-alpine-latest:
     needs: build-macos-latest
-    if: "always() && (!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[alpine]'))"
+    if: "always() && (!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[alpine]'))"
     runs-on: ubuntu-latest
     strategy:
       matrix:
