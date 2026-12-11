@@ -635,6 +635,10 @@ ssize_t HttpContext::build_trailer(String *http_buffer) const {
 
             if (!ZVAL_IS_NULL(zvalue)) {
                 zend::String str_value(zvalue);
+                // The trailer array is a public property, so entries may bypass trailer(): check again.
+                if (swoole_http_has_crlf(key, keylen) || swoole_http_has_crlf(str_value.val(), str_value.len())) {
+                    continue;
+                }
                 size_t n = sw_snprintf(
                     buf, l_buf, "%.*s: %.*s\r\n", (int) keylen, key, (int) str_value.len(), str_value.val());
                 http_buffer->append(buf, n);
@@ -1479,6 +1483,10 @@ static PHP_METHOD(swoole_http_response, trailer) {
     }
     if (UNEXPECTED(klen > SW_HTTP_HEADER_KEY_SIZE - 1)) {
         php_swoole_error(E_WARNING, "trailer key is too long");
+        RETURN_FALSE;
+    }
+    // Trailers end the chunked message: a CRLF inside one would terminate it early and smuggle a second response.
+    if (UNEXPECTED(swoole_http_has_crlf(k, klen) || (v && swoole_http_has_crlf(v, vlen)))) {
         RETURN_FALSE;
     }
     zend::Variable owned_trailer(zend::object_array(&ctx->response.zobject, response_properties.trailer));
