@@ -260,3 +260,23 @@ TEST(http_request, multipart_framing_counts_toward_the_request_limit) {
     delete request.buffer_;
     request.buffer_ = nullptr;
 }
+
+TEST(http_request, multipart_content_type_scan_stays_in_header_block) {
+    // The receive buffer is not a C string: a NUL inside the value must not end the search for its line end.
+    for (const std::string &tail : {std::string("\r\nContent-Length: 0"), std::string()}) {
+        const std::string value("\0; boundary=x", 13);
+        const std::string header =
+            "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data" + value + tail + "\r\n\r\n";
+        swoole::http_server::Request request;
+        request.buffer_ = new swoole::String(header.data(), header.size());
+
+        ASSERT_EQ(request.get_protocol(), SW_OK);
+        ASSERT_EQ(request.get_header_length(), SW_OK);
+        request.parse_header_info();
+        ASSERT_NE(request.form_data_, nullptr);
+        EXPECT_EQ(std::string(request.form_data_->multipart_boundary_buf, request.form_data_->multipart_boundary_len),
+                  value);
+        delete request.buffer_;
+        request.buffer_ = nullptr;
+    }
+}

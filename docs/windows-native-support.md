@@ -86,8 +86,26 @@ The coroutine client modules are supported:
 - `Swoole\Coroutine\Http\Client`
 - `Swoole\Coroutine\Http2\Client`
 
-These clients are the recommended replacement for `Swoole\Client` and
-`Swoole\Async\Client` on native Windows.
+These clients provide the coroutine programming model on native Windows.
+
+### Non-Coroutine Clients
+
+The classic client classes are registered on native Windows:
+
+- `Swoole\Client`, also used as the base class of the async client
+- `Swoole\Async\Client`
+
+The async client reuses the Windows reactor's AFD readiness polling over IOCP;
+it does not require a separate I/O backend. TCP/UDP connect, send, receive,
+close and error callbacks use the same client implementation as other platforms.
+The Windows CI includes synchronous TCP I/O, async TCP framing and pause/resume,
+UDP round trips, DNS, connection refusal and callback lifetime tests. The client
+flags `SWOOLE_SYNC`, `SWOOLE_ASYNC` and `SWOOLE_KEEP` are registered with the base
+class.
+
+Unix socket transports remain unsupported. TLS, proxy handshakes, sendfile and
+buffer watermark callbacks retain their shared implementations, but are not
+covered by the initial Windows async client tests.
 
 ### Coroutine HTTP Server
 
@@ -261,20 +279,6 @@ Use the optional thread module for native Windows shared-state coordination:
 - `Swoole\Thread\Map`
 - `Swoole\Thread\ArrayList`
 
-### Non-Coroutine Client Modules
-
-The classic client modules are not supported:
-
-- `Swoole\Client`
-- `Swoole\Async\Client`
-
-Use the coroutine client modules instead:
-
-- `Swoole\Coroutine\Client`
-- `Swoole\Coroutine\Socket`
-- `Swoole\Coroutine\Http\Client`
-- `Swoole\Coroutine\Http2\Client`
-
 ### Unix Socket, Pipe, and Message Queue APIs
 
 The following IPC facilities are not supported:
@@ -319,8 +323,8 @@ Windows:
 | `Swoole\Http\Server` | `Swoole\Coroutine\Http\Server` |
 | `Swoole\WebSocket\Server` | Coroutine HTTP server plus WebSocket frame helpers where applicable |
 | `Swoole\Server` | Coroutine sockets, coroutine clients, or an application-specific Windows service model |
-| `Swoole\Client` | `Swoole\Coroutine\Client` |
-| `Swoole\Async\Client` | `Swoole\Coroutine\Client` or `Swoole\Coroutine\Socket` |
+| `Swoole\Client` | Native Windows `Swoole\Client` for supported TCP/UDP transports, or `Swoole\Coroutine\Client` |
+| `Swoole\Async\Client` | Native Windows `Swoole\Async\Client` for supported TCP/UDP transports, or coroutine clients |
 | `Swoole\Event` | Native Windows `Swoole\Event` for supported Winsock sockets, or coroutine scheduling and supported runtime hooks |
 | `Swoole\Process` / `Swoole\Process\Pool` | Optional `Swoole\Thread`, PHP Windows process APIs, or Windows services |
 | `Swoole\Atomic` / `Swoole\Atomic\Long` | Optional `Swoole\Thread\Atomic` / `Swoole\Thread\Atomic\Long` |

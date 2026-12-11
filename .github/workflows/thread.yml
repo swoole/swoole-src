@@ -5,7 +5,7 @@ on:
 
 jobs:
   linux:
-    if: "!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[thread]')"
+    if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[thread]')"
     timeout-minutes: 15
     strategy:
       fail-fast: false
