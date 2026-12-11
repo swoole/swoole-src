@@ -19,7 +19,6 @@
 #include "php_swoole_cxx.h"
 
 #include <limits>
-#include <mutex>
 
 #ifndef _WIN32
 #include "swoole_server.h"
@@ -452,16 +451,12 @@ php_socket *php_swoole_convert_to_socket(swSocketFd sock) {
 static void event_check_reactor() {
     php_swoole_check_reactor();
 
-    // Registered on first use, so reactors of programs that never use Event::* do not run the hook.
-    static std::once_flag hook_once;
-    std::call_once(hook_once, [] {
-        swoole_add_hook(SW_GLOBAL_HOOK_ON_REACTOR_DESTROY, event_release_reactor_resources, 0);
-    });
-
     if (!swoole_event_isset_handler(SW_FD_USER, SW_EVENT_READ)) {
         swoole_event_set_handler(SW_FD_USER, SW_EVENT_READ, event_readable_callback);
         swoole_event_set_handler(SW_FD_USER, SW_EVENT_WRITE, event_writable_callback);
         swoole_event_set_handler(SW_FD_USER, SW_EVENT_ERROR, event_error_callback);
+        // Once per reactor, and only for reactors that are used through Event::*.
+        sw_reactor()->add_destroy_callback(event_release_reactor_resources);
     }
 }
 
