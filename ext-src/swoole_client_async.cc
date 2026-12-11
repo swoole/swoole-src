@@ -289,8 +289,9 @@ static Client *php_swoole_client_async_new(zval *zobject, int port) {
 
     auto *cli = new Client(php_swoole_client_get_type(type), true);
     if (!cli->ready()) {
-        php_swoole_sys_error(E_WARNING, "failed to create client");
-        zend::object_update(zobject, known_strings.ErrCode, errno);
+        const int error = sw_errno();
+        php_swoole_error_ex(E_WARNING, error, "failed to create client. Error: %s[%d]", swoole_strerror(error), error);
+        zend::object_update(zobject, known_strings.ErrCode, error);
         delete cli;
         return nullptr;
     }
@@ -396,7 +397,7 @@ static PHP_METHOD(swoole_client_async, connect) {
 
     // nonblock async
     if (cli->connect(host, port, timeout, sock_flag) < 0) {
-        const int saved_errno = errno;
+        const int saved_errno = sw_errno();
         const int error = saved_errno ? saved_errno : swoole_get_last_error();
         // If onError ran, the client has already been released; otherwise nobody was notified.
         auto _cli = php_swoole_client_get_cli(ZEND_THIS);
@@ -409,8 +410,13 @@ static PHP_METHOD(swoole_client_async, connect) {
         // Warn last: an error handler may call close(), so the client must be released already.
         if (warn) {
             if (saved_errno) {
-                errno = saved_errno;
-                php_swoole_sys_error(E_WARNING, "connect to server[%s:%d] failed", host, (int) port);
+                php_swoole_error_ex(E_WARNING,
+                                    saved_errno,
+                                    "connect to server[%s:%d] failed. Error: %s[%d]",
+                                    host,
+                                    (int) port,
+                                    swoole_strerror(saved_errno),
+                                    saved_errno);
             } else {
                 php_swoole_error(E_WARNING,
                                  "connect to server[%s:%d] failed. Error: %s[%d]",

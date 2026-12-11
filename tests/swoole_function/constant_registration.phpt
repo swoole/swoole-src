@@ -18,17 +18,9 @@ ksort($grouped);
 check($constants === $grouped);
 check($constants['SWOOLE_VERSION'] === swoole_version());
 check(is_string($constants['SWOOLE_EXTRA_VERSION']));
-foreach (['SWOOLE_VERSION_ID', 'SWOOLE_SOCK_TCP',
+foreach (['SWOOLE_VERSION_ID', 'SWOOLE_SOCK_TCP', 'SWOOLE_SYNC', 'SWOOLE_ASYNC', 'SWOOLE_KEEP',
     'SWOOLE_CHANNEL_OK', 'SWOOLE_CORO_INIT', 'SWOOLE_HTTP_CLIENT_ESTATUS_CONNECT_FAILED'] as $name) {
     check(is_int($constants[$name]));
-}
-// Swoole\Client and its constants are not registered on Windows.
-foreach (['SWOOLE_SYNC', 'SWOOLE_ASYNC', 'SWOOLE_KEEP'] as $name) {
-    if (PHP_OS_FAMILY === 'Windows') {
-        check(!array_key_exists($name, $constants));
-    } else {
-        check(is_int($constants[$name]));
-    }
 }
 foreach (['SWOOLE_DEBUG', 'SWOOLE_USE_HTTP2', 'SWOOLE_USE_SHORTNAME', 'SWOOLE_HAVE_COMPRESSION',
     'SWOOLE_HAVE_ZLIB', 'SWOOLE_HAVE_BROTLI'] as $name) {

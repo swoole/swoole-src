@@ -81,6 +81,25 @@ if ("${env:FIX_PICKLE}" -Eq "1"){
 }
 
 info "Start nmake"
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    $jobs = [Environment]::ProcessorCount
+    if ($jobs -lt 1) { throw 'Unable to detect runner logical CPU count' }
+    $env:CMAKE_BUILD_PARALLEL_LEVEL = "$jobs"
+    $env:PHP_COMPILER_JOBS = "$jobs"
+    $env:CARGO_BUILD_JOBS = "$jobs"
+    # NMake rejects GNU Make job flags; MSVC provides the build concurrency.
+    $env:MAKEFLAGS = ''
+    $env:MFLAGS = ''
+    foreach ($name in @('CL', '_CL_')) {
+        $flags = [string][Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, ([regex]::Replace($flags, '(?i)(?:^|\s)/MP\d*(?=\s|$)', ' ')).Trim())
+    }
+    $makefile = [IO.File]::ReadAllText((Join-Path (Get-Location) 'Makefile'))
+    $makefile = [regex]::Replace($makefile, '(?i)/MP\d*\b', "/MP$jobs")
+    if ($makefile -notmatch "/MP$jobs\b") { throw 'MSVC runner job setting missing from Makefile' }
+    [IO.File]::WriteAllText((Join-Path (Get-Location) 'Makefile'), $makefile)
+    info "MSVC build jobs: $jobs (/MP$jobs)"
+}
 nmake
 if (0 -Ne $lastexitcode){
     err "Failed nmake."
