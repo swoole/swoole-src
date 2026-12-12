@@ -288,11 +288,7 @@ int dispatch_frame(const Protocol *proto, Socket *_socket, const RecvData *rdata
         return SW_ERR;
     }
 
-    // RFC 6455 §5.2: a reserved opcode or RSV bit fails the connection. RSV1 is only valid on the first fragment
-    // of a message, and only when permessage-deflate was negotiated during the handshake (RFC 7692 §6).
-    if ((ws.header.OPCODE > OPCODE_BINARY && !is_control_frame(ws.header.OPCODE)) || ws.header.RSV2 ||
-        ws.header.RSV3 ||
-        (ws.header.RSV1 && (!conn->websocket_compression || ws.header.OPCODE == OPCODE_CONTINUATION))) {
+    if (sw_unlikely(!ws.has_valid_header(conn->websocket_compression))) {
         swoole_warning("invalid websocket frame[opcode=%u, rsv1=%u, rsv2=%u, rsv3=%u]. remote_addr=%s:%d",
                        ws.header.OPCODE,
                        ws.header.RSV1,
@@ -341,15 +337,15 @@ int dispatch_frame(const Protocol *proto, Socket *_socket, const RecvData *rdata
 
     case OPCODE_TEXT:
     case OPCODE_BINARY: {
+        if (sw_unlikely(conn->websocket_buffer)) {
+            swoole_warning("merging incomplete frame, bad request. remote_addr=%s:%d",
+                           conn->info.get_addr(),
+                           conn->info.get_port());
+            return SW_ERR;
+        }
         offset = length - ws.payload_length;
         uint16_t ext_flags = get_ext_flags(ws.header.OPCODE, ws.get_flags());
         if (!ws.header.FIN) {
-            if (conn->websocket_buffer) {
-                swoole_warning("merging incomplete frame, bad request. remote_addr=%s:%d",
-                               conn->info.get_addr(),
-                               conn->info.get_port());
-                return SW_ERR;
-            }
             conn->websocket_buffer = new String(data + offset, length - offset);
             conn->websocket_buffer->offset = ext_flags;
         } else {
