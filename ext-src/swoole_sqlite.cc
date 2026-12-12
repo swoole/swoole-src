@@ -21,6 +21,15 @@
 #include "php_swoole_sqlite.h"
 
 #ifdef SW_USE_SQLITE
+
+BEGIN_EXTERN_C()
+#if PHP_VERSION_ID >= 80400 && PHP_VERSION_ID < 80500
+#include "thirdparty/php84/pdo_sqlite/pdo_sqlite_arginfo.h"
+#elif PHP_VERSION_ID >= 80500
+#include "thirdparty/php85/pdo_sqlite/pdo_sqlite_arginfo.h"
+#endif
+END_EXTERN_C()
+
 using swoole::Coroutine;
 
 static bool swoole_sqlite_blocking = true;
@@ -93,6 +102,34 @@ int swoole_sqlite3_step(sqlite3_stmt *stmt) {
     return result;
 }
 
+#if PHP_VERSION_ID >= 80400
+static void swoole_pdo_sqlite_unsupported(INTERNAL_FUNCTION_PARAMETERS) {
+    zend_throw_exception_ex(php_pdo_get_exception(),
+                            0,
+                            "%s::%s() is not supported by Swoole's SQLite driver",
+                            ZSTR_VAL(EX(func)->common.scope->name),
+                            ZSTR_VAL(EX(func)->common.function_name));
+}
+
+PHP_METHOD(Pdo_Sqlite, createAggregate) {
+    swoole_pdo_sqlite_unsupported(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+PHP_METHOD(Pdo_Sqlite, createCollation) {
+    swoole_pdo_sqlite_unsupported(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+PHP_METHOD(Pdo_Sqlite, createFunction) {
+    swoole_pdo_sqlite_unsupported(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+#if PHP_VERSION_ID >= 80500
+PHP_METHOD(Pdo_Sqlite, setAuthorizer) {
+    swoole_pdo_sqlite_unsupported(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+#endif
+#endif
+
 void php_swoole_sqlite_minit(int module_id) {
     if (zend_hash_str_find(&php_pdo_get_dbh_ce()->constants_table, ZEND_STRL("SQLITE_ATTR_OPEN_FLAGS")) == nullptr) {
 #ifdef SQLITE_DETERMINISTIC
@@ -129,8 +166,18 @@ void php_swoole_sqlite_minit(int module_id) {
     auto *ce =
         static_cast<zend_class_entry *>(zend_hash_str_find_ptr(CG(class_table), ZEND_STRL("pdo\\sqlite")));
     if (ce) {
-        php_pdo_register_driver_specific_ce(&swoole_pdo_sqlite_driver, ce);
+        // Native pdo_sqlite's callback methods expect its own handle struct, not this driver's
+        for (auto name : {"createaggregate", "createcollation", "createfunction", "setauthorizer"}) {
+            auto *fn = static_cast<zend_function *>(zend_hash_str_find_ptr(&ce->function_table, name, strlen(name)));
+            if (fn) {
+                fn->internal_function.handler = swoole_pdo_sqlite_unsupported;
+            }
+        }
+    } else {
+        ce = register_class_Pdo_Sqlite(php_pdo_get_dbh_ce());
+        ce->create_object = pdo_dbh_new;
     }
+    php_pdo_register_driver_specific_ce(&swoole_pdo_sqlite_driver, ce);
 #endif
 }
 
