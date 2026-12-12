@@ -6,7 +6,7 @@ on:
 jobs:
   ubuntu:
     runs-on: ubuntu-24.04
-    if: "!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[ext-gtest]')"
+    if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[ext-gtest]')"
     timeout-minutes: 20
 
     steps:

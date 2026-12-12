@@ -225,6 +225,8 @@
             <file role="doc" name="LICENSE" />
             <file role="src" name="Makefile.frag" />
             <file role="doc" name="README.md" />
+            <file role="src" name="cmake/check_crc32c_intrinsics.cc" />
+            <file role="src" name="cmake/check_x86_simd.c" />
             <file role="src" name="codecov.yml" />
             <file role="src" name="composer.json" />
             <file role="src" name="config.m4" />
@@ -316,6 +318,7 @@
             <file role="src" name="core-tests/src/protocol/mime_type.cpp" />
             <file role="src" name="core-tests/src/protocol/mqtt.cpp" />
             <file role="src" name="core-tests/src/protocol/redis.cpp" />
+            <file role="src" name="core-tests/src/protocol/simd.cpp" />
             <file role="src" name="core-tests/src/protocol/socks5.cpp" />
             <file role="src" name="core-tests/src/protocol/ssl.cpp" />
             <file role="src" name="core-tests/src/protocol/websocket.cpp" />
@@ -918,6 +921,7 @@
             <file role="src" name="include/swoole_redis.h" />
             <file role="src" name="include/swoole_server.h" />
             <file role="src" name="include/swoole_signal.h" />
+            <file role="src" name="include/swoole_simd.h" />
             <file role="src" name="include/swoole_socket.h" />
             <file role="src" name="include/swoole_socket_hook.h" />
             <file role="src" name="include/swoole_socket_impl.h" />
@@ -978,7 +982,6 @@
             <file role="src" name="src/core/base64.cc" />
             <file role="src" name="src/core/buffer.cc" />
             <file role="src" name="src/core/channel.cc" />
-            <file role="src" name="src/core/crc32.cc" />
             <file role="src" name="src/core/error.cc" />
             <file role="src" name="src/core/log.cc" />
             <file role="src" name="src/core/misc.cc" />
@@ -1053,6 +1056,11 @@
             <file role="src" name="src/server/task_worker.cc" />
             <file role="src" name="src/server/thread.cc" />
             <file role="src" name="src/server/worker.cc" />
+            <file role="src" name="src/simd/hash.cc" />
+            <file role="src" name="src/simd/http.cc" />
+            <file role="src" name="src/simd/internal.h" />
+            <file role="src" name="src/simd/string.cc" />
+            <file role="src" name="src/simd/websocket.cc" />
             <file role="src" name="src/wrapper/event.cc" />
             <file role="src" name="src/wrapper/http.cc" />
             <file role="src" name="src/wrapper/timer.cc" />
@@ -2311,6 +2319,7 @@
             <file role="test" name="tests/swoole_http_server/form_data_1.phpt" />
             <file role="test" name="tests/swoole_http_server/form_data_with_charset.phpt" />
             <file role="test" name="tests/swoole_http_server/head_method.phpt" />
+            <file role="test" name="tests/swoole_http_server/header_simd_validation.phpt" />
             <file role="test" name="tests/swoole_http_server/header_value_ownership.phpt" />
             <file role="test" name="tests/swoole_http_server/headers_sent.phpt" />
             <file role="test" name="tests/swoole_http_server/headers_sent_coroutine.phpt" />
@@ -3855,6 +3864,8 @@
             <file role="src" name="thirdparty/llhttp/http.c" />
             <file role="src" name="thirdparty/llhttp/llhttp.c" />
             <file role="src" name="thirdparty/llhttp/llhttp.h" />
+            <file role="src" name="thirdparty/llhttp/simd.c" />
+            <file role="src" name="thirdparty/llhttp/simd.h" />
             <file role="src" name="thirdparty/multipart_parser.c" />
             <file role="src" name="thirdparty/multipart_parser.h" />
             <file role="doc" name="thirdparty/nghttp2/COPYING" />

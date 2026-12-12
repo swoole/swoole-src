@@ -2354,7 +2354,7 @@ static const char* swoole_library_source_core_coroutine_http_functions =
     "        throw new Exception('failed to curl_init');\n"
     "    }\n"
     "    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);\n"
-    "    curl_setopt($ch, CURLOPT_CUSTOMREQUEST, strtoupper($method));\n"
+    "    curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);\n"
     "    $responseHeaderLines = [];\n"
     "    curl_setopt($ch, CURLOPT_HEADERFUNCTION, static function ($ch, string $header) use (&$responseHeaderLines): int {\n"
     "        $responseHeaderLines[] = $header;\n"

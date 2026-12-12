@@ -14,6 +14,7 @@
   +----------------------------------------------------------------------+
 */
 
+#include "swoole_simd.h"
 #include "php_swoole_http_server.h"
 #include "php_swoole_websocket.h"
 
@@ -935,7 +936,7 @@ static PHP_METHOD(swoole_websocket_server, unpack) {
             // The payload is masked after compression, and mask() modifies its buffer in place,
             // so unmask a copy rather than the caller's string.
             ZVAL_STRINGL(&zmasked_payload, frame.payload, frame.payload_length);
-            WebSocket::mask(Z_STRVAL(zmasked_payload), frame.payload_length, frame.mask_key);
+            swoole::simd::websocket_mask(Z_STRVAL(zmasked_payload), frame.payload_length, frame.mask_key);
             payload = Z_STRVAL(zmasked_payload);
         }
 
@@ -951,7 +952,7 @@ static PHP_METHOD(swoole_websocket_server, unpack) {
     } else {
         ZVAL_STRINGL(&zpayload, frame.payload, frame.payload_length);
         if (frame.header.MASK && frame.payload_length > 0) {
-            WebSocket::mask(Z_STRVAL(zpayload), frame.payload_length, frame.mask_key);
+            swoole::simd::websocket_mask(Z_STRVAL(zpayload), frame.payload_length, frame.mask_key);
         }
     }
 

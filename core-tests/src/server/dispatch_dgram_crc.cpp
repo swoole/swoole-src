@@ -1,7 +1,7 @@
 #include "test_core.h"
 #include "swoole_server.h"
 #include "swoole_util.h"
-#include "swoole_hash.h"
+#include "swoole_simd.h"
 
 using namespace swoole;
 
@@ -176,8 +176,9 @@ TEST(server, udp6_dispatch_key_ignores_text_buffer_history_and_source_port) {
         ASSERT_STREQ(previous.get_addr(), history);
         ASSERT_EQ(receive(&reactor, &event), SW_OK);
         ASSERT_EQ(factory.keys.size(), clients.size() + 1);
-        // CRC32 of the 16 network-order bytes of ::1, independently checked with zlib.
-        EXPECT_EQ(factory.keys.back(), 0x9bbc7bc3u);
+        // CRC32C of the 16 network-order bytes of ::1, independently checked
+        // with a bitwise Castagnoli calculation and PHP hash('crc32c', ...).
+        EXPECT_EQ(factory.keys.back(), 0xb01b19e9u);
         clients.push_back(std::move(client));
     }
     EXPECT_EQ(source_ports.size(), clients.size());
@@ -222,7 +223,7 @@ TEST(server, unix_dgram_dispatch_key_ignores_padding_and_unnamed_peer_history) {
                                                                  free_socket);
     ASSERT_NE(peer, nullptr);
     ASSERT_EQ(peer->bind(peer_path, 0), SW_OK);
-    const auto expected = swoole_crc32(peer_path.data(), peer_path.size());
+    const auto expected = swoole::simd::hash_crc32c(peer_path.data(), peer_path.size());
     for (int padding : {0, 0xa5, 0x7f}) {
         ASSERT_EQ(peer->sendto(server_path.c_str(), 0, "ping", 4), 4);
         ASSERT_EQ(port->socket->wait_event(1000, SW_EVENT_READ), SW_OK);

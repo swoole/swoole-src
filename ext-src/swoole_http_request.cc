@@ -515,6 +515,37 @@ int swoole_http_token_list_contains_value(const char *at, size_t length, const c
     return 0;
 }
 
+void swoole_http_request_add_header(
+    zval *zheader, const char *header_name, size_t header_len, const char *at, size_t length) {
+    zend_string *key;
+    if (SW_STRCASEEQ(header_name, header_len, "host")) {
+        key = known_strings.Host;
+    } else if (SW_STRCASEEQ(header_name, header_len, "user-agent")) {
+        key = known_strings.UserAgent;
+    } else if (SW_STRCASEEQ(header_name, header_len, "accept")) {
+        key = known_strings.Accept;
+    } else if (SW_STRCASEEQ(header_name, header_len, "content-type")) {
+        key = known_strings.ContentType;
+    } else if (SW_STRCASEEQ(header_name, header_len, "content-length")) {
+        key = known_strings.ContentLength;
+    } else if (SW_STRCASEEQ(header_name, header_len, "authorization")) {
+        key = known_strings.Authorization;
+    } else if (SW_STRCASEEQ(header_name, header_len, "connection")) {
+        key = known_strings.Connection;
+    } else if (SW_STRCASEEQ(header_name, header_len, "accept-encoding")) {
+        key = known_strings.AcceptEncoding;
+    } else {
+        zval tmp;
+        ZVAL_STRINGL(&tmp, at, length);
+        zend::String new_header_name(zend_string_alloc(header_len, false), false);
+        zend_str_tolower_copy(new_header_name.val(), header_name, header_len);
+        new_header_name.val()[header_len] = '\0';
+        zend::array_add_or_merge(zheader, new_header_name.get(), &tmp);
+        return;
+    }
+    zend::array_set(zheader, key, at, length);
+}
+
 static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t length) {
     if (sw_unlikely(parser->flags & F_TRAILING)) {
         return 0;
@@ -588,33 +619,7 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
     }
 #endif
 _add_header:
-    zend_string *key;
-    if (SW_STRCASEEQ(header_name, header_len, "host")) {
-        key = known_strings.Host;
-    } else if (SW_STRCASEEQ(header_name, header_len, "user-agent")) {
-        key = known_strings.UserAgent;
-    } else if (SW_STRCASEEQ(header_name, header_len, "accept")) {
-        key = known_strings.Accept;
-    } else if (SW_STRCASEEQ(header_name, header_len, "content-type")) {
-        key = known_strings.ContentType;
-    } else if (SW_STRCASEEQ(header_name, header_len, "content-length")) {
-        key = known_strings.ContentLength;
-    } else if (SW_STRCASEEQ(header_name, header_len, "authorization")) {
-        key = known_strings.Authorization;
-    } else if (SW_STRCASEEQ(header_name, header_len, "connection")) {
-        key = known_strings.Connection;
-    } else if (SW_STRCASEEQ(header_name, header_len, "accept-encoding")) {
-        key = known_strings.AcceptEncoding;
-    } else {
-        zval tmp;
-        ZVAL_STRINGL(&tmp, at, length);
-        zend::String new_header_name(zend_string_alloc(header_len, false), false);
-        zend_str_tolower_copy(new_header_name.val(), header_name, header_len);
-        new_header_name.val()[header_len] = '\0';
-        zend::array_add_or_merge(zheader, new_header_name.get(), &tmp);
-        return 0;
-    }
-    zend::array_set(zheader, key, at, length);
+    swoole_http_request_add_header(zheader, header_name, header_len, at, length);
 
     return 0;
 }
