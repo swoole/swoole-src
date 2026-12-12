@@ -80,8 +80,9 @@ class Http2::WriteOperation {
     explicit WriteOperation(HttpContext *ctx) : deadline(http2_server_now() + http2_server_send_timeout(ctx)) {}
 };
 
-// Only blocked, already encoded header sends are registered. RST_STREAM must not remove one from its send
-// queue: the HPACK encoder has advanced, so later blocks still depend on this block reaching the peer first.
+// Only blocked senders using the header turn are registered: encoded header blocks, and resets queued behind them.
+// RST_STREAM must not remove one from its send queue: the HPACK encoder has advanced, so later blocks still depend on
+// this block reaching the peer first, and a queued reset's stream has already been removed.
 // This registry is local to the HTTP/2 module and reactor thread; unrelated coroutines allocate nothing.
 static SW_THREAD_LOCAL std::unordered_map<long, size_t> http2_header_send_waiters;
 
@@ -363,13 +364,24 @@ Http2Stream::~Stream() {
     ctx->free();
 }
 
-bool Http2Stream::reset(uint32_t error_code) const {
+bool Http2Stream::reset(uint32_t error_code, const Http2::WriteOperation *operation) const {
     char frame[SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_RST_STREAM_SIZE];
     swoole_trace_log(
         SW_TRACE_HTTP2, "send [" SW_ECHO_YELLOW "] stream_id=%u, error_code=%u", "RST_STREAM", id, error_code);
     *(uint32_t *) ((char *) frame + SW_HTTP2_FRAME_HEADER_SIZE) = htonl(error_code);
     set_frame_header(frame, SW_HTTP2_TYPE_RST_STREAM, SW_HTTP2_RST_STREAM_SIZE, 0, id);
-    return ctx->send(ctx, frame, SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_RST_STREAM_SIZE);
+    if (!operation) {
+        return ctx->send(ctx, frame, SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_RST_STREAM_SIZE);
+    }
+    auto iter = http2_sessions.find(ctx->fd);
+    if (iter == http2_sessions.end()) {
+        return false;
+    }
+    auto session = iter->second;
+    // Follows header blocks already waiting to be sent. Unlike DATA, it is still sent after the stream has been
+    // removed.
+    Http2::HeaderTurn turn(session);
+    return send_frame(frame, sizeof(frame), &turn, *operation);
 }
 
 Http2Session::Session(SessionId _fd) {
@@ -1082,6 +1094,52 @@ bool swoole_http2_server_goaway(HttpContext *ctx, zend_long error_code, zend_str
     return rv;
 }
 
+// After GOAWAY, the connection closes once its last stream has finished
+static void http2_server_close_drained(const std::shared_ptr<Http2Session> &client, HttpContext *ctx) {
+    if (client->shutting_down && client->streams.empty()) {
+        if (ctx->is_co_socket() && client->reader_cid == Coroutine::get_current_cid()) {
+            // The receive loop queued this response. It stops reading here, so it can wait to send it first.
+            client->reader_cid = 0;
+            Http2WriteLock lock;
+            lock.lock(ctx->get_co_socket(), client);
+        }
+        ctx->close(ctx);
+    }
+}
+
+bool swoole_http2_server_reset(HttpContext *ctx, zend_long error_code) {
+    auto iter = http2_sessions.find(ctx->fd);
+    if (iter == http2_sessions.end() || iter->second->terminating) {
+        return false;
+    }
+    auto session = iter->second;
+    auto stream = session->get_stream(ctx->stream_id);
+    if (!stream) {
+        return false;
+    }
+    Http2::WriteOperation operation(ctx);
+    // A caller outside a coroutine can't wait for output buffer space. If the reset can't be sent at once, the
+    // response stays usable.
+    const bool wait = ctx->is_co_socket() || swoole_coroutine_is_in();
+    if (!wait && !stream->reset(error_code, &operation)) {
+        return false;
+    }
+    session->take_stream(ctx->stream_id);
+    session->notify_flow_control_waiters();
+    if (ctx->onAfterResponse) {
+        ctx->onAfterResponse(ctx);
+    }
+    if (wait && !stream->reset(error_code, &operation)) {
+        // The stream has already been removed, so the client would wait for it indefinitely
+        if (!session->terminating) {
+            ctx->close(ctx);
+        }
+        return false;
+    }
+    http2_server_close_drained(session, ctx);
+    return true;
+}
+
 bool Http2Stream::send_header_block(const String *frame,
                                     const std::shared_ptr<Http2Session> &session,
                                     const Http2::WriteOperation &operation) const {
@@ -1715,15 +1773,7 @@ static bool http2_server_respond(HttpContext *ctx, const String *body, const Htt
         ctx->close(ctx);
     }
 
-    if (client->shutting_down && client->streams.empty()) {
-        if (ctx->is_co_socket() && client->reader_cid == Coroutine::get_current_cid()) {
-            // The receive loop queued this response. It stops reading here, so it can wait to send it first.
-            client->reader_cid = 0;
-            Http2WriteLock lock;
-            lock.lock(ctx->get_co_socket(), client);
-        }
-        ctx->close(ctx);
-    }
+    http2_server_close_drained(client, ctx);
 
     return !error;
 }
