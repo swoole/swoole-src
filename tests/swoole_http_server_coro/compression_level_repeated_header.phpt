@@ -10,7 +10,7 @@ skip_if_constant_not_defined('SWOOLE_HAVE_ZSTD');
 <?php
 require __DIR__ . '/../include/Assert.php';
 
-use Swoole\Coroutine
+use Swoole\Coroutine;
 use Swoole\Coroutine\Http\Server;
 use Swoole\Coroutine\Socket;
 use SwooleTest\Assert;
