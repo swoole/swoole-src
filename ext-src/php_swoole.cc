@@ -214,6 +214,9 @@ const zend_function_entry swoole_functions[] = {
 	ZEND_FE(ssh2_send_eof, arginfo_ssh2_send_eof)
 	ZEND_FE(ssh2_sftp, arginfo_ssh2_sftp)
 	ZEND_FE(ssh2_sftp_rename, arginfo_ssh2_sftp_rename)
+#ifdef PHP_SSH2_SFTP_POSIX_RENAME
+	ZEND_FE(ssh2_sftp_posix_rename, arginfo_ssh2_sftp_posix_rename)
+#endif
 	ZEND_FE(ssh2_sftp_unlink, arginfo_ssh2_sftp_unlink)
 	ZEND_FE(ssh2_sftp_mkdir, arginfo_ssh2_sftp_mkdir)
 	ZEND_FE(ssh2_sftp_rmdir, arginfo_ssh2_sftp_rmdir)

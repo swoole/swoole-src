@@ -1089,6 +1089,14 @@ EOF
         ],[
             -L$SSH2_DIR/lib -lm
         ])
+
+        PHP_CHECK_LIBRARY(ssh2, libssh2_sftp_posix_rename_ex, [
+            AC_DEFINE(PHP_SSH2_SFTP_POSIX_RENAME, 1, [Have libssh2 with SFTP POSIX rename support])
+        ],[
+            AC_MSG_WARN([libssh2 < 1.11.1, SFTP POSIX rename support not available])
+        ],[
+            -L$SSH2_DIR/lib -lm
+        ])
     fi
 
     dnl ssh2 stop

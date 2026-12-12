@@ -241,6 +241,17 @@ function ssh2_sftp($session) {}
  */
 function ssh2_sftp_rename($sftp, string $from, string $to): bool {}
 
+#ifdef PHP_SSH2_SFTP_POSIX_RENAME
+/**
+ * Rename a remote file with the server's posix-rename@openssh.com extension, which replaces an existing destination
+ * @param resource $sftp The SSH2 SFTP resource
+ * @param string $from The source file path
+ * @param string $to The destination file path
+ * @return bool Returns true on success or false on failure, including when the server lacks the extension
+ */
+function ssh2_sftp_posix_rename($sftp, string $from, string $to): bool {}
+#endif
+
 /**
  * Delete a file
  * @param resource $sftp The SSH2 SFTP resource
