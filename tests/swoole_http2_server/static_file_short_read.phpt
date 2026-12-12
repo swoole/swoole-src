@@ -25,17 +25,15 @@ register_shutdown_function(static function () use ($file, $directory) {
 $pm = new ProcessManager;
 $pm->parentFunc = static function () use ($pm) {
     Swoole\Coroutine\run(static function () use ($pm) {
-        $fetch = static function (string $range) use ($pm) {
-            $client = new Swoole\Coroutine\Http2\Client('127.0.0.1', $pm->getFreePort());
-            $client->set(['timeout' => 3]);
-            Assert::true($client->connect());
+        $client = new Swoole\Coroutine\Http2\Client('127.0.0.1', $pm->getFreePort());
+        $client->set(['timeout' => 3]);
+        Assert::true($client->connect());
+        $fetch = static function (string $range) use ($client) {
             $request = new Swoole\Http2\Request;
             $request->path = '/online.txt';
             $request->headers = ['range' => $range];
             Assert::greaterThan($client->send($request), 0);
-            $response = $client->recv();
-            $client->close();
-            return $response;
+            return $client->recv();
         };
         $response = $fetch('bytes=0-0');
         Assert::same($response->statusCode, 206);
@@ -51,10 +49,14 @@ $pm->parentFunc = static function () use ($pm) {
         // sysfs advertises a page, but returns only the short CPU-list text.
         // Cover a partial read, immediate EOF, and the single-range path.
         foreach (['bytes=0-2099,0-0', 'bytes=2000-2099,0-0', 'bytes=0-2099'] as $range) {
-            Assert::false($fetch($range));
+            $response = $fetch($range);
+            Assert::same($response->statusCode, SWOOLE_HTTP_CLIENT_ESTATUS_SERVER_RESET);
+            Assert::same($response->errCode, SWOOLE_HTTP2_ERROR_INTERNAL_ERROR);
         }
+        // Only the failed streams were reset, so the connection is still usable
         $response = $fetch('bytes=0-0');
         Assert::same(strlen($response->data), 1);
+        $client->close();
     });
     $pm->kill();
 };

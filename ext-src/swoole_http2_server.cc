@@ -372,6 +372,27 @@ bool Http2Stream::reset(uint32_t error_code) const {
     return ctx->send(ctx, frame, SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_RST_STREAM_SIZE);
 }
 
+bool Http2Stream::reset(uint32_t error_code,
+                        const std::shared_ptr<Http2Session> &session,
+                        const Http2::WriteOperation &operation) const {
+    Http2WriteLock lock;
+    if (ctx->is_co_socket() && (!lock.lock(ctx->get_co_socket(), session, operation.deadline) || !lock.flush())) {
+        return false;
+    }
+    // The peer may have reset the stream while this writer waited for the lock
+    if (session->get_stream(id).get() != this) {
+        swoole_set_last_error(SW_ERROR_HTTP2_STREAM_NOT_FOUND);
+        return false;
+    }
+    char frame[SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_RST_STREAM_SIZE];
+    swoole_trace_log(
+        SW_TRACE_HTTP2, "send [" SW_ECHO_YELLOW "] stream_id=%u, error_code=%u", "RST_STREAM", id, error_code);
+    const uint32_t code = htonl(error_code);
+    memcpy(frame + SW_HTTP2_FRAME_HEADER_SIZE, &code, sizeof(code));
+    set_frame_header(frame, SW_HTTP2_TYPE_RST_STREAM, SW_HTTP2_RST_STREAM_SIZE, 0, id);
+    return send_frame(frame, sizeof(frame), nullptr, operation);
+}
+
 Http2Session::Session(SessionId _fd) {
     fd = _fd;
     init_settings(&local_settings);
@@ -1765,6 +1786,7 @@ static bool http2_server_send_range_file(HttpContext *ctx,
     /* headers has already been sent, retries are no longer allowed (even if send body failed) */
     ctx->end_ = 1;
 
+    bool read_failed = false;
     const auto &tasks = handler->get_tasks();
     if (!tasks.empty()) {
         const auto &file = handler->get_file();
@@ -1800,6 +1822,7 @@ static bool http2_server_send_range_file(HttpContext *ctx,
                 }
 
                 if (!read_range(i->offset, i->length)) {
+                    read_failed = true;
                     error = true;
                     break;
                 }
@@ -1816,8 +1839,7 @@ static bool http2_server_send_range_file(HttpContext *ctx,
                 }
             }
         } else if (tasks[0].length > 0) {
-            bool read_ok = false;
-            auto callback = [&]() { read_ok = read_range(tasks[0].offset, tasks[0].length); };
+            auto callback = [&]() { read_failed = !read_range(tasks[0].offset, tasks[0].length); };
             if (swoole_coroutine_is_in()) {
                 if (!swoole::coroutine::async(callback)) {
                     error = true;
@@ -1825,7 +1847,7 @@ static bool http2_server_send_range_file(HttpContext *ctx,
             } else {
                 callback();
             }
-            error = error || !read_ok;
+            error = error || read_failed;
             if (!error && !stream->send_body(body.get(), end_stream, client, operation)) {
                 error = true;
             }
@@ -1841,7 +1863,15 @@ static bool http2_server_send_range_file(HttpContext *ctx,
     if (!error) {
         client->remove_stream(ctx->stream_id);
     } else if (!client->terminating && client->get_stream(ctx->stream_id)) {
-        ctx->close(ctx);
+        // Only the local file failed, so the connection stays open for its other streams
+        if (read_failed && stream->reset(SW_HTTP2_ERROR_INTERNAL_ERROR, client, operation)) {
+            client->remove_stream(ctx->stream_id);
+            if (client->shutting_down && client->streams.empty()) {
+                ctx->close(ctx);
+            }
+        } else if (!client->terminating && client->get_stream(ctx->stream_id)) {
+            ctx->close(ctx);
+        }
     }
 
     return true;
@@ -1905,6 +1935,7 @@ bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, off_t of
     ctx->end_ = 1;
 
     bool error = false;
+    bool read_failed = false;
     String chunk(SW_FILE_CHUNK_SIZE);
     off_t file_offset = offset;
     size_t remaining = length;
@@ -1926,6 +1957,7 @@ bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, off_t of
         // A positive short read is progress; a zero-length read before the requested
         // range ends is a premature end of file.
         if (n_read <= 0) {
+            read_failed = true;
             error = true;
             break;
         }
@@ -1950,7 +1982,15 @@ bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, off_t of
     if (!error) {
         client->remove_stream(stream->id);
     } else if (!client->terminating && client->get_stream(stream->id)) {
-        ctx->close(ctx);
+        // Only the local file failed, so the connection stays open for its other streams
+        if (read_failed && stream->reset(SW_HTTP2_ERROR_INTERNAL_ERROR, client, operation)) {
+            client->remove_stream(stream->id);
+            if (client->shutting_down && client->streams.empty()) {
+                ctx->close(ctx);
+            }
+        } else if (!client->terminating && client->get_stream(stream->id)) {
+            ctx->close(ctx);
+        }
     }
 
     return !error;
