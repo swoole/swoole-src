@@ -575,6 +575,7 @@ EOF
             AC_MSG_ERROR([postgresql support needs libpq libraries to build])
         ])
 
+        AC_CHECK_LIB(pq, PQresultMemorySize, AC_DEFINE([HAVE_PG_RESULT_MEMORY_SIZE], [1], [Define to 1 if libpq has the 'PQresultMemorySize' function (PostgreSQL 12 or later).]), [])
         AC_CHECK_LIB(pq, PQsendClosePrepared, AC_DEFINE([HAVE_PQCLOSEPREPARED], [1], [Define to 1 if libpq has the 'PQsendClosePrepared' function (PostgreSQL 17 or later).]), [])
 
         LIBS="$_libpq_saved_libs"
@@ -1431,6 +1432,7 @@ EOF
             ${SW_PHP_THIRDPARTY_DIR}/pdo_pgsql/pgsql_statement.c"
         if test "$SW_PHP_VERSION_ID" -ge "84"; then
             swoole_source_file="$swoole_source_file \
+                ${SW_PHP_THIRDPARTY_DIR}/pdo_pgsql/pdo_pgsql.c \
                 ${SW_PHP_THIRDPARTY_DIR}/pdo_pgsql/pgsql_sql_parser.c"
         fi
     fi

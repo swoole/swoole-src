@@ -158,6 +158,7 @@ if (PHP_SWOOLE != "no") {
 		swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_pgsql\\pgsql_driver.c ";
 		swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_pgsql\\pgsql_statement.c ";
 		if (PHP_VERSION_ID >= 84) {
+			swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_pgsql\\pdo_pgsql.c ";
 			swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_pgsql\\pgsql_sql_parser.c ";
 		}
 	}

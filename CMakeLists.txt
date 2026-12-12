@@ -231,6 +231,7 @@ set(ext_src_list  ${ext_cxx_files}
         thirdparty/php84/pdo_odbc/odbc_stmt.c
         thirdparty/php84/pdo_pgsql/pgsql_driver.c
         thirdparty/php84/pdo_pgsql/pgsql_statement.c
+        thirdparty/php84/pdo_pgsql/pdo_pgsql.c
         thirdparty/php84/pdo_pgsql/pgsql_sql_parser.c
         thirdparty/pdo_sqlite/sqlite_driver.c
         thirdparty/pdo_sqlite/sqlite_statement.c
