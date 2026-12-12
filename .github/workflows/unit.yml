@@ -2,6 +2,16 @@ name: Unit Tests
 
 on:
   workflow_call:
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        description: 'AWS credentials exported to the Linux test run'
+      AWS_SECRET_ACCESS_KEY:
+        description: 'AWS credentials exported to the Linux test run'
+      AWS_REGION:
+        description: 'AWS region exported to the Linux test run'
+
+permissions:
+  contents: read
 
 jobs:
   linux:
@@ -16,9 +26,11 @@ jobs:
     name: ${{ matrix.php }}-${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
     - name: Setup PHP
-      uses: shivammathur/setup-php@v2
+      uses: shivammathur/setup-php@2.40.0
       with:
         php-version: "${{ matrix.php }}"
         coverage: none
@@ -58,10 +70,12 @@ jobs:
     name: ${{ matrix.php-version }} - macOS
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@2.40.0
         with:
           php-version: ${{ matrix.php-version }}
           extensions: dom, curl, libxml, mbstring, zip, redis, pdo, pdo_mysql, bcmath, sockets
