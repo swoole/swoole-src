@@ -111,6 +111,8 @@ typedef struct _php_ssh2_channel_data {
     /* Allow one stream to be closed while the other is kept open */
     unsigned char *refcount;
 
+    /* Bytes of a write that returned EAGAIN, which libssh2 must be given again */
+    zend_string *pending_write;
 } php_ssh2_channel_data;
 
 static inline php_ssh2_channel_data *php_ssh2_channel_data_create(LIBSSH2_CHANNEL *channel,
@@ -125,6 +127,7 @@ static inline php_ssh2_channel_data *php_ssh2_channel_data_create(LIBSSH2_CHANNE
     data->wait_for_remote_close = wait_for_remote_close;
     data->session_rsrc = session_rsrc;
     data->refcount = NULL;
+    data->pending_write = NULL;
     return data;
 }
 
