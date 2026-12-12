@@ -21,6 +21,7 @@
 #include "php_swoole_ssh2_hook.h"
 
 BEGIN_EXTERN_C()
+#include "ext/standard/php_filestat.h"
 #include "ext/standard/php_string.h"
 END_EXTERN_C()
 
@@ -647,6 +648,75 @@ static int php_ssh2_sftp_rmdir(php_stream_wrapper *wrapper, const char *url, int
 }
 /* }}} */
 
+/* {{{ php_ssh2_sftp_metadata
+ */
+static int php_ssh2_sftp_metadata(
+    php_stream_wrapper *wrapper, const char *url, int option, void *value, php_stream_context *context) {
+    LIBSSH2_SESSION *session = NULL;
+    LIBSSH2_SFTP *sftp = NULL;
+    LIBSSH2_SFTP_HANDLE *handle;
+    LIBSSH2_SFTP_ATTRIBUTES attrs;
+    zend_resource *rsrc = NULL, *sftp_rsrc = NULL;
+    php_url *resource;
+    int result;
+
+    switch (option) {
+    case PHP_STREAM_META_TOUCH: {
+        struct utimbuf *newtime = (struct utimbuf *) value;
+        attrs.flags = LIBSSH2_SFTP_ATTR_ACMODTIME;
+        // SFTP v3 can't ask the server to use its current time
+        attrs.atime = newtime ? newtime->actime : time(NULL);
+        attrs.mtime = newtime ? newtime->modtime : attrs.atime;
+        break;
+    }
+    case PHP_STREAM_META_OWNER:
+        attrs.flags = LIBSSH2_SFTP_ATTR_UIDGID;
+        attrs.uid = *(zend_long *) value;
+        // -1 leaves the ID unchanged, as with chown(2)
+        attrs.gid = (unsigned long) -1;
+        break;
+    case PHP_STREAM_META_GROUP:
+        attrs.flags = LIBSSH2_SFTP_ATTR_UIDGID;
+        attrs.uid = (unsigned long) -1;
+        attrs.gid = *(zend_long *) value;
+        break;
+    case PHP_STREAM_META_ACCESS:
+        attrs.flags = LIBSSH2_SFTP_ATTR_PERMISSIONS;
+        attrs.permissions = *(zend_long *) value;
+        break;
+    default:
+        // SFTP v3 only carries numeric user and group IDs
+        return 0;
+    }
+
+    resource = php_ssh2_fopen_wraper_parse_path(url, "sftp", context, &session, &rsrc, &sftp, &sftp_rsrc);
+    if (!resource || !session || !sftp || !resource->path) {
+        if (resource) {
+            php_url_free(resource);
+        }
+        return 0;
+    }
+
+    result = libssh2_sftp_setstat(sftp, ZSTR_VAL(resource->path), &attrs);
+    // touch() creates a missing file
+    if (option == PHP_STREAM_META_TOUCH && result == LIBSSH2_ERROR_SFTP_PROTOCOL &&
+        libssh2_sftp_last_error(sftp) == LIBSSH2_FX_NO_SUCH_FILE) {
+        handle = libssh2_sftp_open(sftp, ZSTR_VAL(resource->path), LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT, 0644);
+        if (handle && libssh2_sftp_close(handle) == 0) {
+            result = libssh2_sftp_setstat(sftp, ZSTR_VAL(resource->path), &attrs);
+        }
+    }
+    php_url_free(resource);
+    zend_list_delete(sftp_rsrc);
+
+    if (result != 0) {
+        return 0;
+    }
+    php_clear_stat_cache(0, NULL, 0);
+    return 1;
+}
+/* }}} */
+
 static php_stream_wrapper_ops php_ssh2_sftp_wrapper_ops = {
     php_ssh2_sftp_stream_opener,
     NULL, /* close */
@@ -658,6 +728,7 @@ static php_stream_wrapper_ops php_ssh2_sftp_wrapper_ops = {
     php_ssh2_sftp_rename,
     php_ssh2_sftp_mkdir,
     php_ssh2_sftp_rmdir,
+    php_ssh2_sftp_metadata,
 };
 
 php_stream_wrapper php_ssh2_sftp_wrapper = {
