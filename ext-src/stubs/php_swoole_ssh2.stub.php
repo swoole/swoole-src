@@ -139,6 +139,14 @@ function ssh2_forward_listen($session, int $port, string $host = '127.0.0.1', in
 function ssh2_forward_accept($listener, ?string &$host = null, ?int &$port = null) {}
 
 /**
+ * Poll channels and listeners of one session for events
+ * @param array $polldes Entries of ['resource' => channel stream or listener, 'events' => SSH2_POLL* flags]; each entry gets 'revents'
+ * @param int $timeout [optional] Seconds to wait
+ * @return int Returns the number of entries with events, or -1 on failure
+ */
+function ssh2_poll(array &$polldes, int $timeout = 30): int {}
+
+/**
  * Request an interactive shell
  * @param resource $session The SSH session
  * @param string $termtype [optional] The terminal type
