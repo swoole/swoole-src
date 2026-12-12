@@ -148,6 +148,15 @@
 
 #define libssh2_sftp_init(session) SSH2_ASYNC_CALL_EX(LIBSSH2_SFTP, session, libssh2_sftp_init, session)
 
+#define libssh2_publickey_init(session) SSH2_ASYNC_CALL_EX(LIBSSH2_PUBLICKEY, session, libssh2_publickey_init, session)
+
+#define libssh2_publickey_add_ex(pkey, name, name_len, blob, blob_len, overwrite, num_attrs, attrs)                    \
+    SSH2_ASYNC_CALL(                                                                                                   \
+        session, libssh2_publickey_add_ex, pkey, name, name_len, blob, blob_len, overwrite, num_attrs, attrs)
+
+#define libssh2_publickey_remove_ex(pkey, name, name_len, blob, blob_len)                                              \
+    SSH2_ASYNC_CALL(session, libssh2_publickey_remove_ex, pkey, name, name_len, blob, blob_len)
+
 #undef libssh2_scp_recv
 #define libssh2_scp_recv(session, path, stat)                                                                          \
     SSH2_ASYNC_CALL_EX(LIBSSH2_CHANNEL, session, libssh2_scp_recv, session, path, stat)
