@@ -36,6 +36,32 @@ zend_class_entry *define_helper_class() {
 
 }  // namespace
 
+TEST(PhpPrivateHelpers, SocketPublicErrorUsesExposedPlatformConstants) {
+    const bool had_sockets = sw_has_ext_sockets;
+    ON_SCOPE_EXIT {
+        sw_has_ext_sockets = had_sockets;
+    };
+
+    sw_has_ext_sockets = false;
+    for (int code : {0, EINVAL, EBADF, ENOTCONN, ETIMEDOUT, EAGAIN, static_cast<int>(SW_ERROR_SSL_RESET)}) {
+        EXPECT_EQ(sw_socket_public_error(code), code);
+    }
+
+    sw_has_ext_sockets = true;
+#ifdef _WIN32
+    EXPECT_EQ(sw_socket_public_error(EINVAL), WSAEINVAL);
+    EXPECT_EQ(sw_socket_public_error(EBADF), WSAEBADF);
+    EXPECT_EQ(sw_socket_public_error(ENOTCONN), WSAENOTCONN);
+    EXPECT_EQ(sw_socket_public_error(ETIMEDOUT), WSAETIMEDOUT);
+#else
+    for (int code : {EINVAL, EBADF, ENOTCONN, ETIMEDOUT}) {
+        EXPECT_EQ(sw_socket_public_error(code), code);
+    }
+#endif
+    EXPECT_EQ(sw_socket_public_error(0), 0);
+    EXPECT_EQ(sw_socket_public_error(SW_ERROR_SSL_RESET), SW_ERROR_SSL_RESET);
+}
+
 // ---------------------------------------------------------------------------
 // function metadata and callable resolution
 // ---------------------------------------------------------------------------

@@ -52,8 +52,8 @@ $pm->parentFunc = function () use ($pm) {
             Assert::contains($received, http2_frame(SWOOLE_HTTP2_TYPE_PING, HTTP2_FLAG_ACK, 0, 'ABCDEFGH'));
         }
 
-        // HPACK static table entries for :method GET, :path / and :scheme http
-        $request = http2_frame(SWOOLE_HTTP2_TYPE_HEADERS, HTTP2_FLAG_END_STREAM | HTTP2_FLAG_END_HEADERS, 1, "\x82\x84\x86");
+        // HPACK static table entries for :method GET, :path / and :scheme http, then literal :authority
+        $request = http2_frame(SWOOLE_HTTP2_TYPE_HEADERS, HTTP2_FLAG_END_STREAM | HTTP2_FLAG_END_HEADERS, 1, "\x82\x84\x86\x01\x09localhost");
         $socket = http2_connect($pm->getFreePort(), $request);
         $response = http2_frame(SWOOLE_HTTP2_TYPE_DATA, HTTP2_FLAG_END_STREAM, 1, 'ok');
         $received = '';

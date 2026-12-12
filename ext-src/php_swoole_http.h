@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "swoole_simd.h"
+
 #include "swoole_http.h"
 #include "swoole_http2.h"
 #include "swoole_llhttp.h"
@@ -335,6 +337,38 @@ class Cookie {
 namespace http2 {
 class WriteOperation;
 
+// Request semantics are tracked independently of PHP arrays and HPACK decoding.
+class RequestHeaders {
+  public:
+    enum class Field : uint8_t { INVALID, REGULAR, AUTHORITY, METHOD, PATH, SCHEME, HOST };
+
+    // Validate and classify one initial field, recording pseudo-header presence and order.
+    Field parse(const nghttp2_nv &nv);
+    // Check required pseudo-headers after the entire initial field block has been decoded.
+    bool complete() const;
+    // An explicit :authority takes precedence over an ordinary Host field.
+    bool has_authority() const {
+        return flags_ & AUTHORITY;
+    }
+
+  private:
+    enum Flag : uint16_t {
+        AUTHORITY = 1 << 0,
+        METHOD = 1 << 1,
+        PATH = 1 << 2,
+        SCHEME = 1 << 3,
+        HOST = 1 << 4,
+        REGULAR = 1 << 5,
+        CONNECT = 1 << 6,
+        OPTIONS = 1 << 7,
+        HTTP_SCHEME = 1 << 8,
+        ORIGIN_PATH = 1 << 9,
+        ASTERISK_PATH = 1 << 10,
+        USERINFO = 1 << 11,
+    };
+    uint16_t flags_ = 0;
+};
+
 class Stream {
   public:
     enum class ReceivePhase : uint8_t { HEADERS, BODY, TRAILERS, COMPLETE };
@@ -348,7 +382,9 @@ class Stream {
     ReceivePhase receive_phase = ReceivePhase::HEADERS;
     uint32_t header_count = 0;
     uint32_t header_error = SW_HTTP2_ERROR_NO_ERROR;
+    RequestHeaders request_headers;
     bool header_end_stream = false;
+    uint64_t content_length = UINT64_MAX;  // UINT64_MAX when the request declares none.
     // CID of the opted-in Request coroutine, recorded when it yields to its worker.
     long request_cid = 0;
 
@@ -438,23 +474,23 @@ swoole::http::Context *swoole_http_context_new(swoole::SessionId fd);
 swoole::http::Cookie *php_swoole_http_get_cooke_safety(const zval *zobject);
 
 static sw_inline bool swoole_http_has_crlf(const char *value, size_t length) {
-    /* new line/NUL character safety check */
-    for (size_t i = 0; i < length; i++) {
-        /* RFC 7230 ch. 3.2.4 deprecates folding support */
-        if (value[i] == '\n' || value[i] == '\r') {
-            php_swoole_error(E_WARNING, "Header may not contain more than a single header, new line detected");
-            return true;
-        }
-        if (value[i] == '\0') {
-            php_swoole_error(E_WARNING, "Header may not contain NUL bytes");
-            return true;
-        }
+    switch (swoole::simd::http_find_header_error(value, length)) {
+    case swoole::simd::HttpHeaderError::Newline:
+        php_swoole_error(E_WARNING, "Header may not contain more than a single header, new line detected");
+        return true;
+    case swoole::simd::HttpHeaderError::Nul:
+        php_swoole_error(E_WARNING, "Header may not contain NUL bytes");
+        return true;
+    case swoole::simd::HttpHeaderError::None:
+        return false;
     }
-
     return false;
 }
 
 void swoole_http_parse_cookie(zval *array, const char *at, size_t length);
+// Copy a request field under its lowercase name; common headers overwrite, other repeated fields become arrays.
+void swoole_http_request_add_header(
+    zval *headers, const char *name, size_t name_length, const char *value, size_t length);
 int swoole_http_token_list_contains_value(const char *at, size_t length, const char *value);
 
 swoole::http::Context *php_swoole_http_request_get_context(const zval *zobject);
@@ -474,7 +510,7 @@ void php_brotli_free(void *opaque, void *address);
 #endif
 
 #ifdef SW_HAVE_COMPRESSION
-// @ownership BORROW  Scan a Vary header for accept-encoding or '*'; CR/LF never matches.
+// @ownership BORROW  Scan an already validated Vary header for accept-encoding or '*'.
 bool swoole_http_response_vary_contains_encoding(const char *value, size_t length);
 #endif
 

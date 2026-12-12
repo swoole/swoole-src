@@ -285,6 +285,7 @@ class Client {
     bool send_stream_body(StreamBody &body);
     bool send_request(StreamBody &stream_body, MultipartBody &multipart_body);
     void reset_download();
+    void release_response_decoder();
     void reset();
 
     static void add_headers(String *buf, const char *key, size_t key_len, const char *data, size_t data_len) {
@@ -2260,20 +2261,12 @@ void Client::reset_download() {
     zend::object_set(zobject, known_strings.DownloadOffset, (zend_long) 0);
 }
 
-void Client::reset() {
-    wait_response = false;
-    completed = false;
-#ifdef SW_HAVE_COMPRESSION
-    compress_method = HTTP_COMPRESS_NONE;
-    compression_error = false;
-    compression_finished = false;
-#endif
+void Client::release_response_decoder() {
 #ifdef SW_HAVE_ZLIB
     if (gzip_stream_active) {
         inflateEnd(&gzip_stream);
         gzip_stream_active = false;
     }
-    deflate_header.clear();
 #endif
 #ifdef SW_HAVE_BROTLI
     if (brotli_decoder_state) {
@@ -2286,6 +2279,20 @@ void Client::reset() {
         ZSTD_freeDStream(zstd_stream);
         zstd_stream = nullptr;
     }
+#endif
+}
+
+void Client::reset() {
+    wait_response = false;
+    completed = false;
+#ifdef SW_HAVE_COMPRESSION
+    compress_method = HTTP_COMPRESS_NONE;
+    compression_error = false;
+    compression_finished = false;
+#endif
+    release_response_decoder();
+#ifdef SW_HAVE_ZLIB
+    deflate_header.clear();
 #endif
     if (has_upload_files) {
         zend::object_set(zobject, known_strings.UploadFiles, nullptr);
@@ -2339,7 +2346,9 @@ bool Client::close(const bool should_be_reset) {
 }
 
 Client::~Client() {
-    close();
+    close(false);
+    // Direct socket closure bypasses reset(); decoder ownership still ends with this Client.
+    release_response_decoder();
     delete body;
     delete tmp_write_buffer;
     delete write_func;

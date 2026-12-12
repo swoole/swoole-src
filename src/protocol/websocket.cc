@@ -16,6 +16,7 @@
 
 #include "swoole_server.h"
 #include "swoole_websocket.h"
+#include "swoole_simd.h"
 
 #include <limits>
 
@@ -29,12 +30,6 @@ namespace swoole {
 namespace websocket {
 static inline uint16_t load_uint16(const char *buf) {
     uint16_t value;
-    memcpy(&value, buf, sizeof(value));
-    return value;
-}
-
-static inline uint32_t load_uint32(const char *buf) {
-    uint32_t value;
     memcpy(&value, buf, sizeof(value));
     return value;
 }
@@ -115,23 +110,6 @@ ssize_t get_package_length(const Protocol *protocol, Socket *conn, PacketLength 
     return get_package_length_impl(pl);
 }
 
-void mask(char *data, size_t len, const char *mask_key) {
-    size_t n = len / 8;
-    uint32_t mask_value = load_uint32(mask_key);
-    uint64_t mask_key64 = ((uint64_t) mask_value << 32) | mask_value;
-    size_t i;
-
-    for (i = 0; i < n; i++) {
-        uint64_t block = load_uint64(data + i * sizeof(uint64_t));
-        block ^= mask_key64;
-        memcpy(data + i * sizeof(uint64_t), &block, sizeof(block));
-    }
-
-    for (i = n * 8; i < len; i++) {
-        data[i] ^= mask_key[i % SW_WEBSOCKET_MASK_LEN];
-    }
-}
-
 bool encode(String *buffer, const char *data, size_t length, uint8_t opcode, uint8_t _flags) {
     if (sw_unlikely(is_control_frame(opcode) &&
                     ((_flags & FLAG_FIN) == 0 || length > SW_WEBSOCKET_CONTROL_FRAME_PAYLOAD_MAX_LEN))) {
@@ -179,7 +157,7 @@ bool encode(String *buffer, const char *data, size_t length, uint8_t opcode, uin
             size_t offset = buffer->length;
             // Warn: buffer may be extended, string pointer will change
             buffer->append(data, length);
-            mask(buffer->str + offset, length, SW_WEBSOCKET_MASK_DATA);
+            simd::websocket_mask(buffer->str + offset, length, SW_WEBSOCKET_MASK_DATA);
         }
     } else {
         if (length > 0 && !(_flags & FLAG_ENCODE_HEADER_ONLY)) {
@@ -254,7 +232,7 @@ bool decode(Frame *frame, char *data, size_t length) {
     }
 
     if (frame->header.MASK && frame->payload_length > 0) {
-        mask(frame->payload, frame->payload_length, frame->mask_key);
+        simd::websocket_mask(frame->payload, frame->payload_length, frame->mask_key);
     }
 
     return true;

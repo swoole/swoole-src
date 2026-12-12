@@ -166,7 +166,6 @@ bool Server::finish_close(SessionId session_id, int flags) const {
     bool call_close = false;
     bool claimed = false;
     int duplicate_error = SW_ERROR_SESSION_CLOSED;
-    String *certificate = nullptr;
     // Claim the session generation and callback together, before releasing the slot for user code.
     sw_spinlock(&conn->lock);
     if (!conn->active || conn->session_id != session_id) {
@@ -194,16 +193,11 @@ bool Server::finish_close(SessionId session_id, int flags) const {
         info.ext_flags = (conn->is_websocket_active() ? CLOSE_CALLBACK_WEBSOCKET : 0) |
                          (conn->http2_stream ? CLOSE_CALLBACK_HTTP2 : 0) |
                          (conn->is_close_active() ? CLOSE_CALLBACK_ACTIVELY : 0);
-        if (conn->ssl_client_cert && conn->ssl_client_cert_pid == swoole_get_worker_pid()) {
-            certificate = conn->ssl_client_cert;
-            conn->ssl_client_cert = nullptr;
-        }
     }
     if (!claimed && conn->is_close_callback_dispatching()) {
         duplicate_error = SW_ERROR_SESSION_CLOSING;
     }
     sw_spinlock_release(&conn->lock);
-    delete certificate;
     if (!claimed) {
         if (flags & (CLOSE_RESET | CLOSE_ABORT)) {
             return factory_->finish(&close_event);

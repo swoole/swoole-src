@@ -38,7 +38,8 @@ using swoole::Reactor;
 using swoole::network::Socket;
 using zend::known_strings;
 
-static std::unordered_map<swSocketFd, Socket *> event_socket_map;
+// Every thread has its own reactor, so the descriptors registered with it are per thread as well.
+static SW_THREAD_LOCAL std::unordered_map<swSocketFd, Socket *> event_socket_map;
 
 zend_class_entry *swoole_event_ce;
 static zend_object_handlers swoole_event_handlers;
@@ -54,6 +55,7 @@ static int event_writable_callback(Reactor *reactor, Event *event);
 static int event_error_callback(Reactor *reactor, Event *event);
 static void event_defer_callback(void *data);
 static void event_cycle_callback(void *data);
+static void event_release_reactor_resources(void *data);
 
 SW_EXTERN_C_BEGIN
 static PHP_FUNCTION(swoole_event_add);
@@ -142,13 +144,34 @@ static void event_object_free(void *data) {
     efree(peo);
 }
 
+// The reactor can be freed while user descriptors are still registered (Event::wait() returned after
+// Event::exit()). They belong to this layer, so release them with it; otherwise they leak and the stale
+// map entry makes Event::add() on the same descriptor fail later.
+static void event_release_reactor_resources(void *data) {
+    // Freeing a callback can run a user destructor that calls back into Event::*; empty the map first so
+    // that code can neither find a socket freed below nor modify the container being iterated.
+    std::unordered_map<swSocketFd, Socket *> sockets;
+    sockets.swap(event_socket_map);
+    for (const auto &entry : sockets) {
+        Socket *socket = entry.second;
+        auto *peo = static_cast<EventObject *>(socket->object);
+        socket->object = nullptr;
+        if (peo) {
+            event_object_free(peo);
+        }
+        // The descriptor belongs to the user's stream or socket object.
+        socket->fd = SW_BAD_SOCKET;
+        socket->free();
+    }
+}
+
 static int event_remove_socket(Socket *socket, bool defer_object_free) {
     auto *peo = static_cast<EventObject *>(socket->object);
     socket->object = nullptr;
 
     if (peo) {
         if (defer_object_free) {
-            swoole_event_defer(event_object_free, peo);
+            swoole_event_defer(event_object_free, peo, event_object_free);
         } else {
             event_object_free(peo);
         }
@@ -432,6 +455,8 @@ static void event_check_reactor() {
         swoole_event_set_handler(SW_FD_USER, SW_EVENT_READ, event_readable_callback);
         swoole_event_set_handler(SW_FD_USER, SW_EVENT_WRITE, event_writable_callback);
         swoole_event_set_handler(SW_FD_USER, SW_EVENT_ERROR, event_error_callback);
+        // Once per reactor, and only for reactors that are used through Event::*.
+        sw_reactor()->add_destroy_callback(event_release_reactor_resources);
     }
 }
 
@@ -712,9 +737,8 @@ static PHP_FUNCTION(swoole_event_cycle) {
         if (defer_task->callback == nullptr) {
             RETURN_FALSE;
         } else {
-            swoole_event_defer(sw_callable_free, defer_task->data);
-            defer_task->callback = nullptr;
-            defer_task->data = nullptr;
+            swoole_event_defer(sw_callable_free, defer_task->data, sw_callable_free);
+            *defer_task = {};
         }
     } else {
         auto callback = sw_callable_create(zcallback);
@@ -722,10 +746,9 @@ static PHP_FUNCTION(swoole_event_cycle) {
             RETURN_FALSE;
         }
         if (defer_task->data != nullptr) {
-            swoole_event_defer(sw_callable_free, defer_task->data);
+            swoole_event_defer(sw_callable_free, defer_task->data, sw_callable_free);
         }
-        defer_task->callback = event_cycle_callback;
-        defer_task->data = callback;
+        *defer_task = {event_cycle_callback, callback, sw_callable_free};
     }
 
     RETURN_TRUE;

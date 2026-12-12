@@ -9,6 +9,21 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -g")
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -g")
 
+include(CheckCSourceCompiles)
+include(CheckCXXSourceCompiles)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_x86_simd.c" SWOOLE_X86_SIMD_PROBE)
+check_c_source_compiles("${SWOOLE_X86_SIMD_PROBE}" SWOOLE_C_X86_TARGET_INTRINSICS)
+check_cxx_source_compiles("${SWOOLE_X86_SIMD_PROBE}" SWOOLE_CXX_X86_TARGET_INTRINSICS)
+if (SWOOLE_C_X86_TARGET_INTRINSICS AND SWOOLE_CXX_X86_TARGET_INTRINSICS)
+    add_definitions(-DSW_HAVE_X86_TARGET_INTRINSICS=1)
+endif()
+
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_crc32c_intrinsics.cc" SWOOLE_CRC32C_PROBE)
+check_cxx_source_compiles("${SWOOLE_CRC32C_PROBE}" SWOOLE_CXX_CRC32C_INTRINSICS)
+if (SWOOLE_CXX_CRC32C_INTRINSICS)
+    add_definitions(-DSW_HAVE_CRC32C_INTRINSICS=1)
+endif()
+
 file(READ ./config.h SWOOLE_CONFIG_FILE)
 
 set(CMAKE_MACOSX_RPATH 1)
@@ -69,6 +84,7 @@ file(GLOB_RECURSE SRC_LIST FOLLOW_SYMLINKS src/*.c src/*.cc
             thirdparty/llhttp/api.c
             thirdparty/llhttp/http.c
             thirdparty/llhttp/llhttp.c
+            thirdparty/llhttp/simd.c
         	thirdparty/multipart_parser.c
 )
 file(GLOB_RECURSE HEAD_FILES FOLLOW_SYMLINKS include/*.h)

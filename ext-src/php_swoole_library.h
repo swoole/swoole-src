@@ -14,7 +14,7 @@
   +----------------------------------------------------------------------+
  */
 
-/* $Id: a3400fdb4ab6f661fc5c6944acc5c7ad8aeec04a */
+/* $Id: c06bb36c1b2ef67124f1b1d5dfd1d573165540a5 */
 
 #ifndef SWOOLE_LIBRARY_H
 #define SWOOLE_LIBRARY_H
@@ -2352,7 +2352,7 @@ static const char* swoole_library_source_core_coroutine_http_functions =
     "        throw new Exception('failed to curl_init');\n"
     "    }\n"
     "    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);\n"
-    "    curl_setopt($ch, CURLOPT_CUSTOMREQUEST, strtoupper($method));\n"
+    "    curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);\n"
     "    $responseHeaderLines = [];\n"
     "    curl_setopt($ch, CURLOPT_HEADERFUNCTION, static function ($ch, string $header) use (&$responseHeaderLines): int {\n"
     "        $responseHeaderLines[] = $header;\n"

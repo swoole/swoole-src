@@ -1,0 +1,46 @@
+--TEST--
+swoole_thread: an event loop finished in one thread keeps the descriptors of another thread
+--SKIPIF--
+<?php
+require __DIR__ . '/../include/skipif.inc';
+skip_if_nts();
+?>
+--FILE--
+<?php
+require __DIR__ . '/../include/bootstrap.php';
+require __DIR__ . '/../include/api/event_tcp_pair.php';
+
+use Swoole\Event;
+use Swoole\Thread;
+use function SwooleTest\event_tcp_pair;
+
+if (empty(Thread::getArguments())) {
+    [$a, $b] = event_tcp_pair();
+    Assert::notSame(Event::add($a, function ($stream) {
+        echo fread($stream, 16), "\n";
+        Event::del($stream);
+    }), false);
+
+    // Each thread leaves a registered descriptor on a loop that ends, which frees its reactor.
+    for ($i = 0; $i < 4; $i++) {
+        (new Thread(__FILE__, $i))->join();
+    }
+
+    Assert::true(Event::isset($a), 'the main thread registration must survive');
+    fwrite($b, 'MAIN');
+    Event::wait();
+    echo "DONE\n";
+} else {
+    [$c, $d] = event_tcp_pair();
+    Assert::notSame(Event::add($c, function () {}), false);
+    Assert::true(Event::cycle(function () {}));
+    Event::defer(function () {
+        Event::exit();
+    });
+    Event::wait();
+    Assert::false(Event::isset($c), 'the registration ends with the loop of its own thread');
+}
+?>
+--EXPECT--
+MAIN
+DONE
