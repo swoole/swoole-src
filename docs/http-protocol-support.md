@@ -202,6 +202,22 @@ CONNECT requests omit `:path` and `:scheme` and use `:authority` for the target.
 [RFC 9113 §8.1.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1.1),
 [RFC 9110 §9.3.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.6)
 
+### Server request length validation
+
+On `master`, HTTP/2 servers compare Content-Length with the total DATA content
+bytes, excluding padding. Excess content resets the stream immediately; a
+short body resets it when END_STREAM arrives, including through trailers or
+CONTINUATION. These malformed requests do not reach the application handler.
+The reset uses PROTOCOL_ERROR and leaves other streams usable.
+
+Repeated declarations must agree numerically. Conflicting header blocks are
+fully HPACK-decoded before rejection to preserve compression state. A declared
+length above the configured body limit retains the existing HTTP 413 response.
+Content-Length received in trailers is stored separately in
+`Swoole\Http\Request::$trailer`; it cannot replace an initial declaration or
+affect body length validation.
+[RFC 9113 §8.1.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1.1)
+
 ### Request trailers
 
 On `master`, HTTP/2 request trailers are available through
