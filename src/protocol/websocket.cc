@@ -288,6 +288,17 @@ int dispatch_frame(const Protocol *proto, Socket *_socket, const RecvData *rdata
         return SW_ERR;
     }
 
+    if (sw_unlikely(!ws.has_valid_header(conn->websocket_compression))) {
+        swoole_warning("invalid websocket frame[opcode=%u, rsv1=%u, rsv2=%u, rsv3=%u]. remote_addr=%s:%d",
+                       ws.header.OPCODE,
+                       ws.header.RSV1,
+                       ws.header.RSV2,
+                       ws.header.RSV3,
+                       conn->info.get_addr(),
+                       conn->info.get_port());
+        return SW_ERR;
+    }
+
     String *frame_buffer;
     int frame_length;
     ListenPort *port;
@@ -326,15 +337,15 @@ int dispatch_frame(const Protocol *proto, Socket *_socket, const RecvData *rdata
 
     case OPCODE_TEXT:
     case OPCODE_BINARY: {
+        if (sw_unlikely(conn->websocket_buffer)) {
+            swoole_warning("merging incomplete frame, bad request. remote_addr=%s:%d",
+                           conn->info.get_addr(),
+                           conn->info.get_port());
+            return SW_ERR;
+        }
         offset = length - ws.payload_length;
         uint16_t ext_flags = get_ext_flags(ws.header.OPCODE, ws.get_flags());
         if (!ws.header.FIN) {
-            if (conn->websocket_buffer) {
-                swoole_warning("merging incomplete frame, bad request. remote_addr=%s:%d",
-                               conn->info.get_addr(),
-                               conn->info.get_port());
-                return SW_ERR;
-            }
             conn->websocket_buffer = new String(data + offset, length - offset);
             conn->websocket_buffer->offset = ext_flags;
         } else {

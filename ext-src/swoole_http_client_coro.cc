@@ -559,16 +559,7 @@ static int http_parser_on_header_value(llhttp_t *parser, const char *at, size_t 
             http->websocket = true;
         }
         /* TODO: protocol error? */
-    }
-#ifdef SW_HAVE_ZLIB
-    else if (http->websocket && http->websocket_settings.compression &&
-             SW_STREQ(header_name, header_len, "sec-websocket-extensions")) {
-        if (swoole_strncasestr(at, length, SW_STRL("permessage-deflate"))) {
-            http->accept_websocket_compression = true;
-        }
-    }
-#endif
-    else if (SW_STREQ(header_name, header_len, "set-cookie")) {
+    } else if (SW_STREQ(header_name, header_len, "set-cookie")) {
         zval *zcookies = zend::object_array(zobject, known_strings.Cookies);
         zval *zset_cookie_headers = zend::object_array(zobject, ZEND_STRL("set_cookie_headers"));
         SEPARATE_ARRAY(zcookies);
@@ -2144,6 +2135,16 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
             close();
             return false;
         }
+#ifdef SW_HAVE_ZLIB
+        // Sec-WebSocket-Extensions can precede Upgrade in the 101 response.
+        if (websocket_settings.compression) {
+            const auto *headers = zend::object_get(zobject, known_strings.Headers);
+            const auto *extensions = zend::array_get(headers, known_strings.SecWebSocketExtensions);
+            accept_websocket_compression =
+                extensions && ZVAL_IS_STRING(extensions) &&
+                WebSocket::has_permessage_deflate(Z_STRVAL_P(extensions), Z_STRLEN_P(extensions));
+        }
+#endif
         socket->open_length_check = true;
         socket->protocol.package_length_size = SW_WEBSOCKET_HEADER_LEN;
         socket->protocol.package_length_offset = 0;
@@ -2161,7 +2162,8 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
 }
 
 void Client::recv_websocket_frame(zval *return_value, double timeout) {
-    WebSocket::recv_frame(websocket_settings, continue_frame_buffer, socket, return_value, timeout);
+    WebSocket::recv_frame(
+        websocket_settings, accept_websocket_compression, continue_frame_buffer, socket, return_value, timeout);
     if (ZVAL_IS_EMPTY_STRING(return_value)) {
         close();
         return;
@@ -2175,6 +2177,11 @@ void Client::recv_websocket_frame(zval *return_value, double timeout) {
         return;
     }
     if (sw_unlikely(ZVAL_IS_NULL(return_value))) {
+        // Protocol error: fail the connection so no later frame is processed. close() clears the last error.
+        const int error = swoole_get_last_error();
+        continue_frame_buffer.reset();
+        close();
+        swoole_set_last_error(error);
         ZVAL_FALSE(return_value);
     }
 }

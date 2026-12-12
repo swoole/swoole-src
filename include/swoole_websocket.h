@@ -103,6 +103,8 @@ struct Frame {
     bool compressed() const {
         return header.RSV1;
     }
+
+    bool has_valid_header(bool compression_negotiated) const;
 };
 
 #define WEBSOCKET_VERSION 13
@@ -141,6 +143,17 @@ static inline uint16_t parse_close_code(const char *payload) {
 
 static inline bool is_control_frame(uchar opcode) {
     return opcode == OPCODE_CLOSE || opcode == OPCODE_PING || opcode == OPCODE_PONG;
+}
+
+// RFC 6455 §5.2 and RFC 7692 §6.1. Only the first data fragment can signal compression.
+inline bool Frame::has_valid_header(bool compression_negotiated) const {
+    if (header.RSV2 || header.RSV3) {
+        return false;
+    }
+    if (header.OPCODE == OPCODE_TEXT || header.OPCODE == OPCODE_BINARY) {
+        return !header.RSV1 || compression_negotiated;
+    }
+    return !header.RSV1 && (header.OPCODE == OPCODE_CONTINUATION || is_control_frame(header.OPCODE));
 }
 
 static inline uint16_t get_ext_flags(uchar opcode, uchar flags) {
