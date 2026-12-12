@@ -46,6 +46,11 @@ function ssh2t_writes_remote()
     }
 }
 
+function ssh2t_needs_fsync_error_path()
+{
+    skip('TEST_SSH2_FSYNC_ERROR_PATH is not set', !TEST_SSH2_FSYNC_ERROR_PATH);
+}
+
 function ssh2t_needs_truncated_scp()
 {
     skip('Truncated SCP fixture is not configured',

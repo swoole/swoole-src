@@ -108,6 +108,8 @@
 #undef libssh2_sftp_fstat
 #define libssh2_sftp_fstat(handle, attrs) SSH2_ASYNC_CALL(session, libssh2_sftp_fstat_ex, handle, attrs, 0)
 
+#define libssh2_sftp_fsync(handle) SSH2_ASYNC_CALL(session, libssh2_sftp_fsync, handle)
+
 #define libssh2_sftp_stat_ex(sftp, path, path_len, stat_type, attrs)                                                   \
     SSH2_ASYNC_CALL(session, libssh2_sftp_stat_ex, sftp, path, path_len, stat_type, attrs)
 
