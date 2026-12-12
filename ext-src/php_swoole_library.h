@@ -14,7 +14,7 @@
   +----------------------------------------------------------------------+
  */
 
-/* $Id: c06bb36c1b2ef67124f1b1d5dfd1d573165540a5 */
+/* $Id: 90e7aaffd71e563919a69103ca231fd3e4e8dd4a */
 
 #ifndef SWOOLE_LIBRARY_H
 #define SWOOLE_LIBRARY_H
@@ -542,6 +542,8 @@ static const char* swoole_library_source_core_constant =
     "    public const OPTION_HTTP_PARSE_FILES = 'http_parse_files';\n"
     "\n"
     "    public const OPTION_HTTP_COMPRESSION_LEVEL = 'http_compression_level';\n"
+    "\n"
+    "    public const OPTION_HTTP_COMPRESSION_PREFERRED = 'http_compression_preferred';\n"
     "\n"
     "    public const OPTION_COMPRESSION_LEVEL = 'compression_level';\n"
     "\n"
@@ -9847,6 +9849,7 @@ static const char* swoole_library_source_core_server_helper =
     "        Constant::OPTION_HTTP_PARSE_FILES            => true,\n"
     "        Constant::OPTION_HTTP_COMPRESSION            => true,\n"
     "        Constant::OPTION_HTTP_COMPRESSION_LEVEL      => true,\n"
+    "        Constant::OPTION_HTTP_COMPRESSION_PREFERRED  => true,\n"
     "        Constant::OPTION_COMPRESSION_LEVEL           => true,\n"
     "        Constant::OPTION_HTTP_GZIP_LEVEL             => true,\n"
     "        Constant::OPTION_HTTP_COMPRESSION_MIN_LENGTH => true,\n"

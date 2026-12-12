@@ -2497,6 +2497,16 @@ static PHP_METHOD(swoole_server, set) try {
             serv->compression_min_length = SW_MIN(v, UINT32_MAX);
         }
     }
+    if (swoole::get_setting(vht, "http_compression_preferred", ztmp)) {
+        zend_long v = zend::setting::get_long(ztmp);
+        if (!php_swoole_http_compression_method_is_supported(v)) {
+            php_swoole_throw_setting_exception("Invalid http_compression_preferred: expected NONE or a supported HTTP "
+                                               "compression method, got " ZEND_LONG_FMT,
+                                               v);
+            RETURN_THROWS();
+        }
+        serv->http_compression_preferred = static_cast<uint8_t>(v);
+    }
 #endif
 
 #ifdef SW_HAVE_ZLIB

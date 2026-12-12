@@ -1126,13 +1126,14 @@ void HttpContext::set_compression_method(const char *accept_encoding, size_t len
         item = comma ? comma + 1 : end;
     }
 
-    // Explicit exclusions override '*'. Preserve the existing server preference for equal weights.
+    // Explicit exclusions override '*'. The configured preference only breaks ties between acceptable codings.
     int best_quality = identity;
     accept_compression = 0;
     compression_method = HTTP_COMPRESS_NONE;
     for (const auto &coding : codings) {
         const int quality = coding.quality >= 0 ? coding.quality : wildcard;
-        if (quality > best_quality) {
+        if (quality > best_quality ||
+            (accept_compression && quality == best_quality && compression_preferred == coding.method)) {
             best_quality = quality;
             accept_compression = 1;
             compression_method = coding.method;

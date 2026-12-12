@@ -255,6 +255,7 @@ void HttpContext::init(Server *serv) {
 #ifdef SW_HAVE_COMPRESSION
     enable_compression = serv->http_compression;
     compression_level = serv->http_compression_level;
+    compression_preferred = static_cast<swHttpCompressMethod>(serv->http_compression_preferred);
     compression_min_length = serv->compression_min_length;
     compression_types = serv->http_compression_types;
 #endif
@@ -279,6 +280,7 @@ void HttpContext::copy(const HttpContext *ctx) {
 #ifdef SW_HAVE_COMPRESSION
     enable_compression = ctx->enable_compression;
     compression_level = ctx->compression_level;
+    compression_preferred = ctx->compression_preferred;
     compression_min_length = ctx->compression_min_length;
     compression_types = ctx->compression_types;
 #endif

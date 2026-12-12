@@ -78,6 +78,7 @@ class HttpServer {
     char *upload_tmp_dir;
 #ifdef SW_HAVE_COMPRESSION
     uint8_t compression_level;
+    swHttpCompressMethod compression_preferred = HTTP_COMPRESS_NONE;
     uint32_t compression_min_length;
     std::shared_ptr<std::unordered_set<std::string>> compression_types = nullptr;
 #endif
@@ -160,6 +161,7 @@ class HttpServer {
 #ifdef SW_HAVE_COMPRESSION
         ctx->enable_compression = compression;
         ctx->compression_level = compression_level;
+        ctx->compression_preferred = compression_preferred;
         ctx->compression_min_length = compression_min_length;
         ctx->compression_types = compression_types;
 #endif
@@ -534,6 +536,16 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
         } else {
             hs->compression_min_length = SW_MIN(v, UINT32_MAX);
         }
+    }
+    if (swoole::get_setting(vht, "http_compression_preferred", ztmp)) {
+        zend_long v = zend::setting::get_long(ztmp);
+        if (!php_swoole_http_compression_method_is_supported(v)) {
+            php_swoole_throw_setting_exception("Invalid http_compression_preferred: expected NONE or a supported HTTP "
+                                               "compression method, got " ZEND_LONG_FMT,
+                                               v);
+            RETURN_THROWS();
+        }
+        hs->compression_preferred = static_cast<swHttpCompressMethod>(v);
     }
     if (swoole::get_setting(vht, "http_compression_types", ztmp) ||
         swoole::get_setting(vht, "compression_types", ztmp)) {
