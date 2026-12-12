@@ -293,6 +293,14 @@ function ssh2_sftp_stat($sftp, string $path) {}
 function ssh2_sftp_lstat($sftp, string $path) {}
 
 /**
+ * List a directory with each entry's attributes
+ * @param resource $sftp The SSH2 SFTP resource
+ * @param string $dirname The directory to list
+ * @return array|false Returns arrays of file stats keyed by entry name, or false on failure
+ */
+function ssh2_sftp_scandir($sftp, string $dirname): array|false {}
+
+/**
  * Create a symlink
  * @param resource $sftp The SSH2 SFTP resource
  * @param string $target The target path

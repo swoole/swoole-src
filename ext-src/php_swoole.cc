@@ -220,6 +220,7 @@ const zend_function_entry swoole_functions[] = {
 	ZEND_FE(ssh2_sftp_chmod, arginfo_ssh2_sftp_chmod)
 	ZEND_FE(ssh2_sftp_stat, arginfo_ssh2_sftp_stat)
 	ZEND_FE(ssh2_sftp_lstat, arginfo_ssh2_sftp_lstat)
+	ZEND_FE(ssh2_sftp_scandir, arginfo_ssh2_sftp_scandir)
 	ZEND_FE(ssh2_sftp_symlink, arginfo_ssh2_sftp_symlink)
 	ZEND_FE(ssh2_sftp_readlink, arginfo_ssh2_sftp_readlink)
 	ZEND_FE(ssh2_sftp_realpath, arginfo_ssh2_sftp_realpath)
