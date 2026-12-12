@@ -283,6 +283,7 @@ struct Context {
     }
 
 #ifdef SW_HAVE_COMPRESSION
+    int get_compression_level() const;
     void set_compression_method(const char *accept_encoding, size_t length);
     const char *get_content_encoding() const;
     bool compress(const char *data, size_t length);

@@ -677,6 +677,36 @@ void php_brotli_free(void *opaque, void *address) {
 #endif
 
 #ifdef SW_HAVE_COMPRESSION
+int HttpContext::get_compression_level() const {
+    switch (compression_method) {
+#ifdef SW_HAVE_BROTLI
+    case HTTP_COMPRESS_BR:
+        if (compression_level > BROTLI_MAX_QUALITY) {
+            return BROTLI_DEFAULT_QUALITY;
+        }
+        break;
+#endif
+#ifdef SW_HAVE_ZLIB
+    case HTTP_COMPRESS_GZIP:
+    case HTTP_COMPRESS_DEFLATE:
+        if (compression_level == Z_NO_COMPRESSION || compression_level > Z_BEST_COMPRESSION) {
+            return Z_DEFAULT_COMPRESSION;
+        }
+        break;
+#endif
+#ifdef SW_HAVE_ZSTD
+    case HTTP_COMPRESS_ZSTD:
+        if (compression_level == 0 || compression_level > ZSTD_maxCLevel()) {
+            return ZSTD_CLEVEL_DEFAULT;
+        }
+        break;
+#endif
+    default:
+        break;
+    }
+    return compression_level;
+}
+
 bool HttpContext::compress(const char *data, size_t length) {
 #ifdef SW_HAVE_ZLIB
     int encoding;
@@ -685,6 +715,9 @@ bool HttpContext::compress(const char *data, size_t length) {
     if (!accept_compression || length < compression_min_length) {
         return false;
     }
+
+    // Keep the configured level intact across repeated encoding negotiation.
+    const int level = get_compression_level();
 
     if (false) {
         return false;
@@ -699,12 +732,6 @@ bool HttpContext::compress(const char *data, size_t length) {
 #endif
 #ifdef SW_HAVE_BROTLI
     else if (compression_method == HTTP_COMPRESS_BR) {
-        if (compression_level < BROTLI_MIN_QUALITY) {
-            compression_level = BROTLI_MIN_QUALITY;
-        } else if (compression_level > BROTLI_MAX_QUALITY) {
-            compression_level = BROTLI_MAX_QUALITY;
-        }
-
         size_t memory_size = BrotliEncoderMaxCompressedSize(length);
         zlib_buffer = std::make_shared<String>(memory_size);
 
@@ -713,7 +740,7 @@ bool HttpContext::compress(const char *data, size_t length) {
         size_t encoded_size = zlib_buffer->size;
         auto *encoded_buffer = reinterpret_cast<uint8_t *>(zlib_buffer->str);
 
-        if (BROTLI_TRUE != BrotliEncoderCompress(compression_level,
+        if (BROTLI_TRUE != BrotliEncoderCompress(level,
                                                  BROTLI_DEFAULT_WINDOW,
                                                  BROTLI_DEFAULT_MODE,
                                                  input_size,
@@ -731,17 +758,10 @@ bool HttpContext::compress(const char *data, size_t length) {
 #endif
 #ifdef SW_HAVE_ZSTD
     else if (compression_method == HTTP_COMPRESS_ZSTD) {
-        int zstd_compress_level = compression_level;
-        int zstd_max_level = ZSTD_maxCLevel();
-        int zstd_min_level = ZSTD_minCLevel();
-        zstd_compress_level = (zstd_compress_level > zstd_max_level)
-                                  ? zstd_max_level
-                                  : (zstd_compress_level < zstd_min_level ? zstd_min_level : zstd_compress_level);
-
         size_t compress_size = ZSTD_compressBound(length);
         zlib_buffer = std::make_shared<String>(compress_size);
         size_t zstd_compress_result =
-            ZSTD_compress((void *) zlib_buffer->str, compress_size, (void *) data, length, zstd_compress_level);
+            ZSTD_compress((void *) zlib_buffer->str, compress_size, (void *) data, length, level);
 
         if (ZSTD_isError(zstd_compress_result)) {
             swoole_warning("ZSTD_compress() failed, Error: [%s]", ZSTD_getErrorName(zstd_compress_result));
@@ -758,15 +778,7 @@ bool HttpContext::compress(const char *data, size_t length) {
         return false;
     }
 #ifdef SW_HAVE_ZLIB
-    if (compression_level < Z_NO_COMPRESSION) {
-        compression_level = Z_DEFAULT_COMPRESSION;
-    } else if (compression_level == Z_NO_COMPRESSION) {
-        compression_level = Z_BEST_SPEED;
-    } else if (compression_level > Z_BEST_COMPRESSION) {
-        compression_level = Z_BEST_COMPRESSION;
-    }
-
-    size_t memory_size = ((size_t) ((double) length * (double) 1.015)) + 10 + 8 + 4 + 1;
+    size_t memory_size = ((size_t)((double) length * (double) 1.015)) + 10 + 8 + 4 + 1;
     zlib_buffer = std::make_shared<String>(memory_size);
 
     z_stream zstream = {};
@@ -774,8 +786,7 @@ bool HttpContext::compress(const char *data, size_t length) {
     zstream.zalloc = php_zlib_alloc;
     zstream.zfree = php_zlib_free;
 
-    int status =
-        deflateInit2(&zstream, compression_level, Z_DEFLATED, encoding, SW_ZLIB_DEF_MEM_LEVEL, Z_DEFAULT_STRATEGY);
+    int status = deflateInit2(&zstream, level, Z_DEFLATED, encoding, SW_ZLIB_DEF_MEM_LEVEL, Z_DEFAULT_STRATEGY);
     if (status != Z_OK) {
         swoole_warning("deflateInit2() failed, Error: [%d]", status);
         return false;
