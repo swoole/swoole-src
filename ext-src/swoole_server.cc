@@ -2479,8 +2479,8 @@ static PHP_METHOD(swoole_server, set) try {
     if (swoole::get_setting(vht, "http_compression_level", ztmp) ||
         swoole::get_setting(vht, "compression_level", ztmp) || swoole::get_setting(vht, "http_gzip_level", ztmp)) {
         zend_long level = zend::setting::get_long(ztmp);
-        if (level > UINT8_MAX) {
-            level = UINT8_MAX;
+        if (level > INT8_MAX) {
+            level = INT8_MAX;
         } else if (level < 0) {
             level = 0;
         }
