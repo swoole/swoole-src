@@ -1374,6 +1374,86 @@ TEST(reactor, priority_idle_task) {
     reactor_test_func(&reactor);
 }
 
+TEST(reactor, defer_callback_reset_is_idempotent_and_reentrant) {
+    struct State {
+        DeferCallback *task;
+        int released = 0;
+    };
+    DeferCallback task{};
+    State state{&task};
+    task.callback = [](void *) { ADD_FAILURE() << "reset must not execute the callback"; };
+    task.data = &state;
+    task.discard = [](void *data) {
+        auto *state = static_cast<State *>(data);
+        EXPECT_FALSE(state->task->callback);
+        EXPECT_EQ(state->task->data, nullptr);
+        EXPECT_EQ(state->task->discard, nullptr);
+        state->released++;
+        state->task->reset();
+    };
+
+    task.reset();
+    EXPECT_EQ(state.released, 1);
+    EXPECT_FALSE(task.callback);
+    EXPECT_EQ(task.data, nullptr);
+    EXPECT_EQ(task.discard, nullptr);
+    task.reset();
+    EXPECT_EQ(state.released, 1);
+}
+
+TEST(reactor, defer_callback_reset_handles_empty_and_unowned_data) {
+    DeferCallback empty{};
+    EXPECT_NO_THROW(empty.reset());
+    EXPECT_FALSE(empty.callback);
+    EXPECT_EQ(empty.data, nullptr);
+    EXPECT_EQ(empty.discard, nullptr);
+
+    int data = 42;
+    DeferCallback unowned{[](void *) {}, &data, nullptr};
+    unowned.reset();
+    EXPECT_EQ(data, 42);
+    EXPECT_FALSE(unowned.callback);
+    EXPECT_EQ(unowned.data, nullptr);
+    EXPECT_EQ(unowned.discard, nullptr);
+
+    DeferCallback missing_data{
+        [](void *) {}, nullptr, [](void *) { ADD_FAILURE() << "null data must not be discarded"; }};
+    missing_data.reset();
+    EXPECT_FALSE(missing_data.callback);
+    EXPECT_EQ(missing_data.data, nullptr);
+    EXPECT_EQ(missing_data.discard, nullptr);
+}
+
+TEST(reactor, cycle_discard_observes_empty_slot_during_destruction) {
+    struct State {
+        Reactor *reactor;
+        DeferCallback *task;
+        int *released;
+    };
+    int released = 0;
+    State idle{};
+    State future{};
+    {
+        Reactor reactor(16, Reactor::TYPE_POLL);
+        ASSERT_TRUE(reactor.ready());
+        idle = {&reactor, &reactor.idle_task, &released};
+        future = {&reactor, &reactor.future_task, &released};
+        const auto discard = [](void *data) {
+            auto *state = static_cast<State *>(data);
+            EXPECT_TRUE(state->reactor->is_destroying());
+            EXPECT_TRUE(state->reactor->destroyed);
+            EXPECT_FALSE(state->task->callback);
+            EXPECT_EQ(state->task->data, nullptr);
+            EXPECT_EQ(state->task->discard, nullptr);
+            ++*state->released;
+            state->task->reset();
+        };
+        reactor.idle_task = {[](void *) { ADD_FAILURE() << "idle task must not run"; }, &idle, discard};
+        reactor.future_task = {[](void *) { ADD_FAILURE() << "future task must not run"; }, &future, discard};
+    }
+    EXPECT_EQ(released, 2);
+}
+
 TEST(reactor, installed_cycle_tasks_are_discarded_on_destroy) {
     int released = 0;
     const auto discard = [](void *data) { ++*static_cast<int *>(data); };
