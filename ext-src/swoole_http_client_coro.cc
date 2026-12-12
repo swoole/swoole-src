@@ -249,6 +249,19 @@ class Client {
         return true;
     }
 
+    // Request-line, header and multipart part-header fields are written verbatim; a CR, LF or NUL in a
+    // caller-supplied value would inject extra header lines into the request (request splitting).
+    bool field_is_safe(const char *what, const char *value, size_t length) {
+        if (sw_unlikely(memchr(value, '\r', length) || memchr(value, '\n', length) || memchr(value, '\0', length))) {
+            zend_throw_exception_ex(swoole_http_client_coro_exception_ce,
+                                    SW_ERROR_INVALID_PARAMS,
+                                    "HTTP %s must not contain CR, LF or NUL bytes",
+                                    what);
+            return false;
+        }
+        return true;
+    }
+
     bool header_too_large(String *buffer) {
         if (sw_unlikely(buffer->length > SW_HTTP_HEADER_MAX_SIZE)) {
             zend_throw_exception_ex(
@@ -1468,6 +1481,9 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
             str_method = zmethod;
             _method = str_method.val();
             method_len = str_method.len();
+            if (!field_is_safe("request method", _method, method_len)) {
+                return false;
+            }
         } else {
             _method = zbody ? "POST" : "GET";
             method_len = strlen(_method);
@@ -1478,6 +1494,10 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
     }
 
     // ============ path & proxy ============
+    if (!field_is_safe("request path", path.c_str(), path.length()) ||
+        (str_host.get() && !field_is_safe("Host header", str_host.val(), str_host.len()))) {
+        return false;
+    }
     bool require_proxy_authentication = false;
     if (socket->http_proxy && !socket->ssl_is_enable()) {
         const static char *pre = "http://";
@@ -1556,6 +1576,10 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
             }
 
             zend::String str_value(zvalue);
+            if (!field_is_safe("header name", key, keylen) ||
+                !field_is_safe("header value", str_value.val(), str_value.len())) {
+                return false;
+            }
             add_headers(buffer, key, keylen, str_value.val(), str_value.len());
 
             if (SW_STRCASEEQ(key, keylen, "Connection")) {
@@ -1608,6 +1632,9 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
             if (keylen + str_value.len() + 1 > SW_HTTP_COOKIE_MAX_SIZE) {
                 zend_throw_exception_ex(
                     swoole_http_client_coro_exception_ce, SW_ERROR_INVALID_PARAMS, "HTTP cookie header is too large");
+                return false;
+            }
+            if (!field_is_safe("cookie name", key, keylen)) {
                 return false;
             }
             buffer->append(key, keylen);
@@ -1706,6 +1733,9 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
                     continue;
                 }
                 zend::String str_value(zvalue);
+                if (!field_is_safe("multipart field name", key, keylen)) {
+                    return false;
+                }
                 n = header_buf.format(
                     SW_HTTP_FORM_RAW_DATA_FMT, (int) (sizeof(boundary_str) - 1), boundary_str, keylen, key);
                 buffer->append(header_buf.str, n);
@@ -1754,6 +1784,11 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
                 }
                 if (!((ztype = zend::array_get(zvalue, known_strings.Type)))) {
                     continue;
+                }
+                if (!field_is_safe("multipart field name", Z_STRVAL_P(zname), Z_STRLEN_P(zname)) ||
+                    !field_is_safe("multipart filename", Z_STRVAL_P(zfilename), Z_STRLEN_P(zfilename)) ||
+                    !field_is_safe("multipart content type", Z_STRVAL_P(ztype), Z_STRLEN_P(ztype))) {
+                    return false;
                 }
                 /**
                  * part header
