@@ -213,7 +213,9 @@ The reset uses PROTOCOL_ERROR and leaves other streams usable.
 Repeated declarations must agree numerically. Conflicting header blocks are
 fully HPACK-decoded before rejection to preserve compression state. A declared
 length above the configured body limit retains the existing HTTP 413 response.
-Trailers cannot supply Content-Length, even if it matches the initial value.
+Content-Length received in trailers is stored separately in
+`Swoole\Http\Request::$trailer`; it cannot replace an initial declaration or
+affect body length validation.
 [RFC 9113 §8.1.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1.1)
 
 ### Request trailers

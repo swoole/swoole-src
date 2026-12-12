@@ -32,8 +32,18 @@ $pm->parentFunc = function () use ($pm) {
         'short body ends at trailers' => ['headers' => $cl('17'), 'trailer' => $tail, 'reset' => true],
         'matching body ends at CONTINUATION' => ['trailer' => $tail, 'continued' => true],
         'short body ends at CONTINUATION' => ['headers' => $cl('17'), 'trailer' => $tail, 'continued' => true, 'reset' => true],
-        'trailer length without initial declaration' => ['headers' => '', 'trailer' => $cl('5'), 'reset' => true],
-        'matching trailer length is still forbidden' => ['trailer' => $cl('5'), 'reset' => true],
+        'trailer cannot introduce a length declaration' => [
+            'headers' => '', 'trailer' => $cl('17'), 'trailer_fields' => ['content-length' => '17'], 'initial_length' => null,
+        ],
+        'matching trailer length stays separate' => [
+            'trailer' => $cl('5'), 'trailer_fields' => ['content-length' => '5'], 'initial_length' => '5',
+        ],
+        'conflicting trailer cannot replace initial length' => [
+            'trailer' => $cl('17'), 'trailer_fields' => ['content-length' => '17'], 'initial_length' => '5',
+        ],
+        'trailer cannot repair a short declared body' => [
+            'headers' => $cl('17'), 'trailer' => $cl('5'), 'continued' => true, 'reset' => true,
+        ],
     ];
     try {
         foreach ($cases as $label => $case) {
@@ -76,7 +86,10 @@ $pm->parentFunc = function () use ($pm) {
                     $data = json_decode($response['body'], true);
                     Assert::same($data['body'], $body, $label);
                     if ($trailer !== null) {
-                        Assert::same($data['trailer'], ['x-check' => 'done'], $label);
+                        Assert::same($data['trailer'], $case['trailer_fields'] ?? ['x-check' => 'done'], $label);
+                    }
+                    if (array_key_exists('initial_length', $case)) {
+                        Assert::same($data['initial_length'], $case['initial_length'], $label);
                     }
                 }
             } finally {
@@ -134,6 +147,7 @@ $pm->childFunc = function () use ($pm) {
         $response->end(json_encode([
             'body' => (string) $request->rawContent(),
             'trailer' => $request->trailer,
+            'initial_length' => $request->header['content-length'] ?? null,
             'dynamic' => $request->header['x-dynamic'] ?? null,
         ]));
     }, ['package_max_length' => 65536]);
