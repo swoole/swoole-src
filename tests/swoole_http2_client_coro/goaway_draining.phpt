@@ -71,11 +71,20 @@ Coroutine\run(function () {
         Assert::same(readFrame($peer, 1)[0], $id);
     }
 
-    sendFrames($peer, goaway($second, 'begin drain'));
+    sendFrames($peer, goaway($second, ''));
     checkRefused($client, $third);
     Assert::true($client->connected);
     Assert::same($client->serverLastStreamId, $second);
     Assert::false($client->send(new Request()));
+    Assert::same($client->errCode, SWOOLE_ERROR_SESSION_CLOSING);
+    Assert::same(swoole_last_error(), SWOOLE_ERROR_SESSION_CLOSING);
+    Assert::contains($client->errMsg, 'draining');
+    Assert::false($client->write($third, 'x'));
+    Assert::same($client->errCode, SOCKET_EINVAL);
+    Assert::false($client->send(new Request()));
+    Assert::same($client->errCode, SWOOLE_ERROR_SESSION_CLOSING);
+    Assert::same(swoole_last_error(), SWOOLE_ERROR_SESSION_CLOSING);
+    Assert::contains($client->errMsg, 'draining');
     Assert::same($client->stats('active_stream_num'), 2);
 
     sendFrames($peer, goaway($first, 'finish drain')
@@ -88,6 +97,10 @@ Coroutine\run(function () {
     Assert::same($response->statusCode, 200);
     Assert::same($response->data, 'response');
     Assert::true($client->connected);
+    Assert::false($client->send(new Request()));
+    Assert::same($client->errCode, SWOOLE_ERROR_SESSION_CLOSING);
+    Assert::same(swoole_last_error(), SWOOLE_ERROR_SESSION_CLOSING);
+    Assert::contains($client->errMsg, 'draining');
     Assert::true($client->write($first, 'upload tail', true));
     Assert::same(readFrame($peer, 0), [$first, 1, 'upload tail']);
     Assert::same($peer->recv(1, 2), '');
