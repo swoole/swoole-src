@@ -391,6 +391,7 @@ class Client {
     size_t pending_upload_responses = 0;
     // GOAWAY carries a 31-bit ID. UINT32_MAX indicates that the peer has not sent one.
     uint32_t peer_last_stream_id = UINT32_MAX;
+    zend::String peer_goaway_message;
     long drain_timer = 0;
     bool buffered_pipeline_data = false;
     bool preserve_disconnect_error = false;
@@ -407,6 +408,7 @@ class Client {
     }
     bool can_open_stream() const {
         if (sw_unlikely(is_draining())) {
+            update_error_properties(SW_ERROR_SESSION_CLOSING, "HTTP/2 connection is draining after GOAWAY");
             return false;
         }
         if (sw_unlikely(streams.size() >= remote_settings.max_concurrent_streams)) {
@@ -697,6 +699,7 @@ void Client::socket_dtor() {
     clean_send_queue();
     // Responses already parsed by a writer belong to the application even after a transport failure.
     preserve_disconnect_error = is_draining() || !pending_responses.empty();
+    peer_goaway_message.release();
     buffered_pipeline_data = false;
 #ifdef SW_HAVE_ZLIB
     gzip_buffer.reset();
@@ -881,13 +884,14 @@ bool Client::close_if_drained() {
     }
 
     // Closing can wake other socket operations, which can overwrite the peer's GOAWAY diagnostic.
-    auto *object = Z_OBJ_P(zobject);
-    zend::Variable error(zend::object_get(object, ZEND_STRL("errCode")));
-    zend::Variable message(zend::object_get(object, ZEND_STRL("errMsg")));
+    auto *socket = socket_;
+    zend::String message(peer_goaway_message);
     cancel_drain_timer();
     close();
-    zend::object_write(object, ZEND_STRL("errCode"), error.ptr());
-    zend::object_write(object, ZEND_STRL("errMsg"), message.ptr());
+    if (!drain_timed_out && (!socket_ || socket_ == socket)) {
+        zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(SW_HTTP2_ERROR_NO_ERROR));
+        zend::object_update(zobject, known_strings.ErrMsg, message.get());
+    }
     return true;
 }
 
@@ -910,6 +914,7 @@ ReturnCode Client::receive_goaway(const char *payload, size_t length, zval *retu
         close();
     } else {
         const bool first_goaway = !is_draining();
+        peer_goaway_message = message;
         peer_last_stream_id = last;
         for (auto iter = streams.begin(); iter != streams.end();) {
             auto *stream = (iter++)->second;
