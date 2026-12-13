@@ -75,9 +75,9 @@ String *HttpContext::get_write_buffer() {
         return get_co_socket()->get_write_buffer();
     } else {
         if (!write_buffer) {
-            write_buffer = new String(SW_BUFFER_SIZE_STD, sw_php_allocator());
+            write_buffer = std::make_unique<String>(SW_BUFFER_SIZE_STD, sw_php_allocator());
         }
-        return write_buffer;
+        return write_buffer.get();
     }
 }
 

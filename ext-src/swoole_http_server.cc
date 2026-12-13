@@ -45,12 +45,8 @@ zend_object_handlers swoole_http_server_handlers;
 
 static SW_THREAD_LOCAL std::queue<HttpContext *> queued_http_contexts;
 
-struct SessionAddresses {
-    zend::Variable server;
-    zend::Variable client;
-};
-
-static SW_THREAD_LOCAL std::unordered_map<SessionId, SessionAddresses> session_addresses;
+using swoole::http::HttpSessionCache;
+SW_THREAD_LOCAL std::unordered_map<SessionId, HttpSessionCache::Entry> HttpSessionCache::entries;
 
 static bool http_context_send_data(HttpContext *ctx, const char *data, size_t length);
 static bool http_context_sendfile(HttpContext *ctx, zend_string *file, off_t offset, size_t length, bool &delete_file);
@@ -103,7 +99,8 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
         return swoole_http2_server_onReceive(serv, conn, req);
     }
 
-    HttpContext *ctx = swoole_http_context_new(session_id);
+    const bool can_cache_ctx = !port->open_websocket_protocol && swoole_http_server_can_cache_session_addr(serv);
+    HttpContext *ctx = swoole_http_context_new(session_id, can_cache_ctx);
     ctx->init(serv);
     ctx->onBeforeRequest = swoole_http_server_onBeforeRequest;
     ctx->upload_preprocessed = (req->info.ext_flags & swoole::http_server::SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED) != 0;
@@ -142,6 +139,9 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
         zval *zserver = zend::object_array(&ctx->request.zobject, request_properties.server);
         HashTable *ht = Z_ARR_P(zserver);
         swoole_http_server_populate_ip_and_port(serv, ht, conn, session_id, ctx->keepalive);
+        if (can_cache_ctx) {
+            HttpSessionCache::register_context(ctx);
+        }
         http_server_add_server_array(ht, known_strings.MasterTime, (zend_long) conn->get_last_recv_time());
     } while (false);
 
@@ -184,7 +184,7 @@ _dtor_and_return:
 }
 
 void php_swoole_http_server_cleanup_connection(SessionId session_id) {
-    session_addresses.erase(session_id);
+    HttpSessionCache::erase(session_id);
 }
 
 void php_swoole_http_server_onClose(Server *serv, DataHead *info) {
@@ -214,7 +214,7 @@ void php_swoole_http_server_rshutdown() {
 
     // A fatal bailout can leave HTTP/2 sessions here; free them before Zend tears down the allocator nghttp2 uses.
     swoole_http2_server_release_sessions();
-    session_addresses.clear();
+    HttpSessionCache::clear();
     while (!queued_http_contexts.empty()) {
         HttpContext *ctx = queued_http_contexts.front();
         queued_http_contexts.pop();
@@ -223,8 +223,16 @@ void php_swoole_http_server_rshutdown() {
 }
 #endif
 
-HttpContext *swoole_http_context_new(SessionId fd) {
-    auto *ctx = new HttpContext();
+HttpContext *swoole_http_context_new(SessionId fd, bool use_session_cache) {
+    HttpContext *ctx = nullptr;
+#ifndef _WIN32
+    if (use_session_cache) {
+        ctx = HttpSessionCache::take_context(fd);
+    }
+#endif
+    if (!ctx) {
+        ctx = new HttpContext();
+    }
 
     zval *zrequest_object = &ctx->request.zobject;
     ZVAL_OBJ(zrequest_object, swoole_http_request_ce->create_object(swoole_http_request_ce));
@@ -243,7 +251,6 @@ HttpContext *swoole_http_context_new(SessionId fd) {
     array_init_size(OBJ_PROP(Z_OBJ_P(zrequest_object), request_properties.header.offset()), HT_MIN_SIZE << 1);
 
     ctx->fd = fd;
-
     return ctx;
 }
 
@@ -339,7 +346,11 @@ void HttpContext::free() {
         zval_ptr_dtor(&zsocket);
     }
 
-    delete write_buffer;
+#ifndef _WIN32
+    if (HttpSessionCache::try_return_context(this)) {
+        return;
+    }
+#endif
     delete this;
 }
 
@@ -438,26 +449,6 @@ void swoole_http_server_onAfterResponse(HttpContext *ctx) {
 }
 
 /**
- * The client-side and server-side addresses are resolved through the same memory block, so each result
- * has to be copied into the cache before the other one is resolved, or both entries would be identical.
- */
-static void http_server_session_track_ip(Server *server, HashTable *ht, Connection *conn, SessionId session_id) {
-    auto iter = session_addresses.find(session_id);
-    if (iter == session_addresses.end()) {
-        zend::Variable client_addr(conn->info.get_addr());
-        zend::Variable server_addr(server->get_local_addr(conn));
-        SessionAddresses entry{std::move(server_addr), std::move(client_addr)};
-        iter = session_addresses.emplace(session_id, std::move(entry)).first;
-    }
-
-    SessionAddresses &addrs = iter->second;
-    addrs.server.add_ref();
-    addrs.client.add_ref();
-    http_server_add_server_array(ht, known_strings.ServerAddr, addrs.server.ptr());
-    http_server_add_server_array(ht, known_strings.RemoteAddr, addrs.client.ptr());
-}
-
-/**
  * the addresses of a keep-alive session stay cached until php_swoole_http_server_onClose() erases them
  * so cache them only when the close event of the session reaches the same worker
  */
@@ -477,7 +468,7 @@ void swoole_http_server_populate_ip_and_port(
         http_server_add_server_array(ht, known_strings.RemoteAddr, address);
     } else {
         if (keepalive && swoole_http_server_can_cache_session_addr(server)) {
-            http_server_session_track_ip(server, ht, conn, session_id);
+            HttpSessionCache::populate_addresses(server, ht, conn, session_id);
         } else {
             http_server_add_server_array(ht, known_strings.ServerAddr, server->get_local_addr(conn));
             http_server_add_server_array(ht, known_strings.RemoteAddr, server->get_remote_addr(conn));

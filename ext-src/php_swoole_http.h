@@ -181,12 +181,13 @@ struct Context {
     uchar parse_files : 1;
     uchar upload_preprocessed : 1;
     uchar http2 : 1;
+    uchar session_cache_member : 1;
 
     zval zsocket;
     uint32_t stream_id;
     bool http2_send_result = true;
     std::shared_ptr<Http2HeaderSnapshot> http2_header_snapshot;
-    String *write_buffer;
+    std::unique_ptr<String> write_buffer;
 
 #ifdef SW_HAVE_COMPRESSION
     int8_t compression_level;
@@ -470,7 +471,7 @@ extern zend_class_entry *swoole_http_request_ce;
 extern zend_class_entry *swoole_http_response_ce;
 extern zend_class_entry *swoole_http_cookie_ce;
 
-swoole::http::Context *swoole_http_context_new(swoole::SessionId fd);
+swoole::http::Context *swoole_http_context_new(swoole::SessionId fd, bool use_session_cache = false);
 swoole::http::Cookie *php_swoole_http_get_cooke_safety(const zval *zobject);
 
 static sw_inline bool swoole_http_has_crlf(const char *value, size_t length) {
