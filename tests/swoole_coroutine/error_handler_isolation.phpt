@@ -22,7 +22,7 @@ function current_handler(): string
 {
     $handler = set_error_handler(null);
     restore_error_handler();
-    return $handler ?? 'none';
+    return is_object($handler) ? $handler::class : ($handler ?? 'none');
 }
 
 final class ReleasedHandler
@@ -92,6 +92,56 @@ Coroutine\run(function () {
     set_error_handler('temporary');
 });
 echo 'main: ', current_handler(), "\n";
+
+// A suspended coroutine surviving across runs keeps the previous mode for the whole next run.
+set_error_handler('outer');
+Coroutine::set(['enable_deadlock_check' => false]);
+
+$survivorOn = null;
+Coroutine\run(function () use (&$survivorOn) {
+    $survivorOn = Coroutine::create(function () {
+        set_error_handler(new ReleasedHandler(false));
+        Coroutine::yield();
+        echo 'resumed on: ', current_handler(), "\n";
+    });
+});
+Coroutine::set(['enable_error_handler_isolation' => false]);
+Coroutine\run(function () use ($survivorOn) {
+    Coroutine::resume($survivorOn);
+    $cid = Coroutine::create(function () {
+        set_error_handler('temporary');
+        Coroutine::yield();
+    });
+    echo 'still isolated: ', current_handler(), "\n";
+    Coroutine::resume($cid);
+});
+
+// With no survivors left, the pending off setting takes effect; OFF -> ON keeps it off until drained.
+$survivorOff = null;
+Coroutine\run(function () use (&$survivorOff) {
+    $survivorOff = Coroutine::create(function () {
+        Coroutine::yield();
+        echo 'resumed off: ', current_handler(), "\n";
+    });
+});
+Coroutine::set(['enable_error_handler_isolation' => true]);
+Coroutine\run(function () use ($survivorOff) {
+    set_error_handler('temporary');
+    Coroutine::resume($survivorOff);
+    Coroutine::create(function () {
+        echo 'still shared: ', current_handler(), "\n";
+    });
+    restore_error_handler();
+});
+
+Coroutine\run(function () {
+    $cid = Coroutine::create(function () {
+        set_error_handler('temporary');
+        Coroutine::yield();
+    });
+    echo 're-enabled: ', current_handler(), "\n";
+    Coroutine::resume($cid);
+});
 ?>
 --EXPECT--
 shared: temporary
@@ -107,3 +157,9 @@ released
 main: outer
 without an outer handler: none
 main: none
+resumed on: ReleasedHandler
+released
+still isolated: outer
+resumed off: temporary
+still shared: temporary
+re-enabled: outer
