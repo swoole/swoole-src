@@ -38,6 +38,7 @@ END_EXTERN_C()
 
 #include <unordered_map>
 #include <chrono>
+#include <new>
 
 /**
  * The coroutine canceled exception must be explicitly caught in the php code.
@@ -51,6 +52,7 @@ END_EXTERN_C()
 using std::unordered_map;
 using swoole::Coroutine;
 using swoole::PHPContext;
+using swoole::PHPContextWithErrorHandler;
 using swoole::PHPCoroutine;
 using swoole::Timer;
 using swoole::TimerNode;
@@ -70,7 +72,7 @@ SW_THREAD_LOCAL PHPCoroutine::Config PHPCoroutine::config{
     false,
 };
 
-SW_THREAD_LOCAL PHPContext PHPCoroutine::main_context{};
+SW_THREAD_LOCAL PHPContextWithErrorHandler PHPCoroutine::main_context{};
 SW_THREAD_LOCAL std::thread PHPCoroutine::interrupt_thread;
 SW_THREAD_LOCAL std::atomic_bool PHPCoroutine::interrupt_thread_running{false};
 
@@ -303,7 +305,12 @@ static void coro_interrupt_function(zend_execute_data *execute_data) {
 }
 
 PHPContext *PHPCoroutine::create_context(const Args *args) {
-    auto *ctx = static_cast<PHPContext *>(emalloc(sizeof(PHPContext)));
+    PHPContext *ctx;
+    if (sw_unlikely(error_handler_isolation)) {
+        ctx = new (emalloc(sizeof(PHPContextWithErrorHandler))) PHPContextWithErrorHandler;
+    } else {
+        ctx = static_cast<PHPContext *>(emalloc(sizeof(PHPContext)));
+    }
     ctx->output_ptr = nullptr;
     ctx->serialize_lock = 0;
     ctx->serialize = {};
@@ -421,8 +428,11 @@ void PHPCoroutine::activate() {
     }
     const auto *ini_entry = EG(error_reporting_ini_entry);
     default_error_reporting = ini_entry && ini_entry->value ? atoi(ZSTR_VAL(ini_entry->value)) : E_ALL;
-    // Fixed for the whole environment: contexts suspended before a change would hold no saved handlers.
-    error_handler_isolation = config.enable_error_handler_isolation;
+    // Keep the active layout fixed while any coroutine exists, including survivors from an earlier run.
+    // A pending change applies on the next activation with no live coroutines.
+    if (Coroutine::count() == 0) {
+        error_handler_isolation = config.enable_error_handler_isolation;
+    }
 
     zval *enable_library = zend_get_constant_str(ZEND_STRL("SWOOLE_LIBRARY"));
     if (enable_library == nullptr || !zval_is_true(enable_library)) {
@@ -576,10 +586,11 @@ inline void PHPCoroutine::save_vm_stack(PHPContext *ctx) {
     ctx->exception = EG(exception);
     ctx->opline_before_exception = EG(opline_before_exception);
     if (sw_unlikely(error_handler_isolation)) {
-        ctx->user_error_handler = EG(user_error_handler);
-        ctx->user_error_handler_error_reporting = EG(user_error_handler_error_reporting);
-        ctx->user_error_handlers = EG(user_error_handlers);
-        ctx->user_error_handlers_error_reporting = EG(user_error_handlers_error_reporting);
+        auto *eh = static_cast<PHPContextWithErrorHandler *>(ctx);
+        eh->user_error_handler = EG(user_error_handler);
+        eh->user_error_handler_error_reporting = EG(user_error_handler_error_reporting);
+        eh->user_error_handlers = EG(user_error_handlers);
+        eh->user_error_handlers_error_reporting = EG(user_error_handlers_error_reporting);
     }
 #ifdef ZEND_CHECK_STACK_LIMIT
     ctx->stack_base = EG(stack_base);
@@ -603,10 +614,11 @@ inline void PHPCoroutine::restore_vm_stack(PHPContext *ctx) {
     EG(exception) = ctx->exception;
     EG(opline_before_exception) = ctx->opline_before_exception;
     if (sw_unlikely(error_handler_isolation)) {
-        EG(user_error_handler) = ctx->user_error_handler;
-        EG(user_error_handler_error_reporting) = ctx->user_error_handler_error_reporting;
-        EG(user_error_handlers) = ctx->user_error_handlers;
-        EG(user_error_handlers_error_reporting) = ctx->user_error_handlers_error_reporting;
+        auto *eh = static_cast<PHPContextWithErrorHandler *>(ctx);
+        EG(user_error_handler) = eh->user_error_handler;
+        EG(user_error_handler_error_reporting) = eh->user_error_handler_error_reporting;
+        EG(user_error_handlers) = eh->user_error_handlers;
+        EG(user_error_handlers_error_reporting) = eh->user_error_handlers_error_reporting;
     }
 #ifdef ZEND_CHECK_STACK_LIMIT
     EG(stack_base) = ctx->stack_base;

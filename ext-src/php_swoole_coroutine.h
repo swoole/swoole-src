@@ -61,10 +61,6 @@ struct PHPContext {
     uint32_t jit_trace_num;
     zend_error_handling_t error_handling;
     zend_class_entry *exception_class;
-    zval user_error_handler;
-    int user_error_handler_error_reporting;
-    zend_stack user_error_handlers;
-    zend_stack user_error_handlers_error_reporting;
     zend_object *exception;
     const zend_op *opline_before_exception;
     zend_output_globals *output_ptr;
@@ -104,6 +100,13 @@ struct PHPContext {
     TimerNode *timer_limit;
     int64_t last_msec;
     size_t switch_count;
+};
+
+struct PHPContextWithErrorHandler : PHPContext {
+    zval user_error_handler;
+    int user_error_handler_error_reporting;
+    zend_stack user_error_handlers;
+    zend_stack user_error_handlers_error_reporting;
 };
 
 class PHPCoroutine {
@@ -286,7 +289,7 @@ class PHPCoroutine {
 
   protected:
     static SW_THREAD_LOCAL bool activated;
-    static SW_THREAD_LOCAL PHPContext main_context;
+    static SW_THREAD_LOCAL PHPContextWithErrorHandler main_context;
     static SW_THREAD_LOCAL Config config;
 
     static SW_THREAD_LOCAL std::atomic_bool interrupt_thread_running;
