@@ -515,35 +515,53 @@ int swoole_http_token_list_contains_value(const char *at, size_t length, const c
     return 0;
 }
 
-void swoole_http_request_add_header(
-    zval *zheader, const char *header_name, size_t header_len, const char *at, size_t length) {
-    zend_string *key;
+static zend_string *http_request_header_key(const char *header_name, size_t header_len) {
     if (SW_STRCASEEQ(header_name, header_len, "host")) {
-        key = known_strings.Host;
+        return known_strings.Host;
     } else if (SW_STRCASEEQ(header_name, header_len, "user-agent")) {
-        key = known_strings.UserAgent;
+        return known_strings.UserAgent;
     } else if (SW_STRCASEEQ(header_name, header_len, "accept")) {
-        key = known_strings.Accept;
+        return known_strings.Accept;
     } else if (SW_STRCASEEQ(header_name, header_len, "content-type")) {
-        key = known_strings.ContentType;
+        return known_strings.ContentType;
     } else if (SW_STRCASEEQ(header_name, header_len, "content-length")) {
-        key = known_strings.ContentLength;
+        return known_strings.ContentLength;
     } else if (SW_STRCASEEQ(header_name, header_len, "authorization")) {
-        key = known_strings.Authorization;
+        return known_strings.Authorization;
     } else if (SW_STRCASEEQ(header_name, header_len, "connection")) {
-        key = known_strings.Connection;
+        return known_strings.Connection;
     } else if (SW_STRCASEEQ(header_name, header_len, "accept-encoding")) {
-        key = known_strings.AcceptEncoding;
-    } else {
+        return known_strings.AcceptEncoding;
+    } else if (SW_STRCASEEQ(header_name, header_len, "cookie")) {
+        return known_strings.Cookie;
+    } else if (SW_STRCASEEQ(header_name, header_len, "upgrade")) {
+        return known_strings.Upgrade;
+    }
+    return nullptr;
+}
+
+static void http_request_store_header(
+    zval *zheader, zend_string *key, const char *header_name, size_t header_len, const char *at, size_t length) {
+    if (key == nullptr) {
         zval tmp;
         ZVAL_STRINGL(&tmp, at, length);
         zend::String new_header_name(zend_string_alloc(header_len, false), false);
         zend_str_tolower_copy(new_header_name.val(), header_name, header_len);
         new_header_name.val()[header_len] = '\0';
         zend::array_add_or_merge(zheader, new_header_name.get(), &tmp);
-        return;
+    } else if (key == known_strings.Cookie || key == known_strings.Upgrade) {
+        zval tmp;
+        ZVAL_STRINGL(&tmp, at, length);
+        zend::array_add_or_merge(zheader, key, &tmp);
+    } else {
+        zend::array_set(zheader, key, at, length);
     }
-    zend::array_set(zheader, key, at, length);
+}
+
+void swoole_http_request_add_header(
+    zval *zheader, const char *header_name, size_t header_len, const char *at, size_t length) {
+    http_request_store_header(
+        zheader, http_request_header_key(header_name, header_len), header_name, header_len, at, length);
 }
 
 static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t length) {
@@ -555,11 +573,12 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
     zval *zheader = zend::object_array(&ctx->request.zobject, request_properties.header);
     const char *header_name = ctx->current_header_name;
     size_t header_len = ctx->current_header_name_len;
+    zend_string *key = http_request_header_key(header_name, header_len);
 
-    if (ctx->parse_cookie && SW_STRCASEEQ(header_name, header_len, "cookie")) {
+    if (key == known_strings.Cookie && ctx->parse_cookie) {
         zval *zcookie = zend::object_array(&ctx->request.zobject, request_properties.cookie);
         swoole_http_parse_cookie(zcookie, at, length);
-    } else if (SW_STRCASEEQ(header_name, header_len, "upgrade")) {
+    } else if (key == known_strings.Upgrade) {
         constexpr size_t max_length = SW_STACK_BUFFER_SIZE - 1;
         if (ctx->current_header_value_len > max_length || length > max_length - ctx->current_header_value_len) {
             llhttp_set_error_reason(parser, "Upgrade header value exceeds the maximum length");
@@ -592,9 +611,9 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
             conn->websocket_status = swoole::websocket::STATUS_CONNECTION;
         }
 #endif
-    } else if ((parser->method == HTTP_POST || parser->method == HTTP_PUT || parser->method == HTTP_DELETE ||
-                parser->method == HTTP_PATCH || parser->method == HTTP_QUERY) &&
-               SW_STRCASEEQ(header_name, header_len, "content-type")) {
+    } else if (key == known_strings.ContentType &&
+               (parser->method == HTTP_POST || parser->method == HTTP_PUT || parser->method == HTTP_DELETE ||
+                parser->method == HTTP_PATCH || parser->method == HTTP_QUERY)) {
         // A repeated Content-Type replaces the parser state derived from the previous value.
         ctx->request.post_form_urlencoded = 0;
         ctx->destroy_multipart_parser();
@@ -614,12 +633,12 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
         }
     }
 #ifdef SW_HAVE_COMPRESSION
-    else if (ctx->enable_compression && SW_STRCASEEQ(header_name, header_len, "accept-encoding")) {
+    else if (key == known_strings.AcceptEncoding && ctx->enable_compression) {
         ctx->set_compression_method(at, length);
     }
 #endif
 _add_header:
-    swoole_http_request_add_header(zheader, header_name, header_len, at, length);
+    http_request_store_header(zheader, key, header_name, header_len, at, length);
 
     return 0;
 }
@@ -630,13 +649,23 @@ static int http_request_on_headers_complete(llhttp_t *parser) {
 
     HashTable *ht = Z_ARRVAL_P(zend::object_array(&ctx->request.zobject, request_properties.server));
     auto version = sw_likely(ctx->request.version == 101) ? known_strings.Http11 : known_strings.Http10;
-    auto method = llhttp_method_name((enum llhttp_method) parser->method);
-
-    http_server_add_server_array(ht, known_strings.RequestMethod2, method);
+    if (parser->method == HTTP_GET) {
+        http_server_add_server_array(ht, known_strings.RequestMethod2, known_strings.HttpMethodGet);
+    } else if (parser->method == HTTP_POST) {
+        http_server_add_server_array(ht, known_strings.RequestMethod2, known_strings.HttpMethodPost);
+    } else if (parser->method == HTTP_PUT) {
+        http_server_add_server_array(ht, known_strings.RequestMethod2, known_strings.HttpMethodPut);
+    } else if (parser->method == HTTP_DELETE) {
+        http_server_add_server_array(ht, known_strings.RequestMethod2, known_strings.HttpMethodDelete);
+    } else {
+        auto method = llhttp_method_name((enum llhttp_method) parser->method);
+        http_server_add_server_array(ht, known_strings.RequestMethod2, method);
+    }
     http_server_add_server_array(ht, known_strings.RequestUri, zend_string_copy(ctx->request.path));
     http_server_add_server_array(ht, known_strings.PathInfo, swoole::http::decode_path(ctx->request.path));
-    http_server_add_server_array(ht, known_strings.RequestTime, (zend_long) time(nullptr));
-    http_server_add_server_array(ht, known_strings.RequestTimeFloat, microtime());
+    const double request_time = microtime();
+    http_server_add_server_array(ht, known_strings.RequestTime, static_cast<zend_long>(request_time));
+    http_server_add_server_array(ht, known_strings.RequestTimeFloat, request_time);
     http_server_add_server_array(ht, known_strings.ServerProtocol, version);
 
     ctx->keepalive = llhttp_should_keep_alive(parser);
@@ -681,10 +710,8 @@ static int multipart_body_process_header(multipart_parser *p) {
         ctx->multipart->input_var_num++;
     }
 
-    size_t header_len = header_name.length();
-    zend::CharPtr _header_name;
-    _header_name.assign_tolower(header_name.c_str(), header_len);
-    char *header_name_ptr = _header_name.get();
+    const size_t header_len = header_name.length();
+    const char *header_name_ptr = header_name.c_str();
 
     if (SW_STRCASEEQ(header_name_ptr, header_len, "content-disposition")) {
         if (ctx->multipart->disposition_seen) {

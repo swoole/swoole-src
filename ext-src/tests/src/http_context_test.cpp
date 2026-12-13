@@ -65,13 +65,13 @@ TEST(HttpRequestHeaders, CommonFieldsRemainScalars) {
     }
 }
 
-TEST(HttpRequestHeaders, CustomFieldsPreserveCaseInsensitiveOrderAndEmptyValues) {
+TEST(HttpRequestHeaders, MergedFieldsPreserveCaseInsensitiveOrderAndEmptyValues) {
     ZvalGuard headers;
     array_init(headers.ptr());
-    for (const char *name : {"X-Metadata", "Traceparent"}) {
+    for (const char *name : {"X-Metadata", "Traceparent", "Cookie", "Upgrade"}) {
         swoole_http_request_add_header(headers.ptr(), name, strlen(name), "", 0);
     }
-    for (const char *name : {"x-metadata", "traceparent"}) {
+    for (const char *name : {"x-metadata", "traceparent", "cookie", "upgrade"}) {
         swoole_http_request_add_header(headers.ptr(), name, strlen(name), ZEND_STRL("second"));
         swoole_http_request_add_header(headers.ptr(), name, strlen(name), ZEND_STRL("third"));
         zval *value = zend_hash_str_find(Z_ARRVAL_P(headers.ptr()), name, strlen(name));
