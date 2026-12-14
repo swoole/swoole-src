@@ -908,25 +908,39 @@ bool HttpContext::send_file(zend_string *file, off_t offset, size_t length, bool
     return true;
 }
 
+static void http_response_append_chunk(String *buffer, zend_string *data) {
+    char *hex = swoole_dec2hex(ZSTR_LEN(data), 16);
+    buffer->append(hex, strlen(hex));
+    sw_free(hex);
+    buffer->append(ZEND_STRL("\r\n"));
+    buffer->append(ZSTR_VAL(data), ZSTR_LEN(data));
+    buffer->append(ZEND_STRL("\r\n"));
+}
+
 void HttpContext::write(zend_string *sdata, zval *return_value) {
     if (http2) {
         RETURN_BOOL(swoole_http2_server_write(this, sdata));
     }
 
+    const size_t length = ZSTR_LEN(sdata);
     String *http_buffer = get_write_buffer();
     if (!send_header_) {
         send_chunked = 1;
         http_buffer->clear();
         build_header(http_buffer, nullptr, 0);
+        const bool append = length > 0 && length <= SW_HTTP_MAX_APPEND_DATA;
+        if (append) {
+            http_response_append_chunk(http_buffer, sdata);
+        }
         if (!send(this, http_buffer->str, http_buffer->length)) {
             send_chunked = 0;
             send_header_ = 0;
             RETURN_FALSE;
         }
+        if (append) {
+            RETURN_TRUE;
+        }
     }
-
-    auto data = ZSTR_VAL(sdata);
-    size_t length = ZSTR_LEN(sdata);
 
     if (length == 0) {
         php_swoole_error_ex(E_WARNING, SW_ERROR_NO_PAYLOAD, "the data sent must not be empty");
@@ -934,15 +948,7 @@ void HttpContext::write(zend_string *sdata, zval *return_value) {
     }
 
     http_buffer->clear();
-    char *hex_string = swoole_dec2hex(length, 16);
-    int hex_len = strlen(hex_string);
-    //"%.*s\r\n%.*s\r\n", hex_len, hex_string, body.length, body.str
-    http_buffer->append(hex_string, hex_len);
-    http_buffer->append(ZEND_STRL("\r\n"));
-    http_buffer->append(data, length);
-    http_buffer->append(ZEND_STRL("\r\n"));
-    sw_free(hex_string);
-
+    http_response_append_chunk(http_buffer, sdata);
     RETURN_BOOL(send(this, http_buffer->str, http_buffer->length));
 }
 

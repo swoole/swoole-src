@@ -655,12 +655,28 @@ a small custom limit should allow room for headers and body together.
 
 ### P1 — Keep chunked output changes local
 
-- [ ] **2. Send the headers with the first small chunk.** Append the first
-  nonempty chunk to the headers and flush within that same `write()`. Confirm
-  the client receives it before the next write. Check exact framing, empty
-  input, large chunks, trailers, disconnects and failure handling. Measure
-  sends and first-byte latency with 1, 8 and 64 chunks. Leave subsequent
-  writes and the final terminator unchanged for this comparison.
+- [x] **2. Send the headers with the first small chunk.** When the first
+  `write()` receives 1–32,768 bytes, it submits the header and framed chunk
+  in one server send before returning. Empty writes and larger chunks retain
+  the previous behavior. Later chunks and the final terminator are unchanged.
+
+With the same BASE setup as item 1, four alternating pairs per workload
+used 128-byte chunks, one second of warm-up and three seconds of measurement.
+The table reports mean throughput and mean full-response p99 across runs.
+Send counts include the terminator from an empty `end()` without trailers.
+
+| Chunks | Server sends | Requests/s before → after | Change | p99 before → after (ms) |
+| --- | --- | ---: | ---: | ---: |
+| 1 | 3 → 2 | 41,451 → 49,959 | +20.5% | 2.742 → 2.467 |
+| 8 | 10 → 9 | 15,167 → 16,450 | +8.5% | 6.534 → 5.824 |
+| 64 | 66 → 65 | 2,588 → 2,677 | +3.4% | 30.444 → 28.989 |
+
+Separate single-connection checks measured median time to first byte of
+26–28 µs across all six cases. The regression test waits for the client
+to read the complete first chunk before the server calls `end()`. Additional
+checks covered the 32 KiB boundary, disconnects and retry after a failed
+first send. Long streams save only one send per response.
+
 - [ ] **3. Format chunk sizes in caller-owned storage.** Avoid the temporary
   allocation, `strlen()` and free around `swoole_dec2hex()`. Check hexadecimal
   boundaries such as 15/16 and 255/256 bytes and binary payloads. Verify one
