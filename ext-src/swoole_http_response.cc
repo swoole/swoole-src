@@ -1453,13 +1453,12 @@ static PHP_METHOD(swoole_http_response, disconnect) {
 }
 
 static PHP_METHOD(swoole_http_response, header) {
-    char *k;
-    size_t klen;
+    zend_string *key;
     zval *zvalue;
     zend_bool format = true;
 
     ZEND_PARSE_PARAMETERS_START(2, 3)
-    Z_PARAM_STRING(k, klen)
+    Z_PARAM_STR(key)
     Z_PARAM_ZVAL(zvalue)
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(format)
@@ -1469,7 +1468,10 @@ static PHP_METHOD(swoole_http_response, header) {
     if (UNEXPECTED(!ctx)) {
         RETURN_FALSE;
     }
-    RETURN_BOOL(ctx->set_header(k, klen, zvalue, format));
+    if (!format) {
+        RETURN_BOOL(ctx->set_header(key, zvalue));
+    }
+    RETURN_BOOL(ctx->set_header(ZSTR_VAL(key), ZSTR_LEN(key), zvalue, true));
 }
 
 static PHP_METHOD(swoole_http_response, trailer) {
