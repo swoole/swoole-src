@@ -598,10 +598,12 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
     send_header_ = 1;
 }
 
-ssize_t HttpContext::build_trailer(String *http_buffer) const {
-    char *buf = sw_tg_buffer()->str;
-    size_t l_buf = sw_tg_buffer()->size;
-    ssize_t ret = 0;
+bool HttpContext::send_trailer() {
+    constexpr char last_chunk[] = "0\r\n";
+    String *http_buffer = get_write_buffer();
+    http_buffer->clear();
+    http_buffer->append(SW_STRL(last_chunk));
+    bool combined = true;
 
     zval *ztrailer = zend::object_get(&response.zobject, response_properties.trailer);
     uint32_t size = zend::array_count_safe(ztrailer);
@@ -628,17 +630,27 @@ ssize_t HttpContext::build_trailer(String *http_buffer) const {
             if (swoole_http_has_crlf(str_value.val(), str_value.len())) {
                 continue;
             }
-            size_t n = sw_snprintf(
-                buf, l_buf, "%.*s: %.*s\r\n", (int) keylen, key, (int) str_value.len(), str_value.val());
-            http_buffer->append(buf, n);
-            ret += n;
+            // Include the final blank line when deciding whether the last chunk fits.
+            const size_t needed = keylen + str_value.len() + sizeof(": \r\n\r\n") - 1;
+            if (combined && needed > http_buffer->capacity() - http_buffer->length) {
+                http_buffer->reduce(sizeof(last_chunk) - 1);
+                combined = false;
+            }
+            http_buffer->append({{key, keylen}, ": ", {str_value.val(), str_value.len()}, SW_CRLF});
         }
         SW_HASHTABLE_FOREACH_END();
         (void) type;
     }
-    http_buffer->append(ZEND_STRL("\r\n"));
-
-    return ret;
+    http_buffer->append(SW_STRL(SW_CRLF));
+    if (!combined && !send(this, SW_STRL(last_chunk))) {
+        return false;
+    }
+    send_trailer_ = 0;
+    if (!send(this, http_buffer->str, http_buffer->length)) {
+        end_ = 1;
+        close(this);
+    }
+    return !end_;
 }
 
 #ifdef SW_HAVE_ZLIB
@@ -830,21 +842,6 @@ static PHP_METHOD(swoole_http_response, end) {
     ctx->end(sdata, return_value);
 }
 
-void HttpContext::send_trailer(zval *return_value) {
-    String *http_buffer = get_write_buffer();
-
-    http_buffer->clear();
-    build_trailer(http_buffer);
-    if (http_buffer->length == 0) {
-        return;
-    }
-    if (!send(this, http_buffer->str, http_buffer->length)) {
-        end_ = 1;
-        close(this);
-        RETURN_FALSE;
-    }
-}
-
 bool HttpContext::send_file(zend_string *file, off_t offset, size_t length, bool delete_file) {
     ON_SCOPE_EXIT {
         if (delete_file) {
@@ -995,12 +992,7 @@ void HttpContext::end(zend_string *sdata, zval *return_value) {
             }
         }
         if (send_trailer_) {
-            if (!send(this, ZEND_STRL("0\r\n"))) {
-                RETURN_FALSE;
-            }
-            send_trailer(return_value);
-            send_trailer_ = 0;
-            if (end_) {
+            if (!send_trailer()) {
                 RETURN_FALSE;
             }
         } else if (!eof_appended && !send(this, SW_STRL(SW_HTTP_CHUNK_EOF))) {

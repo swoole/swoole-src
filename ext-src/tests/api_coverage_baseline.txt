@@ -120,8 +120,6 @@ ext-src/php_swoole_http.h:bind:doc
 ext-src/php_swoole_http.h:bind:test
 ext-src/php_swoole_http.h:build_header:doc
 ext-src/php_swoole_http.h:build_header:test
-ext-src/php_swoole_http.h:build_trailer:doc
-ext-src/php_swoole_http.h:build_trailer:test
 ext-src/php_swoole_http.h:compress:doc
 ext-src/php_swoole_http.h:compress:test
 ext-src/php_swoole_http.h:copy:doc

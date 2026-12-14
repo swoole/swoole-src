@@ -293,8 +293,7 @@ struct Context {
 
   private:
     void build_header(String *http_buffer, const char *body, size_t length);
-    ssize_t build_trailer(String *http_buffer) const;
-    void send_trailer(zval *return_value);
+    bool send_trailer();
 };
 
 class Cookie {
