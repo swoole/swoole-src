@@ -1,5 +1,5 @@
 --TEST--
-swoole_http_client_coro: NUL bytes in addFile() paths and download() file names are rejected
+swoole_http_client_coro: addFile() and download() reject NUL bytes before modifying client state
 --SKIPIF--
 <?php require __DIR__ . '/../include/skipif.inc'; ?>
 --FILE--
@@ -12,41 +12,28 @@ use Swoole\Coroutine\Http\Server;
 
 Coroutine\run(function () {
     $server = new Server('127.0.0.1', 0);
-    $hits = 0;
-    $server->handle('/', function ($request, $response) use (&$hits) {
-        $hits++;
-        $response->end('body');
-    });
+    $server->handle('/', fn ($request, $response) => $response->end('body'));
     Coroutine::create(fn () => $server->start());
-    $dir = sys_get_temp_dir() . '/swoole-nul-' . getmypid();
-    mkdir($dir);
+
+    $path = tempnam(sys_get_temp_dir(), 'swoole-nul-');
     try {
         $client = new Client('127.0.0.1', $server->port);
         $client->set(['timeout' => 2]);
 
-        // PHP path APIs reject embedded NUL; the C string would otherwise stop at the NUL.
-        try {
-            $client->addFile(TEST_IMAGE . "\0.txt", 'file');
-            echo "addFile: NOT THROWN\n";
-        } catch (ValueError $e) {
-        }
-        Assert::isEmpty($client->uploadFiles ?? []);
+        Assert::throws(fn () => $client->addFile(TEST_IMAGE . "\0.txt", 'file'), ValueError::class);
+        Assert::null($client->uploadFiles);
 
-        try {
-            $client->download('/', "$dir/safe.txt\0/../../etc/passwd");
-            echo "download: NOT THROWN\n";
-        } catch (Swoole\Coroutine\Http\Client\Exception $e) {
-            Assert::same($e->getCode(), SWOOLE_ERROR_INVALID_PARAMS);
-        }
-        Assert::false(file_exists("$dir/safe.txt"));
-        Assert::same($hits, 0);
+        Assert::throws(fn () => $client->download('/', $path . "\0.txt", 1), ValueError::class);
+        Assert::false($client->connected);
+        Assert::null($client->downloadFile);
+        Assert::same($client->downloadOffset, 0);
+        Assert::same(file_get_contents($path), '');
 
-        Assert::true($client->download('/', "$dir/ok.txt"));
-        Assert::same(file_get_contents("$dir/ok.txt"), 'body');
+        Assert::true($client->download('/', $path));
+        Assert::same(file_get_contents($path), 'body');
         echo "DONE\n";
     } finally {
-        @unlink("$dir/ok.txt");
-        @rmdir($dir);
+        unlink($path);
         $server->shutdown();
     }
 });

@@ -1444,13 +1444,6 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
     // ============ download ============
     if (z_download_file) {
         download_file_name = z_download_file;
-        // The name is passed to open() as a C string; a NUL byte would silently truncate the path.
-        if (memchr(download_file_name.val(), '\0', download_file_name.len())) {
-            zend_throw_exception_ex(swoole_http_client_coro_exception_ce,
-                                    SW_ERROR_INVALID_PARAMS,
-                                    "download file name must not contain NUL bytes");
-            return false;
-        }
         download_offset = zend::object_get_long(zobject, known_strings.DownloadOffset);
     }
 
@@ -2771,12 +2764,12 @@ static PHP_METHOD(swoole_http_client_coro, download) {
     Client *phc = http_client_coro_get_client(ZEND_THIS);
     char *path;
     size_t path_len;
-    zval *download_file;
+    zend_string *download_file;
     zend_long offset = 0;
 
     ZEND_PARSE_PARAMETERS_START(2, 3)
     Z_PARAM_STRING(path, path_len)
-    Z_PARAM_ZVAL(download_file)
+    Z_PARAM_PATH_STR(download_file)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(offset)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
