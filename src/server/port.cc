@@ -866,13 +866,11 @@ void ListenPort::close() {
     }
 
     if (socket) {
+        if (socket->is_local()) {
+            socket->unlink_unix_path();
+        }
         socket->free();
         socket = nullptr;
-    }
-
-    // remove unix socket file
-    if (type == SW_SOCK_UNIX_STREAM || type == SW_SOCK_UNIX_DGRAM) {
-        unlink(host.c_str());
     }
 }
 

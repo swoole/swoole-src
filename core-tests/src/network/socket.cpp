@@ -341,10 +341,12 @@ TEST(socket, dup_does_not_own_original_unix_path) {
     auto *original = make_socket(SW_SOCK_UNIX_STREAM, SW_FD_STREAM, 0);
     ASSERT_NE(original, nullptr);
     ASSERT_EQ(original->bind(path, 0), SW_OK);
+    EXPECT_EQ(original->owner_pid, getpid());
     ASSERT_TRUE(File::exists(path));
     auto *copy = original->dup();
     ASSERT_NE(copy, nullptr);
     EXPECT_FALSE(copy->bound);
+    EXPECT_EQ(copy->owner_pid, 0);
     copy->free();
     EXPECT_TRUE(File::exists(path));
     original->free();

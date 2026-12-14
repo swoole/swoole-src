@@ -28,7 +28,6 @@ using network::Socket;
 struct Server::TaskResultChannel {
     Server *server;
     Socket *receiver = nullptr;
-    std::string path;
     struct Forwarder {
         Socket *socket;
         TimerNode *expiry_timer = nullptr;
@@ -178,7 +177,6 @@ struct Server::TaskResultChannel {
             }
             receiver->free();
             receiver = nullptr;
-            unlink(path.c_str());
         }
     }
 
@@ -191,15 +189,15 @@ struct Server::TaskResultChannel {
         if (receiver) {
             return true;
         }
-        path = server->get_task_result_socket_path(getpid());
+        const auto path = server->get_task_result_socket_path(getpid());
         auto *socket = make_socket(SW_SOCK_UNIX_DGRAM, SW_FD_TASK_RESULT, SW_SOCK_NONBLOCK | SW_SOCK_CLOEXEC);
         if (!socket) {
             return false;
         }
         if (!socket->set_buffer_size(SW_IPC_MAX_SIZE * 2) || socket->bind(path) < 0 ||
             sw_reactor()->add(socket, SW_EVENT_READ) < 0) {
+            socket->unlink_unix_path();
             socket->free();
-            unlink(path.c_str());
             return false;
         }
         receiver = socket;

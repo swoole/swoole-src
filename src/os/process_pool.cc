@@ -1174,7 +1174,7 @@ void ProcessPool::destroy() {
 
     if (stream_info_) {
         if (stream_info_->socket && stream_info_->socket->socket_type == SW_SOCK_UNIX_STREAM) {
-            unlink(stream_info_->socket_address);
+            stream_info_->socket->unlink_unix_path();
         }
         if (stream_info_->socket_address) {
             sw_free(stream_info_->socket_address);

@@ -437,7 +437,7 @@ int Client::close() {
     }
 #ifndef _WIN32
     if (socket->socket_type == SW_SOCK_UNIX_DGRAM) {
-        unlink(socket->info.addr.un.sun_path);
+        socket->unlink_unix_path();
     }
 #endif
     if (async) {
@@ -780,7 +780,7 @@ static int Client_udp_connect(Client *cli, const char *host, int port, double ti
         client_addr->sun_family = AF_UNIX;
         unlink(client_addr->sun_path);
 
-        if (bind(cli->socket->fd, reinterpret_cast<sockaddr *>(client_addr), sizeof(cli->socket->info.addr.un)) < 0) {
+        if (cli->socket->bind(reinterpret_cast<sockaddr *>(client_addr), sizeof(*client_addr)) < 0) {
             swoole_sys_warning("bind(%s) failed", client_addr->sun_path);
             return SW_ERR;
         }

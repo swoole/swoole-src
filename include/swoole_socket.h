@@ -289,6 +289,8 @@ struct Socket {
     // memory buffer size [user space]
     uint32_t buffer_size;
     uint32_t chunk_size;
+    // Only the process that bound a Unix socket owns its pathname.
+    pid_t owner_pid = 0;
 
     void *object;
 
@@ -551,6 +553,7 @@ struct Socket {
     int wait_event(int timeout_ms, int _events) const;
     bool wait_for(const std::function<ReturnCode()> &fn, int event, int timeout_msec = -1);
     int what_event_want(int default_event) const;
+    void unlink_unix_path();
     void close_fd();
     void free();
 

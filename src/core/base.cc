@@ -60,6 +60,17 @@ thread_local swoole::ThreadGlobal SwooleTG = {};
 thread_local char sw_error[SW_ERROR_MSG_SIZE];
 std::mutex sw_thread_lock;
 
+// Refresh in the child of any fork(), including pcntl_fork(). If registration fails,
+// leave the cache disabled so a child can never use its parent's PID.
+pid_t swoole_cached_pid = []() -> pid_t {
+#ifndef _WIN32
+    if (pthread_atfork(nullptr, nullptr, [] { swoole_cached_pid = getpid(); }) != 0) {
+        return 0;
+    }
+#endif
+    return getpid();
+}();
+
 static void swoole_fatal_error_impl(int code, const char *format, ...);
 
 swoole::Logger *sw_logger() {

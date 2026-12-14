@@ -883,6 +883,11 @@ extern thread_local swoole::ThreadGlobal SwooleTG;  // Thread Global Variable
 
 #define SW_CPU_NUM (SwooleG.cpu_num)
 
+static inline pid_t swoole_get_pid() {
+    extern pid_t swoole_cached_pid;
+    return sw_unlikely(swoole_cached_pid == 0) ? getpid() : swoole_cached_pid;
+}
+
 static inline void swoole_set_last_error(int error) {
     SwooleTG.error = error;
 }

@@ -495,13 +495,23 @@ ssize_t Socket::recvfrom_sync(char *buf, size_t len, int flags, sockaddr *addr, 
     return rv ? bytes : -1;
 }
 
+void Socket::unlink_unix_path() {
+    if (!owner_pid || owner_pid != swoole_get_pid()) {
+        return;
+    }
+    // Some callers release the pathname before the reactor closes the descriptor.
+    owner_pid = 0;
+    if (get_name() == SW_OK && *get_addr()) {
+        ::unlink(get_addr());
+    }
+}
+
 void Socket::close_fd() {
     if (fd == SW_BAD_SOCKET) {
         return;
     }
-    // Resolve the bound UNIX path before invalidating the descriptor.
-    if (is_local() && bound && get_name() == SW_OK && *get_addr()) {
-        ::unlink(get_addr());
+    if (is_local()) {
+        unlink_unix_path();
     }
 #ifdef _WIN32
     int result = Iocp::close(fd);
@@ -585,6 +595,9 @@ int Socket::bind(const struct sockaddr *sa, socklen_t len) {
         return SW_ERR;
     }
     bound = 1;
+    if (is_local()) {
+        owner_pid = swoole_get_pid();
+    }
     return SW_OK;
 }
 

@@ -308,37 +308,6 @@ void Table::destroy() {
     sw_mem_pool()->free(this);
 }
 
-namespace {
-class TableProcessIdCache {
-    static pid_t pid_;
-
-    static void refresh() {
-        pid_ = getpid();
-    }
-
-  public:
-    TableProcessIdCache() {
-        refresh();
-#ifndef _WIN32
-        // This also covers raw fork()/pcntl_fork(), not only Swoole's fork wrapper. The child
-        // has one surviving thread; the parent's read-only cache is unchanged, so no atomic is needed.
-        if (pthread_atfork(nullptr, nullptr, refresh) != 0) {
-            // Never retain a parent's PID if the child refresh hook could not be registered.
-            pid_ = 0;
-        }
-#endif
-    }
-
-    pid_t get() const {
-        return sw_unlikely(pid_ == 0) ? getpid() : pid_;
-    }
-};
-
-pid_t TableProcessIdCache::pid_ = 0;
-// Initialize once when the library is loaded, avoiding a function-local static guard on every row lock.
-const TableProcessIdCache table_process_id;
-}  // namespace
-
 static bool holder_is_foreign(pid_t pid) {
 #ifdef _WIN32
     return false;
@@ -353,7 +322,7 @@ static bool holder_is_foreign(pid_t pid) {
 
 void TableRow::lock() {
     sw_atomic_t *lock = &lock_;
-    const uint32_t pid = static_cast<uint32_t>(table_process_id.get());
+    const uint32_t pid = static_cast<uint32_t>(swoole_get_pid());
     uint32_t i, n;
     long t = 0;
 
