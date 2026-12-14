@@ -1,5 +1,5 @@
 --TEST--
-swoole_client_async: native reactor connection refusal and DNS release callbacks exactly once
+swoole_client_async: native reactor reports connect failure once and releases callbacks with and without DNS
 --SKIPIF--
 <?php if (!extension_loaded('swoole')) die('skip swoole required'); ?>
 --FILE--
@@ -12,6 +12,10 @@ $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $error, STREAM_SERVE
 Assert::resource($server);
 $port = (int) substr(strrchr(stream_socket_get_name($server, false), ':'), 1);
 
+// On macOS a bound, non-listening port can time out instead of refusing the connection.
+$macOS = PHP_OS_FAMILY === 'Darwin';
+$expectedErrors = $macOS ? [SOCKET_ECONNREFUSED, SOCKET_ETIMEDOUT] : [SOCKET_ECONNREFUSED];
+
 foreach (['127.0.0.1', 'localhost'] as $host) {
     $errors = 0;
     $state = new stdClass;
@@ -23,13 +27,12 @@ foreach (['127.0.0.1', 'localhost'] as $host) {
             throw new RuntimeException("Unexpected $event callback");
         });
     }
-    $client->on('error', static function ($client) use ($state, &$errors) {
+    $client->on('error', static function ($client) use ($state, &$errors, $expectedErrors) {
         Assert::false($client->isConnected());
-        Assert::greaterThan($client->errCode, 0);
-        Assert::contains(strtolower(swoole_strerror($client->errCode)), 'refused');
+        Assert::oneOf($client->errCode, $expectedErrors);
         $errors++;
     });
-    Assert::true($client->connect($host, $port, 5));
+    Assert::true($client->connect($host, $port, $macOS ? 1 : 5));
     unset($client, $state);
     Swoole\Event::wait();
     Assert::same($errors, 1);
