@@ -355,9 +355,15 @@ class Client {
         pending_responses.clear();
         pending_upload_responses = 0;
         preserve_disconnect_error = false;
+        peer_goaway_message.release();
     }
-    bool has_deferred_disconnect_error() const {
-        return preserve_disconnect_error;
+    bool can_receive() const {
+        if (sw_unlikely(preserve_disconnect_error)) {
+            // An upload may have reported a stream reset after the connection drained.
+            restore_goaway_diagnostic();
+            return false;
+        }
+        return is_available();
     }
     bool has_connection_error() const {
         return connection_error;
@@ -410,6 +416,13 @@ class Client {
 
     bool is_draining() const {
         return peer_last_stream_id != UINT32_MAX;
+    }
+    void restore_goaway_diagnostic() const {
+        if (peer_goaway_message.get()) {
+            swoole_set_last_error(SW_HTTP2_ERROR_NO_ERROR);
+            zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(SW_HTTP2_ERROR_NO_ERROR));
+            zend::object_update(zobject, known_strings.ErrMsg, peer_goaway_message.get());
+        }
     }
     bool is_known_stream_id(uint32_t id) const {
         return id != 0 && ((id & 1) ? id < stream_id : id <= last_promised_stream_id);
@@ -893,14 +906,13 @@ bool Client::close_if_drained() {
         return false;
     }
 
-    // Closing can wake other socket operations, which can overwrite the peer's GOAWAY diagnostic.
+    // socket_dtor() clears the message on every disconnect. Retain it only for a clean drain.
     auto *socket = socket_;
-    zend::String message(peer_goaway_message);
+    auto message = std::move(peer_goaway_message);
     cancel_drain_timer();
-    close();
-    if (!drain_timed_out && (!socket_ || socket_ == socket)) {
-        zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(SW_HTTP2_ERROR_NO_ERROR));
-        zend::object_update(zobject, known_strings.ErrMsg, message.get());
+    if (close() && !drain_timed_out && !connection_error && !socket_replaced(socket)) {
+        peer_goaway_message = std::move(message);
+        restore_goaway_diagnostic();
     }
     return true;
 }
@@ -2377,8 +2389,7 @@ static void http2_client_coro_recv(INTERNAL_FUNCTION_PARAMETERS, bool pipeline_r
     if (h2c->pop_pending_response(return_value)) {
         return;
     }
-    // Preserve the disconnect error once the queued responses have been delivered.
-    if (h2c->has_deferred_disconnect_error() || !h2c->is_available()) {
+    if (!h2c->can_receive()) {
         RETURN_FALSE;
     }
     auto *socket = h2c->socket_;

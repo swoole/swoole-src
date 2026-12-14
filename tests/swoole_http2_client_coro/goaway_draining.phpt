@@ -111,6 +111,39 @@ Coroutine\run(function () {
     Assert::same($client->serverLastStreamId, $first);
     $peer->close();
 
+    // A blocked write reports its own reset before read() finishes draining the connection.
+    $peer = connectPeer($client, $listener);
+    $upload = $client->send($request);
+    $refused = $client->send(new Request());
+    Assert::same(readFrame($peer, 1)[0], $upload);
+    Assert::same(readFrame($peer, 1)[0], $refused);
+    sendFrames($peer, http2_test_frame(4, 0, 0, pack('nN', 4, 0)) . goaway($upload, 'last upload'));
+    checkRefused($client, $refused);
+    Assert::same(readFrame($peer, 4), [0, 1, '']);
+    sendFrames($peer, http2_test_frame(3, 0, $upload, pack('N', SWOOLE_HTTP2_ERROR_CANCEL)));
+    Assert::false($client->write($upload, 'body', true));
+    Assert::same($client->errCode, SWOOLE_ERROR_HTTP2_STREAM_NOT_FOUND);
+    $reset = $client->read(2);
+    Assert::same($reset->streamId, $upload);
+    Assert::same($reset->errCode, SWOOLE_HTTP2_ERROR_CANCEL);
+    Assert::false($client->read(2));
+    Assert::same($client->errCode, SWOOLE_HTTP2_ERROR_NO_ERROR);
+    Assert::same(swoole_last_error(), SWOOLE_HTTP2_ERROR_NO_ERROR);
+    Assert::same($client->errMsg, 'last upload');
+    $peer->close();
+
+    // A later connection error takes precedence over an earlier graceful GOAWAY.
+    $peer = connectPeer($client, $listener);
+    $id = $client->send(new Request());
+    Assert::same(readFrame($peer, 1)[0], $id);
+    sendFrames($peer, goaway($id, 'draining')
+        . http2_test_frame(7, 0, 0, pack('NN', $id, SWOOLE_HTTP2_ERROR_INTERNAL_ERROR) . 'failed'));
+    Assert::false($client->recv(2));
+    Assert::false($client->recv(2));
+    Assert::same($client->errCode, SWOOLE_HTTP2_ERROR_INTERNAL_ERROR);
+    Assert::same($client->errMsg, 'failed');
+    $peer->close();
+
     // A reconnect accepts new requests. A complete final response is returned before closing.
     $peer = connectPeer($client, $listener);
     $id = $client->send(new Request());
