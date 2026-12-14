@@ -971,6 +971,8 @@ static sw_inline int sw_socket_public_error(int code) {
             return WSAENOTCONN;
         case ETIMEDOUT:
             return WSAETIMEDOUT;
+        case ECONNREFUSED:
+            return WSAECONNREFUSED;
         default:
             break;
         }
