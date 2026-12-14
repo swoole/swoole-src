@@ -496,7 +496,7 @@ ssize_t Socket::recvfrom_sync(char *buf, size_t len, int flags, sockaddr *addr, 
 }
 
 void Socket::unlink_unix_path() {
-    if (!owner_pid || owner_pid != swoole_get_pid()) {
+    if (!owner_pid || owner_pid != swoole_get_resource_owner_pid()) {
         return;
     }
     // Some callers release the pathname before the reactor closes the descriptor.
@@ -596,7 +596,7 @@ int Socket::bind(const struct sockaddr *sa, socklen_t len) {
     }
     bound = 1;
     if (is_local()) {
-        owner_pid = swoole_get_pid();
+        owner_pid = swoole_get_resource_owner_pid();
     }
     return SW_OK;
 }

@@ -289,7 +289,7 @@ struct Socket {
     // memory buffer size [user space]
     uint32_t buffer_size;
     uint32_t chunk_size;
-    // Only the process that bound a Unix socket owns its pathname.
+    // The binding process retains ownership of the Unix pathname across daemonization.
     pid_t owner_pid = 0;
 
     void *object;

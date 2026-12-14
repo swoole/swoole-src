@@ -49,6 +49,27 @@
 #include <thread>
 #include <sstream>
 
+static pid_t daemon_pid = 0;
+static pid_t daemon_owner_pid = 0;
+
+pid_t swoole_get_resource_owner_pid() {
+    // Ordinary fork children inherit both values but have a different PID, even without the PID cache.
+    const pid_t pid = swoole_get_pid();
+    return pid == daemon_pid ? daemon_owner_pid : pid;
+}
+
+#ifndef _WIN32
+static void inherit_daemon_owner(pid_t owner_pid) {
+    daemon_pid = getpid();
+    daemon_owner_pid = owner_pid;
+    // A libc daemon() implementation may bypass pthread_atfork. Keep a disabled cache disabled.
+    extern pid_t swoole_cached_pid;
+    if (swoole_cached_pid != 0) {
+        swoole_cached_pid = daemon_pid;
+    }
+}
+#endif
+
 #if __APPLE__
 int swoole_daemon(int nochdir, int noclose) {
     pid_t pid;
@@ -74,6 +95,7 @@ int swoole_daemon(int nochdir, int noclose) {
         close(fd);
     }
 
+    const pid_t owner_pid = swoole_get_resource_owner_pid();
     pid = swoole_fork(SW_FORK_DAEMON);
     if (pid < 0) {
         swoole_sys_warning("fork() failed");
@@ -82,6 +104,7 @@ int swoole_daemon(int nochdir, int noclose) {
     if (pid > 0) {
         _exit(0);
     }
+    inherit_daemon_owner(owner_pid);
     if (setsid() < 0) {
         swoole_sys_warning("setsid() failed");
         return -1;
@@ -100,6 +123,7 @@ int swoole_daemon(int nochdir, int noclose) {
     if (swoole_fork(SW_FORK_PRECHECK) < 0) {
         return -1;
     }
+    const pid_t owner_pid = swoole_get_resource_owner_pid();
     auto rv = daemon(nochdir, noclose);
     if (rv == 0) {
     	/**
@@ -109,6 +133,7 @@ int swoole_daemon(int nochdir, int noclose) {
     	 * but this does not seem to take into account the invocation of the daemon function.
     	 * If not modified, it will crash during shutdown, and users will think it is a bug in Swoole.
     	 */
+        inherit_daemon_owner(owner_pid);
         if (swoole_isset_hook(SW_GLOBAL_HOOK_AFTER_FORK)) {
             swoole_call_hook(SW_GLOBAL_HOOK_AFTER_FORK, nullptr);
         }

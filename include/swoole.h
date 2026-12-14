@@ -642,6 +642,8 @@ void swoole_redirect_stdout(int new_fd);
 void swoole_redirect_stdout(const char *file);
 int swoole_shell_exec(const char *command, pid_t *pid, bool get_error_stream);
 int swoole_daemon(int nochdir, int noclose);
+// A daemon retains the caller's cleanup obligations, ordinary fork children do not.
+pid_t swoole_get_resource_owner_pid();
 bool swoole_is_root_user();
 // Returns an empty string when the isolation settings are valid.
 std::string swoole_validate_isolation(const std::string &group, const std::string &user, const std::string &root);
