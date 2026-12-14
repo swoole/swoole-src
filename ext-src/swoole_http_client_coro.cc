@@ -2594,7 +2594,7 @@ static PHP_METHOD(swoole_http_client_coro, addFile) {
     zend_long length = 0;
 
     ZEND_PARSE_PARAMETERS_START(2, 6)
-    Z_PARAM_STRING(path, l_path)
+    Z_PARAM_PATH(path, l_path)
     Z_PARAM_STRING(name, l_name)
     Z_PARAM_OPTIONAL
     Z_PARAM_STRING(type, l_type)
@@ -2764,12 +2764,12 @@ static PHP_METHOD(swoole_http_client_coro, download) {
     Client *phc = http_client_coro_get_client(ZEND_THIS);
     char *path;
     size_t path_len;
-    zval *download_file;
+    zend_string *download_file;
     zend_long offset = 0;
 
     ZEND_PARSE_PARAMETERS_START(2, 3)
     Z_PARAM_STRING(path, path_len)
-    Z_PARAM_ZVAL(download_file)
+    Z_PARAM_PATH_STR(download_file)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(offset)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);

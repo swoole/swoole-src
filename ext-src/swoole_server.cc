@@ -3237,12 +3237,11 @@ static PHP_METHOD(swoole_server, sendfile) {
         if (!php_swoole_sendfile_get_options(descriptor, &file, &offset, &length, &delete_file)) {
             RETURN_THROWS();
         }
-    }
-    zend::String filename(file, true);
-    if (UNEXPECTED(CHECK_NULL_PATH(filename.val(), filename.len()))) {
+    } else if (UNEXPECTED(zend_str_has_nul_byte(file))) {
         zend_argument_value_error(2, "must not contain any null bytes");
         RETURN_THROWS();
     }
+    zend::String filename(file, true);
     if (serv->is_master()) {
         php_swoole_fatal_error(E_WARNING, "can't sendfile[%s] to the connections in master process", filename.val());
         RETURN_FALSE;

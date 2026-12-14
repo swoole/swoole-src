@@ -1234,13 +1234,11 @@ static PHP_METHOD(swoole_http_response, sendfile) {
         if (!php_swoole_sendfile_get_options(descriptor, &file, &offset, &length, &delete_file)) {
             RETURN_THROWS();
         }
-    }
-    zend::String filename(file, true);
-    // The string/object parser does not perform the path validation of Z_PARAM_PATH_STR.
-    if (UNEXPECTED(CHECK_NULL_PATH(filename.val(), filename.len()))) {
+    } else if (UNEXPECTED(zend_str_has_nul_byte(file))) {
         zend_argument_value_error(1, "must not contain any null bytes");
         RETURN_THROWS();
     }
+    zend::String filename(file, true);
     if (ZSTR_LEN(file) == 0) {
         php_swoole_error(E_WARNING, "file name is empty");
         RETURN_FALSE;
