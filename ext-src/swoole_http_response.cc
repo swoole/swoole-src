@@ -980,10 +980,17 @@ void HttpContext::end(zend_string *sdata, zval *return_value) {
     }
 
     if (send_chunked) {
+        bool eof_appended = false;
         if (sdata && ZSTR_LEN(sdata) > 0) {
-            zval retval;
-            write(sdata, &retval);
-            if (ZVAL_IS_FALSE(&retval)) {
+            String *http_buffer = get_write_buffer();
+            http_buffer->clear();
+            http_response_append_chunk(http_buffer, sdata);
+            // Never grow the buffer just for the terminator.
+            if (!send_trailer_ && http_buffer->capacity() - http_buffer->length >= sizeof(SW_HTTP_CHUNK_EOF) - 1) {
+                http_buffer->append(SW_STRL(SW_HTTP_CHUNK_EOF));
+                eof_appended = true;
+            }
+            if (!send(this, http_buffer->str, http_buffer->length)) {
                 RETURN_FALSE;
             }
         }
@@ -996,10 +1003,8 @@ void HttpContext::end(zend_string *sdata, zval *return_value) {
             if (end_) {
                 RETURN_FALSE;
             }
-        } else {
-            if (!send(this, ZEND_STRL("0\r\n\r\n"))) {
-                RETURN_FALSE;
-            }
+        } else if (!eof_appended && !send(this, SW_STRL(SW_HTTP_CHUNK_EOF))) {
+            RETURN_FALSE;
         }
         send_chunked = 0;
     } else {
