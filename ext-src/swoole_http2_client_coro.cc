@@ -355,9 +355,15 @@ class Client {
         pending_responses.clear();
         pending_upload_responses = 0;
         preserve_disconnect_error = false;
+        peer_goaway_message.release();
     }
-    bool has_deferred_disconnect_error() const {
-        return preserve_disconnect_error;
+    bool can_receive() const {
+        if (sw_unlikely(preserve_disconnect_error)) {
+            // An upload may have reported a stream reset after the connection drained.
+            restore_goaway_diagnostic();
+            return false;
+        }
+        return is_available();
     }
     bool has_connection_error() const {
         return connection_error;
@@ -398,6 +404,7 @@ class Client {
     size_t pending_upload_responses = 0;
     // GOAWAY carries a 31-bit ID. UINT32_MAX indicates that the peer has not sent one.
     uint32_t peer_last_stream_id = UINT32_MAX;
+    zend::String peer_goaway_message;
     long drain_timer = 0;
     bool buffered_pipeline_data = false;
     bool preserve_disconnect_error = false;
@@ -410,11 +417,19 @@ class Client {
     bool is_draining() const {
         return peer_last_stream_id != UINT32_MAX;
     }
+    void restore_goaway_diagnostic() const {
+        if (peer_goaway_message.get()) {
+            swoole_set_last_error(SW_HTTP2_ERROR_NO_ERROR);
+            zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(SW_HTTP2_ERROR_NO_ERROR));
+            zend::object_update(zobject, known_strings.ErrMsg, peer_goaway_message.get());
+        }
+    }
     bool is_known_stream_id(uint32_t id) const {
         return id != 0 && ((id & 1) ? id < stream_id : id <= last_promised_stream_id);
     }
     bool can_open_stream() const {
         if (sw_unlikely(is_draining())) {
+            update_error_properties(SW_ERROR_SESSION_CLOSING, "HTTP/2 connection is draining after GOAWAY");
             return false;
         }
         if (sw_unlikely(streams.size() >= remote_settings.max_concurrent_streams)) {
@@ -706,6 +721,7 @@ void Client::socket_dtor() {
     clean_send_queue();
     // Responses already parsed by a writer belong to the application even after a transport failure.
     preserve_disconnect_error = is_draining() || !pending_responses.empty();
+    peer_goaway_message.release();
     buffered_pipeline_data = false;
 #ifdef SW_HAVE_ZLIB
     gzip_buffer.reset();
@@ -890,14 +906,14 @@ bool Client::close_if_drained() {
         return false;
     }
 
-    // Closing can wake other socket operations, which can overwrite the peer's GOAWAY diagnostic.
-    auto *object = Z_OBJ_P(zobject);
-    zend::Variable error(zend::object_get(object, ZEND_STRL("errCode")));
-    zend::Variable message(zend::object_get(object, ZEND_STRL("errMsg")));
+    // socket_dtor() clears the message on every disconnect. Retain it only for a clean drain.
+    auto *socket = socket_;
+    auto message = std::move(peer_goaway_message);
     cancel_drain_timer();
-    close();
-    zend::object_write(object, ZEND_STRL("errCode"), error.ptr());
-    zend::object_write(object, ZEND_STRL("errMsg"), message.ptr());
+    if (close() && !drain_timed_out && !connection_error && !socket_replaced(socket)) {
+        peer_goaway_message = std::move(message);
+        restore_goaway_diagnostic();
+    }
     return true;
 }
 
@@ -920,6 +936,7 @@ ReturnCode Client::receive_goaway(const char *payload, size_t length, zval *retu
         close();
     } else {
         const bool first_goaway = !is_draining();
+        peer_goaway_message = message;
         peer_last_stream_id = last;
         for (auto iter = streams.begin(); iter != streams.end();) {
             auto *stream = (iter++)->second;
@@ -2372,8 +2389,7 @@ static void http2_client_coro_recv(INTERNAL_FUNCTION_PARAMETERS, bool pipeline_r
     if (h2c->pop_pending_response(return_value)) {
         return;
     }
-    // Preserve the disconnect error once the queued responses have been delivered.
-    if (h2c->has_deferred_disconnect_error() || !h2c->is_available()) {
+    if (!h2c->can_receive()) {
         RETURN_FALSE;
     }
     auto *socket = h2c->socket_;

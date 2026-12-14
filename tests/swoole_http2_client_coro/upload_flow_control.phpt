@@ -383,13 +383,14 @@ Coroutine\run(static function () {
     foreach ([false, true] as $localReset) {
         withCreditLimitedPeer($listener, static function (Socket|Client $endpoint) use ($localReset) {
             $expectedError = $localReset ? SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR : SWOOLE_HTTP2_ERROR_CANCEL;
+            $debug = $localReset ? "done\0upload" : '';
             if ($endpoint instanceof Socket) {
                 [$upload] = readFrame($endpoint, 1);
                 check(readFrame($endpoint, 0) === [$upload, 0, 'a'], 'upload did not exhaust its window');
                 $resetFrame = $localReset
                     ? grant($upload, 0)
                     : http2_test_frame(3, 0, $upload, pack('N', SWOOLE_HTTP2_ERROR_CANCEL));
-                sendFrames($endpoint, http2_test_frame(7, 0, 0, pack('NN', $upload, SWOOLE_HTTP2_ERROR_NO_ERROR))
+                sendFrames($endpoint, http2_test_frame(7, 0, 0, pack('NN', $upload, SWOOLE_HTTP2_ERROR_NO_ERROR) . $debug)
                     . $resetFrame);
                 if ($localReset) {
                     check(readFrame($endpoint, 3) === [$upload, 0, pack('N', SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR)],
@@ -410,6 +411,8 @@ Coroutine\run(static function () {
                 && $reset->errCode === $expectedError && !$reset->pipeline,
                 'clean GOAWAY drain lost queued upload reset');
             check($endpoint->recv(2) === false, 'clean GOAWAY drain did not terminate after queued reset');
+            check($endpoint->errCode === SWOOLE_HTTP2_ERROR_NO_ERROR && $endpoint->errMsg === $debug,
+                'upload reset overwrote the final GOAWAY diagnostic');
         });
     }
 
