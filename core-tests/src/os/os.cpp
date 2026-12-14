@@ -23,6 +23,7 @@
 #include "swoole_thread.h"
 
 #include <grp.h>
+#include <poll.h>
 #include <pwd.h>
 
 using namespace swoole;
@@ -47,6 +48,68 @@ TEST(os, daemon) {
                    }),
                    &status,
                    0);
+}
+
+TEST(os, daemon_resource_owner) {
+    ASSERT_EQ(swoole_get_resource_owner_pid(), getpid());
+
+    // waitpid() only observes the original child. Report the daemon's state to the test process.
+    struct Result {
+        pid_t daemon_pid;
+        pid_t cached_pid;
+        pid_t owner;
+        pid_t second_pid;
+        pid_t second_owner;
+        pid_t uncached_owner;
+        int worker_status;
+    } result{};
+
+    int fds[2];
+    ASSERT_EQ(pipe(fds), 0);
+    const pid_t child = test::spawn_exec([&]() {
+        close(fds[0]);
+        if (swoole_daemon(1, 1) < 0) {
+            return;
+        }
+        result.daemon_pid = getpid();
+        result.cached_pid = swoole_get_pid();
+        result.owner = swoole_get_resource_owner_pid();
+
+        if (swoole_daemon(1, 1) < 0) {
+            return;
+        }
+        result.second_pid = getpid();
+        result.second_owner = swoole_get_resource_owner_pid();
+
+        // Simulate a disabled PID cache without changing the test runner's globals.
+        extern pid_t swoole_cached_pid;
+        swoole_cached_pid = 0;
+        result.uncached_owner = swoole_get_resource_owner_pid();
+        result.worker_status = test::spawn_exec_and_wait([]() {
+            if (swoole_get_resource_owner_pid() != getpid()) {
+                _exit(EXIT_FAILURE);
+            }
+        });
+        write(fds[1], &result, sizeof(result));
+    });
+    close(fds[1]);
+    ON_SCOPE_EXIT {
+        close(fds[0]);
+    };
+
+    int status;
+    ASSERT_EQ(swoole_waitpid(child, &status, 0), child);
+    ASSERT_EQ(status, 0);
+    pollfd reader{fds[0], POLLIN, 0};
+    ASSERT_EQ(poll(&reader, 1, 5000), 1);
+    ASSERT_EQ(read(fds[0], &result, sizeof(result)), static_cast<ssize_t>(sizeof(result)));
+    EXPECT_NE(result.daemon_pid, child);
+    EXPECT_EQ(result.cached_pid, result.daemon_pid);
+    EXPECT_EQ(result.owner, child);
+    EXPECT_NE(result.second_pid, result.daemon_pid);
+    EXPECT_EQ(result.second_owner, child);
+    EXPECT_EQ(result.uncached_owner, child);
+    EXPECT_EQ(result.worker_status, 0);
 }
 
 TEST(os, cpu_affinity) {
