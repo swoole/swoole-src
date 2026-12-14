@@ -465,13 +465,7 @@ static PHP_METHOD(swoole_client_coro, recv) {
     if (cli->open_length_check || cli->open_eof_check) {
         retval = cli->recv_packet(timeout);
         if (retval > 0) {
-            auto strval = cli->pop_packet();
-            if (strval == nullptr) {
-                retval = -1;
-                cli->set_err(ENOMEM);
-            } else {
-                result = zend::fetch_zend_string_by_val(strval);
-            }
+            result = zend::fetch_zend_string_by_val(cli->pop_packet());
         }
     } else {
         result = zend_string_alloc(SW_PHP_CLIENT_BUFFER_SIZE - sizeof(zend_string), false);

@@ -45,6 +45,9 @@ $options = @(
     '--show-slow', '1000',
     '--set-timeout', $innerTimeout
 )
+if ($env:SWOOLE_TEST_JOBS) {
+    $options += "-j$env:SWOOLE_TEST_JOBS"
+}
 
 $failures = [System.Collections.Generic.List[string]]::new()
 $timeouts = [System.Collections.Generic.List[string]]::new()

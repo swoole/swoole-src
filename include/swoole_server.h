@@ -151,6 +151,9 @@ struct Connection {
     uint16_t waiting_time;
     uint16_t local_port;
     uint16_t local_addr_index;
+    // Uses alignment padding before recv_queued_bytes. Published under the slot
+    // lock; the owning reactor unlinks the session-keyed file at retirement.
+    bool has_ssl_client_cert;
     // PROCESS has concurrent producer/consumer writes: reactor adds dispatched payload and worker
     // subtracts consumption, so even an approximate flow-control count needs atomic RMW there.
     // BASE/THREAD account synchronously on the owner reactor through the compile-time policy.
@@ -180,11 +183,6 @@ struct Connection {
     // Owner WebSocket fragment assembly. Physical close frees it; dispatching a frame never
     // transfers ownership of this native buffer to application callbacks or another process.
     String *websocket_buffer;
-
-    // Certificate objects are worker-private. Pair pointer access with ssl_client_cert_pid and
-    // the slot lock; another process must not dereference the pointer even if it is non-null.
-    String *ssl_client_cert;
-    pid_t ssl_client_cert_pid;
     // Worker publishes the process that claimed CLOSE while holding the slot lock. The owner
     // reads this scalar atomically, without locking every entry in the waiting-close map.
     // Unlike Worker::pid, this identity does not change during asynchronous worker replacement.
@@ -1976,6 +1974,8 @@ class Server {
     bool is_healthy_connection(double now, const Connection *conn) const;
     std::vector<SessionId> heartbeat(bool close_connection) const;
     bool get_client_info(SessionId session_id, ClientInfoSnapshot &snapshot) const;
+    bool store_ssl_client_cert(Connection *conn, const String &certificate) const;
+    std::string get_ssl_client_cert_file(const Connection *conn) const;
     bool get_client_list(SessionId start_session_id, int find_count, std::vector<SessionId> &sessions) const;
 
     static bool is_dgram_event(uint8_t type) {
@@ -2286,6 +2286,10 @@ class Server {
     size_t pending_task_count_ = 0;
     std::shared_ptr<TaskResultChannel> task_result_channel_;
     std::string task_result_directory_;
+    std::string ssl_client_cert_file_prefix_;
+    pid_t ssl_client_cert_file_creator_ = 0;
+    uid_t ssl_client_cert_uid_ = 0;
+    gid_t ssl_client_cert_gid_ = 0;
     std::string get_task_result_socket_path(pid_t pid) const;
     TaskResultChannel &get_task_result_channel();
     bool prepare_task_result_channel();

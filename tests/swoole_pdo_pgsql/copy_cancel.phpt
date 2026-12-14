@@ -70,6 +70,7 @@ foreach (['receive', 'send', 'complete-in', 'complete-out'] as $mode) {
             // Drain queued input until cancellation closes or resets the connection.
             while (($data = fread($client, 65536)) !== false && $data !== '') {
             }
+            Assert::false(stream_get_meta_data($client)['timed_out'], 'the canceled connection stayed open');
             fclose($client);
             $replacement = pgsql_test_accept($server);
             Assert::same(pgsql_test_read_message($replacement)[0], 'Q');

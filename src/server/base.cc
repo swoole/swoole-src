@@ -90,13 +90,14 @@ bool BaseFactory::dispatch(SendData *task) {
         // converted fd to session_id
         task->info.fd = conn->session_id;
         task->info.server_fd = conn->server_fd;
-    }
 
-    if (task->info.len > 0) {
-        if (conn && conn->socket->recv_buffer && task->data == conn->socket->recv_buffer->str &&
-            conn->socket->recv_buffer->offset > 0 &&
-            conn->socket->recv_buffer->length == (size_t) conn->socket->recv_buffer->offset) {
-            task->info.flags |= SW_EVENT_DATA_POP_PTR;
+        // Only transfer a whole packet with no unconsumed tail.
+        if (task->info.len >= SW_RECV_BUFFER_POP_MIN_SIZE) {
+            auto *buffer = conn->socket->recv_buffer;
+            if (buffer && task->data == buffer->str && buffer->length == task->info.len &&
+                buffer->offset == task->info.len) {
+                task->info.flags |= SW_EVENT_DATA_POP_PTR;
+            }
         }
     }
 
@@ -166,7 +167,6 @@ bool Server::finish_close(SessionId session_id, int flags) const {
     bool call_close = false;
     bool claimed = false;
     int duplicate_error = SW_ERROR_SESSION_CLOSED;
-    String *certificate = nullptr;
     // Claim the session generation and callback together, before releasing the slot for user code.
     sw_spinlock(&conn->lock);
     if (!conn->active || conn->session_id != session_id) {
@@ -194,16 +194,11 @@ bool Server::finish_close(SessionId session_id, int flags) const {
         info.ext_flags = (conn->is_websocket_active() ? CLOSE_CALLBACK_WEBSOCKET : 0) |
                          (conn->http2_stream ? CLOSE_CALLBACK_HTTP2 : 0) |
                          (conn->is_close_active() ? CLOSE_CALLBACK_ACTIVELY : 0);
-        if (conn->ssl_client_cert && conn->ssl_client_cert_pid == swoole_get_worker_pid()) {
-            certificate = conn->ssl_client_cert;
-            conn->ssl_client_cert = nullptr;
-        }
     }
     if (!claimed && conn->is_close_callback_dispatching()) {
         duplicate_error = SW_ERROR_SESSION_CLOSING;
     }
     sw_spinlock_release(&conn->lock);
-    delete certificate;
     if (!claimed) {
         if (flags & (CLOSE_RESET | CLOSE_ABORT)) {
             return factory_->finish(&close_event);

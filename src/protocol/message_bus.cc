@@ -56,7 +56,7 @@ void MessageBus::alloc_buffer() {
 void MessageBus::pass(const SendData *task) const {
     memcpy(&buffer_->info, &task->info, sizeof(buffer_->info));
     if (task->info.len > 0) {
-        buffer_->info.flags = SW_EVENT_DATA_PTR;
+        buffer_->info.flags |= SW_EVENT_DATA_PTR;
         PacketPtr pkt{task->info.len, (char *) task->data};
         buffer_->info.len = sizeof(pkt);
         memcpy(buffer_->data, &pkt, sizeof(pkt));

@@ -1,3 +1,4 @@
+#include "swoole_simd.h"
 #include "test_core.h"
 #include "httplib_client.h"
 #include "swoole_http.h"
@@ -47,7 +48,7 @@ bool Client::Push(const char *data, size_t length, int opcode) {
         if (websocket_mask_) {
             std::unique_ptr<char[]> marked = std::make_unique<char[]>(length + 1);
             memcpy(marked.get(), data, length);
-            websocket::mask(marked.get(), length, buffer.str + buffer.length - SW_WEBSOCKET_MASK_LEN);
+            swoole::simd::websocket_mask(marked.get(), length, buffer.str + buffer.length - SW_WEBSOCKET_MASK_LEN);
             return strm.write(marked.get(), length) == (ssize_t) length;
         } else {
             return strm.write(data, length) == (ssize_t) length;

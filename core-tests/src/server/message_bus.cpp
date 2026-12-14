@@ -29,6 +29,25 @@ using namespace swoole;
 
 constexpr int DATA_SIZE = 2 * SW_NUM_MILLION;
 
+TEST(message_bus, pass_preserves_pop_ptr) {
+    MessageBus bus;
+    bus.alloc_buffer();
+    SendData task{};
+    task.data = "packet";
+    task.info.len = strlen(task.data);
+    task.info.flags = SW_EVENT_DATA_POP_PTR;
+    bus.pass(&task);
+
+    ASSERT_EQ(bus.get_buffer()->info.flags, SW_EVENT_DATA_PTR | SW_EVENT_DATA_POP_PTR);
+    auto packet = bus.get_packet();
+    ASSERT_EQ(packet.data, task.data);
+    ASSERT_EQ(packet.length, task.info.len);
+
+    task.info.flags = SW_EVENT_DATA_NORMAL;
+    bus.pass(&task);
+    ASSERT_EQ(bus.get_buffer()->info.flags, SW_EVENT_DATA_PTR);
+}
+
 TEST(message_bus, release_pipe_sockets) {
     UnixSocket pipe(true, SOCK_DGRAM);
     ASSERT_TRUE(pipe.ready());

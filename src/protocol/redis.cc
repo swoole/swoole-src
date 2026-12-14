@@ -207,8 +207,7 @@ void format(String *buf, ReplyType type, const std::string &value) {
     } else if (type == REPLY_STRING) {
         // Empty bulk strings are valid RESP values and still require their length and CRLF.
         buf->format("$%zu\r\n", value.length());
-        buf->append(value);
-        buf->append(SW_CRLF, SW_CRLF_LEN);
+        buf->append({value, SW_CRLF});
     }
 }
 

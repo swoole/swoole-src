@@ -2,21 +2,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#ifdef __SSE4_2__
- #ifdef _MSC_VER
-  #include <nmmintrin.h>
- #else  /* !_MSC_VER */
-  #include <x86intrin.h>
- #endif  /* _MSC_VER */
-#endif  /* __SSE4_2__ */
-
-#ifdef __ARM_NEON__
- #include <arm_neon.h>
-#endif  /* __ARM_NEON__ */
-
-#ifdef __wasm__
- #include <wasm_simd128.h>
-#endif  /* __wasm__ */
+#include "simd.h"
 
 #ifdef _MSC_VER
  #define ALIGN(n) _declspec(align(n))
@@ -49,24 +35,6 @@ static const unsigned char llparse_blob4[] = {
 static const unsigned char llparse_blob5[] = {
   'c', 'h', 'u', 'n', 'k', 'e', 'd'
 };
-#ifdef __SSE4_2__
-static const unsigned char ALIGN(16) llparse_blob6[] = {
-  0x9, 0x9, ' ', '~', 0x80, 0xff, 0x0, 0x0, 0x0, 0x0, 0x0,
-  0x0, 0x0, 0x0, 0x0, 0x0
-};
-#endif  /* __SSE4_2__ */
-#ifdef __SSE4_2__
-static const unsigned char ALIGN(16) llparse_blob7[] = {
-  '!', '!', '#', '\'', '*', '+', '-', '.', '0', '9', 'A',
-  'Z', '^', 'z', '|', '|'
-};
-#endif  /* __SSE4_2__ */
-#ifdef __SSE4_2__
-static const unsigned char ALIGN(16) llparse_blob8[] = {
-  '~', '~', 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-  0x0, 0x0, 0x0, 0x0, 0x0
-};
-#endif  /* __SSE4_2__ */
 static const unsigned char llparse_blob9[] = {
   'e', 'n', 't', '-', 'l', 'e', 'n', 'g', 't', 'h'
 };
@@ -2602,105 +2570,20 @@ static llparse_state_t llhttp__internal__run(
       if (p == endp) {
         return s_n_llhttp__internal__n_header_value;
       }
-      #ifdef __SSE4_2__
-      if (endp - p >= 16) {
-        __m128i ranges;
-        __m128i input;
-        int match_len;
-      
-        /* Load input */
-        input = _mm_loadu_si128((__m128i const*) p);
-        ranges = _mm_loadu_si128((__m128i const*) llparse_blob6);
-      
-        /* Find first character that does not match `ranges` */
-        match_len = _mm_cmpestri(ranges, 6,
-            input, 16,
-            _SIDD_UBYTE_OPS | _SIDD_CMP_RANGES |
-              _SIDD_NEGATIVE_POLARITY);
-      
-        if (match_len != 0) {
-          p += match_len;
-          goto s_n_llhttp__internal__n_header_value;
+      if (llhttp__scan_has_value_block(p, endp)) {
+        p = llhttp__scan_header_value(p, endp);
+        if (p == endp) {
+          return s_n_llhttp__internal__n_header_value;
         }
-        goto s_n_llhttp__internal__n_header_value_otherwise;
       }
-      #endif  /* __SSE4_2__ */
-      #ifdef __ARM_NEON__
-      while (endp - p >= 16) {
-        uint8x16_t input;
-        uint8x16_t single;
-        uint8x16_t mask;
-        uint8x8_t narrow;
-        uint64_t match_mask;
-        int match_len;
-      
-        /* Load input */
-        input = vld1q_u8(p);
-        /* Find first character that does not match `ranges` */
-        single = vceqq_u8(input, vdupq_n_u8(0x9));
-        mask = single;
-        single = vandq_u16(
-          vcgeq_u8(input, vdupq_n_u8(' ')),
-          vcleq_u8(input, vdupq_n_u8('~'))
-        );
-        mask = vorrq_u16(mask, single);
-        single = vandq_u16(
-          vcgeq_u8(input, vdupq_n_u8(0x80)),
-          vcleq_u8(input, vdupq_n_u8(0xff))
-        );
-        mask = vorrq_u16(mask, single);
-        narrow = vshrn_n_u16(mask, 4);
-        match_mask = ~vget_lane_u64(vreinterpret_u64_u8(narrow), 0);
-        match_len = __builtin_ctzll(match_mask) >> 2;
-        if (match_len != 16) {
-          p += match_len;
-          goto s_n_llhttp__internal__n_header_value_otherwise;
-        }
-        p += 16;
-      }
-      if (p == endp) {
-        return s_n_llhttp__internal__n_header_value;
-      }
-      #endif  /* __ARM_NEON__ */
-      #ifdef __wasm_simd128__
-      while (endp - p >= 16) {
-        v128_t input;
-        v128_t mask;
-        v128_t single;
-        int match_len;
-      
-        /* Load input */
-        input = wasm_v128_load(p);
-        /* Find first character that does not match `ranges` */
-        single = wasm_i8x16_eq(input, wasm_u8x16_const_splat(0x9));
-        mask = single;
-        single = wasm_v128_and(
-          wasm_i8x16_ge(input, wasm_u8x16_const_splat(' ')),
-          wasm_i8x16_le(input, wasm_u8x16_const_splat('~'))
-        );
-        mask = wasm_v128_or(mask, single);
-        single = wasm_v128_and(
-          wasm_i8x16_ge(input, wasm_u8x16_const_splat(0x80)),
-          wasm_i8x16_le(input, wasm_u8x16_const_splat(0xff))
-        );
-        mask = wasm_v128_or(mask, single);
-        match_len = __builtin_ctz(
-          ~wasm_i8x16_bitmask(mask)
-        );
-        if (match_len != 16) {
-          p += match_len;
-          goto s_n_llhttp__internal__n_header_value_otherwise;
-        }
-        p += 16;
-      }
-      if (p == endp) {
-        return s_n_llhttp__internal__n_header_value;
-      }
-      #endif  /* __wasm_simd128__ */
+    s_n_llhttp__internal__n_header_value_scalar:
       switch (lookup_table[(uint8_t) *p]) {
         case 1: {
           p++;
-          goto s_n_llhttp__internal__n_header_value;
+          if (p == endp) {
+            return s_n_llhttp__internal__n_header_value;
+          }
+          goto s_n_llhttp__internal__n_header_value_scalar;
         }
         default: {
           goto s_n_llhttp__internal__n_header_value_otherwise;
@@ -2896,45 +2779,20 @@ static llparse_state_t llhttp__internal__run(
       if (p == endp) {
         return s_n_llhttp__internal__n_header_field_general;
       }
-      #ifdef __SSE4_2__
-      if (endp - p >= 16) {
-        __m128i ranges;
-        __m128i input;
-        int match_len;
-      
-        /* Load input */
-        input = _mm_loadu_si128((__m128i const*) p);
-        ranges = _mm_loadu_si128((__m128i const*) llparse_blob7);
-      
-        /* Find first character that does not match `ranges` */
-        match_len = _mm_cmpestri(ranges, 16,
-            input, 16,
-            _SIDD_UBYTE_OPS | _SIDD_CMP_RANGES |
-              _SIDD_NEGATIVE_POLARITY);
-      
-        if (match_len != 0) {
-          p += match_len;
-          goto s_n_llhttp__internal__n_header_field_general;
+      if (llhttp__scan_has_field_block(p, endp)) {
+        p = llhttp__scan_header_field(p, endp);
+        if (p == endp) {
+          return s_n_llhttp__internal__n_header_field_general;
         }
-        ranges = _mm_loadu_si128((__m128i const*) llparse_blob8);
-      
-        /* Find first character that does not match `ranges` */
-        match_len = _mm_cmpestri(ranges, 2,
-            input, 16,
-            _SIDD_UBYTE_OPS | _SIDD_CMP_RANGES |
-              _SIDD_NEGATIVE_POLARITY);
-      
-        if (match_len != 0) {
-          p += match_len;
-          goto s_n_llhttp__internal__n_header_field_general;
-        }
-        goto s_n_llhttp__internal__n_header_field_general_otherwise;
       }
-      #endif  /* __SSE4_2__ */
+    s_n_llhttp__internal__n_header_field_general_scalar:
       switch (lookup_table[(uint8_t) *p]) {
         case 1: {
           p++;
-          goto s_n_llhttp__internal__n_header_field_general;
+          if (p == endp) {
+            return s_n_llhttp__internal__n_header_field_general;
+          }
+          goto s_n_llhttp__internal__n_header_field_general_scalar;
         }
         default: {
           goto s_n_llhttp__internal__n_header_field_general_otherwise;

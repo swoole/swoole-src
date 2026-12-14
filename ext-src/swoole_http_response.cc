@@ -317,17 +317,11 @@ static void http_response_add_custom_header(String *http_buffer, const char *key
         return;
     }
 
-    http_buffer->append(key, l_key);
-    http_buffer->append(SW_STRL(": "));
-    http_buffer->append(str_value.val(), str_value.len());
-    http_buffer->append(SW_STRL("\r\n"));
+    http_buffer->append({{key, l_key}, ": ", {str_value.val(), str_value.len()}, SW_CRLF});
 }
 
 #ifdef SW_HAVE_COMPRESSION
 bool swoole_http_response_vary_contains_encoding(const char *value, size_t length) {
-    if (swoole_http_has_crlf(value, length)) {
-        return false;
-    }
     const char *end = value + length;
     for (const char *token = value; token < end;) {
         const char *comma = static_cast<const char *>(memchr(token, ',', end - token));
@@ -384,17 +378,13 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
     // http status line
     if (sw_likely(!response.reason)) {
         if (sw_unlikely(!http_response_append_common_status_line(http_buffer, response.status))) {
-            http_buffer->append(ZEND_STRL("HTTP/1.1 "));
-            const char *status = HttpServer::get_status_message(response.status);
-            http_buffer->append(status, strlen(status));
-            http_buffer->append(ZEND_STRL("\r\n"));
+            http_buffer->append({"HTTP/1.1 ", HttpServer::get_status_message(response.status), SW_CRLF});
         }
     } else {
-        http_buffer->append(ZEND_STRL("HTTP/1.1 "));
-        http_buffer->append(response.status);
-        http_buffer->append(ZEND_STRL(" "));
-        http_buffer->append(ZSTR_VAL(response.reason), ZSTR_LEN(response.reason));
-        http_buffer->append(ZEND_STRL("\r\n"));
+        char status[16];
+        const size_t digits = swoole_itoa(status, response.status);
+        http_buffer->append(
+            {"HTTP/1.1 ", {status, digits}, " ", {ZSTR_VAL(response.reason), ZSTR_LEN(response.reason)}, SW_CRLF});
     }
 
     // http headers
@@ -432,10 +422,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
                 return;
             }
             vary_contains_encoding |= swoole_http_response_vary_contains_encoding(str_value.val(), str_value.len());
-            http_buffer->append(ZSTR_VAL(key), ZSTR_LEN(key));
-            http_buffer->append(SW_STRL(": "));
-            http_buffer->append(str_value.val(), str_value.len());
-            http_buffer->append(SW_STRL("\r\n"));
+            http_buffer->append({{ZSTR_VAL(key), ZSTR_LEN(key)}, ": ", {str_value.val(), str_value.len()}, SW_CRLF});
         };
 #endif
 
@@ -447,6 +434,11 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
                 zend_string_addref(string_key);
             }
             zend::String key(string_key, false);
+
+            // Public response arrays may bypass header(); validate the final key before using it.
+            if (swoole_http_has_crlf(key.val(), key.len())) {
+                continue;
+            }
 
             int key_header = http_response_parse_header_name(ZSTR_VAL(string_key), ZSTR_LEN(string_key));
 
@@ -534,9 +526,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
             if (Z_TYPE_P(zvalue) != IS_STRING || swoole_http_has_crlf(Z_STRVAL_P(zvalue), Z_STRLEN_P(zvalue))) {
                 continue;
             }
-            http_buffer->append(ZEND_STRL("Set-Cookie: "));
-            http_buffer->append(Z_STRVAL_P(zvalue), Z_STRLEN_P(zvalue));
-            http_buffer->append(ZEND_STRL("\r\n"));
+            http_buffer->append({"Set-Cookie: ", {Z_STRVAL_P(zvalue), Z_STRLEN_P(zvalue)}, SW_CRLF});
         }
         SW_HASHTABLE_FOREACH_END();
     }
@@ -585,10 +575,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
 #ifdef SW_HAVE_COMPRESSION
         if (compress(body, length)) {
             length = zlib_buffer->length;
-            const char *content_encoding = get_content_encoding();
-            http_buffer->append(ZEND_STRL("Content-Encoding: "));
-            http_buffer->append((char *) content_encoding, strlen(content_encoding));
-            http_buffer->append(ZEND_STRL("\r\n"));
+            http_buffer->append({"Content-Encoding: ", get_content_encoding(), SW_CRLF});
         }
 #endif
         if (!(header_flags & HTTP_HEADER_CONTENT_LENGTH)) {
@@ -611,10 +598,12 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
     send_header_ = 1;
 }
 
-ssize_t HttpContext::build_trailer(String *http_buffer) const {
-    char *buf = sw_tg_buffer()->str;
-    size_t l_buf = sw_tg_buffer()->size;
-    ssize_t ret = 0;
+bool HttpContext::send_trailer() {
+    constexpr char last_chunk[] = "0\r\n";
+    String *http_buffer = get_write_buffer();
+    http_buffer->clear();
+    http_buffer->append(SW_STRL(last_chunk));
+    bool combined = true;
 
     zval *ztrailer = zend::object_get(&response.zobject, response_properties.trailer);
     uint32_t size = zend::array_count_safe(ztrailer);
@@ -633,20 +622,35 @@ ssize_t HttpContext::build_trailer(String *http_buffer) const {
                 continue;
             }
 
-            if (!ZVAL_IS_NULL(zvalue)) {
-                zend::String str_value(zvalue);
-                size_t n = sw_snprintf(
-                    buf, l_buf, "%.*s: %.*s\r\n", (int) keylen, key, (int) str_value.len(), str_value.val());
-                http_buffer->append(buf, n);
-                ret += n;
+            if (swoole_http_has_crlf(key, keylen)) {
+                continue;
             }
+
+            zend::String str_value(zvalue);
+            if (swoole_http_has_crlf(str_value.val(), str_value.len())) {
+                continue;
+            }
+            // Include the final blank line when deciding whether the last chunk fits.
+            const size_t needed = keylen + str_value.len() + sizeof(": \r\n\r\n") - 1;
+            if (combined && needed > http_buffer->capacity() - http_buffer->length) {
+                http_buffer->reduce(sizeof(last_chunk) - 1);
+                combined = false;
+            }
+            http_buffer->append({{key, keylen}, ": ", {str_value.val(), str_value.len()}, SW_CRLF});
         }
         SW_HASHTABLE_FOREACH_END();
         (void) type;
     }
-    http_buffer->append(ZEND_STRL("\r\n"));
-
-    return ret;
+    http_buffer->append(SW_STRL(SW_CRLF));
+    if (!combined && !send(this, SW_STRL(last_chunk))) {
+        return false;
+    }
+    send_trailer_ = 0;
+    if (!send(this, http_buffer->str, http_buffer->length)) {
+        end_ = 1;
+        close(this);
+    }
+    return !end_;
 }
 
 #ifdef SW_HAVE_ZLIB
@@ -838,21 +842,6 @@ static PHP_METHOD(swoole_http_response, end) {
     ctx->end(sdata, return_value);
 }
 
-void HttpContext::send_trailer(zval *return_value) {
-    String *http_buffer = get_write_buffer();
-
-    http_buffer->clear();
-    build_trailer(http_buffer);
-    if (http_buffer->length == 0) {
-        return;
-    }
-    if (!send(this, http_buffer->str, http_buffer->length)) {
-        end_ = 1;
-        close(this);
-        RETURN_FALSE;
-    }
-}
-
 bool HttpContext::send_file(zend_string *file, off_t offset, size_t length, bool delete_file) {
     ON_SCOPE_EXIT {
         if (delete_file) {
@@ -901,25 +890,39 @@ bool HttpContext::send_file(zend_string *file, off_t offset, size_t length, bool
     return true;
 }
 
+static void http_response_append_chunk(String *buffer, zend_string *data) {
+    constexpr size_t max_digits = 2 * sizeof(size_t);
+    char header[max_digits + 2];
+    const size_t digits = swoole_dec2hex(ZSTR_LEN(data), 16, header, max_digits);
+    header[max_digits] = '\r';
+    header[max_digits + 1] = '\n';
+    buffer->append({{header + max_digits - digits, digits + 2}, {ZSTR_VAL(data), ZSTR_LEN(data)}, SW_CRLF});
+}
+
 void HttpContext::write(zend_string *sdata, zval *return_value) {
     if (http2) {
         RETURN_BOOL(swoole_http2_server_write(this, sdata));
     }
 
+    const size_t length = ZSTR_LEN(sdata);
     String *http_buffer = get_write_buffer();
     if (!send_header_) {
         send_chunked = 1;
         http_buffer->clear();
         build_header(http_buffer, nullptr, 0);
+        const bool append = length > 0 && length <= SW_HTTP_MAX_APPEND_DATA;
+        if (append) {
+            http_response_append_chunk(http_buffer, sdata);
+        }
         if (!send(this, http_buffer->str, http_buffer->length)) {
             send_chunked = 0;
             send_header_ = 0;
             RETURN_FALSE;
         }
+        if (append) {
+            RETURN_TRUE;
+        }
     }
-
-    auto data = ZSTR_VAL(sdata);
-    size_t length = ZSTR_LEN(sdata);
 
     if (length == 0) {
         php_swoole_error_ex(E_WARNING, SW_ERROR_NO_PAYLOAD, "the data sent must not be empty");
@@ -927,20 +930,12 @@ void HttpContext::write(zend_string *sdata, zval *return_value) {
     }
 
     http_buffer->clear();
-    char *hex_string = swoole_dec2hex(length, 16);
-    int hex_len = strlen(hex_string);
-    //"%.*s\r\n%.*s\r\n", hex_len, hex_string, body.length, body.str
-    http_buffer->append(hex_string, hex_len);
-    http_buffer->append(ZEND_STRL("\r\n"));
-    http_buffer->append(data, length);
-    http_buffer->append(ZEND_STRL("\r\n"));
-    sw_free(hex_string);
-
+    http_response_append_chunk(http_buffer, sdata);
     RETURN_BOOL(send(this, http_buffer->str, http_buffer->length));
 }
 
 #ifdef SW_HAVE_ZLIB
-static bool http_response_offers_websocket_compression(const char *value, size_t length) {
+bool WebSocket::has_permessage_deflate(const char *value, size_t length) {
     size_t offset = 0;
     while (offset < length) {
         size_t start = offset;
@@ -982,26 +977,26 @@ void HttpContext::end(zend_string *sdata, zval *return_value) {
     }
 
     if (send_chunked) {
+        bool eof_appended = false;
         if (sdata && ZSTR_LEN(sdata) > 0) {
-            zval retval;
-            write(sdata, &retval);
-            if (ZVAL_IS_FALSE(&retval)) {
+            String *http_buffer = get_write_buffer();
+            http_buffer->clear();
+            http_response_append_chunk(http_buffer, sdata);
+            // Never grow the buffer just for the terminator.
+            if (!send_trailer_ && http_buffer->capacity() - http_buffer->length >= sizeof(SW_HTTP_CHUNK_EOF) - 1) {
+                http_buffer->append(SW_STRL(SW_HTTP_CHUNK_EOF));
+                eof_appended = true;
+            }
+            if (!send(this, http_buffer->str, http_buffer->length)) {
                 RETURN_FALSE;
             }
         }
         if (send_trailer_) {
-            if (!send(this, ZEND_STRL("0\r\n"))) {
+            if (!send_trailer()) {
                 RETURN_FALSE;
             }
-            send_trailer(return_value);
-            send_trailer_ = 0;
-            if (end_) {
-                RETURN_FALSE;
-            }
-        } else {
-            if (!send(this, ZEND_STRL("0\r\n\r\n"))) {
-                RETURN_FALSE;
-            }
+        } else if (!eof_appended && !send(this, SW_STRL(SW_HTTP_CHUNK_EOF))) {
+            RETURN_FALSE;
         }
         send_chunked = 0;
     } else {
@@ -1032,7 +1027,7 @@ void HttpContext::end(zend_string *sdata, zval *return_value) {
             if (enable_websocket_compression && zheader && ZVAL_IS_ARRAY(zheader) &&
                 ((pData = zend::array_get(zheader, known_strings.SecWebSocketExtensions))) &&
                 Z_TYPE_P(pData) == IS_STRING) {
-                if (http_response_offers_websocket_compression(Z_STRVAL_P(pData), Z_STRLEN_P(pData))) {
+                if (WebSocket::has_permessage_deflate(Z_STRVAL_P(pData), Z_STRLEN_P(pData))) {
                     accept_websocket_compression = true;
                     set_header(known_strings.SecWebSocketExtensionsCapitalized,
                                ZEND_STRL(SW_WEBSOCKET_EXTENSION_DEFLATE));
@@ -1131,15 +1126,12 @@ bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool form
         return false;
     }
 
-    if (swoole_http_has_crlf(k, klen)) {
-        return false;
-    }
-
     // Replacing a user-assigned value can run its destructor inside array_set().
     zend::Variable owned_header(zend::object_array(&response.zobject, response_properties.header));
     zval *zheader = owned_header.ptr();
     if (format) {
-        swoole_strlcpy(sw_tg_buffer()->str, k, SW_HTTP_HEADER_KEY_SIZE);
+        memcpy(sw_tg_buffer()->str, k, klen);
+        sw_tg_buffer()->str[klen] = '\0';
         if (http2) {
             swoole_strtolower(sw_tg_buffer()->str, klen);
         } else {
@@ -1154,9 +1146,6 @@ bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool form
 bool HttpContext::set_header(zend_string *key, zval *value) {
     if (UNEXPECTED(ZSTR_LEN(key) > SW_HTTP_HEADER_KEY_SIZE - 1)) {
         php_swoole_error(E_WARNING, "header key is too long");
-        return false;
-    }
-    if (swoole_http_has_crlf(ZSTR_VAL(key), ZSTR_LEN(key))) {
         return false;
     }
     zend::Variable owned_header(zend::object_array(&response.zobject, response_properties.header));
@@ -1392,6 +1381,11 @@ static PHP_METHOD(swoole_http_response, status) {
         RETURN_FALSE;
     }
 
+    // The reason phrase is written into the status line verbatim: CR, LF or NUL would split the response.
+    if (reason && swoole_http_has_crlf(ZSTR_VAL(reason), ZSTR_LEN(reason))) {
+        RETURN_FALSE;
+    }
+
     ctx->response.status = http_status;
     zend_string *new_reason = reason && ZSTR_LEN(reason) > 0 ? zend_string_copy(reason) : nullptr;
     if (ctx->response.reason) {
@@ -1439,13 +1433,12 @@ static PHP_METHOD(swoole_http_response, disconnect) {
 }
 
 static PHP_METHOD(swoole_http_response, header) {
-    char *k;
-    size_t klen;
+    zend_string *key;
     zval *zvalue;
     zend_bool format = true;
 
     ZEND_PARSE_PARAMETERS_START(2, 3)
-    Z_PARAM_STRING(k, klen)
+    Z_PARAM_STR(key)
     Z_PARAM_ZVAL(zvalue)
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(format)
@@ -1455,7 +1448,10 @@ static PHP_METHOD(swoole_http_response, header) {
     if (UNEXPECTED(!ctx)) {
         RETURN_FALSE;
     }
-    RETURN_BOOL(ctx->set_header(k, klen, zvalue, format));
+    if (!format) {
+        RETURN_BOOL(ctx->set_header(key, zvalue));
+    }
+    RETURN_BOOL(ctx->set_header(ZSTR_VAL(key), ZSTR_LEN(key), zvalue, true));
 }
 
 static PHP_METHOD(swoole_http_response, trailer) {
@@ -1478,7 +1474,8 @@ static PHP_METHOD(swoole_http_response, trailer) {
     }
     zend::Variable owned_trailer(zend::object_array(&ctx->response.zobject, response_properties.trailer));
     zval *ztrailer = owned_trailer.ptr();
-    swoole_strlcpy(key_buf, k, sizeof(key_buf));
+    memcpy(key_buf, k, klen);
+    key_buf[klen] = '\0';
     swoole_strtolower(key_buf, klen);
     if (UNEXPECTED(!v)) {
         zend::array_set(ztrailer, key_buf, klen, nullptr);
@@ -1630,11 +1627,11 @@ ssize_t WebSocket::send_frame(const swoole::WebSocketFrameSettings &settings,
 /**
  * return_value is object means success.
  * return_value is false means socket.read() method returning -1.
- * return_value is null means other error.
+ * return_value is null on a terminal frame error, including a message exceeding the size limit.
  * return_value is empty string means socket is closed.
- * the opcode is returned so the caller can decide when to release the continue_frame_buffer.
  */
 void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
+                           bool compression_negotiated,
                            std::unique_ptr<String> &continue_frame_buffer,
                            SocketImpl *sock,
                            zval *return_value,
@@ -1664,6 +1661,10 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
         }
 
         uchar opcode = frame.header.OPCODE;
+        if (sw_unlikely(!frame.has_valid_header(compression_negotiated))) {
+            swoole_set_last_error(SW_ERROR_PROTOCOL_ERROR);
+            RETURN_NULL();
+        }
         bool should_respond = false;
         if (opcode == WebSocket::OPCODE_PING) {
             if (!settings.open_ping_frame) {
@@ -1715,6 +1716,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
             if (sw_unlikely(!continue_frame_buffer)) {
                 swoole_warning("A continuation frame cannot stand alone and MUST be preceded by an initial frame whose "
                                "opcode indicates either text or binary data.");
+                swoole_set_last_error(SW_ERROR_PROTOCOL_ERROR);
                 RETURN_NULL();
             }
 
@@ -1760,6 +1762,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
             if (sw_unlikely(continue_frame_buffer)) {
                 swoole_warning("All fragments of a message, except for the initial frame, must use the continuation "
                                "frame opcode(0).");
+                swoole_set_last_error(SW_ERROR_PROTOCOL_ERROR);
                 RETURN_NULL();
             }
             if (frame.header.FIN) {
@@ -1811,13 +1814,22 @@ static PHP_METHOD(swoole_http_response, recv) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    WebSocket::recv_frame(
-        ctx->websocket_settings, ctx->continue_frame_buffer, ctx->get_co_socket(), return_value, timeout);
+    WebSocket::recv_frame(ctx->websocket_settings,
+                          ctx->websocket_compression,
+                          ctx->continue_frame_buffer,
+                          ctx->get_co_socket(),
+                          return_value,
+                          timeout);
     if (ZVAL_IS_EMPTY_STRING(return_value)) {
         ctx->close(ctx);
         return;
     }
     if (sw_unlikely(ZVAL_IS_NULL(return_value))) {
+        // Protocol error: fail the connection so no later frame is processed. close() clears the last error.
+        const int error = swoole_get_last_error();
+        ctx->continue_frame_buffer.reset();
+        ctx->close(ctx);
+        swoole_set_last_error(error);
         ZVAL_FALSE(return_value);
     }
 }

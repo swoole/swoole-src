@@ -2,10 +2,20 @@ name: Unit Tests
 
 on:
   workflow_call:
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        description: 'AWS credentials exported to the Linux test run'
+      AWS_SECRET_ACCESS_KEY:
+        description: 'AWS credentials exported to the Linux test run'
+      AWS_REGION:
+        description: 'AWS region exported to the Linux test run'
+
+permissions:
+  contents: read
 
 jobs:
   linux:
-    if: "!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[unit]')"
+    if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[unit]')"
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -17,6 +27,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - name: Setup PHP
       uses: shivammathur/setup-php@v2
       with:
@@ -48,7 +60,7 @@ jobs:
   macos:
     needs: linux
     runs-on: macos-latest
-    if: "always() && (!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[macos-unit]'))"
+    if: "always() && (!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[macos-unit]'))"
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -59,6 +71,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2

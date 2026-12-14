@@ -295,6 +295,12 @@ swReturnCode Socket::connect_async(const Address &sa) {
                 continue;
             }
             swoole_set_last_error(sw_errno());
+            // Winsock reports a pending nonblocking connect as WSAEWOULDBLOCK.
+#ifdef _WIN32
+            if (sw_errno() == EAGAIN) {
+                return SW_WAIT;
+            }
+#endif
             return sw_errno() == EINPROGRESS ? SW_WAIT : SW_ERROR;
         }
         break;

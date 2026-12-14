@@ -1089,10 +1089,8 @@ PHP_MINIT_FUNCTION(swoole) {
     php_swoole_runtime_minit(module_number);
     // client
     php_swoole_socket_coro_minit(module_number);
-#ifndef _WIN32
     php_swoole_client_minit(module_number);
     php_swoole_client_async_minit(module_number);
-#endif
     php_swoole_client_coro_minit(module_number);
     php_swoole_http_client_coro_minit(module_number);
     php_swoole_http2_client_coro_minit(module_number);
@@ -1644,6 +1642,10 @@ static PHP_FUNCTION(swoole_strerror) {
 #endif
     } else if (error_type == SW_STRERROR_SWOOLE || (swoole_errno > SW_ERROR_BEGIN && swoole_errno < SW_ERROR_END)) {
         RETURN_STRING(swoole_strerror(swoole_errno));
+#ifdef _WIN32
+    } else if (swoole_errno >= WSAEINTR && swoole_errno <= WSAEREMOTE) {
+        RETURN_STRING(sw_win32_strerror(swoole_errno));
+#endif
     } else {
         RETURN_STRING(strerror(swoole_errno));
     }

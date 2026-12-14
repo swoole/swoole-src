@@ -47,6 +47,7 @@ function http_vary_assert_fields(int $port, Swoole\Atomic $conversions, bool $ht
         '/wildmix'            => ['*', 'Origin'],
         '/stringable'         => ['Origin', 'Accept-Encoding'],
         '/stringable-covered' => ['Origin, aCcEpT-EnCoDiNg'],
+        '/invalid-vary'       => ['Accept-Encoding'],
     ];
     foreach ([null, 'gzip'] as $encoding) {
         foreach ($cases as $path => $fields) {
@@ -64,6 +65,11 @@ function http_vary_response(Swoole\Http\Request $request, Swoole\Http\Response $
 {
     $uri  = $request->server['request_uri'];
     $body = str_repeat('swoole vary ', 64);
+    if ($uri === '/invalid-vary') {
+        $response->header('Vary', "Accept-Encoding\r\nX-Injected: owned");
+        @$response->end($body);
+        return;
+    }
     if ($uri === '/custom') {
         $response->header('Content-Encoding', 'gzip');
         $response->end(gzencode($body));

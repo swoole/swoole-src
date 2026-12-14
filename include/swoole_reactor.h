@@ -30,6 +30,8 @@ namespace swoole {
 struct DeferCallback {
     Callback callback;
     void *data;
+    // Releases `data` when the reactor is destroyed with the task still installed.
+    Cleanup discard;
 };
 
 class Reactor;

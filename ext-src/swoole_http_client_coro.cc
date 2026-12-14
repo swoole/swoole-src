@@ -285,13 +285,11 @@ class Client {
     bool send_stream_body(StreamBody &body);
     bool send_request(StreamBody &stream_body, MultipartBody &multipart_body);
     void reset_download();
+    void release_response_decoder();
     void reset();
 
     static void add_headers(String *buf, const char *key, size_t key_len, const char *data, size_t data_len) {
-        buf->append(key, key_len);
-        buf->append(ZEND_STRL(": "));
-        buf->append(data, data_len);
-        buf->append(ZEND_STRL("\r\n"));
+        buf->append({{key, key_len}, ": ", {data, data_len}, SW_CRLF});
     }
 
     void add_content_length(String *buf, size_t length) const {
@@ -558,16 +556,7 @@ static int http_parser_on_header_value(llhttp_t *parser, const char *at, size_t 
             http->websocket = true;
         }
         /* TODO: protocol error? */
-    }
-#ifdef SW_HAVE_ZLIB
-    else if (http->websocket && http->websocket_settings.compression &&
-             SW_STREQ(header_name, header_len, "sec-websocket-extensions")) {
-        if (swoole_strncasestr(at, length, SW_STRL("permessage-deflate"))) {
-            http->accept_websocket_compression = true;
-        }
-    }
-#endif
-    else if (SW_STREQ(header_name, header_len, "set-cookie")) {
+    } else if (SW_STREQ(header_name, header_len, "set-cookie")) {
         zval *zcookies = zend::object_array(zobject, known_strings.Cookies);
         zval *zset_cookie_headers = zend::object_array(zobject, ZEND_STRL("set_cookie_headers"));
         SEPARATE_ARRAY(zcookies);
@@ -1479,8 +1468,7 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
             method_len = strlen(_method);
         }
         this->method = http_server::get_method(_method, method_len);
-        buffer->append(_method, method_len);
-        buffer->append(ZEND_STRL(" "));
+        buffer->append({{_method, method_len}, " "});
     }
 
     // ============ path & proxy ============
@@ -1500,17 +1488,14 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
         } else {
             proxy_uri_len = sw_snprintf(proxy_uri, proxy_uri_len, "%s%s%s", pre, _host, path.c_str());
         }
-        buffer->append(proxy_uri, proxy_uri_len);
+        buffer->append({{proxy_uri, proxy_uri_len}, " HTTP/1.1\r\n"});
         if (!socket->http_proxy->password.empty()) {
             require_proxy_authentication = true;
         }
         efree(proxy_uri);
     } else {
-        buffer->append(path.c_str(), path.length());
+        buffer->append({path, " HTTP/1.1\r\n"});
     }
-
-    // ============ protocol ============
-    buffer->append(ZEND_STRL(" HTTP/1.1\r\n"));
 
     // ============ headers ============
     char *key;
@@ -1616,18 +1601,13 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
                     swoole_http_client_coro_exception_ce, SW_ERROR_INVALID_PARAMS, "HTTP cookie header is too large");
                 return false;
             }
-            buffer->append(key, keylen);
-            buffer->append("=", 1);
-
             size_t encoded_value_len;
             zend::MemoryPtr<char> encoded_value(
                 php_swoole_url_encode(str_value.val(), str_value.len(), &encoded_value_len));
-            if (encoded_value) {
-                buffer->append(encoded_value.get(), encoded_value_len);
-            }
-            if (i < n_cookie) {
-                buffer->append("; ", 2);
-            }
+            buffer->append({{key, keylen},
+                            "=",
+                            {encoded_value.get(), encoded_value ? encoded_value_len : 0},
+                            i < n_cookie ? "; " : ""});
         }
         SW_HASHTABLE_FOREACH_END();
         buffer->append(ZEND_STRL("\r\n"));
@@ -1712,11 +1692,9 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
                     continue;
                 }
                 zend::String str_value(zvalue);
-                n = header_buf.format(
+                const size_t header_length = header_buf.format(
                     SW_HTTP_FORM_RAW_DATA_FMT, (int) (sizeof(boundary_str) - 1), boundary_str, keylen, key);
-                buffer->append(header_buf.str, n);
-                buffer->append(str_value.val(), str_value.len());
-                buffer->append(ZEND_STRL("\r\n"));
+                buffer->append({{header_buf.str, header_length}, {str_value.val(), str_value.len()}, SW_CRLF});
             }
             SW_HASHTABLE_FOREACH_END();
         }
@@ -2150,6 +2128,16 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
             close();
             return false;
         }
+#ifdef SW_HAVE_ZLIB
+        // Sec-WebSocket-Extensions can precede Upgrade in the 101 response.
+        if (websocket_settings.compression) {
+            const auto *headers = zend::object_get(zobject, known_strings.Headers);
+            const auto *extensions = zend::array_get(headers, known_strings.SecWebSocketExtensions);
+            accept_websocket_compression =
+                extensions && ZVAL_IS_STRING(extensions) &&
+                WebSocket::has_permessage_deflate(Z_STRVAL_P(extensions), Z_STRLEN_P(extensions));
+        }
+#endif
         socket->open_length_check = true;
         socket->protocol.package_length_size = SW_WEBSOCKET_HEADER_LEN;
         socket->protocol.package_length_offset = 0;
@@ -2167,7 +2155,8 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
 }
 
 void Client::recv_websocket_frame(zval *return_value, double timeout) {
-    WebSocket::recv_frame(websocket_settings, continue_frame_buffer, socket, return_value, timeout);
+    WebSocket::recv_frame(
+        websocket_settings, accept_websocket_compression, continue_frame_buffer, socket, return_value, timeout);
     if (ZVAL_IS_EMPTY_STRING(return_value)) {
         close();
         return;
@@ -2181,6 +2170,11 @@ void Client::recv_websocket_frame(zval *return_value, double timeout) {
         return;
     }
     if (sw_unlikely(ZVAL_IS_NULL(return_value))) {
+        // Protocol error: fail the connection so no later frame is processed. close() clears the last error.
+        const int error = swoole_get_last_error();
+        continue_frame_buffer.reset();
+        close();
+        swoole_set_last_error(error);
         ZVAL_FALSE(return_value);
     }
 }
@@ -2261,20 +2255,12 @@ void Client::reset_download() {
     zend::object_set(zobject, known_strings.DownloadOffset, (zend_long) 0);
 }
 
-void Client::reset() {
-    wait_response = false;
-    completed = false;
-#ifdef SW_HAVE_COMPRESSION
-    compress_method = HTTP_COMPRESS_NONE;
-    compression_error = false;
-    compression_finished = false;
-#endif
+void Client::release_response_decoder() {
 #ifdef SW_HAVE_ZLIB
     if (gzip_stream_active) {
         inflateEnd(&gzip_stream);
         gzip_stream_active = false;
     }
-    deflate_header.clear();
 #endif
 #ifdef SW_HAVE_BROTLI
     if (brotli_decoder_state) {
@@ -2287,6 +2273,20 @@ void Client::reset() {
         ZSTD_freeDStream(zstd_stream);
         zstd_stream = nullptr;
     }
+#endif
+}
+
+void Client::reset() {
+    wait_response = false;
+    completed = false;
+#ifdef SW_HAVE_COMPRESSION
+    compress_method = HTTP_COMPRESS_NONE;
+    compression_error = false;
+    compression_finished = false;
+#endif
+    release_response_decoder();
+#ifdef SW_HAVE_ZLIB
+    deflate_header.clear();
 #endif
     if (has_upload_files) {
         zend::object_set(zobject, known_strings.UploadFiles, nullptr);
@@ -2340,7 +2340,9 @@ bool Client::close(const bool should_be_reset) {
 }
 
 Client::~Client() {
-    close();
+    close(false);
+    // Direct socket closure bypasses reset(); decoder ownership still ends with this Client.
+    release_response_decoder();
     delete body;
     delete tmp_write_buffer;
     delete write_func;
