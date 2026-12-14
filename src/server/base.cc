@@ -90,13 +90,14 @@ bool BaseFactory::dispatch(SendData *task) {
         // converted fd to session_id
         task->info.fd = conn->session_id;
         task->info.server_fd = conn->server_fd;
-    }
 
-    if (task->info.len > 0) {
-        if (conn && conn->socket->recv_buffer && task->data == conn->socket->recv_buffer->str &&
-            conn->socket->recv_buffer->offset > 0 &&
-            conn->socket->recv_buffer->length == (size_t) conn->socket->recv_buffer->offset) {
-            task->info.flags |= SW_EVENT_DATA_POP_PTR;
+        // Only transfer a whole packet with no unconsumed tail.
+        if (task->info.len >= SW_RECV_BUFFER_POP_MIN_SIZE) {
+            auto *buffer = conn->socket->recv_buffer;
+            if (buffer && task->data == buffer->str && buffer->length == task->info.len &&
+                buffer->offset == task->info.len) {
+                task->info.flags |= SW_EVENT_DATA_POP_PTR;
+            }
         }
     }
 

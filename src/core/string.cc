@@ -182,7 +182,7 @@ char *String::pop(size_t init_size) {
 
     auto new_val = static_cast<char *>(allocator->malloc(alloc_size));
     if (sw_unlikely(new_val == nullptr)) {
-        return nullptr;
+        throw std::bad_alloc();
     }
 
     str = new_val;

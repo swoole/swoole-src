@@ -747,18 +747,18 @@ static TaskId php_swoole_server_task_pack(zval *zdata, EventData *task) {
 void php_swoole_get_recv_data(Server *serv, zval *zdata, RecvData *req) {
     const char *data = req->data;
     uint32_t length = req->info.len;
-    if (length == 0) {
+    if (UNEXPECTED(length == 0)) {
         ZVAL_EMPTY_STRING(zdata);
+    } else if (req->info.flags & SW_EVENT_DATA_OBJ_PTR) {
+        zend::assign_zend_string_by_val(zdata, (char *) data, length);
+        serv->get_worker_message_bus()->move_packet();
+    } else if (req->info.flags & SW_EVENT_DATA_POP_PTR) {
+        auto *buffer = serv->get_connection_by_session_id(req->info.fd)->socket->recv_buffer;
+        SW_ASSERT(buffer->allocator == sw_zend_string_allocator());
+        // Preserve the capacity for the reactor's oversized-buffer cleanup.
+        zend::assign_zend_string_by_val(zdata, buffer->pop(buffer->size), length);
     } else {
-        if (req->info.flags & SW_EVENT_DATA_OBJ_PTR) {
-            zend::assign_zend_string_by_val(zdata, (char *) data, length);
-            serv->get_worker_message_bus()->move_packet();
-        } else if (req->info.flags & SW_EVENT_DATA_POP_PTR) {
-            String *recv_buffer = serv->get_recv_buffer(serv->get_connection_by_session_id(req->info.fd)->socket);
-            zend::assign_zend_string_by_val(zdata, recv_buffer->pop(serv->recv_buffer_size), length);
-        } else {
-            ZVAL_STRINGL(zdata, data, length);
-        }
+        ZVAL_STRINGL(zdata, data, length);
     }
 }
 

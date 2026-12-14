@@ -183,7 +183,7 @@ void swoole_dump_hex(const uchar *data, size_t outlen);
 // Write digits at the end of buf without a terminator. Return the digit count, or zero on failure.
 static sw_inline size_t swoole_dec2hex(uint64_t value, unsigned base, char *buf, size_t size) {
     static constexpr char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-    if (base < 2 || base > 36) {
+    if (sw_unlikely(base < 2 || base > 36)) {
         return 0;
     }
     size_t pos = size;

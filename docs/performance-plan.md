@@ -701,16 +701,61 @@ instructions did not translate into a consistent throughput gain.
 
 ### P2 — Investigate only where the workload benefits
 
-- [ ] **4. Transfer large, complete BASE request buffers selectively.**
-  `BaseFactory::dispatch()` sets `SW_EVENT_DATA_POP_PTR` and
-  `MessageBus::pass()` overwrites it. Preserving this bit in a prototype raised
-  mean throughput for 48 KiB POSTs by 14.3% across four pairs, ranging from
-  −0.3% to +18.8%. Small GETs retired 2.8% more user instructions.
-  Measure the crossover at 4–128 KiB, including the cost of replacing the
-  receive buffer. Require compatible allocation and exclusive ownership.
-  Verify body bytes across suspension, retained requests, fragmented input,
-  pipelined tails and preprocessed uploads. Defer if this requires changing
-  ownership rules for unrelated protocols.
+- [x] **4. Preserve receive-buffer ownership flags during local dispatch.**
+  `MessageBus::pass()` now adds `SW_EVENT_DATA_PTR` without clearing
+  `SW_EVENT_DATA_POP_PTR`. In BASE and THREAD, `BaseFactory::dispatch()`
+  sets that flag when a single stream packet covers all buffered bytes,
+  the parser has consumed them all and the packet length reaches
+  `SW_RECV_BUFFER_POP_MIN_SIZE` (32 KiB by default). The PHP receive
+  handler adopts the buffer's Zend string. This rule excludes pipelined
+  tails, payload slices and separate reassembly buffers.
+
+In two preliminary pairs, transferring 4 KiB and 16 KiB POSTs changed
+throughput by −5.2% and +0.4%. Both 32 KiB pairs improved. Replacing every
+buffer with 64 KiB also reduced 128 KiB throughput by 14.8%. Keeping the
+original capacity lets the reactor discard oversized buffers as usual.
+
+The current PHP handler uses `assign_zend_string_by_val()` to set the length
+and terminator directly. It keeps the original allocation until the last
+reference is released. Both variants allocate a replacement socket buffer
+of the same capacity during `pop()`. Shrinking the old string afterwards
+cannot avoid that allocation.
+
+On PHP 8.5.1 NTS, a BASE worker retained 128 requests per case. Compared
+with shrinking the string, direct adoption used the same PHP heap space
+for repeated fixed-length bodies of 64, 96, 128 and 256 KiB. It used
+32 KiB more per 32 KiB body, or 88 KiB more after a 120 KiB body on the
+same connection. A 193 KiB chunked body grew the buffer to 256 KiB and
+retained 64 KiB more per request. With no retained requests, the next
+idle measurement of `memory_get_usage()` matched the starting value in
+each case. This measures live allocations, not process RSS.
+
+The throughput table and boundary check below measured the earlier
+`zend_string_truncate()` variant against `5442a99f2`. Four alternating
+pairs used the same BASE setup as item 1. Each run warmed up for one second and measured
+for two seconds. The handler checked Content-Length and returned `OK`.
+POST sizes below refer to the binary body. The measurements include buffer
+replacement and exclude any extra copy a PHP call to `getContent()` makes.
+
+Values are means before and after the change. The median of the four paired
+throughput changes helps interpret the variation on this shared machine.
+
+| Request | Requests/s | Mean change | Median paired change | p99 (ms) | CPU µs/request | Peak RSS (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GET | 78,156 → 77,873 | −0.4% | −1.8% | 1.450 → 1.514 | 12.73 → 12.77 | 33,760 → 33,792 |
+| POST 32 KiB | 49,758 → 56,276 | +13.1% | +7.7% | 2.709 → 2.106 | 20.41 → 17.77 | 35,839 → 35,941 |
+| POST 48 KiB | 39,680 → 42,271 | +6.5% | +6.2% | 2.673 → 2.602 | 25.26 → 23.85 | 36,832 → 37,038 |
+| POST 64 KiB | 27,028 → 28,458 | +5.3% | +2.7% | 3.506 → 3.415 | 37.13 → 35.27 | 37,963 → 37,924 |
+| POST 128 KiB | 21,909 → 24,636 | +12.4% | +12.7% | 4.375 → 3.942 | 45.72 → 40.56 | 33,913 → 33,799 |
+| POST 256 KiB | 13,410 → 14,634 | +9.1% | +8.2% | 7.101 → 7.044 | 74.56 → 68.08 | 34,224 → 34,153 |
+
+For a separate boundary check, the request line and headers took 99 bytes
+and the body took 32,669 bytes. At exactly 32,768 bytes the packet qualified
+for transfer. Across four pairs, throughput rose from 44,246 to 49,319
+requests/s (+11.5%, median paired change +9.9%). CPU time fell from 22.66
+to 20.31 µs/request. One pair was 0.7% slower. The threshold is a tuning
+choice for this workload and allocator.
+
 - [ ] **5. Reuse unformatted response header keys.** Compare the existing
   `zend_string` overload with the current path for `header(..., false)`.
   Preserve numeric keys, direct property writes and final output validation.

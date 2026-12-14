@@ -438,7 +438,7 @@ TEST(string, allocation_failure_throws_without_touching_existing_data) {
     str.allocator = &allocator;
     const auto original = str.str;
     const auto capacity = str.capacity();
-    EXPECT_EQ(str.pop(16), nullptr);
+    EXPECT_THROW(str.pop(16), std::bad_alloc);
     EXPECT_EQ(str.str, original);
     EXPECT_EQ(str.to_std_string(), "kept");
     EXPECT_EQ(str.offset, 2);

@@ -1489,13 +1489,7 @@ static PHP_METHOD(swoole_socket_coro, recvPacket) {
         sock->socket->get_read_buffer()->clear();
         RETURN_EMPTY_STRING();
     } else {
-        auto strval = sock->socket->pop_packet();
-        if (strval == nullptr) {
-            sock->socket->set_err(ENOMEM);
-            RETURN_FALSE;
-        } else {
-            zend::assign_zend_string_by_val(return_value, strval, retval);
-        }
+        zend::assign_zend_string_by_val(return_value, sock->socket->pop_packet(), retval);
     }
 }
 
