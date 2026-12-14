@@ -6,6 +6,8 @@ swoole_http_server: first write sends headers and a complete chunk together befo
 <?php
 require __DIR__ . '/../include/bootstrap.php';
 
+const CHUNK_SIZES = [15, 16, 255, 256, 4095, 4096, 65535, 65536];
+
 $pm = new ProcessManager;
 $pm->setWaitTimeout(5);
 $pm->parentFunc = function () use ($pm) {
@@ -18,7 +20,11 @@ $pm->parentFunc = function () use ($pm) {
         $first = "3\r\na\0b\r\n";
         Assert::same(stream_get_contents($client, strlen($first)), $first);
         $pm->wakeup();
-        Assert::same(stream_get_contents($client), "4\r\ntail\r\n0\r\n\r\n");
+        $expected = '';
+        foreach (CHUNK_SIZES as $size) {
+            $expected .= dechex($size) . "\r\n" . str_repeat('x', $size) . "\r\n";
+        }
+        Assert::same(stream_get_contents($client), $expected . "4\r\ntail\r\n0\r\n\r\n");
     } finally {
         fclose($client);
         $pm->kill();
@@ -36,6 +42,9 @@ $pm->childFunc = function () use ($pm) {
         Assert::true($response->write("a\0b"));
         Assert::same($server->stats()['response_count'] - $before, 1);
         $pm->wait();
+        foreach (CHUNK_SIZES as $size) {
+            Assert::true($response->write(str_repeat('x', $size)));
+        }
         Assert::true($response->end('tail'));
     });
     $server->start();

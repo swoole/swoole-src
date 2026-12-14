@@ -180,6 +180,23 @@ void swoole_dump_ascii(const char *data, size_t size);
 void swoole_dump_bin(const uchar *data, char type, size_t size);
 void swoole_dump_hex(const uchar *data, size_t outlen);
 
-char *swoole_dec2hex(ulong_t value, int base);
+// Write digits at the end of buf without a terminator. Return the digit count, or zero on failure.
+static sw_inline size_t swoole_dec2hex(uint64_t value, unsigned base, char *buf, size_t size) {
+    static constexpr char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    if (base < 2 || base > 36) {
+        return 0;
+    }
+    size_t pos = size;
+    do {
+        if (pos == 0) {
+            return 0;
+        }
+        buf[--pos] = digits[value % base];
+        value /= base;
+    } while (value);
+    return size - pos;
+}
+
+std::unique_ptr<char[]> swoole_dec2hex(uint64_t value, unsigned base);
 ulong_t swoole_hex2dec(const char *hex, size_t *parsed_bytes);
 int swoole_type_size(char type);

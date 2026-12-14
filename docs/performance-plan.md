@@ -677,10 +677,27 @@ to read the complete first chunk before the server calls `end()`. Additional
 checks covered the 32 KiB boundary, disconnects and retry after a failed
 first send. Long streams save only one send per response.
 
-- [ ] **3. Format chunk sizes in caller-owned storage.** Avoid the temporary
-  allocation, `strlen()` and free around `swoole_dec2hex()`. Check hexadecimal
-  boundaries such as 15/16 and 255/256 bytes and binary payloads. Verify one
-  fewer allocation per chunk and measure CPU cost on many small chunks.
+- [x] **3. Format chunk sizes in caller-owned storage.** The inline overload
+  of `swoole_dec2hex()` writes digits at the end of the supplied buffer and
+  returns their count. HTTP/1 appends the digits and CRLF together. This
+  removes one allocation, one free and a `strlen()` per chunk. In a separate
+  64-write check, calls to the allocating overload fell from 64 to zero.
+  Tests cover binary content and hexadecimal boundaries through 65,536 bytes.
+
+The two-argument C++ overload now returns a null-terminated string owned by
+`std::unique_ptr<char[]>`. Native callers must rebuild and use `.get()` for
+borrowed access instead of freeing the result manually. The PHP API is unchanged.
+
+Repeating the item 2 benchmark against `84fe52f65` gave the following means
+across four pairs. Throughput varied in both directions. At 64 chunks, kernel
+work accounted for about 93% of server cycles, so the reduction in user
+instructions did not translate into a consistent throughput gain.
+
+| Chunks | User instructions/request before → after | User cycles/request | Requests/s before → after |
+| --- | ---: | ---: | ---: |
+| 1 | 12,840 → 12,640 | −1.7% | 50,881 → 50,367 |
+| 8 | 21,774 → 19,451 | −11.3% | 16,389 → 16,945 |
+| 64 | 93,486 → 74,479 | −15.1% | 2,666 → 2,616 |
 
 ### P2 — Investigate only where the workload benefits
 

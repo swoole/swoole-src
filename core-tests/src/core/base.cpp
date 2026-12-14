@@ -79,8 +79,21 @@ TEST(base, datahead_dump) {
 
 TEST(base, dec2hex) {
     auto result = swoole_dec2hex(2684326179, 16);
-    ASSERT_STREQ(result, "9fff9123");
-    sw_free(result);
+    ASSERT_STREQ(result.get(), "9fff9123");
+    EXPECT_STREQ(swoole_dec2hex(0, 16).get(), "0");
+    EXPECT_STREQ(swoole_dec2hex(35, 36).get(), "z");
+    EXPECT_EQ(swoole_dec2hex(1, 1), nullptr);
+    EXPECT_EQ(swoole_dec2hex(1, 37), nullptr);
+}
+
+TEST(base, dec2hex_buffer) {
+    char buf[16];
+    ASSERT_EQ(swoole_dec2hex(UINT64_MAX, 16, buf, sizeof(buf)), sizeof(buf));
+    EXPECT_EQ(string(buf, sizeof(buf)), "ffffffffffffffff");
+    ASSERT_EQ(swoole_dec2hex(0, 16, buf, sizeof(buf)), 1u);
+    EXPECT_EQ(buf[sizeof(buf) - 1], '0');
+    EXPECT_EQ(swoole_dec2hex(16, 16, buf, 1), 0u);
+    EXPECT_EQ(swoole_dec2hex(0, 16, buf, 0), 0u);
 }
 
 TEST(base, hex2dec) {

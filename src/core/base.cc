@@ -591,22 +591,15 @@ int swoole_type_size(char type) {
     }
 }
 
-char *swoole_dec2hex(ulong_t value, int base) {
-    assert(base > 1 && base < 37);
-
-    static char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-    char buf[(sizeof(ulong_t) << 3) + 1];
-    char *ptr;
-
-    char *end = ptr = buf + sizeof(buf) - 1;
-    *ptr = '\0';
-
-    do {
-        *--ptr = digits[value % base];
-        value /= base;
-    } while (ptr > buf && value);
-
-    return sw_strndup(ptr, end - ptr);
+std::unique_ptr<char[]> swoole_dec2hex(uint64_t value, unsigned base) {
+    char buf[sizeof(value) * 8];
+    const size_t length = swoole_dec2hex(value, base, buf, sizeof(buf));
+    if (length == 0) {
+        return nullptr;
+    }
+    auto result = std::make_unique<char[]>(length + 1);
+    memcpy(result.get(), buf + sizeof(buf) - length, length);
+    return result;
 }
 
 ulong_t swoole_hex2dec(const char *hex, size_t *parsed_bytes) {

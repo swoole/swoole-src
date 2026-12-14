@@ -909,10 +909,12 @@ bool HttpContext::send_file(zend_string *file, off_t offset, size_t length, bool
 }
 
 static void http_response_append_chunk(String *buffer, zend_string *data) {
-    char *hex = swoole_dec2hex(ZSTR_LEN(data), 16);
-    buffer->append(hex, strlen(hex));
-    sw_free(hex);
-    buffer->append(ZEND_STRL("\r\n"));
+    constexpr size_t max_digits = 2 * sizeof(size_t);
+    char header[max_digits + 2];
+    const size_t digits = swoole_dec2hex(ZSTR_LEN(data), 16, header, max_digits);
+    header[max_digits] = '\r';
+    header[max_digits + 1] = '\n';
+    buffer->append(header + max_digits - digits, digits + 2);
     buffer->append(ZSTR_VAL(data), ZSTR_LEN(data));
     buffer->append(ZEND_STRL("\r\n"));
 }
