@@ -947,7 +947,7 @@ void HttpContext::write(zend_string *sdata, zval *return_value) {
 }
 
 #ifdef SW_HAVE_ZLIB
-static bool http_response_offers_websocket_compression(const char *value, size_t length) {
+bool WebSocket::has_permessage_deflate(const char *value, size_t length) {
     size_t offset = 0;
     while (offset < length) {
         size_t start = offset;
@@ -1039,7 +1039,7 @@ void HttpContext::end(zend_string *sdata, zval *return_value) {
             if (enable_websocket_compression && zheader && ZVAL_IS_ARRAY(zheader) &&
                 ((pData = zend::array_get(zheader, known_strings.SecWebSocketExtensions))) &&
                 Z_TYPE_P(pData) == IS_STRING) {
-                if (http_response_offers_websocket_compression(Z_STRVAL_P(pData), Z_STRLEN_P(pData))) {
+                if (WebSocket::has_permessage_deflate(Z_STRVAL_P(pData), Z_STRLEN_P(pData))) {
                     accept_websocket_compression = true;
                     set_header(known_strings.SecWebSocketExtensionsCapitalized,
                                ZEND_STRL(SW_WEBSOCKET_EXTENSION_DEFLATE));
@@ -1637,11 +1637,11 @@ ssize_t WebSocket::send_frame(const swoole::WebSocketFrameSettings &settings,
 /**
  * return_value is object means success.
  * return_value is false means socket.read() method returning -1.
- * return_value is null means other error.
+ * return_value is null on a terminal frame error, including a message exceeding the size limit.
  * return_value is empty string means socket is closed.
- * the opcode is returned so the caller can decide when to release the continue_frame_buffer.
  */
 void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
+                           bool compression_negotiated,
                            std::unique_ptr<String> &continue_frame_buffer,
                            SocketImpl *sock,
                            zval *return_value,
@@ -1671,6 +1671,10 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
         }
 
         uchar opcode = frame.header.OPCODE;
+        if (sw_unlikely(!frame.has_valid_header(compression_negotiated))) {
+            swoole_set_last_error(SW_ERROR_PROTOCOL_ERROR);
+            RETURN_NULL();
+        }
         bool should_respond = false;
         if (opcode == WebSocket::OPCODE_PING) {
             if (!settings.open_ping_frame) {
@@ -1722,6 +1726,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
             if (sw_unlikely(!continue_frame_buffer)) {
                 swoole_warning("A continuation frame cannot stand alone and MUST be preceded by an initial frame whose "
                                "opcode indicates either text or binary data.");
+                swoole_set_last_error(SW_ERROR_PROTOCOL_ERROR);
                 RETURN_NULL();
             }
 
@@ -1767,6 +1772,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
             if (sw_unlikely(continue_frame_buffer)) {
                 swoole_warning("All fragments of a message, except for the initial frame, must use the continuation "
                                "frame opcode(0).");
+                swoole_set_last_error(SW_ERROR_PROTOCOL_ERROR);
                 RETURN_NULL();
             }
             if (frame.header.FIN) {
@@ -1818,13 +1824,22 @@ static PHP_METHOD(swoole_http_response, recv) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    WebSocket::recv_frame(
-        ctx->websocket_settings, ctx->continue_frame_buffer, ctx->get_co_socket(), return_value, timeout);
+    WebSocket::recv_frame(ctx->websocket_settings,
+                          ctx->websocket_compression,
+                          ctx->continue_frame_buffer,
+                          ctx->get_co_socket(),
+                          return_value,
+                          timeout);
     if (ZVAL_IS_EMPTY_STRING(return_value)) {
         ctx->close(ctx);
         return;
     }
     if (sw_unlikely(ZVAL_IS_NULL(return_value))) {
+        // Protocol error: fail the connection so no later frame is processed. close() clears the last error.
+        const int error = swoole_get_last_error();
+        ctx->continue_frame_buffer.reset();
+        ctx->close(ctx);
+        swoole_set_last_error(error);
         ZVAL_FALSE(return_value);
     }
 }

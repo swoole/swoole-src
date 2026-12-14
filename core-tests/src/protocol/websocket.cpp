@@ -19,9 +19,11 @@
 
 #include "swoole_simd.h"
 #include "test_core.h"
+#include "swoole_server.h"
 #include "swoole_websocket.h"
 
 #include <limits>
+#include <memory>
 
 using namespace swoole;
 
@@ -55,6 +57,42 @@ std::string websocket_header(uint64_t length, bool masked) {
     return header;
 }
 }  // namespace
+
+#ifndef _WIN32
+TEST(websocket, dispatch_checks_negotiation_before_buffering_fragments) {
+    Protocol protocol{};
+    Connection conn{};
+    network::Socket socket{};
+    socket.object = &conn;
+    auto dispatch = [&](uint8_t first) {
+        auto wire = websocket_header(1, true);
+        wire[0] = static_cast<char>(first);
+        wire.push_back(static_cast<char>(0xf2 ^ SW_WEBSOCKET_MASK_DATA[0]));
+        RecvData packet{};
+        packet.data = wire.data();
+        packet.info.len = static_cast<uint32_t>(wire.size());
+        return websocket::dispatch_frame(&protocol, &socket, &packet);
+    };
+
+    // The same compressed first fragment is valid only after negotiation.
+    ASSERT_EQ(dispatch(0x41), SW_ERR);
+    ASSERT_EQ(conn.websocket_buffer, nullptr);
+    conn.websocket_compression = true;
+    ASSERT_EQ(dispatch(0x41), SW_OK);
+    std::unique_ptr<String> partial(conn.websocket_buffer);
+    ASSERT_NE(partial, nullptr);
+
+    // Reserved bits/opcodes, RSV1 on a continuation and a new data frame must leave the fragment intact.
+    const auto flags = partial->offset;
+    for (const auto first : {0x21, 0x11, 0x03, 0x8b, 0x40, 0x82}) {
+        EXPECT_EQ(dispatch(first), SW_ERR) << first;
+        ASSERT_EQ(conn.websocket_buffer, partial.get());
+        EXPECT_EQ(partial->offset, flags);
+        EXPECT_EQ(partial->length, 1u);
+        EXPECT_EQ(static_cast<uint8_t>(partial->str[0]), 0xf2);
+    }
+}
+#endif
 
 TEST(websocket, length_requires_every_header_byte) {
     for (const uint64_t length : {0u, 125u, 126u, 65535u, 65536u}) {

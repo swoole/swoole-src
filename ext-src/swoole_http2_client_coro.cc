@@ -355,9 +355,22 @@ class Client {
         pending_responses.clear();
         pending_upload_responses = 0;
         preserve_disconnect_error = false;
+        peer_goaway_message.release();
     }
-    bool has_deferred_disconnect_error() const {
-        return preserve_disconnect_error;
+    bool can_receive() const {
+        if (sw_unlikely(preserve_disconnect_error)) {
+            // An upload may have reported a stream reset after the connection drained.
+            restore_goaway_diagnostic();
+            return false;
+        }
+        return is_available();
+    }
+    bool has_connection_error() const {
+        return connection_error;
+    }
+    // After close(), the caller can still report errors unless another coroutine has reconnected.
+    bool socket_replaced(const SocketImpl *socket) const {
+        return socket_ && socket_ != socket;
     }
     bool close() const;
     bool request_close();
@@ -391,6 +404,7 @@ class Client {
     size_t pending_upload_responses = 0;
     // GOAWAY carries a 31-bit ID. UINT32_MAX indicates that the peer has not sent one.
     uint32_t peer_last_stream_id = UINT32_MAX;
+    zend::String peer_goaway_message;
     long drain_timer = 0;
     bool buffered_pipeline_data = false;
     bool preserve_disconnect_error = false;
@@ -398,15 +412,24 @@ class Client {
     bool settings_acknowledged = false;
     // A continued PUSH_PROMISE uses its parent stream ID, but none of its fields belong to that response.
     bool discard_header_block = false;
+    bool connection_error = false;
 
     bool is_draining() const {
         return peer_last_stream_id != UINT32_MAX;
+    }
+    void restore_goaway_diagnostic() const {
+        if (peer_goaway_message.get()) {
+            swoole_set_last_error(SW_HTTP2_ERROR_NO_ERROR);
+            zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(SW_HTTP2_ERROR_NO_ERROR));
+            zend::object_update(zobject, known_strings.ErrMsg, peer_goaway_message.get());
+        }
     }
     bool is_known_stream_id(uint32_t id) const {
         return id != 0 && ((id & 1) ? id < stream_id : id <= last_promised_stream_id);
     }
     bool can_open_stream() const {
         if (sw_unlikely(is_draining())) {
+            update_error_properties(SW_ERROR_SESSION_CLOSING, "HTTP/2 connection is draining after GOAWAY");
             return false;
         }
         if (sw_unlikely(streams.size() >= remote_settings.max_concurrent_streams)) {
@@ -422,14 +445,14 @@ class Client {
     ReturnCode receive_goaway(const char *payload, size_t length, zval *return_value, bool upload_read);
     bool send_data(const Upload &upload, const char *p, size_t len, int flag);
     void finish_request(const Upload &upload);
-    ReturnCode reset_stream(uint32_t id, uint32_t error, zval *return_value = nullptr, size_t *pending_bytes = nullptr);
+    ReturnCode reset_stream(uint32_t id, uint32_t error, zval *return_value, size_t *pending_bytes);
     bool send_setting();
     bool replenish_connection_window(uint32_t length);
     ReturnCode parse_header(Stream *stream, int flags, char *in, size_t inlen, bool upload_read);
     ReturnCode parse_frame(zval *return_value, bool pipeline_read, size_t *pending_bytes = nullptr);
     ReturnCode reject_connection(uint32_t error, const char *reason);
     ReturnCode reject_response_buffer();
-    ReturnCode reject_malformed_stream(uint32_t id, zval *return_value, size_t *pending_bytes);
+    ReturnCode reject_stream(uint32_t id, uint32_t error, zval *return_value, size_t *pending_bytes);
 #ifdef SW_HAVE_ZLIB
     ReturnCode reject_compressed_response();
 #endif
@@ -460,6 +483,7 @@ class Client {
     void send_error() {
         int code = socket_->errCode;
         std::string msg = socket_->errMsg;
+        connection_error = true;
         close();
         // close() resumes coroutines bound to the socket, and they record their own errors.
         update_error_properties(code, msg.c_str());
@@ -516,7 +540,7 @@ struct Upload {
     }
 
     void report_reset() const {
-        if (refused_by_goaway) {
+        if (refused_by_goaway || client.has_connection_error() || client.socket_replaced(socket)) {
             return;
         } else if (completed_by_peer) {
             client.update_error_properties(ECANCELED, "peer stopped the HTTP/2 upload after sending the response");
@@ -697,6 +721,7 @@ void Client::socket_dtor() {
     clean_send_queue();
     // Responses already parsed by a writer belong to the application even after a transport failure.
     preserve_disconnect_error = is_draining() || !pending_responses.empty();
+    peer_goaway_message.release();
     buffered_pipeline_data = false;
 #ifdef SW_HAVE_ZLIB
     gzip_buffer.reset();
@@ -729,6 +754,7 @@ bool Client::connect() {
     discard_pending_responses();
     peer_last_stream_id = UINT32_MAX;
     drain_timed_out = false;
+    connection_error = false;
     auto object = php_swoole_create_socket(socket_type);
     if (UNEXPECTED(!object)) {
         php_swoole_socket_set_error_properties(zobject, errno, strerror(errno));
@@ -847,7 +873,7 @@ bool Client::request_close() {
 
     auto *socket = socket_;
     const bool ret = close();
-    if (!socket_ || socket_ == socket) {
+    if (!socket_replaced(socket)) {
         update_error_properties(ETIMEDOUT, "HTTP/2 GOAWAY drain timed out");
     }
     return ret;
@@ -880,14 +906,14 @@ bool Client::close_if_drained() {
         return false;
     }
 
-    // Closing can wake other socket operations, which can overwrite the peer's GOAWAY diagnostic.
-    auto *object = Z_OBJ_P(zobject);
-    zend::Variable error(zend::object_get(object, ZEND_STRL("errCode")));
-    zend::Variable message(zend::object_get(object, ZEND_STRL("errMsg")));
+    // socket_dtor() clears the message on every disconnect. Retain it only for a clean drain.
+    auto *socket = socket_;
+    auto message = std::move(peer_goaway_message);
     cancel_drain_timer();
-    close();
-    zend::object_write(object, ZEND_STRL("errCode"), error.ptr());
-    zend::object_write(object, ZEND_STRL("errMsg"), message.ptr());
+    if (close() && !drain_timed_out && !connection_error && !socket_replaced(socket)) {
+        peer_goaway_message = std::move(message);
+        restore_goaway_diagnostic();
+    }
     return true;
 }
 
@@ -910,6 +936,7 @@ ReturnCode Client::receive_goaway(const char *payload, size_t length, zval *retu
         close();
     } else {
         const bool first_goaway = !is_draining();
+        peer_goaway_message = message;
         peer_last_stream_id = last;
         for (auto iter = streams.begin(); iter != streams.end();) {
             auto *stream = (iter++)->second;
@@ -994,6 +1021,7 @@ bool Client::reserve_response_bytes(Stream *stream, size_t bytes, bool upload_re
 }
 
 ReturnCode Client::reject_response_buffer() {
+    connection_error = true;
     close();
     update_error_properties(ENOBUFS, "HTTP/2 response buffering limit reached during upload");
     return SW_CLOSE;
@@ -1256,13 +1284,7 @@ ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read, size_t *p
             if (value == 0 || int64_t(stream->remote_window_size) + value > INT32_MAX) {
                 const uint32_t error_code =
                     value == 0 ? SW_HTTP2_ERROR_PROTOCOL_ERROR : SW_HTTP2_ERROR_FLOW_CONTROL_ERROR;
-                reset_stream(_stream_id, error_code);
-                const uint32_t error = htonl(error_code);
-                Http2::set_frame_header(frame, SW_HTTP2_TYPE_RST_STREAM, SW_HTTP2_RST_STREAM_SIZE, 0, _stream_id);
-                memcpy(frame + SW_HTTP2_FRAME_HEADER_SIZE, &error, sizeof(error));
-                if (!send(frame, SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_RST_STREAM_SIZE)) {
-                    return SW_ERROR;
-                }
+                return reject_stream(_stream_id, error_code, return_value, pending_bytes);
             } else {
                 stream->remote_window_size += static_cast<int32_t>(value);
             }
@@ -1424,7 +1446,7 @@ ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read, size_t *p
             return SW_CONTINUE;
         }
         if (!stream->response.end_headers(stream->header_block_end_stream)) {
-            return reject_malformed_stream(_stream_id, return_value, pending_bytes);
+            return reject_stream(_stream_id, SW_HTTP2_ERROR_PROTOCOL_ERROR, return_value, pending_bytes);
         }
     } else if (!stream || stream->response_ended) {
         return SW_CONTINUE;
@@ -1448,7 +1470,7 @@ ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read, size_t *p
             if (!replenish_connection_window(length)) {
                 return SW_ERROR;
             }
-            return reject_malformed_stream(_stream_id, return_value, pending_bytes);
+            return reject_stream(_stream_id, SW_HTTP2_ERROR_PROTOCOL_ERROR, return_value, pending_bytes);
         }
         if (data_length > 0) {
 #ifdef SW_HAVE_ZLIB
@@ -1498,7 +1520,7 @@ ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read, size_t *p
     pipeline_read = ((pipeline_read || (stream->flags & SW_HTTP2_STREAM_USE_PIPELINE_READ)) &&
                      (stream->flags & SW_HTTP2_STREAM_PIPELINE_RESPONSE));
     if (end && !stream->response.complete()) {
-        return reject_malformed_stream(_stream_id, return_value, pending_bytes);
+        return reject_stream(_stream_id, SW_HTTP2_ERROR_PROTOCOL_ERROR, return_value, pending_bytes);
     }
 #ifdef SW_HAVE_ZLIB
     if (end && stream->gzip && !stream->gzip_finished) {
@@ -2006,7 +2028,7 @@ ReturnCode Client::reset_stream(uint32_t id, uint32_t error, zval *return_value,
     }
 
     // An early complete response can be followed by a reset that stops the request body.
-    const bool deliver_reset = return_value && !stream->response_ended;
+    const bool deliver_reset = !stream->response_ended;
     if (deliver_reset) {
         zend::object_set(&stream->zresponse, ZEND_STRL("statusCode"), HTTP_ESTATUS_SERVER_RESET);
         zend::object_set(&stream->zresponse, ZEND_STRL("errCode"), error);
@@ -2016,14 +2038,27 @@ ReturnCode Client::reset_stream(uint32_t id, uint32_t error, zval *return_value,
     return deliver_reset ? SW_READY : SW_CONTINUE;
 }
 
-ReturnCode Client::reject_malformed_stream(uint32_t id, zval *return_value, size_t *pending_bytes) {
+ReturnCode Client::reject_stream(uint32_t id, uint32_t error_code, zval *return_value, size_t *pending_bytes) {
+    auto *socket = socket_;
     // Remove the stream before the send can yield, so another writer cannot queue further request DATA.
-    const auto ret = reset_stream(id, SW_HTTP2_ERROR_PROTOCOL_ERROR, return_value, pending_bytes);
+    const auto ret = reset_stream(id, error_code, return_value, pending_bytes);
     char frame[SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_RST_STREAM_SIZE];
-    const uint32_t error = htonl(SW_HTTP2_ERROR_PROTOCOL_ERROR);
+    const uint32_t error = htonl(error_code);
     Http2::set_frame_header(frame, SW_HTTP2_TYPE_RST_STREAM, SW_HTTP2_RST_STREAM_SIZE, 0, id);
     memcpy(frame + SW_HTTP2_FRAME_HEADER_SIZE, &error, sizeof(error));
-    send(frame, sizeof(frame));
+    if (!send(frame, sizeof(frame))) {
+        if (ret != SW_READY) {
+            return SW_CLOSE;
+        }
+        const bool replaced = socket_replaced(socket);
+        if (!replaced) {
+            preserve_disconnect_error = true;
+        }
+        if (pending_bytes && (replaced || pending_upload_responses >= MAX_PENDING_RESPONSES)) {
+            buffered_response_bytes -= *pending_bytes;
+            return SW_CLOSE;
+        }
+    }
     return ret;
 }
 
@@ -2354,8 +2389,7 @@ static void http2_client_coro_recv(INTERNAL_FUNCTION_PARAMETERS, bool pipeline_r
     if (h2c->pop_pending_response(return_value)) {
         return;
     }
-    // Preserve the disconnect error once the queued responses have been delivered.
-    if (h2c->has_deferred_disconnect_error() || !h2c->is_available()) {
+    if (!h2c->can_receive()) {
         RETURN_FALSE;
     }
     auto *socket = h2c->socket_;
