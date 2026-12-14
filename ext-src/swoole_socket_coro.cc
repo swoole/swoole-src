@@ -61,6 +61,7 @@ struct SocketObject {
 SW_EXTERN_C_BEGIN
 static PHP_METHOD(swoole_socket_coro, __construct);
 static PHP_METHOD(swoole_socket_coro, bind);
+static PHP_METHOD(swoole_socket_coro, setUnlinkOnClose);
 static PHP_METHOD(swoole_socket_coro, listen);
 static PHP_METHOD(swoole_socket_coro, accept);
 static PHP_METHOD(swoole_socket_coro, connect);
@@ -100,6 +101,7 @@ static const zend_function_entry swoole_socket_coro_methods[] =
 {
     PHP_ME(swoole_socket_coro, __construct,    arginfo_class_Swoole_Coroutine_Socket___construct,    ZEND_ACC_PUBLIC)
     PHP_ME(swoole_socket_coro, bind,           arginfo_class_Swoole_Coroutine_Socket_bind,           ZEND_ACC_PUBLIC)
+    PHP_ME(swoole_socket_coro, setUnlinkOnClose, arginfo_class_Swoole_Coroutine_Socket_setUnlinkOnClose, ZEND_ACC_PUBLIC)
     PHP_ME(swoole_socket_coro, listen,         arginfo_class_Swoole_Coroutine_Socket_listen,         ZEND_ACC_PUBLIC)
     PHP_ME(swoole_socket_coro, accept,         arginfo_class_Swoole_Coroutine_Socket_accept,         ZEND_ACC_PUBLIC)
     PHP_ME(swoole_socket_coro, connect,        arginfo_class_Swoole_Coroutine_Socket_connect,        ZEND_ACC_PUBLIC)
@@ -1274,6 +1276,18 @@ static PHP_METHOD(swoole_socket_coro, bind) {
         socket_coro_sync_properties(ZEND_THIS, sock);
         RETURN_FALSE;
     }
+    RETURN_TRUE;
+}
+
+static PHP_METHOD(swoole_socket_coro, setUnlinkOnClose) {
+    bool enable;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_BOOL(enable)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    swoole_get_socket_coro(sock, ZEND_THIS);
+    sock->socket->get_socket()->skip_unlink = !enable;
     RETURN_TRUE;
 }
 

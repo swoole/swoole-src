@@ -257,6 +257,8 @@ struct Socket {
     uchar cloexec : 1;
     uchar direct_send : 1;
     uchar bound : 1;
+    // A shared UNIX listener can leave pathname cleanup to its owner across fork().
+    uchar skip_unlink : 1;
     uchar listened : 1;
     uchar ssl_send_ : 1;
     uchar ssl_want_read : 1;

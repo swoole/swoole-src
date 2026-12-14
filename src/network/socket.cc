@@ -500,7 +500,7 @@ void Socket::close_fd() {
         return;
     }
     // Resolve the bound UNIX path before invalidating the descriptor.
-    if (is_local() && bound && get_name() == SW_OK && *get_addr()) {
+    if (is_local() && bound && !skip_unlink && get_name() == SW_OK && *get_addr()) {
         ::unlink(get_addr());
     }
 #ifdef _WIN32

@@ -3,6 +3,8 @@ namespace Swoole\Coroutine {
     class Socket {
         public function __construct(int $domain, int $type, int $protocol = IPPROTO_IP) {}
         public function bind(string $address,int $port = 0): bool {}
+        /** Unlink the bound UNIX socket path on close by default. Disable in children sharing a listener. */
+        public function setUnlinkOnClose(bool $enable): bool {}
         public function listen(int $backlog = 512): bool {}
         public function accept(float $timeout = 0): Socket|false {}
         public function connect(string $host, int $port = 0, float $timeout = 0): bool {}
