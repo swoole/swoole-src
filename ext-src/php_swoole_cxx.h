@@ -106,10 +106,6 @@ struct KnownStrings {
     zend_string *AddrLoopbackV4;
     zend_string *AddrLoopbackV6;
     zend_string *RequestMethod2;
-    zend_string *HttpMethodGet;
-    zend_string *HttpMethodPost;
-    zend_string *HttpMethodPut;
-    zend_string *HttpMethodDelete;
     zend_string *RequestUri;
     zend_string *PathInfo;
     zend_string *RequestTime;

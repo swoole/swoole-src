@@ -542,20 +542,23 @@ static zend_string *http_request_header_key(const char *header_name, size_t head
 
 static void http_request_store_header(
     zval *zheader, zend_string *key, const char *header_name, size_t header_len, const char *at, size_t length) {
-    if (key == nullptr) {
-        zval tmp;
-        ZVAL_STRINGL(&tmp, at, length);
-        zend::String new_header_name(zend_string_alloc(header_len, false), false);
-        zend_str_tolower_copy(new_header_name.val(), header_name, header_len);
-        new_header_name.val()[header_len] = '\0';
-        zend::array_add_or_merge(zheader, new_header_name.get(), &tmp);
-    } else if (key == known_strings.Cookie || key == known_strings.Upgrade) {
-        zval tmp;
-        ZVAL_STRINGL(&tmp, at, length);
-        zend::array_add_or_merge(zheader, key, &tmp);
-    } else {
+    // Cookie and Upgrade keep repeated values just like custom headers.
+    if (key && key != known_strings.Cookie && key != known_strings.Upgrade) {
         zend::array_set(zheader, key, at, length);
+        return;
     }
+
+    zend::String lowercase;
+    if (!key) {
+        lowercase = zend::String(zend_string_alloc(header_len, false), false);
+        zend_str_tolower_copy(lowercase.val(), header_name, header_len);
+        lowercase.val()[header_len] = '\0';
+        key = lowercase.get();
+    }
+
+    zval value;
+    ZVAL_STRINGL(&value, at, length);
+    zend::array_add_or_merge(zheader, key, &value);
 }
 
 void swoole_http_request_add_header(
@@ -649,21 +652,12 @@ static int http_request_on_headers_complete(llhttp_t *parser) {
 
     HashTable *ht = Z_ARRVAL_P(zend::object_array(&ctx->request.zobject, request_properties.server));
     auto version = sw_likely(ctx->request.version == 101) ? known_strings.Http11 : known_strings.Http10;
-    if (parser->method == HTTP_GET) {
-        http_server_add_server_array(ht, known_strings.RequestMethod2, known_strings.HttpMethodGet);
-    } else if (parser->method == HTTP_POST) {
-        http_server_add_server_array(ht, known_strings.RequestMethod2, known_strings.HttpMethodPost);
-    } else if (parser->method == HTTP_PUT) {
-        http_server_add_server_array(ht, known_strings.RequestMethod2, known_strings.HttpMethodPut);
-    } else if (parser->method == HTTP_DELETE) {
-        http_server_add_server_array(ht, known_strings.RequestMethod2, known_strings.HttpMethodDelete);
-    } else {
-        auto method = llhttp_method_name((enum llhttp_method) parser->method);
-        http_server_add_server_array(ht, known_strings.RequestMethod2, method);
-    }
+    const char *method = llhttp_method_name(static_cast<llhttp_method_t>(parser->method));
+    const double request_time = microtime();
+
+    http_server_add_server_array(ht, known_strings.RequestMethod2, method);
     http_server_add_server_array(ht, known_strings.RequestUri, zend_string_copy(ctx->request.path));
     http_server_add_server_array(ht, known_strings.PathInfo, swoole::http::decode_path(ctx->request.path));
-    const double request_time = microtime();
     http_server_add_server_array(ht, known_strings.RequestTime, static_cast<zend_long>(request_time));
     http_server_add_server_array(ht, known_strings.RequestTimeFloat, request_time);
     http_server_add_server_array(ht, known_strings.ServerProtocol, version);
@@ -1350,10 +1344,8 @@ static PHP_METHOD(swoole_http_request, getMethod) {
             RETURN_FALSE;
         }
         RETURN_ZVAL(zmethod, 1, 0);
-    } else {
-        const char *method = llhttp_method_name((enum llhttp_method)(ctx->parser).method);
-        RETURN_STRING(method);
     }
+    RETURN_STRING(llhttp_method_name(static_cast<llhttp_method_t>(ctx->parser.method)));
 }
 
 static PHP_METHOD(swoole_http_request, isCompleted) {
