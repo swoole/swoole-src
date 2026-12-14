@@ -969,9 +969,7 @@ int ListenPort::create_socket() {
 }
 
 void ListenPort::close_socket() {
-    if (::close(socket->fd) < 0) {
-        swoole_sys_warning("close(%d) failed", socket->fd);
-    }
+    socket->close_fd();
     delete socket;
     socket = nullptr;
 }

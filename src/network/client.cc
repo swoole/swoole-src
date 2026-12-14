@@ -435,11 +435,9 @@ int Client::close() {
             socket->ssl_close();
         }
     }
-#ifndef _WIN32
-    if (socket->socket_type == SW_SOCK_UNIX_DGRAM) {
+    if (socket->is_local()) {
         socket->unlink_unix_path();
     }
-#endif
     if (async) {
         // remove from reactor
         if (!socket->removed) {
@@ -766,27 +764,25 @@ static int Client_udp_connect(Client *cli, const char *host, int port, double ti
         return ClientDnsRequest::dispatch(cli);
     }
 
-    cli->active = true;
     cli->socket->set_buffer_size(Socket::default_buffer_size);
 
     if (timeout > 0) {
         cli->socket->set_timeout(timeout);
     }
 
-    if (cli->socket->socket_type == SW_SOCK_UNIX_DGRAM) {
 #ifndef _WIN32
+    if (cli->socket->socket_type == SW_SOCK_UNIX_DGRAM && !cli->socket->bound) {
         sockaddr_un *client_addr = &cli->socket->info.addr.un;
         sprintf(client_addr->sun_path, "/tmp/swoole-client.%d.%d.sock", getpid(), cli->socket->fd);
         client_addr->sun_family = AF_UNIX;
-        unlink(client_addr->sun_path);
-
         if (cli->socket->bind(reinterpret_cast<sockaddr *>(client_addr), sizeof(*client_addr)) < 0) {
             swoole_sys_warning("bind(%s) failed", client_addr->sun_path);
             return SW_ERR;
         }
-#endif
     }
+#endif
 
+    cli->active = true;
     if (cli->open_ssl)
 #ifdef SW_SUPPORT_DTLS
     {

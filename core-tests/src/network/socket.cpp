@@ -332,6 +332,7 @@ TEST(socket, dup_preserves_configuration_without_aliasing_owned_state) {
     EXPECT_EQ(reactor.del(original), SW_OK);
 }
 
+#ifndef _WIN32
 TEST(socket, dup_does_not_own_original_unix_path) {
     auto temporary = make_tmpfile();
     ASSERT_TRUE(temporary.ready());
@@ -341,17 +342,75 @@ TEST(socket, dup_does_not_own_original_unix_path) {
     auto *original = make_socket(SW_SOCK_UNIX_STREAM, SW_FD_STREAM, 0);
     ASSERT_NE(original, nullptr);
     ASSERT_EQ(original->bind(path, 0), SW_OK);
-    EXPECT_EQ(original->owner_pid, getpid());
+    ASSERT_NE(original->unix_path, nullptr);
+    EXPECT_EQ(original->unix_path->owner_pid, getpid());
     ASSERT_TRUE(File::exists(path));
     auto *copy = original->dup();
     ASSERT_NE(copy, nullptr);
     EXPECT_FALSE(copy->bound);
-    EXPECT_EQ(copy->owner_pid, 0);
+    EXPECT_EQ(copy->unix_path, nullptr);
     copy->free();
     EXPECT_TRUE(File::exists(path));
     original->free();
     EXPECT_FALSE(File::exists(path));
 }
+
+TEST(socket, unix_dgram_client_preserves_existing_local_path) {
+    network::Client client(SW_SOCK_UNIX_DGRAM, false);
+    ASSERT_NE(client.socket, nullptr);
+    const auto path =
+        "/tmp/swoole-client." + std::to_string(getpid()) + "." + std::to_string(client.socket->fd) + ".sock";
+    BufferedSocket existing(make_socket(SW_SOCK_UNIX_DGRAM, SW_FD_DGRAM_SERVER, 0));
+    ASSERT_NE(existing, nullptr);
+    ASSERT_EQ(existing->bind(path), SW_OK);
+
+    EXPECT_EQ(client.connect(path.c_str(), 0, 1, 0), SW_ERR);
+    EXPECT_EQ(client.close(), SW_OK);
+    EXPECT_TRUE(File::exists(path));
+    existing.reset();
+    EXPECT_FALSE(File::exists(path));
+}
+
+TEST(socket, unix_client_removes_explicitly_bound_path) {
+    auto temporary = make_tmpfile();
+    ASSERT_TRUE(temporary.ready());
+    const auto path = temporary.get_path();
+    temporary.close();
+    ASSERT_TRUE(File::remove(path));
+    for (auto type : {SW_SOCK_UNIX_STREAM, SW_SOCK_UNIX_DGRAM}) {
+        network::Client client(type, false);
+        ASSERT_TRUE(client.ready());
+        ASSERT_EQ(client.bind(path, 0), SW_OK);
+        if (type == SW_SOCK_UNIX_DGRAM) {
+            ASSERT_EQ(client.connect(path.c_str(), 0), SW_OK);
+        }
+        EXPECT_TRUE(File::exists(path));
+        EXPECT_EQ(client.close(), SW_OK);
+        EXPECT_FALSE(File::exists(path));
+    }
+}
+
+TEST(socket, unix_relative_path_is_removed_in_bind_directory) {
+    char cwd[PATH_MAX];
+    ASSERT_NE(getcwd(cwd, sizeof(cwd)), nullptr);
+    char dir[] = "/tmp/swoole-bind-XXXXXX";
+    ASSERT_NE(mkdtemp(dir), nullptr);
+    const auto path = std::string(dir) + "/relative.sock";
+    ON_SCOPE_EXIT {
+        EXPECT_EQ(chdir(cwd), 0);
+        unlink(path.c_str());
+        rmdir(dir);
+    };
+    ASSERT_EQ(chdir(dir), 0);
+    BufferedSocket socket(make_socket(SW_SOCK_UNIX_STREAM, SW_FD_STREAM, 0));
+    ASSERT_NE(socket, nullptr);
+    ASSERT_EQ(socket->bind("relative.sock"), SW_OK);
+    ASSERT_EQ(chdir(cwd), 0);
+    ASSERT_TRUE(File::exists(path));
+    socket.reset();
+    EXPECT_FALSE(File::exists(path));
+}
+#endif
 
 TEST(socket, dup_invalid_socket_leaves_original_unchanged) {
     network::Socket original{};

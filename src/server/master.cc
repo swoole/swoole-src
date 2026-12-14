@@ -872,8 +872,21 @@ int Server::start() {
             swoole_redirect_stdout("/dev/null");
         }
 
+        const auto original_pid = swoole_get_pid();
         if (swoole_daemon(0, 1) < 0) {
             return SW_ERR;
+        }
+        // The original process exits during daemonization. Transfer only its own listeners.
+        const auto transfer_path = [original_pid](Socket *socket) {
+            if (socket && socket->unix_path && socket->unix_path->owner_pid == original_pid) {
+                socket->unix_path->owner_pid = swoole_get_pid();
+            }
+        };
+        for (auto port : ports) {
+            transfer_path(port->socket);
+        }
+        if (task_worker_num > 0 && get_task_worker_pool()->stream_info_) {
+            transfer_path(get_task_worker_pool()->stream_info_->socket);
         }
     }
 
