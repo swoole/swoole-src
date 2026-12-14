@@ -120,7 +120,6 @@ bool encode(String *buffer, const char *data, size_t length, uint8_t opcode, uin
         return false;
     }
 
-    int pos = 0;
     char frame_header[16];
     auto *header = (Header *) frame_header;
     header->FIN = !!(_flags & FLAG_FIN);
@@ -129,7 +128,7 @@ bool encode(String *buffer, const char *data, size_t length, uint8_t opcode, uin
     header->RSV2 = 0;
     header->RSV3 = 0;
     header->MASK = !!(_flags & FLAG_MASK);
-    pos = 2;
+    size_t pos = 2;
 
     if (length < SW_WEBSOCKET_EXT16_LENGTH) {
         header->LENGTH = length;
@@ -144,25 +143,12 @@ bool encode(String *buffer, const char *data, size_t length, uint8_t opcode, uin
         memcpy(frame_header + pos, &ext_length, sizeof(ext_length));
         pos += sizeof(ext_length);
     }
-    buffer->append(frame_header, pos);
-    /**
-     * frame body
-     */
-    if (header->MASK) {
-        buffer->append(SW_WEBSOCKET_MASK_DATA, SW_WEBSOCKET_MASK_LEN);
-        if (_flags & FLAG_ENCODE_HEADER_ONLY) {
-            return true;
-        }
-        if (length > 0) {
-            size_t offset = buffer->length;
-            // Warn: buffer may be extended, string pointer will change
-            buffer->append(data, length);
-            simd::websocket_mask(buffer->str + offset, length, SW_WEBSOCKET_MASK_DATA);
-        }
-    } else {
-        if (length > 0 && !(_flags & FLAG_ENCODE_HEADER_ONLY)) {
-            buffer->append(data, length);
-        }
+
+    const size_t mask_length = header->MASK ? SW_WEBSOCKET_MASK_LEN : 0;
+    const size_t payload_length = (_flags & FLAG_ENCODE_HEADER_ONLY) ? 0 : length;
+    buffer->append({{frame_header, pos}, {SW_WEBSOCKET_MASK_DATA, mask_length}, {data, payload_length}});
+    if (header->MASK && payload_length > 0) {
+        simd::websocket_mask(buffer->str + buffer->length - payload_length, payload_length, SW_WEBSOCKET_MASK_DATA);
     }
 
     return true;

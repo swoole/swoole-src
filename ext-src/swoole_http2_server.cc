@@ -1370,8 +1370,7 @@ bool Http2Stream::send_body(const String *body,
         if (!co_socket || send_n < swoole_pagesize()) {
             String *http_buffer = lock.get_write_buffer(ctx);
             http_buffer->clear();
-            http_buffer->append(frame_header, SW_HTTP2_FRAME_HEADER_SIZE);
-            http_buffer->append(p, send_n);
+            http_buffer->append({{frame_header, SW_HTTP2_FRAME_HEADER_SIZE}, {p, send_n}});
             if (!send_frame(http_buffer->str, http_buffer->length, nullptr, operation)) {
                 return false;
             }
@@ -1579,8 +1578,7 @@ static bool http2_server_sync_write(const std::shared_ptr<Http2Session> &session
         const size_t length = std::min(frame_size, body.length - offset);
         char header[SW_HTTP2_FRAME_HEADER_SIZE];
         Http2::set_frame_header(header, SW_HTTP2_TYPE_DATA, length, SW_HTTP2_FLAG_NONE, stream->id);
-        buffer->append(header, sizeof(header));
-        buffer->append(body.str + offset, length);
+        buffer->append({{header, sizeof(header)}, {body.str + offset, length}});
         offset += length;
     }
 

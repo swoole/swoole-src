@@ -289,10 +289,7 @@ class Client {
     void reset();
 
     static void add_headers(String *buf, const char *key, size_t key_len, const char *data, size_t data_len) {
-        buf->append(key, key_len);
-        buf->append(ZEND_STRL(": "));
-        buf->append(data, data_len);
-        buf->append(ZEND_STRL("\r\n"));
+        buf->append({{key, key_len}, ": ", {data, data_len}, SW_CRLF});
     }
 
     void add_content_length(String *buf, size_t length) const {
@@ -1464,8 +1461,7 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
             method_len = strlen(_method);
         }
         this->method = http_server::get_method(_method, method_len);
-        buffer->append(_method, method_len);
-        buffer->append(ZEND_STRL(" "));
+        buffer->append({{_method, method_len}, " "});
     }
 
     // ============ path & proxy ============
@@ -1485,17 +1481,14 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
         } else {
             proxy_uri_len = sw_snprintf(proxy_uri, proxy_uri_len, "%s%s%s", pre, _host, path.c_str());
         }
-        buffer->append(proxy_uri, proxy_uri_len);
+        buffer->append({{proxy_uri, proxy_uri_len}, " HTTP/1.1\r\n"});
         if (!socket->http_proxy->password.empty()) {
             require_proxy_authentication = true;
         }
         efree(proxy_uri);
     } else {
-        buffer->append(path.c_str(), path.length());
+        buffer->append({path, " HTTP/1.1\r\n"});
     }
-
-    // ============ protocol ============
-    buffer->append(ZEND_STRL(" HTTP/1.1\r\n"));
 
     // ============ headers ============
     char *key;
@@ -1601,18 +1594,13 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
                     swoole_http_client_coro_exception_ce, SW_ERROR_INVALID_PARAMS, "HTTP cookie header is too large");
                 return false;
             }
-            buffer->append(key, keylen);
-            buffer->append("=", 1);
-
             size_t encoded_value_len;
             zend::MemoryPtr<char> encoded_value(
                 php_swoole_url_encode(str_value.val(), str_value.len(), &encoded_value_len));
-            if (encoded_value) {
-                buffer->append(encoded_value.get(), encoded_value_len);
-            }
-            if (i < n_cookie) {
-                buffer->append("; ", 2);
-            }
+            buffer->append({{key, keylen},
+                            "=",
+                            {encoded_value.get(), encoded_value ? encoded_value_len : 0},
+                            i < n_cookie ? "; " : ""});
         }
         SW_HASHTABLE_FOREACH_END();
         buffer->append(ZEND_STRL("\r\n"));
@@ -1697,11 +1685,9 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
                     continue;
                 }
                 zend::String str_value(zvalue);
-                n = header_buf.format(
+                const size_t header_length = header_buf.format(
                     SW_HTTP_FORM_RAW_DATA_FMT, (int) (sizeof(boundary_str) - 1), boundary_str, keylen, key);
-                buffer->append(header_buf.str, n);
-                buffer->append(str_value.val(), str_value.len());
-                buffer->append(ZEND_STRL("\r\n"));
+                buffer->append({{header_buf.str, header_length}, {str_value.val(), str_value.len()}, SW_CRLF});
             }
             SW_HASHTABLE_FOREACH_END();
         }

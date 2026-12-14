@@ -1938,13 +1938,11 @@ ssize_t Client::build_header(zval *zrequest, SocketImpl *socket, String *&buffer
                     swoole_http2_client_coro_exception_ce, SW_ERROR_INVALID_PARAMS, "HTTP cookie header is too large");
                 return -1;
             }
-            header_buffer->clear();
-            header_buffer->append(ZSTR_VAL(key), ZSTR_LEN(key));
-            header_buffer->append("=", 1);
             zend::MemoryPtr<char> encoded_value(
                 php_swoole_url_encode(str_value.val(), str_value.len(), &encoded_value_len));
             if (encoded_value) {
-                header_buffer->append(encoded_value.get(), encoded_value_len);
+                header_buffer->clear();
+                header_buffer->append({{ZSTR_VAL(key), ZSTR_LEN(key)}, "=", {encoded_value.get(), encoded_value_len}});
                 headers.add(ZEND_STRL("cookie"), header_buffer->str, header_buffer->length);
             }
         }

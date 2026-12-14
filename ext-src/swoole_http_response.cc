@@ -317,10 +317,7 @@ static void http_response_add_custom_header(String *http_buffer, const char *key
         return;
     }
 
-    http_buffer->append(key, l_key);
-    http_buffer->append(SW_STRL(": "));
-    http_buffer->append(str_value.val(), str_value.len());
-    http_buffer->append(SW_STRL("\r\n"));
+    http_buffer->append({{key, l_key}, ": ", {str_value.val(), str_value.len()}, SW_CRLF});
 }
 
 #ifdef SW_HAVE_COMPRESSION
@@ -381,17 +378,13 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
     // http status line
     if (sw_likely(!response.reason)) {
         if (sw_unlikely(!http_response_append_common_status_line(http_buffer, response.status))) {
-            http_buffer->append(ZEND_STRL("HTTP/1.1 "));
-            const char *status = HttpServer::get_status_message(response.status);
-            http_buffer->append(status, strlen(status));
-            http_buffer->append(ZEND_STRL("\r\n"));
+            http_buffer->append({"HTTP/1.1 ", HttpServer::get_status_message(response.status), SW_CRLF});
         }
     } else {
-        http_buffer->append(ZEND_STRL("HTTP/1.1 "));
-        http_buffer->append(response.status);
-        http_buffer->append(ZEND_STRL(" "));
-        http_buffer->append(ZSTR_VAL(response.reason), ZSTR_LEN(response.reason));
-        http_buffer->append(ZEND_STRL("\r\n"));
+        char status[16];
+        const size_t digits = swoole_itoa(status, response.status);
+        http_buffer->append(
+            {"HTTP/1.1 ", {status, digits}, " ", {ZSTR_VAL(response.reason), ZSTR_LEN(response.reason)}, SW_CRLF});
     }
 
     // http headers
@@ -429,10 +422,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
                 return;
             }
             vary_contains_encoding |= swoole_http_response_vary_contains_encoding(str_value.val(), str_value.len());
-            http_buffer->append(ZSTR_VAL(key), ZSTR_LEN(key));
-            http_buffer->append(SW_STRL(": "));
-            http_buffer->append(str_value.val(), str_value.len());
-            http_buffer->append(SW_STRL("\r\n"));
+            http_buffer->append({{ZSTR_VAL(key), ZSTR_LEN(key)}, ": ", {str_value.val(), str_value.len()}, SW_CRLF});
         };
 #endif
 
@@ -536,9 +526,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
             if (Z_TYPE_P(zvalue) != IS_STRING || swoole_http_has_crlf(Z_STRVAL_P(zvalue), Z_STRLEN_P(zvalue))) {
                 continue;
             }
-            http_buffer->append(ZEND_STRL("Set-Cookie: "));
-            http_buffer->append(Z_STRVAL_P(zvalue), Z_STRLEN_P(zvalue));
-            http_buffer->append(ZEND_STRL("\r\n"));
+            http_buffer->append({"Set-Cookie: ", {Z_STRVAL_P(zvalue), Z_STRLEN_P(zvalue)}, SW_CRLF});
         }
         SW_HASHTABLE_FOREACH_END();
     }
@@ -587,10 +575,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
 #ifdef SW_HAVE_COMPRESSION
         if (compress(body, length)) {
             length = zlib_buffer->length;
-            const char *content_encoding = get_content_encoding();
-            http_buffer->append(ZEND_STRL("Content-Encoding: "));
-            http_buffer->append((char *) content_encoding, strlen(content_encoding));
-            http_buffer->append(ZEND_STRL("\r\n"));
+            http_buffer->append({"Content-Encoding: ", get_content_encoding(), SW_CRLF});
         }
 #endif
         if (!(header_flags & HTTP_HEADER_CONTENT_LENGTH)) {
@@ -914,9 +899,7 @@ static void http_response_append_chunk(String *buffer, zend_string *data) {
     const size_t digits = swoole_dec2hex(ZSTR_LEN(data), 16, header, max_digits);
     header[max_digits] = '\r';
     header[max_digits + 1] = '\n';
-    buffer->append(header + max_digits - digits, digits + 2);
-    buffer->append(ZSTR_VAL(data), ZSTR_LEN(data));
-    buffer->append(ZEND_STRL("\r\n"));
+    buffer->append({{header + max_digits - digits, digits + 2}, {ZSTR_VAL(data), ZSTR_LEN(data)}, SW_CRLF});
 }
 
 void HttpContext::write(zend_string *sdata, zval *return_value) {

@@ -259,10 +259,7 @@ static int multipart_process_header(multipart_parser *p) {
         return MPPE_PAUSED;
     }
 
-    form_data->multipart_buffer_->append(header_name);
-    form_data->multipart_buffer_->append(SW_STRL(": "));
-    form_data->multipart_buffer_->append(header_value);
-    form_data->multipart_buffer_->append(SW_STRL("\r\n"));
+    form_data->multipart_buffer_->append({header_name, ": ", header_value, SW_CRLF});
 
     if (SW_STRCASEEQ(header_name.c_str(), header_name.length(), "content-disposition")) {
         if (form_data->disposition_seen) {
@@ -362,10 +359,10 @@ static int multipart_on_header_complete(multipart_parser *p) {
     auto *request = static_cast<Request *>(p->data);
     auto *form_data = request->form_data_;
     if (p->fp) {
-        form_data->multipart_buffer_->append(SW_STRL(SW_HTTP_UPLOAD_FILE ": "));
-        form_data->multipart_buffer_->append(form_data->upload_tmpfile->str, strlen(form_data->upload_tmpfile->str));
+        form_data->multipart_buffer_->append({SW_HTTP_UPLOAD_FILE ": ", form_data->upload_tmpfile->str, SW_CRLF});
+    } else {
+        form_data->multipart_buffer_->append(SW_STRL(SW_CRLF));
     }
-    form_data->multipart_buffer_->append(SW_STRL("\r\n"));
     return 0;
 }
 
@@ -391,16 +388,14 @@ static int multipart_on_part_begin(multipart_parser *p) {
     auto *form_data = request->form_data_;
     form_data->disposition_seen = false;
     form_data->header.clear();
-    form_data->multipart_buffer_->append(p->boundary, p->boundary_length);
-    form_data->multipart_buffer_->append(SW_STRL("\r\n"));
+    form_data->multipart_buffer_->append({{p->boundary, p->boundary_length}, SW_CRLF});
     return 0;
 }
 
 static int multipart_on_body_end(multipart_parser *p) {
     auto *request = static_cast<Request *>(p->data);
     auto *form_data = request->form_data_;
-    form_data->multipart_buffer_->append(p->boundary, p->boundary_length);
-    form_data->multipart_buffer_->append(SW_STRL("--"));
+    form_data->multipart_buffer_->append({{p->boundary, p->boundary_length}, "--"});
 
     request->content_length_ = form_data->multipart_buffer_->length - request->header_length_;
     request->tried_to_dispatch = 1;

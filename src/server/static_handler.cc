@@ -723,8 +723,7 @@ bool Server::select_static_handler(const http_server::Request *request, const Co
             status == SW_HTTP_PRECONDITION_FAILED || status == SW_HTTP_RANGE_NOT_SATISFIABLE) {
             header.append_format("ETag: %s\r\n", handler.get_etag().c_str());
         }
-        header.append(extra);
-        header.append(SW_STRL("\r\n"));
+        header.append({extra, SW_CRLF});
         send(header.str, header.length);
     };
 
