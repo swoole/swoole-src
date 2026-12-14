@@ -32,15 +32,6 @@ struct DeferCallback {
     void *data;
     // Releases `data` when the reactor is destroyed with the task still installed.
     Cleanup discard;
-
-    void reset() {
-        callback = nullptr;
-        auto old_data = std::exchange(data, nullptr);
-        auto old_discard = std::exchange(discard, nullptr);
-        if (old_discard && old_data) {
-            old_discard(old_data);
-        }
-    }
 };
 
 class Reactor;

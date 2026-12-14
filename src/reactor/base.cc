@@ -522,11 +522,13 @@ Reactor::~Reactor() {
     destroyed = true;
     destroy_callbacks.execute();
     discard_defer_tasks();
-
-    idle_task.reset();
-    future_task.reset();
+    for (auto *task : {&idle_task, &future_task}) {
+        auto installed = std::exchange(*task, {});
+        if (installed.discard) {
+            installed.discard(installed.data);
+        }
+    }
     impl.reset();
-
     if (swoole_isset_hook(SW_GLOBAL_HOOK_ON_REACTOR_DESTROY)) {
         swoole_call_hook(SW_GLOBAL_HOOK_ON_REACTOR_DESTROY, this);
     }

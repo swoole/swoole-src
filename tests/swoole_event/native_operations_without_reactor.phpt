@@ -12,6 +12,7 @@ use function SwooleTest\event_tcp_pair;
 
 [$reader, $writer] = event_tcp_pair();
 Assert::false(Event::isset($reader));
+Assert::false(Event::isset(-1));
 Assert::false(Event::dispatch());
 Assert::null(Event::wait());
 Assert::null(Event::rshutdown());
@@ -26,10 +27,13 @@ set_error_handler(static function ($severity, $message) use (&$warnings) {
 try {
     Assert::false(Event::set($reader));
     Assert::false(Event::write($reader, 'data'));
+    Assert::false(Event::del($reader));
 } finally {
     restore_error_handler();
 }
-Assert::count($warnings, 2);
+Assert::count($warnings, 3);
+// Changing settings is allowed only before a reactor has been created.
+Assert::true(swoole_async_set([]));
 
 // Argument parsing must still run when no reactor exists.
 foreach (['exit', 'wait', 'rshutdown', 'dispatch'] as $method) {
@@ -49,13 +53,7 @@ try {
 }
 Assert::true($caught);
 
-// del() may initialize an empty reactor, but cannot find an unregistered fd.
-Assert::false(Event::del($reader));
-Assert::false(Event::isset($reader));
-Event::wait();
-Event::wait();
-
-// Lazy initialization still works after the empty reactor has been destroyed.
+// defer() can lazily create the reactor without any registered descriptors.
 $called = 0;
 Assert::true(Event::defer(static function () use (&$called) {
     $called++;
