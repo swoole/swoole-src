@@ -362,6 +362,10 @@ class Client {
     bool has_connection_error() const {
         return connection_error;
     }
+    // After close(), the caller can still report errors unless another coroutine has reconnected.
+    bool socket_replaced(const SocketImpl *socket) const {
+        return socket_ && socket_ != socket;
+    }
     bool close() const;
     bool request_close();
     void socket_dtor();
@@ -521,7 +525,7 @@ struct Upload {
     }
 
     void report_reset() const {
-        if (refused_by_goaway || client.has_connection_error() || (client.socket_ && client.socket_ != socket)) {
+        if (refused_by_goaway || client.has_connection_error() || client.socket_replaced(socket)) {
             return;
         } else if (completed_by_peer) {
             client.update_error_properties(ECANCELED, "peer stopped the HTTP/2 upload after sending the response");
@@ -853,7 +857,7 @@ bool Client::request_close() {
 
     auto *socket = socket_;
     const bool ret = close();
-    if (!socket_ || socket_ == socket) {
+    if (!socket_replaced(socket)) {
         update_error_properties(ETIMEDOUT, "HTTP/2 GOAWAY drain timed out");
     }
     return ret;
@@ -2029,7 +2033,7 @@ ReturnCode Client::reject_stream(uint32_t id, uint32_t error_code, zval *return_
         if (ret != SW_READY) {
             return SW_CLOSE;
         }
-        const bool replaced = socket_ && socket_ != socket;
+        const bool replaced = socket_replaced(socket);
         if (!replaced) {
             preserve_disconnect_error = true;
         }
