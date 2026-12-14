@@ -710,10 +710,11 @@ static int multipart_body_process_header(multipart_parser *p) {
         ctx->multipart->input_var_num++;
     }
 
+    // Multipart field names use ASCII case folding regardless of LC_CTYPE.
     const size_t header_len = header_name.length();
     const char *header_name_ptr = header_name.c_str();
 
-    if (SW_STRCASEEQ(header_name_ptr, header_len, "content-disposition")) {
+    if (zend_binary_strcasecmp(header_name_ptr, header_len, ZEND_STRL("content-disposition")) == 0) {
         if (ctx->multipart->disposition_seen) {
             swoole_warning("duplicate multipart Content-Disposition");
             return SW_ERR;
@@ -793,7 +794,7 @@ static int multipart_body_process_header(multipart_parser *p) {
                 zend::array_set(z_multipart_header, known_strings.Error, static_cast<zend_long>(HTTP_UPLOAD_ERR_OK));
             }
         }
-    } else if (SW_STRCASEEQ(header_name_ptr, header_len, "content-type")) {
+    } else if (zend_binary_strcasecmp(header_name_ptr, header_len, ZEND_STRL("content-type")) == 0) {
         if (!Z_ISUNDEF(ctx->multipart->file)) {
             zval *z_multipart_header = &ctx->multipart->file;
             zval *zerr = zend::array_get(z_multipart_header, known_strings.Error);
@@ -803,7 +804,8 @@ static int multipart_body_process_header(multipart_parser *p) {
         } else {
             ctx->multipart->content_type.assign(at, length);
         }
-    } else if (SW_STRCASEEQ(header_name_ptr, header_len, SW_HTTP_UPLOAD_FILE) && ctx->upload_preprocessed) {
+    } else if (ctx->upload_preprocessed &&
+               zend_binary_strcasecmp(header_name_ptr, header_len, ZEND_STRL(SW_HTTP_UPLOAD_FILE)) == 0) {
         /**
          * Preprocessed upload bodies replace file content with a temporary file path. The original Content-Length
          * remains, so mark the request completed after consuming the generated marker.
