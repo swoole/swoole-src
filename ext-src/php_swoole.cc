@@ -1642,6 +1642,10 @@ static PHP_FUNCTION(swoole_strerror) {
 #endif
     } else if (error_type == SW_STRERROR_SWOOLE || (swoole_errno > SW_ERROR_BEGIN && swoole_errno < SW_ERROR_END)) {
         RETURN_STRING(swoole_strerror(swoole_errno));
+#ifdef _WIN32
+    } else if (swoole_errno >= WSAEINTR && swoole_errno <= WSAEREMOTE) {
+        RETURN_STRING(sw_win32_strerror(swoole_errno));
+#endif
     } else {
         RETURN_STRING(strerror(swoole_errno));
     }
