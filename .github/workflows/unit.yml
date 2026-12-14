@@ -2,6 +2,16 @@ name: Unit Tests
 
 on:
   workflow_call:
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        description: 'AWS credentials exported to the Linux test run'
+      AWS_SECRET_ACCESS_KEY:
+        description: 'AWS credentials exported to the Linux test run'
+      AWS_REGION:
+        description: 'AWS region exported to the Linux test run'
+
+permissions:
+  contents: read
 
 jobs:
   linux:
@@ -17,6 +27,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - name: Setup PHP
       uses: shivammathur/setup-php@v2
       with:
@@ -59,6 +71,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
