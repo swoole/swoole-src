@@ -404,6 +404,7 @@ class Stream {
     bool send_trailer(const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
 
     bool reset(uint32_t error_code) const;
+    bool reset(uint32_t error_code, const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
 
   private:
     bool send_header_block(const String *frame,
