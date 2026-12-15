@@ -54,6 +54,15 @@ static inline int php_ssh2_channel_eof_raw(LIBSSH2_CHANNEL *channel) {
     return (libssh2_channel_eof)(channel);
 }
 
+// A session abandoned mid-wait has its socket shut down; its channels behave as if it were closed
+static inline LIBSSH2_SESSION *php_ssh2_channel_usable_session(php_ssh2_channel_data *abstract) {
+    if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
+        return nullptr;
+    }
+    auto session = ssh2_get_session(abstract);
+    return (session && ssh2_get_socket(session)->is_connected()) ? session : nullptr;
+}
+
 enum php_ssh2_channel_completion_state {
     PHP_SSH2_CHANNEL_COMPLETION_COMPLETE,
     PHP_SSH2_CHANNEL_COMPLETION_INCOMPLETE,
@@ -76,10 +85,12 @@ static php_ssh2_channel_completion_state php_ssh2_channel_complete(php_ssh2_chan
 #else
         const double timeout = 0;
 #endif
-        state = ssh2_async_call(session,
-                                [&]() { return libssh2_channel_wait_closed(abstract->channel); },
-                                timeout,
-                                &abstract->timeout_event);
+        state = ssh2_async_call(
+            session,
+            [&]() { return libssh2_channel_wait_closed(abstract->channel); },
+            timeout,
+            &abstract->timeout_event,
+            false);
     } else {
         state = libssh2_channel_wait_closed(abstract->channel);
     }
@@ -99,7 +110,8 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
 
     abstract->timeout_event = false;
 
-    if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
+    auto session = php_ssh2_channel_usable_session(abstract);
+    if (!session) {
         return -1;
     }
 
@@ -111,9 +123,6 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
         return writestate;
     }
 
-    auto session =
-        (LIBSSH2_SESSION *) zend_fetch_resource(abstract->session_rsrc, PHP_SSH2_SESSION_RES_NAME, le_ssh2_session);
-
 #ifdef PHP_SSH2_SESSION_TIMEOUT
     const double timeout = abstract->timeout / 1000.0;
 #else
@@ -121,13 +130,12 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
 #endif
 
     // Channel timeouts are stream-local; pass them to the poll instead of mutating the shared session socket.
-    writestate = ssh2_async_call(session,
-                                 [&]() {
-                                     return (libssh2_channel_write_ex)(
-                                         abstract->channel, abstract->streamid, buf, count);
-                                 },
-                                 timeout,
-                                 &abstract->timeout_event);
+    writestate = ssh2_async_call(
+        session,
+        [&]() { return php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, count); },
+        timeout,
+        &abstract->timeout_event,
+        false);
 
     return writestate;
 }
@@ -138,7 +146,8 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
 
     abstract->timeout_event = false;
 
-    if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
+    auto session = php_ssh2_channel_usable_session(abstract);
+    if (!session) {
         stream->eof = 1;
         return -1;
     }
@@ -161,8 +170,6 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
         return readstate;
     }
 
-    auto session = ssh2_get_session(abstract);
-
 #ifdef PHP_SSH2_SESSION_TIMEOUT
     const double timeout = abstract->timeout / 1000.0;
 #else
@@ -170,13 +177,12 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
 #endif
 
     // Channel timeouts are stream-local; pass them to the poll instead of mutating the shared session socket.
-    readstate = ssh2_async_call(session,
-                                [&]() {
-                                    return (libssh2_channel_read_ex)(
-                                        abstract->channel, abstract->streamid, buf, count);
-                                },
-                                timeout,
-                                &abstract->timeout_event);
+    readstate = ssh2_async_call(
+        session,
+        [&]() { return php_ssh2_channel_read_raw(abstract->channel, abstract->streamid, buf, count); },
+        timeout,
+        &abstract->timeout_event,
+        false);
 
     if (readstate == 0) {
         auto completion = php_ssh2_channel_complete(abstract, true);
@@ -299,7 +305,7 @@ static int php_ssh2_channel_stream_set_option(php_stream *stream, int option, in
 #endif
     }
     case PHP_STREAM_OPTION_CHECK_LIVENESS: {
-        if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
+        if (!php_ssh2_channel_usable_session(abstract)) {
             stream->eof = 1;
             return PHP_STREAM_OPTION_RETURN_ERR;
         }
@@ -882,15 +888,12 @@ PHP_FUNCTION(ssh2_shell_resize) {
 
     data = (php_ssh2_channel_data *) parent->abstract;
 
-    if (!php_ssh2_session_is_open(data->session_rsrc)) {
+    auto session = php_ssh2_channel_usable_session(data);
+    if (!session) {
         RETURN_FALSE;
     }
 
-    auto session = ssh2_get_session(data);
-
-    libssh2_channel_request_pty_size_ex(data->channel, width, height, width_px, height_px);
-
-    RETURN_TRUE;
+    RETURN_BOOL(libssh2_channel_request_pty_size_ex(data->channel, width, height, width_px, height_px) == 0);
 }
 
 /* ****************

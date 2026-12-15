@@ -117,6 +117,56 @@ static inline bool php_ssh2_sftp_handle_session_is_open(php_ssh2_sftp_handle_dat
     return sftp_data && php_ssh2_session_is_open(sftp_data->session_rsrc);
 }
 
+// Used only on an already-shut-down session so libssh2's send_existing() can clear a stuck
+// partial packet and let handle cleanup and session teardown complete without touching the wire.
+static LIBSSH2_SEND_FUNC(php_ssh2_sftp_discard_send) {
+    return (ssize_t) length;
+}
+
+static int php_ssh2_sftp_finalize_abandoned_handle(php_ssh2_sftp_handle_data *data, SocketImpl *socket) {
+    if (socket->is_closed() || socket->has_close_wait()) {
+        return LIBSSH2_ERROR_SOCKET_NONE;
+    }
+
+    int error = socket->errCode;
+    void *prev_send =
+        libssh2_session_callback_set(data->session, LIBSSH2_CALLBACK_SEND, (void *) php_ssh2_sftp_discard_send);
+    ON_SCOPE_EXIT {
+        libssh2_session_callback_set(data->session, LIBSSH2_CALLBACK_SEND, prev_send);
+        socket->set_err(error);
+    };
+
+    int rc = LIBSSH2_ERROR_EAGAIN;
+    for (int attempt = 0; attempt < 4 && rc == LIBSSH2_ERROR_EAGAIN; attempt++) {
+        rc = libssh2_sftp_close_handle(data->handle);
+    }
+    return (rc == 0 || rc == LIBSSH2_ERROR_EAGAIN) ? LIBSSH2_ERROR_SOCKET_NONE : rc;
+}
+
+static int php_ssh2_sftp_close_handle(php_ssh2_sftp_handle_data *data) {
+    auto socket = ssh2_get_socket(data->session);
+
+    if (!socket->is_connected()) {
+        return php_ssh2_sftp_finalize_abandoned_handle(data, socket);
+    }
+
+    bool pending = false;
+    int rc = ssh2_async_call(
+        data->session,
+        [&]() {
+            int call_rc = libssh2_sftp_close_handle(data->handle);
+            pending = (call_rc == LIBSSH2_ERROR_EAGAIN);
+            return call_rc;
+        },
+        0,
+        nullptr,
+        true);
+    if (pending && php_ssh2_sftp_handle_session_is_open(data) && !socket->is_connected()) {
+        php_ssh2_sftp_finalize_abandoned_handle(data, socket);
+    }
+    return rc;
+}
+
 /* {{{ php_ssh2_sftp_stream_write
  */
 static ssize_t php_ssh2_sftp_stream_write(php_stream *stream, const char *buf, size_t count) {
@@ -172,9 +222,8 @@ static int php_ssh2_sftp_stream_close(php_stream *stream, int close_handle) {
     unsigned long status = 0;
 
     if (php_ssh2_sftp_handle_session_is_open(data)) {
-        auto session = data->session;
-        rc = libssh2_sftp_close(data->handle);
-        if (rc == LIBSSH2_ERROR_SFTP_PROTOCOL) {
+        rc = php_ssh2_sftp_close_handle(data);
+        if (rc == LIBSSH2_ERROR_SFTP_PROTOCOL && php_ssh2_sftp_handle_session_is_open(data)) {
             status = libssh2_sftp_last_error(data->sftp);
         }
     }
@@ -328,7 +377,7 @@ static php_stream *php_ssh2_sftp_stream_opener(php_stream_wrapper *wrapper,
 
     stream = php_stream_alloc(&php_ssh2_sftp_stream_ops, data, 0, mode);
     if (!stream) {
-        libssh2_sftp_close(handle);
+        php_ssh2_sftp_close_handle(data);
         zend_list_delete(sftp_rsrc);
         efree(data);
     }
@@ -390,8 +439,7 @@ static int php_ssh2_sftp_dirstream_close(php_stream *stream, int close_handle) {
     php_ssh2_sftp_handle_data *data = (php_ssh2_sftp_handle_data *) stream->abstract;
 
     if (php_ssh2_sftp_handle_session_is_open(data)) {
-        auto session = data->session;
-        libssh2_sftp_close(data->handle);
+        php_ssh2_sftp_close_handle(data);
     }
 
     zend_list_delete(data->sftp_rsrc);
@@ -450,7 +498,7 @@ static php_stream *php_ssh2_sftp_dirstream_opener(php_stream_wrapper *wrapper,
 
     stream = php_stream_alloc(&php_ssh2_sftp_dirstream_ops, data, 0, mode);
     if (!stream) {
-        libssh2_sftp_close(handle);
+        php_ssh2_sftp_close_handle(data);
         zend_list_delete(sftp_rsrc);
         efree(data);
     }
