@@ -2149,6 +2149,8 @@ TEST(coroutine_socket, ssl_verify) {
 
 TEST(coroutine_socket, tls_upgrade_verifies_the_host_the_plain_connection_asked_for) {
     const int port = __LINE__ + TEST_PORT;
+    // The server may still be writing its handshake when the client refuses the certificate.
+    signal(SIGPIPE, SIG_IGN);
     auto svr = [port](void *arg) {
         Socket sock(SW_SOCK_TCP);
         ASSERT_TRUE(sock.bind("127.0.0.1", port));
