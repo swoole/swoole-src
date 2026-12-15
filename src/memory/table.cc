@@ -19,7 +19,9 @@
 #include "swoole_util.h"
 
 #include <limits>
+#include <mutex>
 #include <thread>
+#include <utility>
 
 namespace swoole {
 
@@ -380,41 +382,43 @@ void TableRow::lock() {
 }
 
 void Table::forward() const {
-    iterator->lock();
-    for (; iterator->absolute_index < size; iterator->absolute_index++) {
-        TableRow *row = get_by_index(iterator->absolute_index);
+    std::lock_guard<TableIterator> iterator_lock(*iterator);
+    // Only the first bucket can have a pending offset, even if it was emptied between calls.
+    uint32_t index = std::exchange(iterator->collision_index, 0);
+    for (; iterator->absolute_index < size; iterator->absolute_index++, index = 0) {
+        TableRow *root = get_by_index(iterator->absolute_index);
+        if (root == nullptr) {
+            continue;
+        }
+        std::lock_guard<TableRow> row_lock(*root);
+        if (!root->active) {
+            continue;
+        }
+        TableRow *row = root;
+        if (index > 0) {
+            // Deleting the last returned row shifts its successor into the same position.
+            for (uint32_t i = 1; row && i < index; i++) {
+                row = row->next;
+            }
+            const TableRow *last = iterator->current_;
+            if (row && sw_mem_equal(row->key, row->key_len, last->key, last->key_len)) {
+                row = row->next;
+            } else {
+                index--;
+            }
+        }
         if (row == nullptr) {
             continue;
         }
-        row->lock();
-        if (row->next == nullptr) {
-            iterator->absolute_index++;
-            memcpy(iterator->current_, row, iterator->row_memory_size_);
-            row->unlock();
-            iterator->unlock();
-            return;
+        memcpy(iterator->current_, row, iterator->row_memory_size_);
+        if (row->next) {
+            iterator->collision_index = index + 1;
         } else {
-            uint32_t i = 0;
-            TableRow *tmp_row = row;
-            for (;; i++) {
-                if (tmp_row == nullptr) {
-                    iterator->collision_index = 0;
-                    break;
-                }
-                if (i == iterator->collision_index) {
-                    iterator->collision_index++;
-                    memcpy(iterator->current_, tmp_row, iterator->row_memory_size_);
-                    row->unlock();
-                    iterator->unlock();
-                    return;
-                }
-                tmp_row = tmp_row->next;
-            }
+            iterator->absolute_index++;
         }
-        row->unlock();
+        return;
     }
     sw_memset_zero(iterator->current_, sizeof(TableRow));
-    iterator->unlock();
 }
 
 TableRow *Table::find_row(
