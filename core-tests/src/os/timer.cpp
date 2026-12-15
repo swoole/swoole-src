@@ -326,6 +326,34 @@ TEST(timer, deadline_overflow_preserves_existing_timers) {
     EXPECT_TRUE(timer.remove(existing));
 }
 
+#if LONG_MAX > INT_MAX
+TEST(timer, reactor_caps_wait_without_shortening_deadline) {
+    ASSERT_EQ(swoole_event_init(0), SW_OK);
+    ON_SCOPE_EXIT {
+        swoole_event_free();
+    };
+    for (long delay : {INT_MAX - 1L, static_cast<long>(INT_MAX), INT_MAX + 1L, LONG_MAX / 2}) {
+        Timer timer(false);
+        auto *node = timer.add(delay, true, nullptr, [](TIMER_PARAMS) { ADD_FAILURE() << "timer fired early"; });
+        ASSERT_NE(node, nullptr);
+        EXPECT_EQ(sw_reactor()->get_timeout_msec(), delay > INT_MAX ? INT_MAX : delay);
+        EXPECT_EQ(timer.get_next_msec(), delay);
+        EXPECT_EQ(node->interval, delay);
+        const auto deadline = node->exec_msec;
+        EXPECT_GE(deadline, delay);
+
+        timer.select();
+        EXPECT_EQ(node->exec_msec, deadline);
+        if (delay == LONG_MAX / 2) {
+            EXPECT_EQ(sw_reactor()->get_timeout_msec(), INT_MAX);
+        }
+        ASSERT_TRUE(timer.remove(node));
+        timer.select();
+        EXPECT_EQ(sw_reactor()->get_timeout_msec(), -1);
+    }
+}
+#endif
+
 TEST(timer, callback_exception_restores_removal_state) {
     Timer timer(true);
     auto *node = timer.add(1, false, nullptr, [](Timer *, TimerNode *) { throw std::runtime_error("timer failed"); });

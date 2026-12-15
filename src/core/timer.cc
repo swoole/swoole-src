@@ -18,6 +18,7 @@
 #include "swoole_timer.h"
 #include "swoole_util.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace swoole {
@@ -63,7 +64,8 @@ void Timer::release_node(TimerNode *tnode) {
 void Timer::init_with_reactor(Reactor *reactor) {
     reactor_ = reactor;
     set = [](Timer *timer, long exec_msec) -> int {
-        timer->reactor_->timeout_msec = exec_msec;
+        // Limit only this wait. select() recomputes the remaining time from the original deadline.
+        timer->reactor_->timeout_msec = static_cast<int>(std::min<long>(exec_msec, INT_MAX));
         return SW_OK;
     };
     close = [](Timer *timer) {
