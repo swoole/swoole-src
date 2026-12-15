@@ -68,29 +68,27 @@ static ssize_t get_request_length(const char *data, size_t length, size_t limit,
     RequestState state = saved;
     const char *p = data + state.offset;
     const char *end = data + length;
-    // A split numeric line only needs a new parse once its LF arrives.
-    if (state.scanned) {
-        const char *scan = p + state.scanned;
-        if (!memchr(scan, '\n', end - scan)) {
-            saved.scanned = end - p;
-            return length >= limit ? SW_ERR : 0;
-        }
-        state.scanned = 0;
-    }
     while (p < end) {
         if (!state.bulk_length) {
             const char type = *p;
             int value;
-            // get_number already checks CRLF. Only search separately to distinguish a partial line from a bad one.
-            const char *next = get_number(p, end, &value);
-            if (!next) {
-                if (memchr(p, '\n', end - p)) {
+            // Most array counts and short bulk lengths fit in a single digit.
+            if (end - p >= 4 && p[1] >= '0' && p[1] <= '9' && memcmp(p + 2, SW_CRLF, SW_CRLF_LEN) == 0) {
+                value = p[1] - '0';
+                p += 4;
+            } else {
+                // Wait for LF before converting a split number. A trailing LF already guarantees one.
+                const char *scan = p + state.scanned;
+                if (end[-1] != '\n' && !memchr(scan, '\n', end - scan)) {
+                    state.scanned = end - p;
+                    break;
+                }
+                p = get_number(p, end, &value);
+                if (!p) {
                     return SW_ERR;
                 }
-                state.scanned = end - p;
-                break;
             }
-            p = next;
+            state.scanned = 0;
             if (static_cast<size_t>(p - data) > limit) {
                 return SW_ERR;
             }

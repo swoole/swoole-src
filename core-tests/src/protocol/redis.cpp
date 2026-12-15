@@ -464,6 +464,26 @@ TEST_F(RedisProtocolTest, splits_pipeline_and_retains_incomplete_numeric_line) {
     EXPECT_EQ(buffer.length, 0u);
 }
 
+TEST_F(RedisProtocolTest, split_numeric_lines_resume_with_an_incomplete_pipeline_tail) {
+    const std::string header = "*" + std::string(96, '0') + "1\r";
+    const std::string ping = "*1\r\n$4\r\nPING\r\n";
+    buffer.reserve(256);
+    send(header);
+    ASSERT_EQ(receive(), SW_OK);
+    EXPECT_TRUE(packets.empty());
+    send("\n$0004\r");
+    ASSERT_EQ(receive(), SW_OK);
+    EXPECT_TRUE(packets.empty());
+    send("\nPING\r\n*1");
+    ASSERT_EQ(receive(), SW_OK);
+    EXPECT_EQ(packets, std::vector<std::string>{header + "\n$0004\r\nPING\r\n"});
+    EXPECT_EQ(buffer.to_std_string(), "*1");
+    send(ping.substr(2));
+    ASSERT_EQ(receive(), SW_OK);
+    ASSERT_EQ(packets.size(), 2u);
+    EXPECT_EQ(packets.back(), ping);
+}
+
 TEST_F(RedisProtocolTest, fragmented_pipeline_accepts_every_split_position) {
     const std::string first = "*1\r\n$4\r\nPING\r\n";
     const std::string second = "*2\r\n$4\r\nECHO\r\n$4\r\na\r\nb\r\n";
