@@ -24,6 +24,12 @@ typedef struct _php_ssh2_session_data {
      * on the session so concurrent coroutines cannot overwrite callback state. */
     const char *kbd_password;
     size_t kbd_password_len;
+
+#ifdef PHP_SSH2_AGENT_AUTH
+    /* In-flight ssh-agent handle during libssh2_agent_userauth(), freed before
+     * libssh2_session_free() if the session is disconnected while waiting. */
+    LIBSSH2_AGENT *agent;
+#endif
 } php_ssh2_session_data;
 
 // Block directions describe the most recent libssh2 call. Query them after each EAGAIN,
