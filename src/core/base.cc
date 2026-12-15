@@ -16,6 +16,7 @@
 
 #include "swoole.h"
 
+#include <algorithm>
 #include <cstdarg>
 #include <cassert>
 #include <fcntl.h>
@@ -785,25 +786,23 @@ int sw_printf(const char *format, ...) {
 }
 
 bool sw_wait_for(const std::function<bool(void)> &fn, int timeout_ms) {
-    if (timeout_ms < 0) {
-        timeout_ms = INT_MAX;
-    }
-    int sleep_msec = 1;
-    while (timeout_ms >= 0) {
-        if (fn()) {
-            return true;
+    using namespace std::chrono;
+    constexpr auto min_delay = duration_cast<microseconds>(duration<double>(SW_FILE_LOCK_DEFAULT_SECOND));
+    constexpr auto max_delay = duration_cast<microseconds>(duration<double>(SW_FILE_LOCK_MAX_SECOND));
+    const auto deadline =
+        timeout_ms < 0 ? steady_clock::time_point::max() : steady_clock::now() + milliseconds(timeout_ms);
+    auto delay = min_delay;
+    // Retry after every sleep, including the one that reaches the deadline.
+    while (!fn()) {
+        const auto now = steady_clock::now();
+        if (now >= deadline) {
+            return false;
         }
-        sw_usleep(sleep_msec * 1000);
-        sleep_msec *= 2;
-        // Align the time so that the timeout is consistent with the user settings
-        if (timeout_ms > 0 && timeout_ms - sleep_msec < 0) {
-            sleep_msec = timeout_ms;
-            timeout_ms = 0;
-        } else {
-            timeout_ms -= sleep_msec;
-        }
+        const auto remaining = duration_cast<microseconds>(deadline - now);
+        sw_usleep(static_cast<unsigned int>(std::min(delay, remaining).count()));
+        delay = delay >= max_delay ? min_delay : std::min(delay * 2, max_delay);
     }
-    return false;
+    return true;
 }
 
 int swoole_itoa(char *buf, long value) {

@@ -43,6 +43,31 @@ using namespace std;
 
 static const string test_data("hello world\n");
 
+TEST(base, wait_for_retries_after_the_last_sleep) {
+    using Clock = std::chrono::steady_clock;
+    for (int timeout_ms : {1, 2, 10}) {
+        SCOPED_TRACE(timeout_ms);
+        // Become ready 80% of the way through the timeout, during the final sleep.
+        const auto ready_at = Clock::now() + std::chrono::microseconds(timeout_ms * 800);
+        EXPECT_TRUE(sw_wait_for([&]() { return Clock::now() >= ready_at; }, timeout_ms));
+
+        const auto start = Clock::now();
+        EXPECT_FALSE(sw_wait_for([]() { return false; }, timeout_ms));
+        EXPECT_GE(Clock::now() - start, std::chrono::milliseconds(timeout_ms));
+    }
+}
+
+TEST(base, wait_for_stops_on_success_or_zero_timeout) {
+    int attempts = 0;
+    EXPECT_FALSE(sw_wait_for([&]() { return ++attempts == 2; }, 0));
+    EXPECT_EQ(attempts, 1);
+    for (int timeout_ms : {-1, 0, INT_MAX}) {
+        attempts = 0;
+        EXPECT_TRUE(sw_wait_for([&]() { return ++attempts == 1; }, timeout_ms));
+        EXPECT_EQ(attempts, 1);
+    }
+}
+
 TEST(base, system_random_range) {
     for (int i = 0; i < 1000; i++) {
         int v = swoole_system_random(5, 8);
