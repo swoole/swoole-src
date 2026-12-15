@@ -120,6 +120,20 @@ TEST(simd, substring_search_preserves_binary_and_first_match_semantics) {
     }
 }
 
+TEST(simd, substring_search_continues_after_dense_false_candidates) {
+    // Every position in the first block matches both ends of "aba".
+    std::string data(96, 'x');
+    data.replace(0, 18, 18, 'a');
+    EXPECT_EQ(swoole::simd::string_find(data.data(), data.size(), "aba", 3), nullptr);
+
+    for (size_t offset : {8, 15, 16, 31, 32, 89}) {
+        auto input = data;
+        input.replace(offset, 5, "ababa");
+        EXPECT_EQ(swoole::simd::string_find(input.data(), input.size(), "aba", 3), input.data() + offset);
+        EXPECT_EQ(swoole_strnpos(input.data(), input.size(), "aba", 3), static_cast<ssize_t>(offset));
+    }
+}
+
 TEST(simd, llhttp_value_scanner_preserves_every_byte_class) {
     for (size_t offset = 0; offset < 32; offset++) {
         for (size_t position = 0; position < 96; position++) {
