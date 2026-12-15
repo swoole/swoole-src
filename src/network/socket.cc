@@ -24,7 +24,6 @@
 #include "swoole_iocp.h"
 #endif
 
-#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -497,18 +496,14 @@ ssize_t Socket::recvfrom_sync(char *buf, size_t len, int flags, sockaddr *addr, 
 }
 
 void Socket::unlink_unix_path() {
-#ifndef _WIN32
-    if (!unix_path || unix_path->owner_pid != swoole_get_pid() || fd == SW_BAD_SOCKET) {
+    if (!owner_pid || owner_pid != swoole_get_pid()) {
         return;
     }
     // Some callers release the pathname before the reactor closes the descriptor.
-    auto owned = std::move(unix_path);
-    struct stat st;
-    if (::lstat(owned->path.c_str(), &st) == 0 && S_ISSOCK(st.st_mode) && st.st_dev == owned->device &&
-        st.st_ino == owned->inode) {
-        ::unlink(owned->path.c_str());
+    owner_pid = 0;
+    if (get_name() == SW_OK && *get_addr()) {
+        ::unlink(get_addr());
     }
-#endif
 }
 
 void Socket::close_fd() {
@@ -595,43 +590,14 @@ int Socket::bind(const std::string &_host, int port) {
     return bind(addr);
 }
 
-#ifndef _WIN32
-static std::unique_ptr<Socket::UnixPath> capture_unix_path(const sockaddr_un *addr, socklen_t len) {
-    const size_t offset = offsetof(sockaddr_un, sun_path);
-    if (len <= offset || !addr->sun_path[0]) {
-        return nullptr;  // Unnamed and abstract sockets have no filesystem entry.
-    }
-    const size_t size = std::min<size_t>(len - offset, sizeof(addr->sun_path));
-    std::string path(addr->sun_path, strnlen(addr->sun_path, size));
-    // The descriptor and its filesystem entry can have different inode numbers.
-    struct stat st;
-    if (::lstat(path.c_str(), &st) < 0 || !S_ISSOCK(st.st_mode)) {
-        return nullptr;
-    }
-    // getsockname() keeps a relative name even if the process later changes directory.
-    if (path.front() != '/') {
-        char resolved[PATH_MAX];
-        if (!::realpath(path.c_str(), resolved)) {
-            return nullptr;
-        }
-        path = resolved;
-    }
-    return std::make_unique<Socket::UnixPath>(
-        Socket::UnixPath{std::move(path), st.st_dev, st.st_ino, swoole_get_pid()});
-}
-#endif
-
 int Socket::bind(const struct sockaddr *sa, socklen_t len) {
     if (::bind(fd, sa, len) < 0) {
         return SW_ERR;
     }
     bound = 1;
-#ifndef _WIN32
-    // A pathname bind creates the socket exclusively. An existing entry makes bind fail.
     if (is_local()) {
-        unix_path = capture_unix_path(reinterpret_cast<const sockaddr_un *>(sa), len);
+        owner_pid = swoole_get_pid();
     }
-#endif
     return SW_OK;
 }
 

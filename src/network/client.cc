@@ -775,6 +775,8 @@ static int Client_udp_connect(Client *cli, const char *host, int port, double ti
         sockaddr_un *client_addr = &cli->socket->info.addr.un;
         sprintf(client_addr->sun_path, "/tmp/swoole-client.%d.%d.sock", getpid(), cli->socket->fd);
         client_addr->sun_family = AF_UNIX;
+        unlink(client_addr->sun_path);
+
         if (cli->socket->bind(reinterpret_cast<sockaddr *>(client_addr), sizeof(*client_addr)) < 0) {
             swoole_sys_warning("bind(%s) failed", client_addr->sun_path);
             return SW_ERR;

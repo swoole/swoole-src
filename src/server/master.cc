@@ -877,16 +877,16 @@ int Server::start() {
             return SW_ERR;
         }
         // The original process exits during daemonization. Transfer only its own listeners.
-        const auto transfer_path = [original_pid](Socket *socket) {
-            if (socket && socket->unix_path && socket->unix_path->owner_pid == original_pid) {
-                socket->unix_path->owner_pid = swoole_get_pid();
+        const auto transfer_owner = [original_pid](Socket *socket) {
+            if (socket && socket->owner_pid == original_pid) {
+                socket->owner_pid = swoole_get_pid();
             }
         };
         for (auto port : ports) {
-            transfer_path(port->socket);
+            transfer_owner(port->socket);
         }
         if (task_worker_num > 0 && get_task_worker_pool()->stream_info_) {
-            transfer_path(get_task_worker_pool()->stream_info_->socket);
+            transfer_owner(get_task_worker_pool()->stream_info_->socket);
         }
     }
 

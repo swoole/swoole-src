@@ -22,7 +22,6 @@
 #include "swoole_buffer.h"
 #include "swoole_file.h"
 
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -290,15 +289,8 @@ struct Socket {
     // memory buffer size [user space]
     uint32_t buffer_size;
     uint32_t chunk_size;
-#ifndef _WIN32
-    struct UnixPath {
-        std::string path;
-        dev_t device;
-        ino_t inode;
-        pid_t owner_pid;
-    };
-    std::unique_ptr<UnixPath> unix_path;
-#endif
+    // Only the process that bound a Unix socket owns its pathname.
+    pid_t owner_pid = 0;
 
     void *object;
 
