@@ -452,6 +452,8 @@ class Socket {
     void notify_io_waiters();
 
   protected:
+    bool wait_for_pending_io_impl(const std::function<bool()> &pump);
+
     // Used by readiness waits, DNS cleanup and completion-backend I/O guards. Notification is deferred
     // so clearing a binding cannot immediately free the native operation's enclosing PHP/C++ frame.
     void clear_bound_co(EventType events) {
