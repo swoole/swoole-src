@@ -673,7 +673,9 @@ bool Socket::connect(const std::string &_host, int _port, int flags) {
     if (sw_unlikely(!is_available(SW_EVENT_RDWR))) {
         return false;
     }
-    if (ssl_context && ssl_context->verify_host == 1) {
+    // Without a TLS context yet the stream may still be upgraded later (STARTTLS, mysqlnd):
+    // the name to verify then is the host that was asked for here, not the resolved address.
+    if (!ssl_context || ssl_context->verify_host == 1) {
         ssl_host_name = _host;
     }
 
@@ -1462,7 +1464,9 @@ bool Socket::ssl_verify_host() {
     if (name->empty() && ssl_context->verify_host == 1) {
         name = &ssl_host_name;
     }
-    if (!name->empty() && !socket->ssl_check_host(name->c_str(), ssl_context->verify_host == 1)) {
+    // Host verification that was asked for must not pass because there is no name to check.
+    if (name->empty() ? ssl_context->verify_host == 1
+                      : !socket->ssl_check_host(name->c_str(), ssl_context->verify_host == 1)) {
         set_err(SW_ERROR_SSL_VERIFY_FAILED);
         return false;
     }
