@@ -258,7 +258,7 @@ bool Logger::is_opened() const {
 
 void Logger::put(int level, const char *content, size_t length) {
     const char *level_str;
-    char date_str[SW_LOG_DATE_STRLEN];
+    char date_str[SW_LOG_DATE_STRLEN + sizeof("<.000000>") - 1];
     char log_str[SW_LOG_BUFFER_SIZE];
 
     if (level < log_level) {
@@ -288,9 +288,9 @@ void Logger::put(int level, const char *content, size_t length) {
     }
 
     auto now = std::chrono::system_clock::now();
-    auto now_sec = std::chrono::system_clock::to_time_t(now);
-    std::tm now_tm = swoole::get_local_tm(now_sec);
-    size_t l_data_str = std::strftime(date_str, sizeof(date_str), date_format.c_str(), &now_tm);
+    auto now_sec = std::chrono::time_point_cast<std::chrono::seconds>(now);
+    std::tm now_tm = swoole::get_local_tm(std::chrono::system_clock::to_time_t(now_sec));
+    size_t l_data_str = std::strftime(date_str, SW_LOG_DATE_STRLEN, date_format.c_str(), &now_tm);
 
     if (log_rotation) {
         std::string tmp = gen_real_file(log_file);
@@ -304,9 +304,9 @@ void Logger::put(int level, const char *content, size_t length) {
     }
 
     if (date_with_microseconds) {
-        auto now_us = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
-        l_data_str += sw_snprintf(
-            date_str + l_data_str, SW_LOG_DATE_STRLEN - l_data_str, "<.%lld>", (long long) now_us - now_sec * 1000000);
+        auto usec = std::chrono::duration_cast<std::chrono::microseconds>(now - now_sec).count();
+        l_data_str +=
+            sw_snprintf(date_str + l_data_str, sizeof(date_str) - l_data_str, "<.%06d>", static_cast<int>(usec));
     }
 
 #ifdef _WIN32
