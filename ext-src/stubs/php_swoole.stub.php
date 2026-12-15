@@ -24,7 +24,7 @@ function swoole_coroutine_create(callable $func, mixed ...$params): int|false
 {
 }
 
-function swoole_coroutine_defer(callable $callback): void
+function swoole_coroutine_defer(callable $callback): null|false
 {
 }
 
@@ -32,23 +32,29 @@ function swoole_coroutine_socketpair(int $domain, int $type, int $protocol): arr
 {
 }
 
-function swoole_test_kernel_coroutine(int $count = 100, float $sleep_time = 1.0): void
+function swoole_test_kernel_coroutine(int $count = 100, float $sleep_time = 1.0): null|false
 {
 }
 
+#ifndef _WIN32
 function swoole_client_select(?array &$read, ?array &$write, ?array &$except, ?float $timeout = 0.5): false|int
 {
 }
+
+function swoole_select(?array &$read, ?array &$write, ?array &$except, ?float $timeout = 0.5): false|int
+{
+}
+#endif
 
 function swoole_set_process_name(string $process_name): bool
 {
 }
 
-function swoole_get_local_ip(int $family = 2): array
+function swoole_get_local_ip(int $family = 2): array|false
 {
 }
 
-function swoole_get_local_mac(): array
+function swoole_get_local_mac(): array|false
 {
 }
 
@@ -93,6 +99,10 @@ function swoole_mime_type_delete(string $suffix): bool
 }
 
 function swoole_mime_type_get(string $filename): string
+{
+}
+
+function swoole_get_mime_type(string $filename): string
 {
 }
 

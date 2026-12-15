@@ -1,8 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 826fa839b630cd233ea0b2a114cfee42003f5d19 */
-
-ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Swoole_Http_Request___destruct, 0, 0, 0)
-ZEND_END_ARG_INFO()
+ * Stub hash: e07b8f9c9d99af25c7663106afb4fa621763c5a4 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(arginfo_class_Swoole_Http_Request_getData, 0, 0, MAY_BE_STRING|MAY_BE_FALSE)
 ZEND_END_ARG_INFO()
@@ -22,3 +19,4 @@ ZEND_END_ARG_INFO()
 
 #define arginfo_class_Swoole_Http_Request_getContent arginfo_class_Swoole_Http_Request_getData
 
+#define arginfo_class_Swoole_Http_Request_rawContent arginfo_class_Swoole_Http_Request_getData
