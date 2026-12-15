@@ -60,7 +60,29 @@ enum php_ssh2_channel_completion_state {
     PHP_SSH2_CHANNEL_COMPLETION_ERROR,
 };
 
-static php_ssh2_channel_completion_state php_ssh2_channel_complete(php_ssh2_channel_data *abstract, bool may_block) {
+// Guard raw libssh2 calls that may invoke PHP callbacks so fclose() cannot free php_stream under
+// active streams.c frames. Keep it clear while polling so another coroutine can close the stream.
+struct StreamNoFcloseGuard {
+    php_stream *stream;
+    uint32_t had_flag;
+
+    explicit StreamNoFcloseGuard(php_stream *s) : stream(s), had_flag(s->flags & PHP_STREAM_FLAG_NO_FCLOSE) {
+        stream->flags |= PHP_STREAM_FLAG_NO_FCLOSE;
+    }
+
+    ~StreamNoFcloseGuard() {
+        if (!had_flag) {
+            stream->flags &= ~PHP_STREAM_FLAG_NO_FCLOSE;
+        }
+    }
+};
+
+static php_ssh2_channel_completion_state php_ssh2_channel_complete(php_stream *stream,
+                                                                   php_ssh2_channel_data *abstract,
+                                                                   bool may_block) {
+    if (abstract->poll.closing) {
+        return PHP_SSH2_CHANNEL_COMPLETION_ERROR;
+    }
     if (!php_ssh2_channel_eof_raw(abstract->channel)) {
         return PHP_SSH2_CHANNEL_COMPLETION_INCOMPLETE;
     }
@@ -76,11 +98,17 @@ static php_ssh2_channel_completion_state php_ssh2_channel_complete(php_ssh2_chan
 #else
         const double timeout = 0;
 #endif
-        state = ssh2_async_call(session,
-                                [&]() { return libssh2_channel_wait_closed(abstract->channel); },
-                                timeout,
-                                &abstract->timeout_event);
+        state = ssh2_async_call(
+            session,
+            [&]() {
+                StreamNoFcloseGuard no_fclose(stream);
+                return libssh2_channel_wait_closed(abstract->channel);
+            },
+            timeout,
+            &abstract->timeout_event,
+            &abstract->poll);
     } else {
+        StreamNoFcloseGuard no_fclose(stream);
         state = libssh2_channel_wait_closed(abstract->channel);
     }
 
@@ -97,13 +125,28 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
     php_ssh2_channel_data *abstract = (php_ssh2_channel_data *) stream->abstract;
     ssize_t writestate;
 
+    if (abstract->poll.closing) {
+        return -1;
+    }
+
     abstract->timeout_event = false;
 
     if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
         return -1;
     }
 
+    auto session = ssh2_get_session(abstract);
+
+    // PHP's close-time filter flush can write buffered filter output before ops->close runs.
+    // Fail that write while another coroutine owns the session socket so fclose can proceed
+    // without hitting check_bound_co() or claiming discarded bytes were sent.
+    if (stream->in_free && ssh2_get_socket(session)->has_bound()) {
+        abstract->close_write_skipped = true;
+        return -1;
+    }
+
     if (!abstract->is_blocking) {
+        StreamNoFcloseGuard no_fclose(stream);
         writestate = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, count);
         if (writestate == LIBSSH2_ERROR_EAGAIN) {
             return 0;
@@ -111,28 +154,22 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
         return writestate;
     }
 
-    auto session =
-        (LIBSSH2_SESSION *) zend_fetch_resource(abstract->session_rsrc, PHP_SSH2_SESSION_RES_NAME, le_ssh2_session);
-
 #ifdef PHP_SSH2_SESSION_TIMEOUT
     const double timeout = abstract->timeout / 1000.0;
 #else
     const double timeout = 0;
 #endif
 
-    abstract->in_use = true;
-    ON_SCOPE_EXIT {
-        abstract->in_use = false;
-    };
-
     // Channel timeouts are stream-local; pass them to the poll instead of mutating the shared session socket.
-    writestate = ssh2_async_call(session,
-                                 [&]() {
-                                     return (libssh2_channel_write_ex)(
-                                         abstract->channel, abstract->streamid, buf, count);
-                                 },
-                                 timeout,
-                                 &abstract->timeout_event);
+    writestate = ssh2_async_call(
+        session,
+        [&]() {
+            StreamNoFcloseGuard no_fclose(stream);
+            return php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, count);
+        },
+        timeout,
+        &abstract->timeout_event,
+        &abstract->poll);
 
     return writestate;
 }
@@ -140,6 +177,10 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
 static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_t count) {
     php_ssh2_channel_data *abstract = (php_ssh2_channel_data *) stream->abstract;
     ssize_t readstate;
+
+    if (abstract->poll.closing) {
+        return -1;
+    }
 
     abstract->timeout_event = false;
 
@@ -149,13 +190,16 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
     }
 
     if (!abstract->is_blocking) {
-        readstate = php_ssh2_channel_read_raw(abstract->channel, abstract->streamid, buf, count);
+        {
+            StreamNoFcloseGuard no_fclose(stream);
+            readstate = php_ssh2_channel_read_raw(abstract->channel, abstract->streamid, buf, count);
+        }
         if (readstate == LIBSSH2_ERROR_EAGAIN) {
             stream->eof = 0;
             return 0;
         }
         if (readstate == 0) {
-            auto completion = php_ssh2_channel_complete(abstract, false);
+            auto completion = php_ssh2_channel_complete(stream, abstract, false);
             if (completion == PHP_SSH2_CHANNEL_COMPLETION_ERROR) {
                 /* Reads report the error; liveness publishes the terminal state. */
                 return -1;
@@ -174,22 +218,19 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
     const double timeout = 0;
 #endif
 
-    abstract->in_use = true;
-    ON_SCOPE_EXIT {
-        abstract->in_use = false;
-    };
-
     // Channel timeouts are stream-local; pass them to the poll instead of mutating the shared session socket.
-    readstate = ssh2_async_call(session,
-                                [&]() {
-                                    return (libssh2_channel_read_ex)(
-                                        abstract->channel, abstract->streamid, buf, count);
-                                },
-                                timeout,
-                                &abstract->timeout_event);
+    readstate = ssh2_async_call(
+        session,
+        [&]() {
+            StreamNoFcloseGuard no_fclose(stream);
+            return php_ssh2_channel_read_raw(abstract->channel, abstract->streamid, buf, count);
+        },
+        timeout,
+        &abstract->timeout_event,
+        &abstract->poll);
 
     if (readstate == 0) {
-        auto completion = php_ssh2_channel_complete(abstract, true);
+        auto completion = php_ssh2_channel_complete(stream, abstract, true);
         if (completion == PHP_SSH2_CHANNEL_COMPLETION_ERROR) {
             /* A completion timeout is retryable and must not be published as EOF. */
             return -1;
@@ -203,13 +244,30 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
 static int php_ssh2_channel_stream_close(php_stream *stream, int close_handle) {
     php_ssh2_channel_data *abstract = (php_ssh2_channel_data *) stream->abstract;
 
-    // Another coroutine is waiting on this stream: resume it before releasing the channel it still uses.
-    if (abstract->in_use && php_ssh2_session_is_open(abstract->session_rsrc)) {
-        auto socket = ssh2_get_socket(ssh2_get_session(abstract));
-        if (!socket->cancel(SW_EVENT_READ)) {
-            socket->cancel(SW_EVENT_WRITE);
+    // Another coroutine is polling for this stream: cancel its wait and ensure it finishes
+    // before releasing channel data, including when cancellation is asynchronous or races.
+    if (abstract->poll.co) {
+        abstract->poll.closing = true;
+        if (abstract->poll.socket && abstract->poll.socket->get_bound_co(abstract->poll.event) == abstract->poll.co) {
+            abstract->poll.socket->cancel(abstract->poll.event);
+        }
+        int drain_err = 0;
+        if (abstract->poll.co && abstract->poll.socket &&
+            abstract->poll.socket->get_bound_co(abstract->poll.event) == abstract->poll.co) {
+            if (!abstract->poll.socket->wait_for_pending_io()) {
+                drain_err = abstract->poll.socket->errCode;
+            }
+        }
+        if (abstract->poll.co) {
+            if (drain_err != SW_ERROR_CO_CANNOT_CANCEL && swoole_event_is_available() && !sw_reactor()->terminated) {
+                errno = drain_err;
+                swoole_sys_error("failed to drain pending SSH2 channel I/O before closing stream");
+            }
+            return 0;
         }
     }
+
+    const bool close_write_skipped = abstract->close_write_skipped;
 
     if (!abstract->refcount || (--(*(abstract->refcount)) == 0)) {
         /* Last one out, turn off the lights */
@@ -230,22 +288,29 @@ static int php_ssh2_channel_stream_close(php_stream *stream, int close_handle) {
     }
     efree(abstract);
 
+    // Warn after releasing the channel, so a throwing error handler cannot skip cleanup.
+    if (close_write_skipped) {
+        php_error_docref(NULL, E_WARNING, "Unable to write buffered channel output while the session socket is busy");
+        return -1;
+    }
+
     return 0;
 }
 
 static int php_ssh2_channel_stream_flush(php_stream *stream) {
     php_ssh2_channel_data *abstract = (php_ssh2_channel_data *) stream->abstract;
 
-    // PHP flushes a written stream before closing it; let close cancel the other coroutine's wait first.
-    if (stream->in_free && abstract->in_use) {
-        return 0;
-    }
-
     if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
         return -1;
     }
 
     auto session = ssh2_get_session(abstract);
+
+    // PHP flushes a written stream before closing it; skip that read-buffer discard when any
+    // coroutine owns the session socket so close can either cancel this stream or leave others alone.
+    if (stream->in_free && ssh2_get_socket(session)->has_bound()) {
+        return 0;
+    }
 
     return libssh2_channel_flush_ex(abstract->channel, abstract->streamid);
 }
@@ -327,7 +392,7 @@ static int php_ssh2_channel_stream_set_option(php_stream *stream, int option, in
             return PHP_STREAM_OPTION_RETURN_ERR;
         }
 
-        auto completion = php_ssh2_channel_complete(abstract, false);
+        auto completion = php_ssh2_channel_complete(stream, abstract, false);
         stream->eof = completion != PHP_SSH2_CHANNEL_COMPLETION_INCOMPLETE;
         /* This check never blocks, so a completion error means the stream is dead. */
         return stream->eof ? PHP_STREAM_OPTION_RETURN_ERR : PHP_STREAM_OPTION_RETURN_OK;
@@ -1573,7 +1638,8 @@ PHP_FUNCTION(ssh2_fetch_stream) {
     memcpy(stream_data, data, sizeof(php_ssh2_channel_data));
     stream_data->streamid = streamid;
     stream_data->timeout_event = false;
-    stream_data->in_use = false;
+    stream_data->close_write_skipped = false;
+    stream_data->poll = {};
 
     stream = php_stream_alloc(&php_ssh2_channel_stream_ops, stream_data, 0, "r+");
     if (!stream) {
