@@ -46,6 +46,8 @@ struct Session {
     Socket *socket;
     std::deque<Buffer *> rxqueue;
     bool peek_mode = false;
+    // Set only while answering a ClientHello on the listening socket: replies go to this address.
+    const network::Address *peer = nullptr;
 
     Session(Socket *_sock, const std::shared_ptr<SSLContext> &_ctx) {
         socket = _sock;
@@ -62,6 +64,15 @@ struct Session {
 
     bool init();
     bool listen();
+    /**
+     * Answer a datagram received on the listening socket without allocating a connection.
+     * Returns true only when it is a ClientHello carrying a valid cookie for `peer`.
+     */
+    static bool verify_cookie(Socket *listener,
+                              SSLContext *ctx,
+                              const network::Address *peer,
+                              const char *data,
+                              size_t length);
 
     void append(const char *data, ssize_t len);
 

@@ -100,6 +100,74 @@ _delay_receive:
     return SW_READY;
 }
 
+#ifdef SW_SUPPORT_DTLS
+static bool ReactorThread_same_peer(const Address &a, const Address &b) {
+    if (a.addr.ss.sa_family != b.addr.ss.sa_family) {
+        return false;
+    }
+    if (a.addr.ss.sa_family == AF_INET) {
+        return a.addr.inet_v4.sin_port == b.addr.inet_v4.sin_port &&
+               a.addr.inet_v4.sin_addr.s_addr == b.addr.inet_v4.sin_addr.s_addr;
+    }
+    return a.addr.inet_v6.sin6_port == b.addr.inet_v6.sin6_port &&
+           memcmp(&a.addr.inet_v6.sin6_addr, &b.addr.inet_v6.sin6_addr, sizeof(in6_addr)) == 0;
+}
+
+/**
+ * A datagram source is unverified (and spoofable) until it echoes the cookie: no descriptor, SSL
+ * object or connection slot is reserved for it before that.
+ */
+static int ReactorThread_onDtlsPacketReceived(Reactor *reactor, Server *serv, ListenPort *port, Socket *sock) {
+    struct Accepted {
+        Address peer;
+        Socket *socket;
+    };
+    // Sessions opened by this drain are handed over only after it: datagrams of the same flight that
+    // reached the listener before the session socket was connected are still queued here.
+    Accepted accepted[16];
+    size_t accepted_num = 0;
+    int retval = SW_OK;
+
+    while (accepted_num < SW_ARRAY_SIZE(accepted)) {
+        auto *pkt = reinterpret_cast<DgramPacket *>(sw_tg_buffer()->str);
+        pkt->socket_addr.type = pkt->socket_type = port->type;
+        ssize_t n = sock->recvfrom(pkt->data, sw_tg_buffer()->size - sizeof(*pkt), 0, &pkt->socket_addr);
+        if (n < 0) {
+            if (errno != EAGAIN) {
+                swoole_sys_warning("recvfrom(%d) failed", sock->fd);
+                retval = SW_ERR;
+            }
+            break;
+        }
+        // An empty DTLS datagram contains no record and cannot start a session.
+        if (n == 0) {
+            continue;
+        }
+        size_t i = 0;
+        while (i < accepted_num && !ReactorThread_same_peer(accepted[i].peer, pkt->socket_addr)) {
+            i++;
+        }
+        if (i < accepted_num) {
+            port->get_dtls_session(accepted[i].socket->fd)->append(pkt->data, n);
+            continue;
+        }
+        if (!dtls::Session::verify_cookie(sock, port->get_ssl_context(), &pkt->socket_addr, pkt->data, n)) {
+            continue;
+        }
+        auto *socket = serv->accept_dtls_socket(port, &pkt->socket_addr, pkt->data, n);
+        if (!socket) {
+            retval = SW_ERR;
+            break;
+        }
+        accepted[accepted_num++] = {pkt->socket_addr, socket};
+    }
+    for (size_t i = 0; i < accepted_num; i++) {
+        serv->dispatch_connection(reactor, accepted[i].socket, port, port->get_fd());
+    }
+    return retval;
+}
+#endif
+
 /**
  * for udp
  */
@@ -109,6 +177,11 @@ static int ReactorThread_onPacketReceived(Reactor *reactor, Event *event) {
     auto serv = static_cast<Server *>(reactor->ptr);
     Connection *server_sock = serv->get_connection(fd);
     Socket *sock = server_sock->socket;
+#ifdef SW_SUPPORT_DTLS
+    if (static_cast<ListenPort *>(server_sock->object)->is_dtls()) {
+        return ReactorThread_onDtlsPacketReceived(reactor, serv, static_cast<ListenPort *>(server_sock->object), sock);
+    }
+#endif
     SendData task = {};
     DgramPacket *pkt;
 
@@ -136,22 +209,9 @@ _do_recvfrom:
 
     auto port = static_cast<ListenPort *>(server_sock->object);
     // Preserve the default of ignoring empty datagrams, while continuing to drain the socket.
-    // Even when enabled, an empty DTLS datagram contains no record and cannot start a session.
-    if (sw_unlikely(ret == 0) && (!serv->enable_empty_packet || port->is_dtls())) {
+    if (sw_unlikely(ret == 0) && !serv->enable_empty_packet) {
         goto _do_recvfrom;
     }
-
-#ifdef SW_SUPPORT_DTLS
-    if (port->is_dtls()) {
-        auto *socket = serv->accept_dtls_socket(port, &pkt->socket_addr, pkt->data, ret);
-        if (!socket) {
-            return SW_ERR;
-        }
-        serv->dispatch_connection(reactor, socket, port, port->get_fd());
-
-        return SW_OK;
-    }
-#endif
 
     if (pkt->socket_type == SW_SOCK_UDP) {
         task.info.fd = *reinterpret_cast<int *>(&pkt->socket_addr.addr.inet_v4.sin_addr);
@@ -828,10 +888,15 @@ static int ReactorThread_onRead(Reactor *reactor, Event *event) {
                 conn->close_errno = error;
                 return serv->request_close(reactor, conn, ConnectionCloseReason::IO_ERROR);
             }
-            return SW_OK;
+            // DTLSv1_listen() keeps the ClientHello that opened the session: the handshake has to
+            // continue once without a datagram on this socket.
+            if (!session->listened || event->socket->ssl_state == SW_SSL_STATE_READY) {
+                return SW_OK;
+            }
+        } else {
+            buffer->length = length;
+            session->append(buffer);
         }
-        buffer->length = length;
-        session->append(buffer);
         if (!session->listened && !session->listen()) {
             serv->abort_connection(reactor, port, event->socket);
             return SW_OK;
