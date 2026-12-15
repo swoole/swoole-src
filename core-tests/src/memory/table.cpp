@@ -297,6 +297,8 @@ TEST(table, values_set_exhaustion) {
 
     const auto insert_count = ptr->insert_count;
     const auto update_count = ptr->update_count;
+    const auto conflict_count = ptr->conflict_count;
+    const auto conflict_max_level = ptr->conflict_max_level;
     TableRow *root = nullptr;
     ASSERT_NE(ptr->get("k0", 2, &root), nullptr);
     root->unlock();
@@ -308,6 +310,8 @@ TEST(table, values_set_exhaustion) {
     ASSERT_EQ(table.count(), capacity);
     ASSERT_EQ(ptr->insert_count, insert_count);
     ASSERT_EQ(ptr->update_count, update_count);
+    ASSERT_EQ(ptr->conflict_count, conflict_count);
+    ASSERT_EQ(ptr->conflict_max_level, conflict_max_level);
 
     ASSERT_TRUE(ptr->update("k0", 2, {table_int(ptr, "id", 100)}));
     ASSERT_EQ(table.get("k0").id, 100);

@@ -242,12 +242,7 @@ class Table {
         return rows[index];
     }
 
-    TableRow *alloc_row() const {
-        lock();
-        const auto new_row = static_cast<TableRow *>(pool->alloc(0));
-        unlock();
-        return new_row;
-    }
+    TableRow *append_conflict_row(TableRow *previous, const char *key, size_t keylen, uint32_t conflict_level);
 
     void free_row(TableRow *tmp) const {
         lock();

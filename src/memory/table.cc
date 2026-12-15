@@ -518,6 +518,22 @@ TableRow *Table::get(const char *key, size_t keylen, TableRow **rowlock) const {
     return find_row(root, key, keylen, &previous);
 }
 
+TableRow *Table::append_conflict_row(TableRow *previous, const char *key, size_t keylen, uint32_t conflict_level) {
+    lock();
+    auto *row = static_cast<TableRow *>(pool->alloc(0));
+    unlock();
+    if (row == nullptr) {
+        return nullptr;
+    }
+    init_row(row, key, keylen);
+    previous->next = row;
+    conflict_count++;
+    if (conflict_level > conflict_max_level) {
+        conflict_max_level = conflict_level;
+    }
+    return row;
+}
+
 TableRow *Table::set(const char *key, size_t keylen, TableRow **rowlock, int *out_flags) {
     // The caller owns the returned bucket lock and must pass a non-null rowlock to release it.
     if (sw_unlikely(rowlock == nullptr)) {
@@ -542,16 +558,10 @@ TableRow *Table::set(const char *key, size_t keylen, TableRow **rowlock, int *ou
 
     if (row == nullptr) {
         if (root->active) {
-            conflict_count++;
-            if (conflict_level > conflict_max_level) {
-                conflict_max_level = conflict_level;
-            }
-            row = alloc_row();
+            row = append_conflict_row(previous, key, keylen, conflict_level);
             if (row == nullptr) {
                 return nullptr;
             }
-            init_row(row, key, keylen);
-            previous->next = row;
             if (conflict_level > 1) {
                 flags |= SW_TABLE_FLAG_CONFLICT;
             }
@@ -626,19 +636,13 @@ bool Table::add(const char *key, size_t keylen, const TableValues &values, bool 
 
     TableRow *row = root;
     if (root->active) {
-        row = alloc_row();
+        row = append_conflict_row(previous, key, keylen, conflict_level);
         if (row == nullptr) {
             if (out_of_space) {
                 *out_of_space = true;
             }
             root->unlock();
             return false;
-        }
-        init_row(row, key, keylen);
-        previous->next = row;
-        conflict_count++;
-        if (conflict_level > conflict_max_level) {
-            conflict_max_level = conflict_level;
         }
     } else {
         init_row(row, key, keylen);
