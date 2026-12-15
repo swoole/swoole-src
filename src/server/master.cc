@@ -376,7 +376,22 @@ int Server::connection_incoming(Reactor *reactor, Connection *conn) const {
         conn->socket->recv_timer = swoole_timer_add(sec2msec(port->max_idle_time), true, timeout_callback);
     }
     if (conn->socket->ssl) {
-        return reactor->add(conn->socket, SW_EVENT_READ);
+        if (reactor->add(conn->socket, SW_EVENT_READ) < 0) {
+            return SW_ERR;
+        }
+#ifdef SW_SUPPORT_DTLS
+        if (conn->socket->dtls) {
+            // The verified ClientHello arrived on the listener and is already queued in the session:
+            // no datagram on this socket will announce it, so continue the handshake now.
+            Event event{};
+            event.fd = conn->socket->fd;
+            event.reactor_id = reactor->id;
+            event.type = conn->socket->fd_type;
+            event.socket = conn->socket;
+            reactor->get_handler(conn->socket->fd_type, SW_EVENT_READ)(reactor, &event);
+        }
+#endif
+        return SW_OK;
     }
     // Delay is a policy fact, not an inference from missing reactor registration.
     conn->recv_delayed = enable_delay_receive;
