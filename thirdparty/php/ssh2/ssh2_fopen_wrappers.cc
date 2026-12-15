@@ -90,6 +90,32 @@ static php_ssh2_channel_completion_state php_ssh2_channel_complete(php_ssh2_chan
     return PHP_SSH2_CHANNEL_COMPLETION_ERROR;
 }
 
+static php_ssh2_channel_state *php_ssh2_channel_ensure_state(php_ssh2_channel_data *data) {
+    if (!data->state) {
+        data->state = (php_ssh2_channel_state *) emalloc(sizeof(php_ssh2_channel_state));
+        data->state->pending_write = NULL;
+        data->state->pending_write_streamid = 0;
+        data->state->refcount = 1;
+    }
+    return data->state;
+}
+
+static void php_ssh2_channel_track_write(php_ssh2_channel_data *abstract,
+                                         ssize_t writestate,
+                                         const char *buf,
+                                         size_t length) {
+    if (writestate == LIBSSH2_ERROR_EAGAIN) {
+        php_ssh2_channel_state *state = php_ssh2_channel_ensure_state(abstract);
+        if (!state->pending_write) {
+            state->pending_write = zend_string_init(buf, length, 0);
+            state->pending_write_streamid = abstract->streamid;
+        }
+    } else if (abstract->state && abstract->state->pending_write) {
+        zend_string_release(abstract->state->pending_write);
+        abstract->state->pending_write = NULL;
+    }
+}
+
 static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf, size_t count) {
     php_ssh2_channel_data *abstract = (php_ssh2_channel_data *) stream->abstract;
     ssize_t writestate;
@@ -100,8 +126,23 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
         return -1;
     }
 
+    // libssh2 sends at most 32700 bytes per call, so this bounds the bytes kept for a retry
+    size_t length = MIN(count, 32768);
+    // After EAGAIN, libssh2 finishes the earlier write and reports its length whatever buffer or stream ID it is
+    // given next, so a shorter buffer would be over-read and different bytes or another stream ID would be
+    // reported as written
+    if (abstract->state && abstract->state->pending_write) {
+        zend_string *pending = abstract->state->pending_write;
+        if (abstract->streamid != abstract->state->pending_write_streamid || count < ZSTR_LEN(pending) ||
+            memcmp(buf, ZSTR_VAL(pending), ZSTR_LEN(pending)) != 0) {
+            return -1;
+        }
+        length = ZSTR_LEN(pending);
+    }
+
     if (!abstract->is_blocking) {
-        writestate = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, count);
+        writestate = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, length);
+        php_ssh2_channel_track_write(abstract, writestate, buf, length);
         if (writestate == LIBSSH2_ERROR_EAGAIN) {
             return 0;
         }
@@ -118,13 +159,15 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
 #endif
 
     // Channel timeouts are stream-local; pass them to the poll instead of mutating the shared session socket.
-    writestate = ssh2_async_call(session,
-                                 [&]() {
-                                     return (libssh2_channel_write_ex)(
-                                         abstract->channel, abstract->streamid, buf, count);
-                                 },
-                                 timeout,
-                                 &abstract->timeout_event);
+    writestate = ssh2_async_call(
+        session,
+        [&]() {
+            ssize_t rc = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, length);
+            php_ssh2_channel_track_write(abstract, rc, buf, length);
+            return rc;
+        },
+        timeout,
+        &abstract->timeout_event);
 
     return writestate;
 }
@@ -190,10 +233,13 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
 static int php_ssh2_channel_stream_close(php_stream *stream, int close_handle) {
     php_ssh2_channel_data *abstract = (php_ssh2_channel_data *) stream->abstract;
 
-    if (!abstract->refcount || (--(*(abstract->refcount)) == 0)) {
+    if (!abstract->state || (--abstract->state->refcount == 0)) {
         /* Last one out, turn off the lights */
-        if (abstract->refcount) {
-            efree(abstract->refcount);
+        if (abstract->state) {
+            if (abstract->state->pending_write) {
+                zend_string_release(abstract->state->pending_write);
+            }
+            efree(abstract->state);
         }
         if (php_ssh2_session_is_open(abstract->session_rsrc)) {
             auto session = ssh2_get_session(abstract);
@@ -217,6 +263,13 @@ static int php_ssh2_channel_stream_flush(php_stream *stream) {
 
     if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
         return -1;
+    }
+
+    // Closing one handle while another remains open with a pending write must not flush the channel:
+    // libssh2_channel_flush_ex() would discard queued output for the remaining handle and can send a
+    // window adjustment that interferes with the partial write packet.
+    if (stream->in_free && abstract->state && abstract->state->refcount > 1 && abstract->state->pending_write) {
+        return 0;
     }
 
     auto session = ssh2_get_session(abstract);
@@ -1555,17 +1608,14 @@ PHP_FUNCTION(ssh2_fetch_stream) {
         RETURN_FALSE;
     }
 
-    if (!data->refcount) {
-        data->refcount = (uchar *) emalloc(sizeof(uchar));
-        *(data->refcount) = 1;
-    }
+    php_ssh2_channel_state *state = php_ssh2_channel_ensure_state(data);
 
-    if (*(data->refcount) == 255) {
+    if (state->refcount == 255) {
         php_error_docref(NULL, E_WARNING, "Too many streams associated to a single channel");
         RETURN_FALSE;
     }
 
-    (*(data->refcount))++;
+    state->refcount++;
 
     stream_data = (php_ssh2_channel_data *) emalloc(sizeof(php_ssh2_channel_data));
     memcpy(stream_data, data, sizeof(php_ssh2_channel_data));
@@ -1574,9 +1624,9 @@ PHP_FUNCTION(ssh2_fetch_stream) {
 
     stream = php_stream_alloc(&php_ssh2_channel_stream_ops, stream_data, 0, "r+");
     if (!stream) {
-        php_error_docref(NULL, E_WARNING, "Error opening substream");
         efree(stream_data);
-        (*(data->refcount))--;
+        state->refcount--;
+        php_error_docref(NULL, E_WARNING, "Error opening substream");
         RETURN_FALSE;
     }
 
