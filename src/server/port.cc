@@ -593,7 +593,10 @@ _parse:
             goto _bad_request;
         }
         conn->http2_stream = 1;
-        http2::send_setting_frame(protocol, _socket);
+        if (http2::send_setting_frame(reactor, _socket) < 0) {
+            close_reason = ConnectionCloseReason::IO_ERROR;
+            goto _close_fd;
+        }
         if (buffer->length == sizeof(SW_HTTP2_PRI_STRING) - 1) {
             port->destroy_http_request(conn);
             buffer->clear();

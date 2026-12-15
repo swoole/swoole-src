@@ -19,6 +19,7 @@
 #include "swoole_socket.h"
 #include "swoole_http2.h"
 #include "swoole_protocol.h"
+#include "swoole_reactor.h"
 
 #include <limits>
 
@@ -163,10 +164,11 @@ ReturnCode unpack_setting_data(const char *buf,
     return SW_SUCCESS;
 }
 
-int send_setting_frame(Protocol *protocol, Socket *_socket) {
+ssize_t send_setting_frame(Reactor *reactor, Socket *_socket) {
     char setting_frame[SW_HTTP2_SETTING_FRAME_SIZE];
     size_t n = pack_setting_frame(setting_frame, default_settings, true);
-    return _socket->send(setting_frame, n, 0);
+    // A short write is queued by the reactor (the buffer is copied), so later frames stay behind this one.
+    return reactor->write(reactor, _socket, setting_frame, n);
 }
 
 bool parse_content_length(const char *value, size_t length, uint64_t max_body_size, uint64_t *out) {
