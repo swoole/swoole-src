@@ -676,6 +676,7 @@ bool Server::select_static_handler(const http_server::Request *request, const Co
     if (!handler.try_serve()) {
         return false;
     }
+    // Decide the redirect from the requested directory before index lookup replaces it with a file.
     const auto redirect = handler.status_code == SW_HTTP_OK ? handler.get_directory_redirect() : std::string{};
     if (handler.status_code == SW_HTTP_OK && (!handler.try_serve_index_file() || !handler.open_file())) {
         return false;
@@ -739,10 +740,19 @@ bool Server::select_static_handler(const http_server::Request *request, const Co
         send_header(SW_HTTP_MOVED_PERMANENTLY, 0, "text/html", "Location: " + redirect + "\r\n");
         return complete();
     }
-    const int condition = handler.evaluate_preconditions(request->get_header("If-Match"),
-                                                         request->get_header("If-Unmodified-Since"),
-                                                         request->get_header("If-None-Match"),
-                                                         request->get_header("If-Modified-Since"));
+
+    // Scan once and keep the first occurrence of each field, including empty values.
+    // The values point into the request buffer, which the reactor can reuse after this call.
+    using http_server::detail::HeaderField;
+    HeaderField if_match("If-Match"), if_unmodified_since("If-Unmodified-Since");
+    HeaderField if_none_match("If-None-Match"), if_modified_since("If-Modified-Since");
+    HeaderField range("Range"), if_range("If-Range");
+    http_server::detail::find_headers(
+        *request, {&if_match, &if_unmodified_since, &if_none_match, &if_modified_since, &range, &if_range});
+
+    // Preconditions take precedence over Range. A 304 or 412 needs neither a range plan nor a directory listing.
+    const int condition = handler.evaluate_preconditions(
+        if_match.str(), if_unmodified_since.str(), if_none_match.str(), if_modified_since.str());
     if (condition != SW_HTTP_OK) {
         send_header(condition, 0, "text/html", "");
         return complete();
@@ -757,12 +767,15 @@ bool Server::select_static_handler(const http_server::Request *request, const Co
         return complete();
     }
 
-    handler.parse_range(request->get_header("Range").c_str(), request->get_header("If-Range").c_str());
+    // Only file responses need NUL-terminated copies of the range fields. HEAD uses the same plan
+    // as GET to compute the response headers, then skips the file transfer.
+    handler.parse_range(range.str().c_str(), if_range.str().c_str());
     const auto &tasks = handler.get_tasks();
     std::string extra;
     if (handler.status_code == SW_HTTP_RANGE_NOT_SATISFIABLE) {
         extra = "Content-Range: bytes */" + std::to_string(handler.get_filesize()) + "\r\n";
     } else if (handler.status_code == SW_HTTP_PARTIAL_CONTENT && tasks.size() == 1) {
+        // Multipart responses carry Content-Range in each part's header.
         extra = "Content-Range: bytes " + std::to_string(tasks[0].offset) + "-" +
                 std::to_string(tasks[0].offset + tasks[0].length - 1) + "/" + std::to_string(handler.get_filesize()) +
                 "\r\n";
