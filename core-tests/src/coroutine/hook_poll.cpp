@@ -5,6 +5,28 @@
 using namespace swoole;
 using swoole::test::coroutine;
 
+namespace {
+struct PollReadyCancellation {
+    ReactorHandler original;
+    long cid;
+    bool called = false;
+};
+
+thread_local PollReadyCancellation *poll_ready_cancellation = nullptr;
+
+int cancel_poll_after_readiness(Reactor *reactor, Event *event) {
+    auto *context = poll_ready_cancellation;
+    const int result = context->original(reactor, event);
+    context->called = true;
+    auto *co = Coroutine::get_by_cid(context->cid);
+    EXPECT_NE(co, nullptr);
+    if (co) {
+        EXPECT_TRUE(co->cancel());
+    }
+    return result;
+}
+}  // namespace
+
 TEST(coroutine_hook, poll_timeout_clears_every_entry) {
     UnixSocket pair(true, SOCK_STREAM);
     coroutine::run([&](void *) {
@@ -92,6 +114,72 @@ TEST(coroutine_hook, poll_empty_set_waits_cooperatively) {
         pollfd ignored = {-1, POLLIN, POLLOUT};
         ASSERT_EQ(swoole_coroutine_poll(&ignored, 1, 5), 0);
         ASSERT_EQ(ignored.revents, 0);
+    });
+}
+
+TEST(coroutine_hook, poll_cancel_and_reuse) {
+    UnixSocket pair(true, SOCK_STREAM);
+    coroutine::run([&](void *) {
+        const auto fd = pair.get_socket(true)->fd;
+        int retval = 0;
+        int error = 0;
+        const auto cid = Coroutine::create([&](void *) {
+            pollfd fds[] = {{fd, POLLIN, 0}};
+            retval = swoole_coroutine_poll(fds, 1, -1);
+            error = errno;
+        });
+        auto *co = Coroutine::get_by_cid(cid);
+        ASSERT_NE(co, nullptr);
+        ASSERT_TRUE(co->cancel());
+        EXPECT_EQ(retval, -1);
+        EXPECT_EQ(error, ECANCELED);
+        EXPECT_EQ(Coroutine::get_by_cid(cid), nullptr);
+        EXPECT_FALSE(sw_reactor()->exists(fd));
+
+        // Cancellation must release only the borrowed reactor watcher, not close or pollute the caller fd.
+        ASSERT_EQ(::send(pair.get_socket(false)->fd, "x", 1, 0), 1);
+        pollfd fds[] = {{fd, POLLIN, 0}};
+        ASSERT_EQ(swoole_coroutine_poll(fds, 1, 100), 1);
+        ASSERT_EQ(fds[0].revents, POLLIN);
+        char token = 0;
+        ASSERT_EQ(::recv(fd, &token, 1, 0), 1);
+        EXPECT_EQ(token, 'x');
+    });
+}
+
+TEST(coroutine_hook, poll_cancel_after_readiness_before_resume) {
+    UnixSocket pair(true, SOCK_STREAM);
+    coroutine::run([&](void *) {
+        const auto fd = pair.get_socket(true)->fd;
+        auto *reactor = sw_reactor();
+        PollReadyCancellation context{reactor->get_handler(SW_FD_CO_POLL, SW_EVENT_READ), 0, false};
+        poll_ready_cancellation = &context;
+        reactor->set_handler(SW_FD_CO_POLL, SW_EVENT_READ, cancel_poll_after_readiness);
+        ON_SCOPE_EXIT {
+            reactor->set_handler(SW_FD_CO_POLL, SW_EVENT_READ, context.original);
+            poll_ready_cancellation = nullptr;
+        };
+        int retval = 0;
+        int error = 0;
+        context.cid = Coroutine::create([&](void *) {
+            pollfd fds[] = {{fd, POLLIN, 0}};
+            retval = swoole_coroutine_poll(fds, 1, -1);
+            error = errno;
+        });
+        ASSERT_NE(Coroutine::get_by_cid(context.cid), nullptr);
+        ASSERT_EQ(::send(pair.get_socket(false)->fd, "x", 1, 0), 1);
+        System::sleep(0.01);
+        EXPECT_TRUE(context.called);
+        EXPECT_EQ(retval, -1);
+        EXPECT_EQ(error, ECANCELED);
+        EXPECT_EQ(Coroutine::get_by_cid(context.cid), nullptr);
+        EXPECT_FALSE(reactor->exists(fd));
+        // A deferred completion must not resume an exited coroutine, close the fd, or consume data.
+        char token = 0;
+        ASSERT_EQ(::recv(fd, &token, 1, 0), 1);
+        EXPECT_EQ(token, 'x');
+        pollfd fds[] = {{fd, POLLIN, 0}};
+        ASSERT_EQ(swoole_coroutine_poll(fds, 1, 0), 0);
     });
 }
 
