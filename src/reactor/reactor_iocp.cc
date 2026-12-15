@@ -134,6 +134,11 @@ class ReactorIocp final : public ReactorImpl {
         return SW_OK;
     }
 
+    static int handle_poll_timeout(int timeout_msec) {
+        constexpr int interval_msec = 10;
+        return timeout_msec < 0 ? interval_msec : std::min(timeout_msec, interval_msec);
+    }
+
     bool has_wait_handles() const {
         for (const auto &kv : states_) {
             if (!kv.second.socket_poll) {
@@ -187,11 +192,13 @@ class ReactorIocp final : public ReactorImpl {
             if (state.socket_poll || !state.socket || state.socket->removed) {
                 continue;
             }
-            handles.push_back(state.wait_handle);
-            fds.push_back(kv.first);
             if (handles.size() == MAXIMUM_WAIT_OBJECTS) {
+                // Handles outside this wait set are checked by dispatch_ready_handles() on the next iteration.
+                timeout_msec = handle_poll_timeout(timeout_msec);
                 break;
             }
+            handles.push_back(state.wait_handle);
+            fds.push_back(kv.first);
         }
 
         if (handles.empty()) {
@@ -444,8 +451,8 @@ class ReactorIocp final : public ReactorImpl {
                 break;
             } else if (SwooleTG.iocp && SwooleTG.iocp->get_task_num() > 0) {
                 int timeout = reactor_->get_timeout_msec();
-                if (has_wait_handles() && (timeout < 0 || timeout > 10)) {
-                    timeout = 10;
+                if (has_wait_handles()) {
+                    timeout = handle_poll_timeout(timeout);
                 }
                 ret = SwooleTG.iocp->wait(timeout);
             } else if (has_wait_handles()) {
