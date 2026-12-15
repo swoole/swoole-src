@@ -273,10 +273,12 @@ bool StaticHandler::try_serve() {
     const std::string &document_root = serv->get_document_root();
     const size_t l_document_root = document_root.length();
 
+    const std::string *matched_location = nullptr;
     if (!serv->locations->empty()) {
         for (const auto &location : *serv->locations) {
             if (swoole_str_istarts_with(url, url_length, location.c_str(), location.size())) {
                 last = true;
+                matched_location = &location;
                 break;
             }
         }
@@ -342,6 +344,14 @@ bool StaticHandler::try_serve() {
     } else {
         if (!get_absolute_path() || !is_located_in_document_root()) {
             return catch_error();
+        }
+        // The location was matched on the request target as sent. Once "." and ".." are resolved the
+        // file must still be inside it: "/static/../app.php" is not a file of "/static".
+        if (matched_location && !swoole_str_istarts_with(filename + l_document_root,
+                                                         l_filename - l_document_root,
+                                                         matched_location->c_str(),
+                                                         matched_location->size())) {
+            return false;
         }
     }
 
