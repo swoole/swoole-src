@@ -592,6 +592,9 @@ class Socket {
             set_err(SW_ERROR_CO_SOCKET_CLOSE_WAIT);
             return false;
         }
+        if (sw_unlikely(errCode != 0)) {
+            set_err(0);
+        }
         return true;
     }
 
