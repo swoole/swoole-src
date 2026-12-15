@@ -680,11 +680,11 @@ TEST(socket, send_async_2) {
         buf->length = n;
         EXPECT_TRUE(buf->contains(SW_STRL(TEST_HTTP_EXPECT)));
 
-        return 0;
+        return reactor->del(event->socket);
     });
 
-    swoole_event_add(sock, SW_EVENT_READ | SW_EVENT_ONCE);
-    swoole_event_wait();
+    ASSERT_EQ(swoole_event_add(sock, SW_EVENT_READ), SW_OK);
+    ASSERT_EQ(swoole_event_wait(), SW_OK);
 
     sock->free();
 }

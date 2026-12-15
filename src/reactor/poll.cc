@@ -203,21 +203,15 @@ int ReactorPoll::wait() {
                         swoole_print_backtrace_on_error();
                     }
                 }
-                // error
-                if ((events_[i].revents & (POLLHUP | POLLERR)) && !event.socket->removed) {
-                    // ignore ERR and HUP, because event is already processed at IN and OUT handler.
-                    if ((events_[i].revents & POLLIN) || (events_[i].revents & POLLOUT)) {
-                        continue;
-                    }
+                // Read/write handlers already handle a simultaneous error or hangup.
+                if ((events_[i].revents & (POLLHUP | POLLERR)) && !(events_[i].revents & (POLLIN | POLLOUT)) &&
+                    !event.socket->removed) {
                     handler = reactor_->get_error_handler(event.type);
                     ret = handler(reactor_, &event);
                     if (ret < 0) {
                         swoole_sys_warning("POLLERR handle failed. fd=%d", event.fd);
                         swoole_print_backtrace_on_error();
                     }
-                }
-                if (!event.socket->removed && (event.socket->events & SW_EVENT_ONCE)) {
-                    del(event.socket);
                 }
             }
         }

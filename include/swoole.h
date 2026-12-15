@@ -524,7 +524,6 @@ enum swEventType {
     SW_EVENT_WRITE = 1u << 10,
     SW_EVENT_RDWR = SW_EVENT_READ | SW_EVENT_WRITE,
     SW_EVENT_ERROR = 1u << 11,
-    SW_EVENT_ONCE = 1u << 12,
 };
 
 enum swForkType {

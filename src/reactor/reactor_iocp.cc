@@ -281,10 +281,6 @@ class ReactorIocp final : public ReactorImpl {
                 }
             }
         }
-
-        if (!event.socket->removed && (event.socket->events & SW_EVENT_ONCE)) {
-            del(event.socket);
-        }
     }
 
   public:

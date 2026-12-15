@@ -1033,9 +1033,9 @@ static void reactor_test_func(Reactor *reactor) {
     reactor->set_handler(SW_FD_STREAM, SW_EVENT_WRITE, [](Reactor *reactor, Event *event) -> int {
         int *count = (int *) event->socket->object;
         (*count)++;
-        return SW_OK;
+        return reactor->del(event->socket);
     });
-    ASSERT_EQ(reactor->add(sock2, SW_FD_STREAM | SW_EVENT_WRITE | SW_EVENT_ONCE), SW_OK);
+    ASSERT_EQ(reactor->add(sock2, SW_EVENT_WRITE), SW_OK);
 
     ASSERT_EQ(write_count, 0);
 
@@ -1054,6 +1054,44 @@ TEST(reactor, poll) {
     Reactor reactor(1024, Reactor::TYPE_POLL);
     reactor.wait_exit = true;
     reactor_test_func(&reactor);
+}
+
+TEST(reactor, read_with_hangup) {
+    std::vector<Reactor::Type> types{Reactor::TYPE_POLL};
+#ifdef HAVE_EPOLL
+    types.push_back(Reactor::TYPE_EPOLL);
+#endif
+    for (auto type : types) {
+        SCOPED_TRACE(type);
+        Pipe pipe(false);
+        ASSERT_TRUE(pipe.ready());
+        Reactor reactor(16, type);
+        reactor.once = true;
+        reactor.set_timeout_msec(500);
+        auto *reader = pipe.get_socket(false);
+        std::string data;
+        reader->object = &data;
+        reactor.set_handler(SW_FD_PIPE, SW_EVENT_READ, [](Reactor *, Event *event) -> int {
+            char byte;
+            if (event->socket->read(&byte, 1) == 1) {
+                static_cast<std::string *>(event->socket->object)->push_back(byte);
+            }
+            return SW_OK;
+        });
+        reactor.set_handler(SW_FD_PIPE, SW_EVENT_ERROR, [](Reactor *, Event *) -> int {
+            ADD_FAILURE() << "unexpected error callback while data is readable";
+            return SW_OK;
+        });
+        ASSERT_EQ(reactor.add(reader, SW_EVENT_READ), SW_OK);
+        ASSERT_EQ(pipe.write("ab", 2), 2);
+        ASSERT_TRUE(pipe.close(SW_PIPE_CLOSE_MASTER));
+        ASSERT_EQ(reactor.wait(), SW_OK);
+        EXPECT_EQ(data, "a");
+        ASSERT_EQ(reactor.wait(), SW_OK);
+        EXPECT_EQ(data, "ab");
+        ASSERT_EQ(reactor.del(reader), SW_OK);
+        EXPECT_EQ(reactor.get_event_num(), 0);
+    }
 }
 
 #if defined(HAVE_EPOLL) || defined(HAVE_KQUEUE)
