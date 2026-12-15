@@ -17,6 +17,7 @@
 #include "php_swoole_cxx.h"
 #include "php_swoole_api.h"
 #include "php_swoole_coroutine.h"
+#include "php_swoole_mongodb.h"
 
 #include "swoole_util.h"
 
@@ -2192,18 +2193,28 @@ static void hook_all_func(uint32_t flags) {
 }
 
 static void hook_mongodb(uint32_t flags) {
-    if (flags & PHPCoroutine::HOOK_MONGODB) {
-        auto alias_name = R"(MongoDB\Client)";
-        if (!(runtime_hook_flags & PHPCoroutine::HOOK_MONGODB) && !class_exists(alias_name)) {
-            zend::String class_name(R"(Swoole\MongoDB\Client)");
-            auto ce = zend_lookup_class_ex(class_name.get(), NULL, ZEND_FETCH_CLASS_NO_AUTOLOAD);
-            if (ce) {
-                if (zend_register_class_alias(alias_name, ce) != SUCCESS) {
-                    zend_error(E_WARNING, "Cannot declare class %s, because the name is already in use", alias_name);
-                }
+    if (!(flags & PHPCoroutine::HOOK_MONGODB) || (runtime_hook_flags & PHPCoroutine::HOOK_MONGODB)) {
+        return;
+    }
+    // When the native runtime ABI is registered, the real MongoDB driver performs
+    // in-process coroutine waits; otherwise keep the RemoteObject proxy compatibility
+    // path and warn that this is not the native coroutine driver.
+    if (php_swoole_mongodb_is_native_available()) {
+        return;
+    }
+    auto alias_name = R"(MongoDB\Client)";
+    if (!class_exists(alias_name)) {
+        zend::String class_name(R"(Swoole\MongoDB\Client)");
+        auto ce = zend_lookup_class_ex(class_name.get(), NULL, ZEND_FETCH_CLASS_NO_AUTOLOAD);
+        if (ce) {
+            if (zend_register_class_alias(alias_name, ce) != SUCCESS) {
+                zend_error(E_WARNING, "Cannot declare class %s, because the name is already in use", alias_name);
             }
         }
     }
+    swoole_warning(
+        "SWOOLE_HOOK_MONGODB is using the RemoteObject proxy; build Swoole with --enable-swoole-mongodb and load the "
+        "Swoole-maintained mongodb extension for native coroutine MongoDB I/O");
 }
 
 bool PHPCoroutine::enable_hook(uint32_t flags) {

@@ -20,6 +20,7 @@
 #include "php_swoole_process.h"
 #endif
 #include "php_swoole_thread.h"
+#include "php_swoole_mongodb.h"
 #ifndef _WIN32
 #include "swoole_iouring.h"
 #endif
@@ -299,6 +300,9 @@ static const zend_module_dep swoole_deps[] = {
 #endif
 #ifdef SW_HAVE_SSH2LIB
 	ZEND_MOD_CONFLICTS("ssh2")
+#endif
+#ifdef SW_USE_MONGODB
+    ZEND_MOD_OPTIONAL("mongodb")
 #endif
 
     ZEND_MOD_END
@@ -718,6 +722,9 @@ PHP_MINIT_FUNCTION(swoole) {
 #ifdef SW_HAVE_COMPRESSION
     zend::add_constant("SWOOLE_HAVE_COMPRESSION", true);
 #endif
+#ifdef SW_USE_MONGODB
+    zend::add_constant("SWOOLE_HAVE_MONGODB", true);
+#endif
 #ifdef SW_HAVE_ZLIB
     zend::add_constant("SWOOLE_HAVE_ZLIB", true);
 #endif
@@ -1087,6 +1094,9 @@ PHP_MINIT_FUNCTION(swoole) {
     php_swoole_coroutine_lock_minit(module_number);
     php_swoole_channel_coro_minit(module_number);
     php_swoole_runtime_minit(module_number);
+#ifdef SW_USE_MONGODB
+    php_swoole_mongodb_minit(module_number);
+#endif
     // client
     php_swoole_socket_coro_minit(module_number);
     php_swoole_client_minit(module_number);
@@ -1501,6 +1511,9 @@ PHP_RINIT_FUNCTION(swoole) {
 #endif
     php_swoole_coroutine_rinit();
     php_swoole_runtime_rinit();
+#ifdef SW_USE_MONGODB
+    php_swoole_mongodb_rinit();
+#endif
 #ifdef SW_USE_ORACLE
     php_swoole_oracle_rinit();
 #endif
@@ -1534,6 +1547,9 @@ PHP_RSHUTDOWN_FUNCTION(swoole) {
     php_swoole_async_coro_rshutdown();
     php_swoole_coroutine_rshutdown();
     php_swoole_coroutine_scheduler_rshutdown();
+#ifdef SW_USE_MONGODB
+    php_swoole_mongodb_rshutdown();
+#endif
     php_swoole_timer_rshutdown();
     php_swoole_runtime_rshutdown();
 #ifdef SW_THREAD

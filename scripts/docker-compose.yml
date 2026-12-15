@@ -14,6 +14,7 @@ services:
       - redis
       - pgsql
       - oracle
+      - mongodb
     dns:
       - 8.8.8.8
       - 1.1.1.1
@@ -47,6 +48,9 @@ services:
       POSTGRES_USER: root
       POSTGRES_DB: test
       POSTGRES_PASSWORD: root
+  mongodb:
+    container_name: "mongodb"
+    image: "mongo:8.0"
   oracle:
     image: gvenzl/oracle-free:slim
     container_name: "oracle"

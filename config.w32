@@ -11,6 +11,7 @@ ARG_ENABLE("swoole-coverage", "enable swoole coverage support", "no");
 ARG_ENABLE("swoole-dev", "enable Swoole developer build flags", "no");
 ARG_ENABLE("swoole-curl", "enable Swoole CURL support", "no");
 ARG_ENABLE("swoole-pgsql", "enable postgresql support", "no");
+ARG_ENABLE("swoole-mongodb", "enable MongoDB coroutine runtime support", "no");
 ARG_WITH("swoole-firebird", "enable firebird support", "no");
 ARG_WITH("swoole-ssh2", "enable ssh2 support", "no");
 ARG_ENABLE("swoole-ftp", "enable Async FTP support", "no");
@@ -55,6 +56,7 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "ext-src\\swoole_http_response.cc ";
 	swoole_source_files += "ext-src\\swoole_http_server_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_name_resolver.cc ";
+	swoole_source_files += "ext-src\\swoole_mongodb.cc ";
 	swoole_source_files += "ext-src\\swoole_runtime.cc ";
 	swoole_source_files += "ext-src\\swoole_socket_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_thread.cc ";
@@ -247,6 +249,12 @@ if (PHP_SWOOLE != "no") {
 	// Check for MySQLND
 	if (PHP_MYSQLND == "yes") {
 		AC_DEFINE("SW_USE_MYSQLND", 1, "Use mysqlnd");
+	}
+
+	// Check for MongoDB runtime adapter
+	if (PHP_SWOOLE_MONGODB == "yes") {
+		AC_DEFINE("SW_USE_MONGODB", 1, "Enable MongoDB coroutine runtime support");
+		ADD_FLAG("CFLAGS_SWOOLE", "/D SW_USE_MONGODB");
 	}
 
 	// Check for PostgreSQL

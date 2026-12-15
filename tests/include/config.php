@@ -125,6 +125,10 @@ define('FIREBIRD_DSN', 'firebird:dbname=' . FIREBIRD_HOST . '/' . FIREBIRD_PORT 
 /* ============== Sqlite ============== */
 define('SQLITE_DSN', 'sqlite::memory:');
 
+/* ============== MongoDB ============== */
+define('MONGODB_URI', getenv('MONGODB_URI') ?: (IS_IN_CI ? 'mongodb://mongodb/' : 'mongodb://127.0.0.1/'));
+define('MONGODB_DATABASE', getenv('MONGODB_DATABASE') ?: 'swoole_test');
+
 /* ============== Redis ============== */
 define('REDIS_SERVER_PATH', getenv('REDIS_SERVER_PATH')
     ?: (IS_IN_CI ? SCRIPTS_DIR_PATH . '/data/run/redis/redis.sock'
