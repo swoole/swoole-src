@@ -1201,6 +1201,78 @@ TEST(reactor, kqueue_rolls_back_failed_filter_switch) {
 }
 #endif
 
+TEST(reactor, poll_invalid_fd_removes_registration) {
+    for (bool with_handler : {false, true}) {
+        Reactor reactor(16, Reactor::TYPE_POLL);
+        reactor.once = true;
+        reactor.set_timeout_msec(100);
+        int errors = 0;
+        reactor.ptr = &errors;
+        reactor.set_handler(SW_FD_PIPE, SW_EVENT_READ, [](Reactor *, Event *) -> int {
+            ADD_FAILURE() << "invalid descriptor reported as readable";
+            return SW_ERR;
+        });
+        if (with_handler) {
+            reactor.set_handler(SW_FD_PIPE, SW_EVENT_ERROR, [](Reactor *reactor, Event *event) -> int {
+                EXPECT_TRUE(event->socket->event_hup);
+                ++*static_cast<int *>(reactor->ptr);
+                return SW_OK;
+            });
+        }
+
+        network::Socket socket{};
+        socket.fd_type = SW_FD_PIPE;
+        socket.fd = dup(STDOUT_FILENO);
+        ASSERT_GE(socket.fd, 0);
+        ASSERT_EQ(reactor.add(&socket, SW_EVENT_READ), SW_OK);
+        ASSERT_EQ(close(socket.fd), 0);
+        ASSERT_EQ(reactor.wait(), SW_OK);
+        EXPECT_EQ(errors, with_handler ? 1 : 0);
+        EXPECT_TRUE(socket.removed);
+        EXPECT_EQ(reactor.get_event_num(), 0);
+    }
+}
+
+TEST(reactor, poll_invalid_fd_replaced_in_error_handler) {
+    Pipe pipe(false);
+    ASSERT_TRUE(pipe.ready());
+    Reactor reactor(16, Reactor::TYPE_POLL);
+    reactor.once = true;
+    reactor.set_timeout_msec(100);
+    network::Socket original{};
+    original.fd_type = SW_FD_PIPE;
+    original.fd = dup(pipe.get_socket(false)->fd);
+    ASSERT_GE(original.fd, 0);
+    original.object = pipe.get_socket(false);
+    network::Socket replacement{};
+    replacement.fd_type = SW_FD_PIPE;
+    replacement.fd = original.fd;
+    reactor.ptr = &replacement;
+    reactor.set_handler(SW_FD_PIPE, SW_EVENT_ERROR, [](Reactor *reactor, Event *event) -> int {
+        auto *source = static_cast<network::Socket *>(event->socket->object);
+        EXPECT_EQ(reactor->del(event->socket), SW_OK);
+        EXPECT_EQ(dup2(source->fd, event->fd), event->fd);
+        return reactor->add(static_cast<network::Socket *>(reactor->ptr), SW_EVENT_READ);
+    });
+    reactor.set_handler(SW_FD_PIPE, SW_EVENT_READ, [](Reactor *reactor, Event *event) -> int {
+        char byte = 0;
+        EXPECT_EQ(read(event->fd, &byte, 1), 1);
+        EXPECT_EQ(byte, 'x');
+        return reactor->del(event->socket);
+    });
+    ASSERT_EQ(reactor.add(&original, SW_EVENT_READ), SW_OK);
+    ASSERT_EQ(close(original.fd), 0);
+    ASSERT_EQ(reactor.wait(), SW_OK);
+    ASSERT_EQ(reactor.get_socket(original.fd), &replacement);
+    ON_SCOPE_EXIT {
+        close(replacement.fd);
+    };
+    ASSERT_EQ(pipe.write("x", 1), 1);
+    ASSERT_EQ(reactor.wait(), SW_OK);
+    EXPECT_TRUE(replacement.removed);
+    EXPECT_EQ(reactor.get_event_num(), 0);
+}
+
 struct PollSocketState {
     network::Socket *sockets[2];
     network::Socket *dispatched_socket = nullptr;

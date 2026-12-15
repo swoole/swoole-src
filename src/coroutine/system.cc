@@ -392,7 +392,9 @@ static inline void socket_poll_clean(const CoroPollTask *task) {
         if (!socket) {
             continue;
         }
-        swoole_event_del(socket);
+        if (!socket->removed) {
+            swoole_event_del(socket);
+        }
         socket->move_fd();
         socket->free();
         fd.second.socket = nullptr;
@@ -663,6 +665,9 @@ int System::wait_event(swSocketFd fd, int events, double timeout) {
         } else if (waiter.revents == 0) {
             // An explicit resume is not a readiness notification.
             error = ECANCELED;
+        } else if (waiter.socket->removed && (waiter.revents & SW_EVENT_ERROR)) {
+            // poll removes invalid descriptors before the deferred resume, unlike a peer hangup.
+            error = EBADF;
         }
     }
     revents = waiter.revents;

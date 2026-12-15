@@ -200,6 +200,12 @@ static int event_writable_callback(Reactor *reactor, Event *event) {
 }
 
 static int event_error_callback(Reactor *reactor, Event *event) {
+#ifndef _WIN32
+    // A closed descriptor cannot be passed to the user's read or write callback.
+    if (reactor->type_ == Reactor::TYPE_POLL && fcntl(event->fd, F_GETFD) == -1 && errno == EBADF) {
+        return event_remove_socket(event->fd, true);
+    }
+#endif
     if (!(event->socket->events & SW_EVENT_ERROR)) {
         const auto type = (event->socket->events & SW_EVENT_READ) ? SW_EVENT_READ : SW_EVENT_WRITE;
         return reactor->get_handler(event->socket->fd_type, type)(reactor, event);

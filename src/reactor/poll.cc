@@ -25,6 +25,7 @@ class ReactorPoll final : public ReactorImpl {
     std::unique_ptr<Socket *[]> event_sockets_;
     int max_events_;
     int set_events() const;
+    void handle_invalid_fd(swSocketFd fd, Socket *socket);
 
   public:
     ReactorPoll(Reactor *_reactor, int max_events);
@@ -143,6 +144,21 @@ int ReactorPoll::del(Socket *socket) {
     return SW_OK;
 }
 
+void ReactorPoll::handle_invalid_fd(swSocketFd fd, Socket *socket) {
+    if (reactor_->get_socket(fd) != socket) {
+        return;
+    }
+
+    socket->event_hup = 1;
+    Event event{fd, static_cast<int16_t>(reactor_->id), socket->fd_type, socket};
+    reactor_->trigger_close_event(&event);
+
+    // POLLNVAL persists until removal. The handler may have registered another socket on this fd.
+    if (reactor_->get_socket(fd) == socket) {
+        del(socket);
+    }
+}
+
 int ReactorPoll::wait() {
     Event event;
     ReactorHandler handler;
@@ -171,6 +187,10 @@ int ReactorPoll::wait() {
         } else {
             for (int i = 0; i < event_num; i++) {
                 if (events_[i].revents == 0) {
+                    continue;
+                }
+                if (sw_unlikely(events_[i].revents & POLLNVAL)) {
+                    handle_invalid_fd(events_[i].fd, event_sockets_[i]);
                     continue;
                 }
 
