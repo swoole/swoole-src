@@ -127,9 +127,15 @@ foreach ([SWOOLE_BASE => 'Asia/Shanghai', SWOOLE_PROCESS => 'America/New_York'] 
                     Assert::same($fetch('/asset.txt', [], $method)['body'], 'DYNAMIC');
                 }
             }
-            // Read the raw transport to prove completion, not just a Connection header.
-            foreach ([['HEAD', '/missing.txt', ''], ['HEAD', '/listing/', ''],
-                      ['GET', '/asset.txt', 'If-None-Match: *' . "\r\n"]] as [$method, $path, $headers]) {
+            // Preserve empty fields and their order on the wire, then read until EOF.
+            foreach ([
+                ['HEAD', '/missing.txt', '', 404, ''],
+                ['HEAD', '/listing/', '', 200, ''],
+                ['GET', '/asset.txt', "If-None-Match: *\r\n", 304, ''],
+                ['GET', '/asset.txt', "If-Match:\r\nX-Test: value\r\n", 200, '0123456789'],
+                ['GET', '/asset.txt', "If-None-Match:\r\nIf-Modified-Since: {$date}\r\n", 304, ''],
+                ['GET', '/asset.txt', "If-Range: \t\r\nRange: bytes=0-1\r\n", 206, '01'],
+            ] as [$method, $path, $headers, $status, $expectedBody]) {
                 $socket = new Swoole\Coroutine\Client(SWOOLE_SOCK_TCP);
                 Assert::true($socket->connect('127.0.0.1', $pm->getFreePort(), 3));
                 $socket->send("{$method} {$path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{$headers}\r\n");
@@ -141,7 +147,9 @@ foreach ([SWOOLE_BASE => 'Asia/Shanghai', SWOOLE_PROCESS => 'America/New_York'] 
                     }
                     $raw .= $chunk;
                 }
-                Assert::same(explode("\r\n\r\n", $raw, 2)[1], '');
+                [$head, $body] = explode("\r\n\r\n", $raw, 2);
+                Assert::true(str_starts_with($head, "HTTP/1.1 {$status} "));
+                Assert::same($body, $expectedBody);
                 $socket->close();
             }
         });

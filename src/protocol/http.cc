@@ -1377,7 +1377,10 @@ std::string Request::get_header(const char *name) const {
             i++;
             break;
         case 1:
-            if (!isspace(*p)) {
+            if (*p == '\r' || *p == '\n') {
+                return {};
+            }
+            if (*p != ' ' && *p != '\t') {
                 buffer = p;
                 state = 2;
             }
