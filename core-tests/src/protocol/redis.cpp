@@ -315,7 +315,44 @@ TEST_F(RedisProtocolTest, reuses_request_after_complete_packet) {
         ASSERT_EQ(packets.size(), i + 1);
         EXPECT_EQ(packets.back(), packet);
         EXPECT_EQ(buffer.length, 0u);
+        EXPECT_EQ(conn.object, nullptr);
     }
+}
+
+TEST_F(RedisProtocolTest, bytewise_arguments_survive_growth_and_pause_before_next_command) {
+    const std::string packet = std::string("*5\r\n$4\r\nECHO\r\n$-1\r\n:-42\r\n$0\r\n\r\n$12\r\n") +
+                               std::string("ab\0cd\r\nefghi", 12) + "\r\n";
+    const std::string next = "*1\r\n$4\r\nPING\r\n";
+    for (size_t i = 0; i + 1 < packet.size(); i++) {
+        send(packet.substr(i, 1));
+        ASSERT_EQ(receive(), SW_OK);
+        ASSERT_TRUE(packets.empty());
+    }
+    pause_on_package = true;
+    send(packet.substr(packet.size() - 1) + next);
+    ASSERT_EQ(receive(), SW_OK);
+    ASSERT_EQ(packets, std::vector<std::string>{packet});
+    ASSERT_TRUE(socket.skip_recv);
+    EXPECT_EQ(buffer.to_std_string(), next);
+
+    pause_on_package = false;
+    conn.recv_paused = false;
+    ASSERT_EQ(receive(), SW_OK);
+    EXPECT_EQ(packets, (std::vector<std::string>{packet, next}));
+    EXPECT_EQ(buffer.length, 0u);
+}
+
+TEST_F(RedisProtocolTest, fragmented_bulk_validates_terminator_after_compaction) {
+    const std::string first = "*1\r\n$4\r\nPING\r\n";
+    buffer.reserve(256);
+    send(first + "*2\r\n$3\r\nGET\r\n$3\r\nk");
+    ASSERT_EQ(receive(), SW_OK);
+    ASSERT_EQ(packets, std::vector<std::string>{first});
+    send("ey\r");
+    ASSERT_EQ(receive(), SW_OK);
+    send("x" + first);
+    EXPECT_EQ(receive(), SW_ERR);
+    EXPECT_EQ(packets, std::vector<std::string>{first});
 }
 
 TEST_F(RedisProtocolTest, fragmented_bulk_waits_for_final_crlf) {
