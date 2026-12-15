@@ -264,8 +264,10 @@ TEST(dns, ipv6_server_lookup) {
         };
 
         const std::vector<std::string> expected{"192.0.2.10"};
-        Coroutine::create(reply);
-        EXPECT_EQ(swoole::coroutine::dns_lookup_impl_with_socket("resolver.test", AF_INET, 1), expected);
+        for (const char *domain : {"resolver.test", "resolver.test."}) {
+            Coroutine::create(reply);
+            ASSERT_EQ(swoole::coroutine::dns_lookup_impl_with_socket(domain, AF_INET, 1), expected);
+        }
 #if defined(SW_USE_CARES) && ARES_VERSION >= 0x010b00
         Coroutine::create(reply);
         EXPECT_EQ(swoole::coroutine::dns_lookup_impl_with_cares("resolver.test", AF_INET, 1), expected);
@@ -345,7 +347,7 @@ TEST(dns, getaddrinfo_result_limit) {
     ASSERT_EQ(req.results.size(), static_cast<size_t>(req.count));
 }
 
-TEST(dns, lookup_with_too_long_label) {
+TEST(dns, lookup_with_invalid_domain) {
     auto ori_dns_server = SwooleG.dns_server;
     ON_SCOPE_EXIT {
         SwooleG.dns_server = ori_dns_server;
@@ -354,9 +356,16 @@ TEST(dns, lookup_with_too_long_label) {
     SwooleG.dns_server.host = "127.0.0.1";
     SwooleG.dns_server.port = get_random_port();
 
-    auto result = swoole::coroutine::dns_lookup_impl_with_socket((std::string(64, 'a') + ".com").c_str(), AF_INET, 1);
-    ASSERT_TRUE(result.empty());
-    ASSERT_EQ(swoole_get_last_error(), SW_ERROR_DNSLOOKUP_RESOLVE_FAILED);
+    const std::string label(63, 'a');
+    const std::string too_long = label + "." + label + "." + label + "." + std::string(62, 'b');
+    const std::string invalid_domains[] = {
+        "", ".", ".test", "example..test", "example.test..", label + "a.com", too_long, too_long + "."};
+    for (const auto &domain : invalid_domains) {
+        SCOPED_TRACE(domain);
+        auto result = swoole::coroutine::dns_lookup_impl_with_socket(domain.c_str(), AF_INET, 1);
+        EXPECT_TRUE(result.empty());
+        EXPECT_EQ(swoole_get_last_error(), SW_ERROR_DNSLOOKUP_RESOLVE_FAILED);
+    }
 }
 
 TEST(dns, lookup_with_malformed_response) {

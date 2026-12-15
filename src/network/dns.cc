@@ -256,7 +256,7 @@ struct Q_FLAGS {
     uint16_t qclass;
 };
 
-static int domain_encode(const char *src, int n, char *dest, size_t dest_len);
+static int domain_encode(const char *src, char *dest, size_t dest_len);
 static bool dns_skip_name(const char *packet, size_t packet_len, size_t offset, size_t *consumed);
 static bool dns_read_uint16(const char *packet, size_t packet_len, size_t offset, uint16_t *value);
 static std::string parse_ip_address(const void *vaddr, int type);
@@ -373,8 +373,7 @@ std::vector<std::string> dns_lookup_impl_with_socket(const char *domain, int fam
 
     char *_domain_name = &packet[steps];
 
-    const int len = strlen(domain);
-    int domain_name_len = domain_encode(domain, len, _domain_name, sizeof(packet) - steps);
+    int domain_name_len = domain_encode(domain, _domain_name, sizeof(packet) - steps);
     if (domain_name_len < 0) {
         swoole_warning("invalid domain[%s]", domain);
         swoole_set_last_error(SW_ERROR_DNSLOOKUP_RESOLVE_FAILED);
@@ -575,14 +574,18 @@ static bool dns_skip_name(const char *packet, size_t packet_len, size_t offset, 
  * The function converts the dot-based hostname into the DNS format
  * (i.e. www.apple.com into 3www5apple3com0)
  */
-static int domain_encode(const char *src, int n, char *dest, size_t dest_len) {
-    if (sw_unlikely(n <= 0 || src[n] == '.' || static_cast<size_t>(n) > 253)) {
+static int domain_encode(const char *src, char *dest, size_t dest_len) {
+    size_t src_len = strlen(src);
+    // The terminating zero below already encodes the root label.
+    if (src_len > 0 && src[src_len - 1] == '.') {
+        src_len--;
+    }
+    if (sw_unlikely(src_len == 0 || src_len > 253)) {
         return SW_ERR;
     }
 
     size_t dest_pos = 0;
     size_t label_start = 0;
-    const size_t src_len = n;
 
     for (size_t i = 0; i <= src_len; i++) {
         if (i != src_len && src[i] != '.') {
