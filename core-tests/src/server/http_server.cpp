@@ -866,7 +866,9 @@ TEST(http_server, wrapper_empty_response_keep_alive) {
             ctx.end("OK");
             return;
         }
-        if (ctx.request_path == "/explicit") {
+        if (ctx.request_path == "/header") {
+            ctx.setHeader("X-Test", ctx.query_string);
+        } else if (ctx.request_path == "/explicit") {
             ctx.setHeader("content-length", "0");
         } else if (ctx.request_path == "/204") {
             ctx.setStatusCode(SW_HTTP_NO_CONTENT);
@@ -908,6 +910,11 @@ TEST(http_server, wrapper_empty_response_keep_alive) {
                 return response;
             };
             ASSERT_EQ(request("GET /empty"), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            for (size_t line_size : {1023, 1024, 4096}) {
+                const std::string value(line_size - (sizeof("X-Test: \r\n") - 1), 'x');
+                EXPECT_EQ(request("GET /header?" + value),
+                          "HTTP/1.1 200 OK\r\nX-Test: " + value + "\r\nContent-Length: 0\r\n\r\n");
+            }
             EXPECT_EQ(request("GET /body", 2), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
             EXPECT_EQ(request("GET /explicit"), "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
             EXPECT_EQ(request("HEAD /empty"), "HTTP/1.1 200 OK\r\n\r\n");

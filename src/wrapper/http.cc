@@ -409,7 +409,6 @@ bool Context::end(const char *data, size_t length) {
     bool add_length = has_content && (!head || length > 0);
     const bool send_body = has_content && !head && length > 0;
 
-    char buf[1024];
     sw_tg_buffer()->clear();
     sw_tg_buffer()->append(SW_STRL("HTTP/1.1 "));
     sw_tg_buffer()->append(get_status_message(response.code));
@@ -423,8 +422,7 @@ bool Context::end(const char *data, size_t length) {
         } else if (SW_STRCASEEQ(iter.first.data(), iter.first.size(), "Transfer-Encoding")) {
             add_length = false;
         }
-        size_t n = sw_snprintf(buf, sizeof(buf), "%s: %s\r\n", iter.first.c_str(), iter.second.c_str());
-        sw_tg_buffer()->append(buf, n);
+        sw_tg_buffer()->append({iter.first, ": ", iter.second, "\r\n"});
     }
     if (add_length) {
         sw_tg_buffer()->append_format("Content-Length: %zu\r\n", length);
