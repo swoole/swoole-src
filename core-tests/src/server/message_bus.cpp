@@ -65,6 +65,115 @@ TEST(message_bus, release_pipe_sockets) {
     message_bus.release_pipe_sockets();
 }
 
+TEST(message_bus, generate_one_id_per_write) {
+    for (bool always_chunked : {false, true}) {
+        UnixSocket pipe(true, SOCK_DGRAM);
+        ASSERT_TRUE(pipe.ready());
+        MessageBus bus;
+        constexpr uint32_t capacity = 128;
+        bus.set_buffer_size(sizeof(DataHead) + capacity);
+        bus.alloc_buffer();
+        if (always_chunked) {
+            bus.set_always_chunked_transfer();
+        }
+        uint64_t next_id = 0;
+        bus.set_id_generator([&next_id]() { return next_id++; });
+
+        for (uint32_t length : {0u, capacity, capacity + 1, 3 * capacity, 1u}) {
+            const auto before = next_id;
+            std::string payload(length, 'x');
+            SendData task{};
+            task.info.msg_id = 99;
+            task.info.len = length;
+            task.data = payload.data();
+            ASSERT_TRUE(bus.write(pipe.get_socket(true), &task));
+            ASSERT_EQ(next_id, before + 1);
+            ASSERT_GT(bus.read(pipe.get_socket(false)), 0);
+            ASSERT_EQ(bus.get_buffer()->info.msg_id, before);
+            auto packet = bus.get_packet();
+            ASSERT_EQ(std::string(packet.data, packet.length), payload);
+            bus.pop();
+            ASSERT_TRUE(bus.empty());
+        }
+    }
+}
+
+TEST(message_bus, single_chunk_between_fragments) {
+    for (auto read_packet : {&MessageBus::read, &MessageBus::read_with_buffer}) {
+        UnixSocket pipe(true, SOCK_DGRAM);
+        ASSERT_TRUE(pipe.ready());
+        auto sender = pipe.get_socket(true);
+        auto receiver = pipe.get_socket(false);
+        MessageBus bus;
+        constexpr size_t capacity = 128;
+        bus.set_buffer_size(sizeof(DataHead) + capacity);
+        bus.alloc_buffer();
+
+        EventData fragment{};
+        // Force an ID collision to verify that single packets leave pending fragments untouched.
+        bus.set_id_generator([]() { return 0u; });
+        fragment.info.msg_id = 0;
+        fragment.info.len = 6;
+        fragment.info.flags = SW_EVENT_DATA_CHUNK | SW_EVENT_DATA_BEGIN;
+        memcpy(fragment.data, "abc", 3);
+        constexpr ssize_t fragment_size = sizeof(DataHead) + 3;
+        ASSERT_EQ(sender->write(&fragment, fragment_size), fragment_size);
+
+        std::string payload(capacity, 'x');
+        SendData task{};
+        task.data = payload.data();
+        task.info.len = payload.size();
+        ASSERT_TRUE(bus.write(sender, &task));
+        ASSERT_GT((bus.*read_packet)(receiver), 0);
+        ASSERT_FALSE(bus.get_buffer()->is_chunked());
+        ASSERT_EQ(bus.move_packet(), nullptr);
+        bus.pop();
+        ASSERT_EQ(bus.count(), 1u);
+
+        bus.set_always_chunked_transfer();
+        ASSERT_TRUE(bus.write(sender, &task));
+        ASSERT_GT((bus.*read_packet)(receiver), 0);
+        ASSERT_EQ(bus.count(), 2u);
+        ASSERT_TRUE(bus.get_buffer()->is_single_chunk());
+        ASSERT_TRUE(bus.get_buffer()->info.flags & SW_EVENT_DATA_OBJ_PTR);
+        auto packet = bus.get_packet();
+        ASSERT_EQ(packet.length, capacity);
+        ASSERT_EQ(std::string(packet.data, packet.length), payload);
+        std::unique_ptr<char, decltype(sw_std_allocator()->free)> moved(bus.move_packet(), sw_std_allocator()->free);
+        ASSERT_EQ(moved.get(), packet.data);
+        ASSERT_EQ(bus.move_packet(), nullptr);
+        ASSERT_EQ(bus.count(), 2u);
+        bus.pop();
+        ASSERT_EQ(bus.count(), 1u);
+
+        fragment.info.flags = SW_EVENT_DATA_CHUNK | SW_EVENT_DATA_END;
+        memcpy(fragment.data, "def", 3);
+        ASSERT_EQ(sender->write(&fragment, fragment_size), fragment_size);
+        ASSERT_GT((bus.*read_packet)(receiver), 0);
+        packet = bus.get_packet();
+        ASSERT_EQ(std::string(packet.data, packet.length), "abcdef");
+        bus.pop();
+        ASSERT_TRUE(bus.empty());
+
+        task.data = "y";
+        task.info.len = 1;
+        ASSERT_TRUE(bus.write(sender, &task));
+        ASSERT_GT((bus.*read_packet)(receiver), 0);
+        ASSERT_EQ(bus.count(), 1u);
+        ASSERT_GT(bus.get_memory_size(), bus.get_buffer_size());
+        bus.pop();
+        ASSERT_TRUE(bus.empty());
+        ASSERT_EQ(bus.get_memory_size(), bus.get_buffer_size());
+
+        ASSERT_TRUE(bus.write(sender, &task));
+        ASSERT_GT((bus.*read_packet)(receiver), 0);
+        bus.clear();
+        ASSERT_TRUE(bus.empty());
+        ASSERT_EQ(bus.get_memory_size(), bus.get_buffer_size());
+        ASSERT_EQ(std::string(moved.get(), capacity), payload);
+    }
+}
+
 struct TestPacket {
     SessionId fd;
     std::string data;
@@ -105,11 +214,15 @@ struct TestMB {
         }
 
         auto packet = mb.get_packet();
+        if (mb.get_buffer()->is_chunked()) {
+            EXPECT_GE(mb.get_memory_size(), mb.get_buffer_size() + packet.length);
+        }
 
         q.push_back(TestPacket{
             mb.get_buffer()->info.fd,
             std::string(packet.data, packet.length),
         });
+        mb.pop();
 
         if (q.size() == 5) {
             swoole_event_del(ev->socket);
@@ -220,7 +333,8 @@ TEST(message_bus, read_with_buffer) {
     MB_ASSERT(2);
     MB_ASSERT(3);
 
-    ASSERT_GT(tmb.mb.get_memory_size(), 1024 * 1024 * 2);
+    ASSERT_TRUE(tmb.mb.empty());
+    ASSERT_EQ(tmb.mb.get_memory_size(), tmb.mb.get_buffer_size());
 
     auto r4 = tmb.q.at(3);
     ASSERT_EQ(r4.fd, 4);

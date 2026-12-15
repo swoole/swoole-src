@@ -64,6 +64,16 @@ void MessageBus::pass(const SendData *task) const {
 }
 
 char *MessageBus::move_packet() {
+    // Unchunked datagrams have no detachable payload, even if a pending message has ID zero.
+    if (!buffer_->is_chunked()) {
+        return nullptr;
+    }
+    if (buffer_->is_single_chunk()) {
+        // The caller now owns the allocation. Leave the wrapper in place until pop() resets it.
+        char *data = single_packet_.str;
+        single_packet_.str = nullptr;
+        return data;
+    }
     uint64_t msg_id = buffer_->info.msg_id;
     auto iter = packet_pool_.find(msg_id);
     if (iter != packet_pool_.end()) {
@@ -77,6 +87,12 @@ char *MessageBus::move_packet() {
 }
 
 String *MessageBus::get_packet_buffer() {
+    if (buffer_->is_single_chunk()) {
+        // No later chunk needs to find this packet. Skip the map and shared_ptr allocation
+        // while keeping readv() able to read directly into the transferable payload.
+        single_packet_ = String(buffer_->info.len, allocator_);
+        return &single_packet_;
+    }
     String *packet_buffer = nullptr;
 
     auto iter = packet_pool_.find(buffer_->info.msg_id);
@@ -381,7 +397,7 @@ bool MessageBus::write(Socket *sock, SendData *resp) const {
 }
 
 size_t MessageBus::get_memory_size() const {
-    size_t size = buffer_size_;
+    size_t size = buffer_size_ + single_packet_.size;
     for (auto &p : packet_pool_) {
         size += p.second->size;
     }
@@ -418,7 +434,7 @@ void MessageBus::release_pipe_sockets() {
 
 MessageBus::~MessageBus() {
     // These allocations belong to the bus, independently of any PHP request or worker generation.
-    // Zend-backed packet_pool_ entries must already have been cleared before their request heap is destroyed.
+    // Zend-backed payloads must already have been cleared before their request heap is destroyed.
     release_pipe_sockets();
     free_buffer();
 }
