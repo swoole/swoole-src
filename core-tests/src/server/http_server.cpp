@@ -859,6 +859,75 @@ TEST(http_server, node_websocket_client_2) {
     unlink(TEST_LOG_FILE);
 }
 
+TEST(http_server, wrapper_empty_response_keep_alive) {
+    std::thread client_thread;
+    auto server = http_server::listen("127.0.0.1:0", [](Context &ctx) {
+        if (ctx.request_path == "/body") {
+            ctx.end("OK");
+            return;
+        }
+        if (ctx.request_path == "/explicit") {
+            ctx.setHeader("content-length", "0");
+        } else if (ctx.request_path == "/204") {
+            ctx.setStatusCode(SW_HTTP_NO_CONTENT);
+        } else if (ctx.request_path == "/304") {
+            ctx.setStatusCode(SW_HTTP_NOT_MODIFIED);
+        } else if (ctx.request_path == "/chunked") {
+            ctx.setHeader("transfer-encoding", "chunked");
+            ctx.end("0\r\n\r\n");
+            return;
+        }
+        ctx.end("");
+    });
+    ASSERT_NE(server, nullptr);
+    server->worker_num = 1;
+    server->onWorkerStart = [&client_thread](Server *server, Worker *) {
+        client_thread = std::thread([server]() {
+            swoole_signal_block_all();
+            ON_SCOPE_EXIT {
+                kill(server->get_master_pid(), SIGTERM);
+            };
+            SyncClient client(SW_SOCK_TCP);
+            ASSERT_TRUE(client.connect(TEST_HOST, server->get_primary_port()->port, 2));
+            auto request = [&](const std::string &line, size_t body_size = 0) {
+                const auto wire = line + " HTTP/1.1\r\nHost: localhost\r\n\r\n";
+                EXPECT_EQ(client.send(wire), wire.size());
+                std::string response;
+                char buf[256];
+                while (true) {
+                    auto n = client.recv(buf, sizeof(buf));
+                    if (n <= 0) {
+                        break;
+                    }
+                    response.append(buf, n);
+                    auto end = response.find("\r\n\r\n");
+                    if (end != std::string::npos && response.size() >= end + 4 + body_size) {
+                        break;
+                    }
+                }
+                return response;
+            };
+            ASSERT_EQ(request("GET /empty"), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            EXPECT_EQ(request("GET /body", 2), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
+            EXPECT_EQ(request("GET /explicit"), "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+            EXPECT_EQ(request("HEAD /empty"), "HTTP/1.1 200 OK\r\n\r\n");
+            EXPECT_EQ(request("HEAD /body"), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n");
+            EXPECT_EQ(request("GET /204"), "HTTP/1.1 204 No Content\r\n\r\n");
+            EXPECT_EQ(request("GET /304"), "HTTP/1.1 304 Not Modified\r\n\r\n");
+            EXPECT_EQ(request("GET /chunked", 5), "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n");
+            const std::string close_request = "GET /empty HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            ASSERT_EQ(client.send(close_request), close_request.size());
+            char buf[128];
+            const auto n = client.recv(buf, sizeof(buf), MSG_WAITALL);
+            ASSERT_GT(n, 0);
+            EXPECT_EQ(std::string(buf, n), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            EXPECT_EQ(client.recv(buf, sizeof(buf)), 0);
+        });
+    };
+    server->start();
+    client_thread.join();
+}
+
 TEST(http_server, parser1) {
     std::thread t;
     string file = test::get_root_path() + "/core-tests/fuzz/cases/req1.bin";

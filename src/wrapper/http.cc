@@ -401,24 +401,40 @@ static int http_request_message_complete(llhttp_t *p) {
 }
 
 bool Context::end(const char *data, size_t length) {
+    const bool head = impl && impl->parser.method == HTTP_HEAD;
+    const bool allow_length = response.code >= 200 && response.code != SW_HTTP_NO_CONTENT &&
+                              !(impl && impl->parser.method == HTTP_CONNECT && response.code < 300);
+    const bool has_content = allow_length && response.code != SW_HTTP_NOT_MODIFIED;
+    // An empty response still needs a boundary. HEAD and 304 may describe a different representation length.
+    bool add_length = has_content && (!head || length > 0);
+    const bool send_body = has_content && !head && length > 0;
+
     char buf[1024];
     sw_tg_buffer()->clear();
     sw_tg_buffer()->append(SW_STRL("HTTP/1.1 "));
     sw_tg_buffer()->append(get_status_message(response.code));
     sw_tg_buffer()->append(SW_STRL("\r\n"));
-    if (length > 0) {
-        response.headers["Content-Length"] = std::to_string(length);
-    }
-    for (auto &iter : response.headers) {
+    for (const auto &iter : response.headers) {
+        if (SW_STRCASEEQ(iter.first.data(), iter.first.size(), "Content-Length")) {
+            if (!allow_length || send_body) {
+                continue;
+            }
+            add_length = false;
+        } else if (SW_STRCASEEQ(iter.first.data(), iter.first.size(), "Transfer-Encoding")) {
+            add_length = false;
+        }
         size_t n = sw_snprintf(buf, sizeof(buf), "%s: %s\r\n", iter.first.c_str(), iter.second.c_str());
         sw_tg_buffer()->append(buf, n);
+    }
+    if (add_length) {
+        sw_tg_buffer()->append_format("Content-Length: %zu\r\n", length);
     }
     sw_tg_buffer()->append(SW_STRL("\r\n"));
     if (!server_->send(session_id_, sw_tg_buffer()->str, sw_tg_buffer()->length)) {
         swoole_warning("failed to send HTTP header");
         return false;
     }
-    if (length > 0 && !server_->send(session_id_, data, length)) {
+    if (send_body && !server_->send(session_id_, data, length)) {
         swoole_warning("failed to send HTTP body");
         return false;
     }
