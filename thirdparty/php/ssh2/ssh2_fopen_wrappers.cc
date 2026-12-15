@@ -679,6 +679,10 @@ static php_stream *php_ssh2_shell_open(LIBSSH2_SESSION *session,
 
                 zval_copy_ctor(&copyval);
                 convert_to_string(&copyval);
+                if (!php_ssh2_session_is_open(resource)) {
+                    zval_ptr_dtor_nogc(&copyval);
+                    return NULL;
+                }
 
                 if (libssh2_channel_setenv_ex(channel, key->val, key->len, Z_STRVAL(copyval), Z_STRLEN(copyval))) {
                     php_error_docref(
@@ -688,26 +692,35 @@ static php_stream *php_ssh2_shell_open(LIBSSH2_SESSION *session,
             } else {
                 php_error_docref(NULL, E_NOTICE, "Skipping numeric index in environment array");
             }
+            if (!php_ssh2_session_is_open(resource)) {
+                return NULL;
+            }
         } ZEND_HASH_FOREACH_END();
     }
 
     if (type == PHP_SSH2_TERM_UNIT_CHARS) {
         if (libssh2_channel_request_pty_ex(channel, term, term_len, NULL, 0, width, height, 0, 0)) {
             php_error_docref(NULL, E_WARNING, "Failed allocating %s pty at %ldx%ld characters", term, width, height);
-            ssh2_release_channel(session, channel);
+            if (php_ssh2_session_is_open(resource)) {
+                ssh2_release_channel(session, channel);
+            }
             return NULL;
         }
     } else {
         if (libssh2_channel_request_pty_ex(channel, term, term_len, NULL, 0, 0, 0, width, height)) {
             php_error_docref(NULL, E_WARNING, "Failed allocating %s pty at %ldx%ld pixels", term, width, height);
-            ssh2_release_channel(session, channel);
+            if (php_ssh2_session_is_open(resource)) {
+                ssh2_release_channel(session, channel);
+            }
             return NULL;
         }
     }
 
     if (libssh2_channel_shell(channel)) {
         php_error_docref(NULL, E_WARNING, "Unable to request shell from remote host");
-        ssh2_release_channel(session, channel);
+        if (php_ssh2_session_is_open(resource)) {
+            ssh2_release_channel(session, channel);
+        }
         return NULL;
     }
 
@@ -929,6 +942,10 @@ static php_stream *php_ssh2_exec_command(LIBSSH2_SESSION *session,
 
                 zval_copy_ctor(&copyval);
                 convert_to_string(&copyval);
+                if (!php_ssh2_session_is_open(rsrc)) {
+                    zval_ptr_dtor_nogc(&copyval);
+                    return NULL;
+                }
                 if (libssh2_channel_setenv_ex(channel, key->val, key->len, Z_STRVAL(copyval), Z_STRLEN(copyval))) {
                     php_error_docref(
                         NULL, E_WARNING, "Failed setting environment variable %s on remote end", ZSTR_VAL(key));
@@ -936,6 +953,9 @@ static php_stream *php_ssh2_exec_command(LIBSSH2_SESSION *session,
                 zval_ptr_dtor_nogc(&copyval);
             } else {
                 php_error_docref(NULL, E_NOTICE, "Skipping numeric index in environment array");
+            }
+            if (!php_ssh2_session_is_open(rsrc)) {
+                return NULL;
             }
         } ZEND_HASH_FOREACH_END();
     }
@@ -945,13 +965,17 @@ static php_stream *php_ssh2_exec_command(LIBSSH2_SESSION *session,
             if (libssh2_channel_request_pty_ex(channel, term, term_len, NULL, 0, width, height, 0, 0)) {
                 php_error_docref(
                     NULL, E_WARNING, "Failed allocating %s pty at %ldx%ld characters", term, width, height);
-                ssh2_release_channel(session, channel);
+                if (php_ssh2_session_is_open(rsrc)) {
+                    ssh2_release_channel(session, channel);
+                }
                 return NULL;
             }
         } else {
             if (libssh2_channel_request_pty_ex(channel, term, term_len, NULL, 0, 0, 0, width, height)) {
                 php_error_docref(NULL, E_WARNING, "Failed allocating %s pty at %ldx%ld pixels", term, width, height);
-                ssh2_release_channel(session, channel);
+                if (php_ssh2_session_is_open(rsrc)) {
+                    ssh2_release_channel(session, channel);
+                }
                 return NULL;
             }
         }
@@ -959,7 +983,9 @@ static php_stream *php_ssh2_exec_command(LIBSSH2_SESSION *session,
 
     if (libssh2_channel_exec(channel, command)) {
         php_error_docref(NULL, E_WARNING, "Unable to request command execution on remote host");
-        ssh2_release_channel(session, channel);
+        if (php_ssh2_session_is_open(rsrc)) {
+            ssh2_release_channel(session, channel);
+        }
         return NULL;
     }
 
@@ -1127,9 +1153,13 @@ static php_stream *php_ssh2_scp_xfer(LIBSSH2_SESSION *session, zend_resource *rs
 #endif
     channel = libssh2_scp_recv(session, filename, NULL);
     if (!channel) {
-        char *error;
-        libssh2_session_last_error(session, &error, NULL, 0);
-        php_error_docref(NULL, E_WARNING, "Unable to request a channel from remote host: %s", error);
+        if (php_ssh2_session_is_open(rsrc)) {
+            char *error;
+            libssh2_session_last_error(session, &error, NULL, 0);
+            php_error_docref(NULL, E_WARNING, "Unable to request a channel from remote host: %s", error);
+        } else {
+            php_error_docref(NULL, E_WARNING, "Unable to request a channel from remote host");
+        }
         return NULL;
     }
 
