@@ -139,6 +139,38 @@ static PGresult *swoole_pgsql_get_result(PGconn *conn) {
     return nullptr;
 }
 
+// PQexec() ends a COPY the caller abandoned and drops unread results before it starts the next
+// command. PQsend*() refuse instead ("another command is already in progress"), which would leave
+// the connection unusable after a COPY that failed half way.
+static void swoole_pgsql_exec_start(PGconn *conn) {
+    if (PQtransactionStatus(conn) != PQTRANS_ACTIVE) {
+        return;
+    }
+    PGresult *result;
+    // A busy connection belongs to a command that is still running: leave it to fail as before.
+    while (!PQisBusy(conn) && (result = PQgetResult(conn))) {
+        ExecStatusType status = PQresultStatus(result);
+        PQclear(result);
+        if (status == PGRES_COPY_IN) {
+            if (swoole_pgsql_put_copy_end(conn, "COPY terminated by new PQexec") < 0) {
+                return;
+            }
+        } else if (status == PGRES_COPY_OUT || status == PGRES_COPY_BOTH) {
+            char *buffer;
+            int length;
+            while ((length = swoole_pgsql_get_copy_data(conn, &buffer, 0)) > 0) {
+                PQfreemem(buffer);
+            }
+            if (length != -1) {
+                return;
+            }
+        }
+        if (!swoole_pgsql_blocking && !swoole_pgsql_wait_result(conn)) {
+            return;
+        }
+    }
+}
+
 static PGresult *swoole_pgsql_get_result_after_send(PGconn *conn, int send_ret) {
     if (send_ret == 0) {
         return nullptr;
@@ -235,6 +267,7 @@ PGconn *swoole_pgsql_connectdb(const char *conninfo) {
 PGresult *swoole_pgsql_prepare(
     PGconn *conn, const char *stmt_name, const char *query, int n_params, const Oid *param_types) {
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendPrepare(conn=%p, stmt_name='%s')", conn, stmt_name);
+    swoole_pgsql_exec_start(conn);
     return swoole_pgsql_get_result_after_send(conn, PQsendPrepare(conn, stmt_name, query, n_params, param_types));
 }
 
@@ -246,6 +279,7 @@ PGresult *swoole_pgsql_exec_prepared(PGconn *conn,
                                      const int *param_formats,
                                      int result_format) {
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQueryPrepared(conn=%p, stmt_name='%s')", conn, stmt_name);
+    swoole_pgsql_exec_start(conn);
     return swoole_pgsql_get_result_after_send(
         conn,
         PQsendQueryPrepared(conn, stmt_name, n_params, param_values, param_lengths, param_formats, result_format));
@@ -253,6 +287,7 @@ PGresult *swoole_pgsql_exec_prepared(PGconn *conn,
 
 PGresult *swoole_pgsql_exec(PGconn *conn, const char *query) {
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQuery(conn=%p, query='%s')", conn, query);
+    swoole_pgsql_exec_start(conn);
     return swoole_pgsql_get_result_after_send(conn, PQsendQuery(conn, query));
 }
 
@@ -265,6 +300,7 @@ PGresult *swoole_pgsql_exec_params(PGconn *conn,
                                    const int *param_formats,
                                    int result_format) {
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQueryParams(conn=%p, command='%s')", conn, command);
+    swoole_pgsql_exec_start(conn);
     return swoole_pgsql_get_result_after_send(
         conn,
         PQsendQueryParams(
