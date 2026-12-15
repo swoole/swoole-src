@@ -1294,7 +1294,9 @@ class Server {
     /* buffer output/input setting*/
     uint32_t output_buffer_size = UINT_MAX;
     uint32_t input_buffer_size = SW_INPUT_BUFFER_SIZE;
-    uint32_t max_queued_bytes = 0;
+    // PROCESS mode: bytes one connection may have queued for a worker before its reads are paused.
+    // Unbounded (0) lets a peer that sends faster than the worker consumes grow the master's memory.
+    uint32_t max_queued_bytes = SW_SOCKET_BUFFER_SIZE;
 
     /**
      * the master process and worker process communicate using unix socket dgram.

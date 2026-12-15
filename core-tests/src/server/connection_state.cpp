@@ -217,6 +217,12 @@ class CertificateFile : public ConnectionState {
 };
 }  // namespace
 
+TEST(server, receive_queue_of_a_connection_is_bounded_by_default) {
+    // 0 means unlimited: a peer faster than the worker would grow the master's dispatch queue without bound.
+    Server serv(Server::MODE_PROCESS);
+    EXPECT_EQ(serv.max_queued_bytes, static_cast<uint32_t>(SW_SOCKET_BUFFER_SIZE));
+}
+
 TEST(server, sendwait_rejects_thread_mode_before_accessing_connections) {
     Server server(Server::MODE_THREAD);
     // A rejected mode must not inspect the connection table, even before it has been allocated.
