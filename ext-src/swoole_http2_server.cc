@@ -452,9 +452,27 @@ void Http2Session::notify_flow_control_waiters() {
     });
 }
 
+static void http2_server_close_if_drained(Http2Session *session) {
+    if (!session->shutting_down || !session->streams.empty() || session->terminating) {
+        return;
+    }
+    auto ctx = session->default_ctx;
+    if (ctx->is_co_socket() && session->reader_cid == Coroutine::get_current_cid()) {
+        // The reader may have queued the final response or RST_STREAM. Flush it before closing.
+        session->reader_cid = 0;
+        Http2WriteLock lock;
+        lock.lock(ctx->get_co_socket(), session->shared_from_this());
+    }
+    if (!session->terminating) {
+        session->terminating = true;
+        ctx->close(ctx);
+    }
+}
+
 bool Http2Session::remove_stream(uint32_t stream_id) {
     if (auto stream = take_stream(stream_id)) {
         notify_flow_control_waiters();
+        http2_server_close_if_drained(this);
         return true;
     }
     return false;
@@ -1099,6 +1117,8 @@ bool swoole_http2_server_goaway(HttpContext *ctx, zend_long error_code, zend_str
     bool rv = ctx->send(ctx, frame.get(), length);
     if (rv) {
         client->shutting_down = true;
+        // Sending GOAWAY can yield while the peer resets the last stream.
+        http2_server_close_if_drained(client.get());
     }
     return rv;
 }
@@ -1734,16 +1754,6 @@ static bool http2_server_respond(HttpContext *ctx, const String *body, const Htt
         ctx->close(ctx);
     }
 
-    if (client->shutting_down && client->streams.empty()) {
-        if (ctx->is_co_socket() && client->reader_cid == Coroutine::get_current_cid()) {
-            // The receive loop queued this response. It stops reading here, so it can wait to send it first.
-            client->reader_cid = 0;
-            Http2WriteLock lock;
-            lock.lock(ctx->get_co_socket(), client);
-        }
-        ctx->close(ctx);
-    }
-
     return !error;
 }
 
@@ -1864,9 +1874,6 @@ static bool http2_server_send_range_file(HttpContext *ctx,
         // Only the local file failed, so the connection stays open for its other streams
         if (read_failed && stream->reset(SW_HTTP2_ERROR_INTERNAL_ERROR, client, operation)) {
             client->remove_stream(ctx->stream_id);
-            if (client->shutting_down && client->streams.empty()) {
-                ctx->close(ctx);
-            }
         } else if (!client->terminating && client->get_stream(ctx->stream_id)) {
             ctx->close(ctx);
         }
@@ -1983,9 +1990,6 @@ bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, off_t of
         // Only the local file failed, so the connection stays open for its other streams
         if (read_failed && stream->reset(SW_HTTP2_ERROR_INTERNAL_ERROR, client, operation)) {
             client->remove_stream(stream->id);
-            if (client->shutting_down && client->streams.empty()) {
-                ctx->close(ctx);
-            }
         } else if (!client->terminating && client->get_stream(stream->id)) {
             ctx->close(ctx);
         }
@@ -2776,6 +2780,7 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
                 }
             }
             client->notify_flow_control_waiters();
+            http2_server_close_if_drained(client.get());
         }
         break;
     }
@@ -2843,7 +2848,6 @@ void php_swoole_http2_server_onClose(Server *serv, SessionId session_id) {
     auto session = iter->second;
     swoole_http2_server_session_free(session_id);
     // Header blocks waiting for the turn return now instead of at their deadline
-    session->terminating = true;
     if (session->write_lock) {
         session->write_lock->close();
     }
@@ -2862,6 +2866,7 @@ void swoole_http2_server_session_free(SessionId session_id) {
         return;
     }
     auto session = iter->second;
+    session->terminating = true;
     if (session->is_coro) {
         // A coroutine session borrows default_ctx from its request/response objects; an async session owns it.
         session->default_ctx = nullptr;
