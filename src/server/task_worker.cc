@@ -681,6 +681,15 @@ bool Server::MultiTask::unpack_results(const char *data, size_t length) const {
     return true;
 }
 
+// Shared by the waiting worker and the task workers. Writers serialize on the worker lock.
+struct TaskBatchResult {
+    sw_atomic_t finish_count;
+    char path[SW_TASK_TMP_PATH_SIZE];
+    sw_atomic_t error;
+};
+
+static_assert(sizeof(TaskBatchResult) <= sizeof(EventData::data), "task batch state must fit in the result slot");
+
 bool Server::task_sync(MultiTask &mtask, double timeout) {
     WorkerId worker_id = swoole_get_worker_id();
     uint64_t notify;
@@ -696,7 +705,6 @@ bool Server::task_sync(MultiTask &mtask, double timeout) {
     }
 
     std::string file_path = fp.get_path();
-    fp.close();
     TaskId batch_id = -1;
     ON_SCOPE_EXIT {
         do {
@@ -709,16 +717,18 @@ bool Server::task_sync(MultiTask &mtask, double timeout) {
         } while (0);
         // Invalidate the slot before unlinking: a late producer must not reopen this
         // batch's file or append its result to the following batch's file.
+        fp.close();
         unlink(file_path.c_str());
     };
 
-    auto finish_count = reinterpret_cast<sw_atomic_t *>(task_result->data);
+    auto *batch = reinterpret_cast<TaskBatchResult *>(task_result->data);
     do {
         std::lock_guard<Mutex> lock(*worker->lock);
         // Keep the slot inactive until the first task supplies its batch id.
         task_result->info = {};
-        *finish_count = 0;
-        swoole_strlcpy(task_result->data + 4, file_path.c_str(), SW_TASK_TMP_PATH_SIZE);
+        batch->finish_count = 0;
+        batch->error = 0;
+        swoole_strlcpy(batch->path, file_path.c_str(), sizeof(batch->path));
     } while (0);
 
     // clear history task
@@ -765,7 +775,7 @@ bool Server::task_sync(MultiTask &mtask, double timeout) {
     }
 
     double stated_at = microtime();
-    while (sw_atomic_load(finish_count) < n_task) {
+    while (sw_atomic_load_acquire(&batch->finish_count) < n_task && !sw_atomic_load_acquire(&batch->error)) {
         const int ret = pipe->read(&notify, sizeof(notify));
         if (ret <= 0) {
             break;
@@ -775,16 +785,40 @@ bool Server::task_sync(MultiTask &mtask, double timeout) {
         }
     }
 
-    std::shared_ptr<String> content;
+    int batch_error;
+    uint32_t completed;
     do {
         std::lock_guard<Mutex> lock(*worker->lock);
-        // Seal the batch while holding the producer's mutex, before taking a snapshot.
+        // Once sealed, no producer can append another record to this batch.
+        batch_error = batch->error;
+        completed = batch->finish_count;
         task_result->info = {};
-        // Let callers distinguish an empty (timed-out) batch from a failed result-file read.
-        swoole_set_last_error(0);
-        content = file_get_contents(file_path);
     } while (0);
 
+    if (sw_unlikely(batch_error)) {
+        // Only complete records can own temporary files. Never interpret a short trailing write.
+        off_t offset = 0;
+        EventData result;
+        for (uint32_t i = 0; i < completed; i++) {
+            if (fp.pread(&result.info, sizeof(result.info), offset) != sizeof(result.info) ||
+                result.info.len > sizeof(result.data)) {
+                break;
+            }
+            offset += sizeof(result.info);
+            if ((result.info.ext_flags & SW_TASK_TMPFILE) && result.info.len == sizeof(PacketTask) &&
+                fp.pread(result.data, sizeof(PacketTask), offset) == sizeof(PacketTask)) {
+                TaskResultChannel::discard(&result);
+            }
+            offset += result.info.len;
+        }
+        swoole_set_last_error(batch_error);
+        return false;
+    }
+
+    fp.close();
+    // Let callers distinguish an empty (timed-out) batch from a failed result-file read.
+    swoole_set_last_error(0);
+    auto content = file_get_contents(file_path);
     if (!content) {
         return false;
     }
@@ -1000,6 +1034,7 @@ bool Server::finish(const char *data, size_t data_len, int flags, const EventDat
         // Large results are written before taking the slot lock, so a waiter that timed out is not delayed by file I/O.
         EventData packed;
         bool discard_packed = false;
+        int batch_error = 0;
         auto slot_is_current = [&]() {
             std::lock_guard<Mutex> lock(*worker->lock);
             return result->info.type == SW_SERVER_EVENT_TASK && !(result->info.ext_flags & SW_TASK_WAITALL) &&
@@ -1030,24 +1065,32 @@ bool Server::finish(const char *data, size_t data_len, int flags, const EventDat
                                      source_worker_id);
                     return false;
                 }
-                auto *finish_count = reinterpret_cast<sw_atomic_t *>(result->data);
-                char *_tmpfile = result->data + 4;
-                File file(_tmpfile, O_APPEND | O_WRONLY);
-                if (file.ready()) {
-                    EventData buf;
-                    if (!TaskWorker_pack(&buf, data, data_len, get_task_id(current_task))) {
-                        swoole_warning("large task pack failed()");
-                        buf.info.len = 0;
+                auto *batch = reinterpret_cast<TaskBatchResult *>(result->data);
+                if (sw_unlikely(batch->error)) {
+                    swoole_set_last_error(batch->error);
+                    return false;
+                }
+                File file(batch->path, O_APPEND | O_WRONLY);
+                if (!file.ready()) {
+                    batch_error = errno;
+                } else if (!TaskWorker_pack(&packed, data, data_len, get_task_id(current_task))) {
+                    batch_error = errno ? errno : EIO;
+                } else {
+                    packed.info.ext_flags |= flags;
+                    packed.info.type = SW_SERVER_EVENT_FINISH;
+                    const size_t bytes = packed.size();
+                    swoole_trace_log(SW_TRACE_SERVER, "write %zu bytes to tmp file '%s'", bytes, batch->path);
+                    errno = 0;
+                    if (file.write_all(&packed, bytes) == bytes) {
+                        sw_atomic_fetch_add(&batch->finish_count, 1);
+                    } else {
+                        batch_error = errno ? errno : EIO;
+                        TaskResultChannel::discard(&packed);
                     }
-                    buf.info.ext_flags |= flags;
-                    buf.info.type = SW_SERVER_EVENT_FINISH;
-                    size_t bytes = buf.size();
-                    swoole_trace_log(SW_TRACE_SERVER, "write %zu bytes to tmp file '%s'", bytes, _tmpfile);
-
-                    if (file.write_all(&buf, bytes) != bytes) {
-                        swoole_sys_warning("write(%s, %ld) failed", _tmpfile, bytes);
-                    }
-                    sw_atomic_fetch_add(finish_count, 1);
+                }
+                if (sw_unlikely(batch_error)) {
+                    // Stop further appends and still notify the waiter through the ordinary pipe.
+                    sw_atomic_store_release(&batch->error, batch_error);
                 }
             } else {
                 if (result->info.type != SW_SERVER_EVENT_TASK || (result->info.ext_flags & SW_TASK_WAITALL) ||
@@ -1066,11 +1109,7 @@ bool Server::finish(const char *data, size_t data_len, int flags, const EventDat
         } while (0);
 
         if (discard_packed) {
-            if (packed.info.ext_flags & SW_TASK_TMPFILE) {
-                PacketTask pkg{};
-                memcpy(&pkg, packed.data, sizeof(pkg));
-                unlink(pkg.tmpfile);
-            }
+            TaskResultChannel::discard(&packed);
             return false;
         }
 
@@ -1083,6 +1122,10 @@ bool Server::finish(const char *data, size_t data_len, int flags, const EventDat
                 }
             }
             break;
+        }
+        if (sw_unlikely(batch_error)) {
+            swoole_set_last_error(batch_error);
+            return false;
         }
     }
     if (retval < 0) {
