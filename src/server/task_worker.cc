@@ -18,6 +18,8 @@
 #include "swoole_util.h"
 
 #include <dirent.h>
+#include <algorithm>
+#include <cmath>
 #include <deque>
 
 namespace swoole {
@@ -572,8 +574,62 @@ bool Server::task(EventData *_task, int *dst_worker_id, bool blocking) {
     return false;
 }
 
+namespace {
+class TaskWaiter {
+    using Clock = std::chrono::steady_clock;
+    Socket *socket_;
+    const double timeout_;
+    const Clock::time_point started_at_ = Clock::now();
+
+    // Partial results and late notifications share one deadline after dispatch.
+    int remaining_msec() const {
+        if (timeout_ <= 0) {
+            return -1;
+        }
+        const double elapsed = std::chrono::duration<double>(Clock::now() - started_at_).count();
+        const double remaining = timeout_ - elapsed;
+        // Round only once, at the poll boundary. Truncation can turn a short wait into a probe.
+        return remaining > 0 ? static_cast<int>(std::min<double>(std::ceil(remaining * 1000), INT_MAX)) : 0;
+    }
+
+  public:
+    TaskWaiter(Pipe *pipe, double timeout)
+        : socket_(pipe->get_socket(false)), timeout_(timeout == 0 ? Socket::default_read_timeout : timeout) {}
+
+    bool wait() const {
+        if (!socket_->nonblock && !socket_->set_nonblock()) {
+            swoole_set_last_error(sw_errno());
+            return false;
+        }
+        while (true) {
+            const int timeout_ms = remaining_msec();
+            if (timeout_ms == 0) {
+                swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
+                sw_set_errno(EAGAIN);
+                return false;
+            }
+            if (socket_->wait_event(timeout_ms, SW_EVENT_READ) < 0) {
+                if (timeout_ms == INT_MAX && swoole_get_last_error() == SW_ERROR_SOCKET_POLL_TIMEOUT) {
+                    continue;
+                }
+                return false;
+            }
+            uint64_t notify;
+            const auto n = socket_->read(&notify, sizeof(notify));
+            if (n >= 0) {
+                return n > 0;
+            }
+            const int error = sw_errno();
+            if (error != EINTR && socket_->catch_error(error) != SW_WAIT) {
+                swoole_set_last_error(error);
+                return false;
+            }
+        }
+    }
+};
+}  // namespace
+
 bool Server::task_sync(EventData *_task, int *dst_worker_id, double timeout) {
-    uint64_t notify;
     EventData *task_result = get_task_result();
     Worker *worker = get_worker(swoole_get_worker_id());
     Pipe *pipe = task_notify_pipes.at(swoole_get_worker_id()).get();
@@ -611,34 +667,19 @@ bool Server::task_sync(EventData *_task, int *dst_worker_id, double timeout) {
     };
 
     pipe->clean();
-    pipe->set_timeout(timeout);
 
     if (!task(_task, dst_worker_id, true)) {
         return false;
     }
 
-    const auto started_at = std::chrono::steady_clock::now();
-    SW_LOOP {
-        if (timeout > 0) {
-            // Spurious/late notifications share one monotonic wait budget.
-            const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started_at).count();
-            if (elapsed >= timeout) {
-                swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
-                sw_set_errno(EAGAIN);
-                break;
-            }
-            pipe->set_timeout(timeout - elapsed);
+    TaskWaiter waiter(pipe, timeout);
+    while (waiter.wait()) {
+        std::lock_guard<Mutex> lock(*worker->lock);
+        // A previous producer may notify after this wait has cleaned the pipe.
+        if (task_result->info.type == SW_SERVER_EVENT_FINISH && get_task_id(task_result) == task_id) {
+            handed_off = true;
+            return true;
         }
-        if (pipe->read(&notify, sizeof(notify)) > 0) {
-            std::lock_guard<Mutex> lock(*worker->lock);
-            if (task_result->info.type == SW_SERVER_EVENT_FINISH && get_task_id(task_result) == task_id) {
-                handed_off = true;
-                return true;
-            }
-            // A previous producer may notify after this wait has cleaned the pipe.
-            continue;
-        }
-        break;
     }
 
     return false;
@@ -725,7 +766,6 @@ static_assert(sizeof(TaskBatchResult) <= sizeof(EventData::data), "task batch st
 
 bool Server::task_sync(MultiTask &mtask, double timeout) {
     WorkerId worker_id = swoole_get_worker_id();
-    uint64_t notify;
     EventData *task_result = get_task_result();
     Pipe *pipe = task_notify_pipes.at(worker_id).get();
     Worker *worker = get_worker(worker_id);
@@ -803,17 +843,9 @@ bool Server::task_sync(MultiTask &mtask, double timeout) {
         return false;
     }
 
-    if (timeout > 0) {
-        pipe->set_timeout(timeout);
-    }
-
-    double stated_at = microtime();
+    TaskWaiter waiter(pipe, timeout);
     while (sw_atomic_load_acquire(&batch->finish_count) < n_task && !sw_atomic_load_acquire(&batch->error)) {
-        const int ret = pipe->read(&notify, sizeof(notify));
-        if (ret <= 0) {
-            break;
-        }
-        if (timeout > 0 && microtime() - stated_at > timeout) {
+        if (!waiter.wait()) {
             break;
         }
     }
