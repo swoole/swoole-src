@@ -20,6 +20,7 @@
 #ifdef _WIN32
 
 #include <algorithm>
+#include <chrono>
 #include <io.h>
 #include <fcntl.h>
 #ifdef realpath
@@ -1083,6 +1084,38 @@ int Iocp::close(swSocketFd fd) {
     return closesocket(fd);
 }
 
+// Unlike a data transfer, a poll owns all buffers used by the kernel. A canceled
+// waiter can return immediately and leave the completion packet to free them.
+struct IocpPollEvent final : IocpEvent {
+    afd::PollInfo info{};
+
+    explicit IocpPollEvent(const pollfd &pfd) : IocpEvent(SW_IOCP_CUSTOM, pfd.fd) {
+        ULONG events = afd::POLL_ERROR_EVENTS;
+        if (pfd.events & POLLRDNORM) {
+            events |= afd::POLL_RECEIVE | afd::POLL_ACCEPT | afd::POLL_DISCONNECT;
+        }
+        if (pfd.events & POLLRDBAND) {
+            events |= afd::POLL_RECEIVE_EXPEDITED;
+        }
+        if (pfd.events & POLLOUT) {
+            events |= afd::POLL_SEND;
+        }
+        afd::init_poll_info(&info, fd, events);
+        // Read and write waiters on the same socket can be owned by different coroutines.
+        info.exclusive = FALSE;
+        coroutine = Coroutine::get_current_safe();
+        callback = on_complete;
+    }
+
+    static void on_complete(IocpEvent *event, DWORD transferred, DWORD error) {
+        if (!event->orphaned) {
+            event->set_result(transferred, error);
+            event->coroutine->resume();
+        }
+        delete static_cast<IocpPollEvent *>(event);
+    }
+};
+
 int Iocp::poll(struct pollfd *fds, nfds_t nfds, int timeout) {
     if (nfds != 1) {
         errno = EINVAL;
@@ -1090,30 +1123,55 @@ int Iocp::poll(struct pollfd *fds, nfds_t nfds, int timeout) {
         return -1;
     }
 
-    const double timeout_sec = timeout > 0 ? static_cast<double>(timeout) / 1000 : timeout;
-    const double started = microtime();
+    using Clock = std::chrono::steady_clock;
+    const auto started = timeout > 0 ? Clock::now() : Clock::time_point{};
     while (true) {
-        fds[0].revents = 0;
-        // poll is a Windows compatibility macro for WSAPoll, including this method's name.
-        // Qualify the system API to avoid resolving to Iocp::WSAPoll recursively.
-        int retval = ::WSAPoll(fds, nfds, 0);
+        // Preserve Winsock revents and the immediate path. Recheck only after an AFD
+        // notification, as another consumer may have drained the socket in the meantime.
+        fds->revents = 0;
+        const int retval = ::WSAPoll(fds, nfds, 0);
         if (retval != 0 || timeout == 0) {
             if (retval < 0) {
                 set_socket_error(WSAGetLastError());
             }
             return retval;
         }
-        if (timeout > 0 && microtime() - started >= timeout_sec) {
-            return 0;
+        double remaining = -1;
+        if (timeout > 0) {
+            remaining = msec2sec(timeout) - std::chrono::duration<double>(Clock::now() - started).count();
+            if (remaining <= 0) {
+                return 0;
+            }
         }
-        // A timer wakeup continues polling. Co::cancel() and Socket::cancel()/close() must end it,
-        // including a bare resume that does not set the coroutine's cancellation flag.
-        auto *co = Coroutine::get_current_safe();
-        co->yield_ex(0.001);
-        if (sw_unlikely(!co->is_timedout())) {
+        auto *iocp = get_instance();
+        if (!iocp->associate(fds->fd)) {
+            return -1;
+        }
+        auto *event = new IocpPollEvent(*fds);
+        if (iocp->submit_poll(event, &event->info) != SW_OK) {
+            delete event;
+            return -1;
+        }
+        auto *co = event->coroutine;
+        co->yield_ex(remaining);
+        if (!event->completed) {
+            // Socket::cancel() and close() resume without setting a cancellation code.
+            cancel(event);
+            if (co->is_timedout()) {
+                return 0;
+            }
             errno = ECANCELED;
             swoole_set_last_error(errno);
             return -1;
+        }
+        if (event->error) {
+            errno = event->error;
+            swoole_set_last_error(errno);
+            return -1;
+        }
+        if (event->info.handles[0].status != 0) {
+            fds->revents = POLLERR;
+            return 1;
         }
     }
 }
