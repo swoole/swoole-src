@@ -847,25 +847,68 @@ TEST(uring_socket, send_all_timeout_budget) {
 }
 
 TEST(uring_socket, poll) {
-    coroutine::run([&](void *arg) {
-        int pairs[2];
+    coroutine::run([](void *) {
+        int pair[2];
+        ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        UringSocket sock(pair[0], SW_SOCK_UNIX_STREAM);
+        UringSocket peer(pair[1], SW_SOCK_UNIX_STREAM);
 
-        String wbuf;
-        wbuf.append_random_bytes(4 * 1024 * 1024, false);
-        socketpair(AF_UNIX, SOCK_STREAM, 0, pairs);
-
-        UringSocket sock(pairs[1], SW_SOCK_UNIX_STREAM);
-        sock.get_socket()->set_recv_buffer_size(65536);
-
-        bool rs;
-
-        rs = sock.poll(SW_EVENT_READ, 0.01);
-        ASSERT_FALSE(rs);
+        ASSERT_FALSE(sock.poll(SW_EVENT_READ, 0.01));
         ASSERT_EQ(sock.errCode, ETIMEDOUT);
+        ASSERT_FALSE(sock.has_bound());
 
-        TEST_WRITE(pairs[0], TEST_STR);
-        rs = sock.poll(SW_EVENT_READ, 0.01);
-        ASSERT_TRUE(rs);
+        ASSERT_EQ(peer.send("x", 1), 1);
+        ASSERT_TRUE(sock.poll(SW_EVENT_READ, 1));
+        EXPECT_FALSE(sock.has_bound());
+    });
+}
+
+TEST(uring_socket, poll_immediately_outside_coroutine) {
+    int pair[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    UringSocket sock(pair[0], SW_SOCK_UNIX_STREAM);
+    UringSocket peer(pair[1], SW_SOCK_UNIX_STREAM);
+
+    EXPECT_FALSE(sock.poll(SW_EVENT_READ, 0));
+    EXPECT_EQ(sock.errCode, ETIMEDOUT);
+    EXPECT_TRUE(sock.poll(SW_EVENT_WRITE, 0));
+    EXPECT_FALSE(sock.has_bound());
+}
+
+TEST(uring_socket, poll_cancel_and_close) {
+    coroutine::run([](void *) {
+        int pair[2];
+        ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        UringSocket sock(pair[0], SW_SOCK_UNIX_STREAM);
+        UringSocket peer(pair[1], SW_SOCK_UNIX_STREAM);
+        // Keep both directions pending until explicitly cancelled.
+        char buffer[4096] = {};
+        while (::send(pair[0], buffer, sizeof(buffer), MSG_DONTWAIT) > 0) {
+        }
+        ASSERT_EQ(errno, EAGAIN);
+
+        swoole::coroutine::ChannelImpl<int> finished(2);
+        for (auto event : {SW_EVENT_READ, SW_EVENT_WRITE}) {
+            const auto cid = Coroutine::create([&, event](void *) {
+                EXPECT_FALSE(sock.poll(event, 1));
+                EXPECT_EQ(sock.errCode, ECANCELED);
+                EXPECT_FALSE(sock.has_bound(event));
+                finished.push(event);
+            });
+            EXPECT_EQ(sock.get_bound_cid(event), cid);
+        }
+
+        EXPECT_TRUE(sock.cancel(SW_EVENT_READ));
+        int event;
+        ASSERT_TRUE(finished.pop(&event, 2));
+        EXPECT_EQ(event, SW_EVENT_READ);
+        EXPECT_TRUE(sock.has_bound(SW_EVENT_WRITE));
+
+        EXPECT_TRUE(sock.close());
+        EXPECT_EQ(finished.length(), 1);
+        ASSERT_TRUE(finished.pop(&event, 2));
+        EXPECT_EQ(event, SW_EVENT_WRITE);
+        EXPECT_FALSE(sock.has_bound());
     });
 }
 

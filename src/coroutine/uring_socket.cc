@@ -31,6 +31,9 @@ namespace swoole {
 namespace coroutine {
 
 UringSocket::IoBinding::IoBinding(UringSocket *socket, EventType mask) : owner(socket), events(mask) {
+    if (events == SW_EVENT_NULL) {
+        return;
+    }
     auto *co = Coroutine::get_current_safe();
     if (events & SW_EVENT_READ) {
         owner->read_co = co;
@@ -41,7 +44,9 @@ UringSocket::IoBinding::IoBinding(UringSocket *socket, EventType mask) : owner(s
 }
 
 UringSocket::IoBinding::~IoBinding() {
-    owner->clear_bound_co(events);
+    if (events != SW_EVENT_NULL) {
+        owner->clear_bound_co(events);
+    }
 }
 
 bool UringSocket::connect(const sockaddr *addr, socklen_t addrlen) {
@@ -334,7 +339,10 @@ bool UringSocket::poll(EventType _type, double timeout) {
     fds[0].fd = socket->get_fd();
     fds[0].revents = 0;
 
-    int rc = Iouring::poll(fds, 1, timeout > 0 ? timeout * 1000 : timeout);
+    const int timeout_ms = static_cast<int>(timeout > 0 ? timeout * 1000 : timeout);
+    // Immediate probes do not suspend and may run outside a coroutine.
+    IoBinding binding(this, timeout_ms == 0 ? SW_EVENT_NULL : _type);
+    int rc = Iouring::poll(fds, 1, timeout_ms);
     if (rc != 1) {
         set_err(rc == 0 ? ETIMEDOUT : errno);
         return false;
