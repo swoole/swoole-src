@@ -268,42 +268,20 @@ std::string get_ip_by_hosts(const std::string &search_domain) {
     }
 
     std::string line;
-    std::string domain;
-    std::string txtaddr;
-    std::vector<std::string> domains;
-    std::unordered_map<std::string, std::string> result{};
-
-    while (getline(file, line)) {
-        std::string::size_type ops = line.find_first_of('#');
-        if (ops != std::string::npos) {
-            line[ops] = '\0';
-        }
-
-        if (line[0] == '\n' || line[0] == '\0' || line[0] == '\r') {
-            continue;
+    std::string address;
+    std::string alias;
+    while (std::getline(file, line)) {
+        const auto comment = line.find('#');
+        if (comment != std::string::npos) {
+            line.resize(comment);
         }
 
         std::istringstream stream(line);
-        while (stream >> domain) {
-            domains.push_back(domain);
-        }
-        if (domains.empty() || domains.size() == 1) {
-            domains.clear();
-            continue;
-        }
-
-        txtaddr = domains[0];
-        for (size_t i = 1; i < domains.size(); i++) {
-            result.insert(std::make_pair(domains[i], txtaddr));
-        }
-
-        auto iter = result.find(search_domain);
-        if (iter != result.end()) {
-            return iter->second;
-        } else {
-            result.clear();
-            domains.clear();
-            continue;
+        stream >> address;
+        while (stream >> alias) {
+            if (alias == search_domain) {
+                return address;
+            }
         }
     }
 

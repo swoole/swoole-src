@@ -19,6 +19,7 @@
 
 #include "test_coroutine.h"
 
+#include "swoole_file.h"
 #include "swoole_socket.h"
 
 #include "swoole_util.h"
@@ -432,43 +433,35 @@ TEST(dns, lookup_with_malformed_response) {
 }
 
 TEST(dns, gethosts) {
-    char hosts_file[] = "/tmp/swoole_hosts";
-    std::ofstream file(hosts_file);
-    if (!file.is_open()) {
-        std::cout << std::string("file open failed: ") + std::string(strerror(errno)) << std::endl;
-        throw strerror(errno);
-    }
-
+    using swoole::coroutine::get_ip_by_hosts;
+    auto file = make_tmpfile();
+    ASSERT_TRUE(file.ready());
+    const auto original_path = SwooleG.dns_hosts_path;
     ON_SCOPE_EXIT {
-        unlink(hosts_file);
+        swoole_set_hosts_path(original_path);
+        File::remove(file.get_path());
     };
 
-    file << "\n";
-    file << "127.0.0.1\n";
-    file << "127.0.0.1 localhost\n";
-    file << "# 127.0.0.1 aaa.com\n";
-    file << "       127.0.0.1 bbb.com               ccc.com      #ddd.com\n";
-    file.close();
+    const std::string hosts = "\n"
+                              "127.0.0.1\n"
+                              "127.0.0.1 localhost\n"
+                              "  # 192.0.2.1 hidden\n"
+                              "  192.0.2.2 alpha\tbeta # ignored gamma\r\n"
+                              "2001:db8::1 gamma delta#note\n"
+                              "192.0.2.3 alpha\n";
+    ASSERT_EQ(file.write_all(hosts.data(), hosts.size()), hosts.size());
+    ASSERT_TRUE(file.close());
+    swoole_set_hosts_path(file.get_path());
 
-    swoole_set_hosts_path(hosts_file);
-
-    std::string ip = swoole::coroutine::get_ip_by_hosts("localhost");
-    ASSERT_EQ(ip, "127.0.0.1");
-
-    ip = swoole::coroutine::get_ip_by_hosts("aaa.com");
-    ASSERT_EQ(ip, "");
-
-    ip = swoole::coroutine::get_ip_by_hosts("bbb.com");
-    ASSERT_EQ(ip, "127.0.0.1");
-
-    ip = swoole::coroutine::get_ip_by_hosts("ccc.com");
-    ASSERT_EQ(ip, "127.0.0.1");
-
-    ip = swoole::coroutine::get_ip_by_hosts("ddd.com");
-    ASSERT_EQ(ip, "");
-
-    ip = swoole::coroutine::get_ip_by_hosts("non.exist.com");
-    ASSERT_EQ(ip, "");
+    EXPECT_EQ(get_ip_by_hosts("localhost"), "127.0.0.1");
+    EXPECT_EQ(get_ip_by_hosts("alpha"), "192.0.2.2");
+    EXPECT_EQ(get_ip_by_hosts("beta"), "192.0.2.2");
+    EXPECT_EQ(get_ip_by_hosts("gamma"), "2001:db8::1");
+    EXPECT_EQ(get_ip_by_hosts("delta"), "2001:db8::1");
+    EXPECT_TRUE(get_ip_by_hosts("hidden").empty());
+    EXPECT_TRUE(get_ip_by_hosts("ignored").empty());
+    EXPECT_TRUE(get_ip_by_hosts("note").empty());
+    EXPECT_TRUE(get_ip_by_hosts("non.exist.com").empty());
 }
 
 void name_resolver_test_fn_1() {
