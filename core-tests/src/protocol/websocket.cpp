@@ -157,7 +157,7 @@ TEST(websocket, decode_rejects_incomplete_extended_header_mask_and_payload) {
 }
 
 TEST(websocket, encode_matches_wire_at_payload_length_boundaries) {
-    for (const size_t length : {0u, 125u, 126u, 65535u, 65536u}) {
+    for (const size_t length : {0u, 125u, 126u, 127u, 128u, 129u, 255u, 256u, 257u, 65535u, 65536u}) {
         for (const bool masked : {false, true}) {
             std::string payload(length, '\0');
             for (size_t i = 0; i < length; ++i) {
