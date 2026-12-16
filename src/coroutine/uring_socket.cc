@@ -339,8 +339,7 @@ bool UringSocket::poll(EventType _type, double timeout) {
     fds[0].fd = socket->get_fd();
     fds[0].revents = 0;
 
-    const int timeout_ms = static_cast<int>(timeout > 0 ? timeout * 1000 : timeout);
-    // Immediate probes do not suspend and may run outside a coroutine.
+    const int timeout_ms = poll_timeout_ms(*socket, _type, timeout);
     IoBinding binding(this, timeout_ms == 0 ? SW_EVENT_NULL : _type);
     int rc = Iouring::poll(fds, 1, timeout_ms);
     if (rc != 1) {

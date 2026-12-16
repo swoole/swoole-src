@@ -29,6 +29,9 @@ namespace swoole {
 namespace coroutine {
 
 IocpSocket::IoBinding::IoBinding(IocpSocket *socket, EventType mask) : owner(socket), events(mask) {
+    if (events == SW_EVENT_NULL) {
+        return;
+    }
     auto *co = Coroutine::get_current_safe();
     if (events & SW_EVENT_READ) {
         owner->read_co = co;
@@ -39,7 +42,9 @@ IocpSocket::IoBinding::IoBinding(IocpSocket *socket, EventType mask) : owner(soc
 }
 
 IocpSocket::IoBinding::~IoBinding() {
-    owner->clear_bound_co(events);
+    if (events != SW_EVENT_NULL) {
+        owner->clear_bound_co(events);
+    }
 }
 
 bool IocpSocket::wait_for_pending_io() {
@@ -318,13 +323,14 @@ bool IocpSocket::poll(EventType _type, double timeout) {
     }
 
     // close() must see this waiter and drain it before releasing or reusing the descriptor.
-    IoBinding binding(this, _type);
+    const int timeout_ms = poll_timeout_ms(*socket, _type, timeout);
+    IoBinding binding(this, timeout_ms == 0 ? SW_EVENT_NULL : _type);
     struct pollfd fds[1];
     fds[0].events = translate_events_to_poll(_type);
     fds[0].fd = socket->get_fd();
     fds[0].revents = 0;
 
-    auto rc = Iocp::poll(fds, 1, timeout > 0 ? static_cast<int>(timeout * 1000) : static_cast<int>(timeout));
+    auto rc = Iocp::poll(fds, 1, timeout_ms);
     if (rc != 1) {
         set_err(rc == 0 ? ETIMEDOUT : errno);
         return false;

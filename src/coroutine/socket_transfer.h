@@ -3,9 +3,28 @@
 #include "swoole_coroutine_socket.h"
 
 #include <chrono>
+#include <climits>
 
 namespace swoole {
 namespace coroutine {
+
+// Socket::poll uses zero to inherit the direction's timeout. The completion
+// backends take milliseconds and reserve zero for a non-suspending probe.
+inline int poll_timeout_ms(const network::Socket &socket, EventType event, double timeout) {
+    if (timeout == 0) {
+        if (!Coroutine::get_current()) {
+            return 0;
+        }
+        timeout = event == SW_EVENT_READ ? socket.read_timeout : socket.write_timeout;
+    }
+    if (timeout <= 0) {
+        return -1;
+    }
+    if (timeout < SW_TIMER_MIN_SEC) {
+        return 1;
+    }
+    return timeout >= INT_MAX / 1000.0 ? INT_MAX : static_cast<int>(timeout * 1000);
+}
 
 template <typename Buffer, typename Transfer, typename TimedTransfer>
 ssize_t transfer_all(
