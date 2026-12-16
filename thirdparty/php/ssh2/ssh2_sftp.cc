@@ -623,6 +623,11 @@ static int php_ssh2_sftp_mkdir(
         char *p = ZSTR_VAL(resource->path);
         while ((p = strchr(p + 1, '/'))) {
             libssh2_sftp_mkdir_ex(sftp, ZSTR_VAL(resource->path), p - ZSTR_VAL(resource->path), mode);
+            if (!php_ssh2_session_is_open(rsrc)) {
+                php_url_free(resource);
+                zend_list_delete(sftp_rsrc);
+                return 0;
+            }
         }
     }
 
@@ -707,9 +712,13 @@ PHP_FUNCTION(ssh2_sftp) {
 
     sftp = libssh2_sftp_init(session);
     if (!sftp) {
-        char *sess_err;
-        libssh2_session_last_error(session, &sess_err, NULL, 0);
-        php_error_docref(NULL, E_WARNING, "Unable to startup SFTP subsystem: %s", sess_err);
+        if (php_ssh2_session_is_open(Z_RES_P(zsession))) {
+            char *sess_err;
+            libssh2_session_last_error(session, &sess_err, NULL, 0);
+            php_error_docref(NULL, E_WARNING, "Unable to startup SFTP subsystem: %s", sess_err);
+        } else {
+            php_error_docref(NULL, E_WARNING, "Unable to startup SFTP subsystem");
+        }
         RETURN_FALSE;
     }
 
@@ -827,6 +836,9 @@ PHP_FUNCTION(ssh2_sftp_mkdir) {
                 break;
             }
             libssh2_sftp_mkdir_ex(data->sftp, dirname->val, p - dirname->val, mode);
+            if (!php_ssh2_session_is_open(data->session_rsrc)) {
+                RETURN_FALSE;
+            }
         }
     }
 
