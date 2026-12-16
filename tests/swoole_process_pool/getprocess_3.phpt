@@ -30,13 +30,14 @@ $pool->on('workerStart', function (Pool $pool, int $workerId) use ($ready) {
         Assert::notEq($pid1, $pid2);
         $pool->shutdown();
     } else {
-        $ready->wakeup();
+        // Start signaling from the message loop, after the pool has installed its SIGTERM handler.
+        Swoole\Timer::after(1, fn () => $ready->wakeup());
+        // Bound the poll if SIGTERM arrives just before the worker enters it.
+        Swoole\Timer::tick(100, static function () {});
     }
 });
 
-$pool->on("message", function ($pool, $data) {
-
-});
+$pool->on('message', static function () {});
 
 $pool->start();
 ?>

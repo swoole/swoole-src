@@ -41,9 +41,12 @@ $pm->childFunc = function () use ($pm, $tmpdir) {
     $server->on('receive', function ($server, $fd) use ($tmpdir) {
         // The first three limits allow zero bytes, a partial header, and a partial body.
         $cases = [[0], [1], [64], ['pack'], ['open'], ['large', 0, 'no-reply']];
-        // The large result fits in its own file, but its descriptor cannot be appended
-        // to the batch file after eight 1 KiB inline results.
-        $cases[] = array_merge(array_fill(0, 8, 'inline'), [8192]);
+        // Darwin checks RLIMIT_FSIZE before applying O_APPEND, so a freshly opened
+        // descriptor can still append to a batch that already exceeds the limit.
+        if (PHP_OS_FAMILY !== 'Darwin') {
+            // The large result fits in its own file, but its descriptor cannot be appended to the batch.
+            $cases[] = array_merge(array_fill(0, 8, 'inline'), [8192]);
+        }
         foreach ($cases as $tasks) {
             $start = microtime(true);
             $result = $server->taskWaitMulti($tasks, 5);

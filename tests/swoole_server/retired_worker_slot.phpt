@@ -72,10 +72,11 @@ $pm->childFunc = function () use ($pm, $generation, $oldPid, $newRequestComplete
         'package_eof' => "\n",
         'log_file' => '/dev/null',
     ]);
-    $server->on('WorkerStart', function () use ($pm, $generation, $oldPid) {
+    // In process mode the first worker can start before the master calls listen().
+    $server->on('Start', fn () => $pm->wakeup());
+    $server->on('WorkerStart', function () use ($generation, $oldPid) {
         if ($generation->add() === 1) {
             $oldPid->set(getmypid());
-            $pm->wakeup();
         }
     });
     $server->on('WorkerStop', function () use ($oldPid, $oldStopped) {

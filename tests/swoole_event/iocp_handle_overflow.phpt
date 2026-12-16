@@ -5,9 +5,10 @@ swoole_event: Windows IOCP wakes for a handle outside the first wait set
 if (PHP_OS_FAMILY !== 'Windows') {
     die('skip Windows only');
 }
+if (!extension_loaded('ffi')) {
+    die('skip FFI extension required');
+}
 ?>
---EXTENSIONS--
-ffi
 --INI--
 ffi.enable=1
 --FILE--
