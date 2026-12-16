@@ -11,9 +11,8 @@ require __DIR__ . '/../include/bootstrap.php';
 
 Swoole\Coroutine::set(['log_file' => DEV_NULL]);
 $called = 0;
-Swoole\Coroutine\run(static function () use (&$called) {
-    // Let the timer's relative clock advance before adding an interval equal to INT64_MAX.
-    Swoole\Coroutine::sleep(0.002);
+// A fired timer guarantees a positive relative clock even when coroutine sleep uses io_uring.
+Swoole\Timer::after(1, static function () use (&$called) {
     $id = Swoole\Timer::after(10, static function () use (&$called) { $called++; });
     $before = Swoole\Timer::info($id);
     $count = Swoole\Timer::stats()['num'];
@@ -29,6 +28,7 @@ Swoole\Coroutine\run(static function () use (&$called) {
     Assert::same(Swoole\Timer::stats()['num'], $count);
     Assert::same(Swoole\Timer::info($id), $before);
 });
+Swoole\Event::wait();
 Assert::same($called, 1);
 echo "DONE\n";
 ?>

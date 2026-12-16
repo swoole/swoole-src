@@ -292,6 +292,7 @@ void Timer::select() {
     const int64_t now_msec = get_relative_msec();
     const uint64_t current_round = get_round();
     TimerNode *tnode = nullptr;
+    bool ran_callback = false;
 
     swoole_trace_log(SW_TRACE_TIMER, "select begin: now_msec=%" PRId64 ", round=%" PRId64, now_msec, current_round);
 
@@ -314,6 +315,7 @@ void Timer::select() {
                                  tnode->round,
                                  count() - 1);
                 tnode->callback(this, tnode);
+                ran_callback = true;
             }
         } while (0);
 
@@ -337,10 +339,9 @@ void Timer::select() {
         next_msec_ = -1;
         set(this, -1);
     } else {
-        next_msec_ = tnode->exec_msec - now_msec;
-        if (next_msec_ <= 0) {
-            next_msec_ = 1;
-        }
+        // Keep one snapshot for dispatch, but account for callback time before waiting again.
+        const auto now = ran_callback ? get_relative_msec() : now_msec;
+        next_msec_ = tnode->exec_msec > now ? tnode->exec_msec - now : SW_TIMER_MIN_MS;
         set(this, next_msec_);
     }
 }

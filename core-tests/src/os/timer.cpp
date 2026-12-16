@@ -143,6 +143,26 @@ TEST(timer, callbacks_can_cancel_and_insert_during_selection) {
     EXPECT_EQ(timer.count(), 0u);
 }
 
+TEST(timer, callback_time_counts_toward_next_wait) {
+    Timer timer(true);
+    int fired = 0;
+    auto *first = timer.add(1, false, nullptr, [&](Timer *, TimerNode *) {
+        // The second deadline is after the selection snapshot but before this callback returns.
+        ASSERT_NE(timer.add(10, false, nullptr, [&](Timer *, TimerNode *) { ++fired; }), nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    });
+    ASSERT_NE(first, nullptr);
+    first->exec_msec = 0;
+    timer.update(first);
+
+    timer.select();
+    EXPECT_EQ(fired, 0);
+    EXPECT_EQ(timer.get_next_msec(), SW_TIMER_MIN_MS);
+    timer.select();
+    EXPECT_EQ(fired, 1);
+    EXPECT_EQ(timer.get_next_msec(), -1);
+}
+
 TEST(timer, periodic_catchup_preserves_phase_and_single_callback) {
     struct Case {
         int64_t interval;
