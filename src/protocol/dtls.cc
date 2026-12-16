@@ -25,6 +25,9 @@ int BIO_write(BIO *b, const char *data, int dlen) {
     swoole_trace_log(SW_TRACE_SSL, "BIO_write(%d)", dlen);
 
     auto *session = (Session *) BIO_get_data(b);
+    if (session->peer) {
+        return session->socket->sendto(*session->peer, data, dlen);
+    }
     return session->socket->write(data, dlen);
 }
 
@@ -78,7 +81,7 @@ long BIO_ctrl(BIO *b, int cmd, long lval, void *ptrval) {
         break;
     case BIO_CTRL_DGRAM_GET_PEER:
         if (ptrval) {
-            memcpy(ptrval, &session->socket->info, sizeof(session->socket->info.addr));
+            memcpy(ptrval, session->peer ? session->peer : &session->socket->info, sizeof(session->socket->info.addr));
         }
         retval = 1;
         break;
@@ -199,6 +202,39 @@ bool Session::init() {
     SSL_set_bio(socket->ssl, bio, bio);
 
     return true;
+}
+
+bool Session::verify_cookie(Socket *listener,
+                            SSLContext *ctx,
+                            const network::Address *peer,
+                            const char *data,
+                            size_t length) {
+#ifdef OPENSSL_IS_BORINGSSL
+    return true;
+#else
+    SSL *ssl = SSL_new(ctx->get_context());
+    if (!ssl) {
+        return false;
+    }
+    Session probe(listener, nullptr);
+    probe.peer = peer;
+    BIO *bio = BIO_new(BIO_get_methods());
+    if (!bio) {
+        SSL_free(ssl);
+        return false;
+    }
+    BIO_set_data(bio, &probe);
+    BIO_set_init(bio, 1);
+    SSL_set_bio(ssl, bio, bio);
+    probe.append(data, length);
+
+    ERR_clear_error();
+    // Sends HelloVerifyRequest and returns 0 unless the ClientHello already echoes a valid cookie.
+    const int retval = DTLSv1_listen(ssl, nullptr);
+    SSL_free(ssl);
+    ERR_clear_error();
+    return retval > 0;
+#endif
 }
 
 bool Session::listen() {
