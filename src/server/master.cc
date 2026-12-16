@@ -1999,7 +1999,7 @@ int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *fil
             }
         }
 
-        _socket->out_buffer->append(_send_data, _send_length);
+        _socket->out_buffer->append_data(_send_data, _send_length, _socket->is_stream());
         conn->send_queued_bytes = _socket->out_buffer->length();
 
         if (onBufferFull && conn->high_watermark == 0 && _socket->out_buffer->length() >= port->buffer_high_watermark) {

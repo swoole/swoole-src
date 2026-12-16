@@ -337,9 +337,9 @@ ssize_t Reactor::_write(Reactor *reactor, Socket *socket, const void *buf, size_
         send_bytes = socket->send(buf, n, 0);
         return send_bytes;
     };
-    auto append_fn = [&send_bytes, buf, n](Buffer *buffer) {
+    auto append_fn = [&send_bytes, socket, buf, n](Buffer *buffer) {
         ssize_t offset = send_bytes > 0 ? send_bytes : 0;
-        buffer->append(static_cast<const char *>(buf) + offset, n - offset);
+        buffer->append_data(static_cast<const char *>(buf) + offset, n - offset, socket->is_stream());
     };
     return reactor_write_impl(reactor, socket, n, send_fn, append_fn);
 }
@@ -359,9 +359,9 @@ ssize_t Reactor::_writev(Reactor *reactor, Socket *socket, const iovec *iov, siz
         send_bytes = socket->writev(iov, iovcnt);
         return send_bytes;
     };
-    auto append_fn = [&send_bytes, iov, iovcnt](Buffer *buffer) {
+    auto append_fn = [&send_bytes, socket, iov, iovcnt](Buffer *buffer) {
         ssize_t offset = send_bytes > 0 ? send_bytes : 0;
-        buffer->append(iov, iovcnt, offset);
+        buffer->append_iov(iov, iovcnt, offset, socket->is_stream());
     };
     return reactor_write_impl(reactor, socket, n, send_fn, append_fn);
 }

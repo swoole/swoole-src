@@ -117,6 +117,10 @@
 #define SW_BUFFER_MIN_SIZE 65536
 #define SW_RECV_BUFFER_POP_MIN_SIZE 32768
 #define SW_SEND_BUFFER_SIZE 65536
+// Merge stream writes up to half this size into chunks of at most this many bytes. Set to 0 to disable.
+#ifndef SW_SEND_BUFFER_MAX_RESERVE
+#define SW_SEND_BUFFER_MAX_RESERVE 8192
+#endif
 
 #define SW_BACKLOG 512
 

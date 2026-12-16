@@ -317,6 +317,36 @@ TEST_F(ConnectionState, buffer_full_rearms_without_an_empty_callback) {
     }
 }
 
+TEST_F(ConnectionState, small_stream_writes_flush_in_order_before_close) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    std::string expected;
+    for (int i = 0; i < 64; ++i) {
+        std::string data(64, static_cast<char>(i));
+        ASSERT_EQ(send(conn, data.data(), data.size()), SW_OK);
+        expected += data;
+    }
+    auto *buffer = conn->socket->out_buffer;
+    ASSERT_NE(buffer, nullptr);
+    if (SW_SEND_BUFFER_MAX_RESERVE >= 128) {
+        EXPECT_LT(buffer->count(), 64u);
+    }
+    EXPECT_EQ(conn->send_queued_bytes, expected.size());
+    buffer->alloc(BufferChunk::TYPE_CLOSE, 0);
+    while (buffer->front()->type == BufferChunk::TYPE_DATA) {
+        ASSERT_EQ(conn->socket->handle_send(), SW_OK);
+        ASSERT_FALSE(buffer->empty());
+    }
+    ASSERT_EQ(buffer->count(), 1u);
+    EXPECT_EQ(buffer->front()->type, BufferChunk::TYPE_CLOSE);
+    EXPECT_EQ(buffer->length(), 0u);
+    std::string received(expected.size(), '\0');
+    ASSERT_EQ(peers.back()->recv_sync(&received[0], received.size(), MSG_WAITALL),
+              static_cast<ssize_t>(received.size()));
+    EXPECT_EQ(received, expected);
+}
+
 TEST_F(ConnectionState, short_writes_publish_remaining_send_queue) {
     auto *conn = connect();
     ASSERT_NE(conn, nullptr);

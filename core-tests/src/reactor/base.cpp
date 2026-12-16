@@ -775,6 +775,99 @@ TEST(reactor, writev_empty_data_ignores_stale_errno) {
     EXPECT_FALSE(sender->isset_writable_event());
 }
 
+TEST(reactor, queued_stream_writes_share_only_the_unsent_tail) {
+    if (SW_SEND_BUFFER_MAX_RESERVE < 8) {
+        GTEST_SKIP() << "configured reserve cannot merge the test writes";
+    }
+    Buffer buffer(64);
+    buffer.append("0123456789abcdef", 16);
+    buffer.append("seed", 4);
+    network::Socket socket{};
+    socket.socket_type = SW_SOCK_UNIX_STREAM;
+    socket.fd_type = SW_FD_PIPE;
+    socket.nonblock = true;
+    socket.buffer_size = 128;
+    socket.out_buffer = &buffer;
+
+    ASSERT_EQ(Reactor::_write(nullptr, &socket, "abc", 3), 3);
+    char bytes[] = "d\0ef";
+    iovec iov[] = {{bytes, 2}, {bytes + 2, 2}};
+    ASSERT_EQ(Reactor::_writev(nullptr, &socket, iov, 2), 4);
+    ASSERT_EQ(buffer.count(), 3u);
+    EXPECT_EQ(buffer.length(), 27u);
+    buffer.pop();
+    buffer.pop();
+    auto *front = buffer.front();
+    EXPECT_EQ(std::string(front->value.str, front->length), std::string("abcd\0ef", 7));
+    ASSERT_GT(front->size, front->length);
+
+    // A TLS retry must keep the original length even when the front has spare capacity.
+    socket.ssl_write_span = front->length;
+    ASSERT_EQ(Reactor::_write(nullptr, &socket, "g", 1), 1);
+    EXPECT_EQ(front->length, 7u);
+    socket.ssl_write_span = 0;
+    front->offset = 4;
+    ASSERT_EQ(Reactor::_write(nullptr, &socket, "h", 1), 1);
+    ASSERT_EQ(Reactor::_write(nullptr, &socket, "i", 1), 1);
+    EXPECT_EQ(buffer.length(), 10u);
+    buffer.pop();
+    ASSERT_EQ(buffer.length(), 3u);
+    ASSERT_EQ(buffer.count(), 2u);
+    EXPECT_EQ(std::string(buffer.front()->value.str, buffer.front()->length), "g");
+    buffer.pop();
+    EXPECT_EQ(std::string(buffer.front()->value.str, buffer.front()->length), "hi");
+}
+
+TEST(reactor, queued_datagrams_and_untyped_pipe_records_stay_separate) {
+    for (auto type : {SW_SOCK_UDP, SW_SOCK_UNIX_DGRAM, SocketType{}}) {
+        Buffer buffer(64);
+        buffer.append("initial", 7);
+        network::Socket socket{};
+        socket.socket_type = type;
+        socket.fd_type = type == SW_SOCK_UDP ? SW_FD_DGRAM_CLIENT : SW_FD_PIPE;
+        socket.nonblock = true;
+        socket.buffer_size = 128;
+        socket.out_buffer = &buffer;
+        char byte = 'y';
+        iovec iov{&byte, 1};
+        ASSERT_EQ(Reactor::_write(nullptr, &socket, "x", 1), 1);
+        ASSERT_EQ(Reactor::_writev(nullptr, &socket, &iov, 1), 1);
+        ASSERT_EQ(Reactor::_write(nullptr, &socket, "z", 1), 1);
+        ASSERT_EQ(buffer.count(), 4u);
+        buffer.pop();
+        EXPECT_EQ(buffer.front()->length, 1u);
+        EXPECT_EQ(buffer.front()->value.str[0], 'x');
+        buffer.pop();
+        EXPECT_EQ(buffer.front()->value.str[0], 'y');
+        buffer.pop();
+        EXPECT_EQ(buffer.front()->value.str[0], 'z');
+    }
+}
+
+TEST(reactor, stream_writes_preserve_control_and_callback_boundaries) {
+    for (auto type : {BufferChunk::TYPE_SENDFILE, BufferChunk::TYPE_CLOSE}) {
+        Buffer buffer(16);
+        network::Socket socket{};
+        socket.socket_type = SW_SOCK_TCP;
+        socket.nonblock = true;
+        socket.buffer_size = 128;
+        socket.out_buffer = &buffer;
+        buffer.append("before", 6);
+        buffer.alloc(type, 0);
+        ASSERT_EQ(Reactor::_write(nullptr, &socket, "after", 5), 5);
+        ASSERT_EQ(buffer.count(), 3u);
+        buffer.pop();
+        EXPECT_EQ(buffer.front()->type, type);
+        buffer.pop();
+        EXPECT_EQ(buffer.front()->length, 5u);
+
+        auto *owned = buffer.alloc(BufferChunk::TYPE_DATA, 16);
+        owned->destroy = [](BufferChunk *chunk) { EXPECT_EQ(chunk->length, 0u); };
+        ASSERT_EQ(Reactor::_write(nullptr, &socket, "x", 1), 1);
+        EXPECT_EQ(buffer.count(), 3u);
+    }
+}
+
 TEST(reactor, writev_partial_send_preserves_queued_bytes_and_following_writes) {
     UnixSocket sockets(true, SOCK_STREAM);
     ASSERT_TRUE(sockets.ready());
