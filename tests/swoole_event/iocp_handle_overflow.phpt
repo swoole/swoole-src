@@ -47,18 +47,27 @@ for ($i = 0; $i < 65; $i++) {
     }), $fd);
 }
 
-// Newly created pipes are signaled. Discover the actual scan order before starting pending I/O.
+$startConnect = static function ($handle) use ($win) {
+    $overlapped = $win->new('OVERLAPPED');
+    $win->ConnectNamedPipe($handle, FFI::addr($overlapped));
+    Assert::same($win->WaitForSingleObject($handle, 0), 258); // WAIT_TIMEOUT
+    return $overlapped;
+};
+
+// A fresh pipe may be nonsignaled. Complete one overlapped operation on each
+// handle so a single dispatch reveals the reactor's actual scan order.
+foreach ($handles as $handle) {
+    $probe = $startConnect($handle);
+    Assert::notSame($win->CancelIo($handle), 0);
+    Assert::same($win->WaitForSingleObject($handle, 1000), 0); // WAIT_OBJECT_0
+}
 Event::dispatch();
 Assert::same(count($ready), 65);
 $last = $ready[64];
 $first = $ready[0];
 $ready = [];
-$overlapped = $win->new('OVERLAPPED[65]');
-$i = 0;
-foreach ($handles as $handle) {
-    $win->ConnectNamedPipe($handle, FFI::addr($overlapped[$i++]));
-    Assert::same($win->WaitForSingleObject($handle, 0), 258); // WAIT_TIMEOUT
-}
+// Keep each OVERLAPPED alive until the connections complete or are cancelled.
+$overlapped = array_map($startConnect, $handles);
 
 // Wake the last pipe first. The second connection releases an unpatched reactor without a Swoole timer.
 $client = <<<'PHP'
