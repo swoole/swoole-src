@@ -1151,7 +1151,7 @@ static PHP_METHOD(swoole_client, recv) {
         }
 
         String *buffer = cli->buffer;
-        ssize_t eof = -1;
+        size_t scan_offset = 0;
         char *buf = nullptr;
 
         if (buffer->length > 0) {
@@ -1179,12 +1179,8 @@ static PHP_METHOD(swoole_client, recv) {
 
             buffer->length += ret;
 
-            if (buffer->length < protocol->package_eof_len) {
-                continue;
-            }
-
         _find_eof:
-            eof = protocol->find_eof_end(buffer->str, buffer->length);
+            const auto eof = swoole::detail::find_eof_incremental(*protocol, *buffer, scan_offset);
             if (eof >= 0) {
                 if ((ssize_t) buffer->length > eof) {
                     cli->buffer = swoole::make_string(SW_BUFFER_SIZE_BIG, sw_zend_string_allocator());

@@ -1676,7 +1676,8 @@ _get_length:
 }
 
 ssize_t Socket::recv_packet_with_eof_protocol() {
-    ssize_t retval, eof = -1;
+    size_t scan_offset = 0;
+    ssize_t retval;
     char *buf = nullptr;
     size_t l_buf = 0;
 
@@ -1699,12 +1700,8 @@ ssize_t Socket::recv_packet_with_eof_protocol() {
 
         read_buffer->length += retval;
 
-        if (read_buffer->length < protocol.package_eof_len) {
-            continue;
-        }
-
     _find_eof:
-        eof = protocol.find_eof_end(read_buffer->str, read_buffer->length);
+        const auto eof = detail::find_eof_incremental(protocol, *read_buffer, scan_offset);
         if (eof >= 0) {
             return (read_buffer->offset = eof);
         }

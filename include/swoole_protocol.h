@@ -131,6 +131,22 @@ struct Protocol {
 
     static ssize_t default_length_func(const Protocol *protocol, network::Socket *socket, PacketLength *pl);
 };
+
+namespace detail {
+// Keep the scan position local to one receive. String::offset records consumed packets.
+inline ssize_t find_eof_incremental(const Protocol &protocol, const String &buffer, size_t &scan_offset) {
+    if (buffer.length < protocol.package_eof_len) {
+        return -1;
+    }
+    const auto end = protocol.find_eof_end(buffer.str + scan_offset, buffer.length - scan_offset);
+    if (end >= 0) {
+        return scan_offset + end;
+    }
+    // Only the last delimiter_length - 1 bytes can start a match spanning the next read.
+    scan_offset = buffer.length - protocol.package_eof_len + 1;
+    return -1;
+}
+}  // namespace detail
 }  // namespace swoole
 
 #ifdef __BYTE_ORDER
