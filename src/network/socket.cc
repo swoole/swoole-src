@@ -24,6 +24,7 @@
 #include "swoole_iocp.h"
 #endif
 
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -346,37 +347,39 @@ void Socket::clean() const {
  * Wait socket can read or write.
  */
 int Socket::wait_event(int timeout_ms, int _events) const {
+    using namespace std::chrono;
     pollfd event;
     event.fd = fd;
     event.events = translate_events_to_poll(_events);
 
-    if (timeout_ms < 0) {
-        timeout_ms = -1;
-    }
-
+    const auto start = timeout_ms > 0 ? steady_clock::now() : steady_clock::time_point{};
+    int remaining = timeout_ms < 0 ? -1 : timeout_ms;
     while (true) {
-        int ret = poll(&event, 1, timeout_ms);
+        int ret = poll(&event, 1, remaining);
+        if (ret > 0) {
+            return SW_OK;
+        }
         if (ret == 0) {
-            swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
-            sw_set_errno(EAGAIN);
+            break;
+        }
+        if (sw_errno() != EINTR || dont_restart) {
+            swoole_set_last_error(sw_errno());
             return SW_ERR;
         }
-        if (ret < 0) {
-            if (sw_errno() != EINTR) {
-                swoole_set_last_error(sw_errno());
-                return SW_ERR;
+        swoole_signal_dispatch();
+        if (timeout_ms > 0) {
+            // Include signal callbacks in the original budget. Truncate elapsed time to round the remainder up.
+            const auto elapsed = duration_cast<milliseconds>(steady_clock::now() - start).count();
+            if (elapsed >= timeout_ms) {
+                break;
             }
-            if (dont_restart) {
-                swoole_set_last_error(sw_errno());
-                return SW_ERR;
-            }
-            swoole_signal_dispatch();
-            continue;
+            remaining = timeout_ms - static_cast<int>(elapsed);
         }
-        return SW_OK;
     }
 
-    return SW_OK;
+    swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
+    sw_set_errno(EAGAIN);
+    return SW_ERR;
 }
 
 ssize_t Socket::send_sync(const void *_data, size_t _len, int flags) {

@@ -21,6 +21,7 @@
 #include "swoole_file.h"
 #include "swoole_pipe.h"
 #include "swoole_reactor.h"
+#include "swoole_signal.h"
 #include "swoole_timer.h"
 #include "swoole_util.h"
 
@@ -435,6 +436,42 @@ TEST(socket, connect_bad_port) {
 }
 
 #ifndef _WIN32
+TEST(socket, wait_event_interrupted_deadline) {
+    using namespace std::chrono;
+    UnixSocket sockets(false, SOCK_STREAM);
+    ASSERT_TRUE(sockets.ready());
+    auto *reader = sockets.get_socket(false);
+    EXPECT_EQ(reader->wait_event(0, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(errno, EAGAIN);
+
+    SignalGuard guard({SIGUSR1}, [](int) {});
+    const auto waiter = pthread_self();
+    thread writer([&]() {
+        // Keep interrupting poll beyond the deadline, then wake any waiter that restarted the full timeout.
+        for (int i = 0; i < 12; i++) {
+            std::this_thread::sleep_for(milliseconds(20));
+            EXPECT_EQ(pthread_kill(waiter, SIGUSR1), 0);
+        }
+        EXPECT_EQ(sockets.write("x", 1), 1);
+    });
+
+    reader->dont_restart = true;
+    EXPECT_EQ(reader->wait_event(-1, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(errno, EINTR);
+    EXPECT_EQ(swoole_get_last_error(), EINTR);
+
+    reader->dont_restart = false;
+    const auto start = steady_clock::now();
+    EXPECT_EQ(reader->wait_event(120, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(errno, EAGAIN);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_SOCKET_POLL_TIMEOUT);
+    EXPECT_GE(steady_clock::now() - start, milliseconds(120));
+
+    EXPECT_EQ(reader->wait_event(-1, SW_EVENT_READ), SW_OK);
+    writer.join();
+    EXPECT_EQ(reader->wait_event(0, SW_EVENT_READ), SW_OK);
+}
+
 TEST(socket, recv_sync_waitall_deadline) {
     int pairs[2];
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pairs), 0);
