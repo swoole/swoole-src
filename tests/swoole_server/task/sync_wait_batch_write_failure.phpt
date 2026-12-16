@@ -40,7 +40,7 @@ $pm->childFunc = function () use ($pm, $tmpdir) {
     });
     $server->on('receive', function ($server, $fd) use ($tmpdir) {
         // The first three limits allow zero bytes, a partial header, and a partial body.
-        $cases = [[0], [1], [64], ['pack'], ['open'], ['large', 0, 'no-reply']];
+        $cases = [[0], [1], [64], ['pack'], ['open'], ['open-large'], ['large', 0, 'no-reply']];
         // Darwin checks RLIMIT_FSIZE before applying O_APPEND, so a freshly opened
         // descriptor can still append to a batch that already exceeds the limit.
         if (PHP_OS_FAMILY !== 'Darwin') {
@@ -64,9 +64,10 @@ $pm->childFunc = function () use ($pm, $tmpdir) {
         if ($data === 'no-reply') {
             return;
         }
-        if ($data === 'open') {
+        if ($data === 'open' || $data === 'open-large') {
             Assert::true(unlink(glob($tmpdir . '/*')[0]));
-            Assert::false($server->finish('missing batch file'));
+            // Opening the batch file may fail after the private result file has been written.
+            Assert::false($server->finish($data === 'open-large' ? str_repeat('L', 65536) : 'missing batch file'));
             return;
         }
         if ($data === 'inline') {
