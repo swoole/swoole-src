@@ -16,6 +16,7 @@ ZEND_FUNCTION(ssh2_auth_pubkey);
 ZEND_FUNCTION(ssh2_auth_hostbased_file);
 ZEND_FUNCTION(ssh2_forward_listen);
 ZEND_FUNCTION(ssh2_forward_accept);
+ZEND_FUNCTION(ssh2_poll);
 ZEND_FUNCTION(ssh2_shell);
 ZEND_FUNCTION(ssh2_shell_resize);
 ZEND_FUNCTION(ssh2_exec);

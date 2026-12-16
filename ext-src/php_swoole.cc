@@ -201,6 +201,7 @@ const zend_function_entry swoole_functions[] = {
 	ZEND_FE(ssh2_auth_hostbased_file, arginfo_ssh2_auth_hostbased_file)
 	ZEND_FE(ssh2_forward_listen, arginfo_ssh2_forward_listen)
 	ZEND_FE(ssh2_forward_accept, arginfo_ssh2_forward_accept)
+	ZEND_FE(ssh2_poll, arginfo_ssh2_poll)
 	ZEND_FE(ssh2_shell, arginfo_ssh2_shell)
 	ZEND_FE(ssh2_shell_resize, arginfo_ssh2_shell_resize)
 	ZEND_FE(ssh2_exec, arginfo_ssh2_exec)
