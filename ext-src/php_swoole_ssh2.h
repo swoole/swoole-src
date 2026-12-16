@@ -55,10 +55,18 @@ class ResourceGuard {
     }
 };
 
+struct php_ssh2_poll_state {
+    swoole::Coroutine *co;
+    SocketImpl *socket;
+    swoole::EventType event;
+    bool closing;
+};
+
 static inline int ssh2_async_call(LIBSSH2_SESSION *session,
                                   const std::function<int(void)> &fn,
                                   double timeout = 0,
-                                  bool *timeout_event = nullptr) {
+                                  bool *timeout_event = nullptr,
+                                  php_ssh2_poll_state *poll_state = nullptr) {
     auto socket = ssh2_get_socket(session);
 
     if (timeout_event) {
@@ -72,8 +80,23 @@ static inline int ssh2_async_call(LIBSSH2_SESSION *session,
     while (1) {
         rc = fn();
         if (rc == LIBSSH2_ERROR_EAGAIN) {
-            if (!socket->poll(ssh2_get_event_type(session), timeout)) {
-                if (timeout_event) {
+            const auto event = ssh2_get_event_type(session);
+            bool ready;
+            if (poll_state) {
+                poll_state->co = swoole::Coroutine::get_current();
+                poll_state->socket = socket;
+                poll_state->event = event;
+                ON_SCOPE_EXIT {
+                    poll_state->co = nullptr;
+                    poll_state->socket = nullptr;
+                    poll_state->event = SW_EVENT_NULL;
+                };
+                ready = socket->poll(event, timeout);
+            } else {
+                ready = socket->poll(event, timeout);
+            }
+            if (!ready || (poll_state && poll_state->closing)) {
+                if (!ready && timeout_event) {
                     *timeout_event = socket->is_timedout();
                 }
                 return LIBSSH2_ERROR_SOCKET_NONE;

@@ -21,8 +21,11 @@
 #include "socket_transfer.h"
 #include "swoole_coroutine_socket.h"
 #include "swoole_coroutine_system.h"
+#include "swoole_reactor.h"
 #include "swoole_util.h"
 #include "swoole_iouring.h"
+
+#include <climits>
 
 typedef swoole::network::Socket NetSocket;
 
@@ -101,17 +104,31 @@ bool UringSocket::cancel(EventType event) {
         set_err(EINVAL);
         return false;
     }
+    if (!SwooleTG.iouring) {
+        set_err(SW_ERROR_CO_CANNOT_CANCEL);
+        return false;
+    }
     set_err(ECANCELED);
     return co->cancel();
 }
 
 bool UringSocket::wait_for_pending_io() {
-    if (Coroutine::get_current() || !has_bound()) {
+    if (!has_bound()) {
+        return true;
+    }
+    if (sw_unlikely(resolve_state_ != ResolveState::IDLE)) {
         return Socket::wait_for_pending_io();
     }
-    while (has_bound()) {
+    if (!SwooleTG.iouring) {
+        set_err(SW_ERROR_CO_CANNOT_CANCEL);
+        return false;
+    }
+    if (Coroutine::get_current()) {
+        return Socket::wait_for_pending_io();
+    }
+    return wait_for_pending_io_impl([this]() {
         // The ring is destroyed with the event loop; no completion can arrive for the bound coroutine anymore.
-        if (!SwooleTG.iouring) {
+        if (!SwooleTG.iouring || !swoole_event_is_available() || sw_reactor()->terminated) {
             set_err(SW_ERROR_CO_CANNOT_CANCEL);
             return false;
         }
@@ -119,8 +136,8 @@ bool UringSocket::wait_for_pending_io() {
             set_err(errno);
             return false;
         }
-    }
-    return true;
+        return true;
+    });
 }
 
 NetSocket *UringSocket::uring_accept(double timeout) {
@@ -329,16 +346,37 @@ bool UringSocket::poll(EventType _type, double timeout) {
         return false;
     }
 
+    if (timeout == 0) {
+        timeout = _type == SW_EVENT_READ ? socket->read_timeout : socket->write_timeout;
+    }
+
     struct pollfd fds[1];
     fds[0].events = translate_events_to_poll(_type);
     fds[0].fd = socket->get_fd();
     fds[0].revents = 0;
 
-    int rc = Iouring::poll(fds, 1, timeout > 0 ? timeout * 1000 : timeout);
+    int timeout_ms = -1;
+    if (timeout > 0) {
+        const double timeout_ms_value = timeout * 1000;
+        if (timeout_ms_value >= INT_MAX) {
+            timeout_ms = INT_MAX;
+        } else if (timeout_ms_value < 1) {
+            timeout_ms = 1;
+        } else {
+            timeout_ms = static_cast<int>(timeout_ms_value);
+        }
+    }
+
+    IoBinding binding(this, _type);
+    int rc = Iouring::poll(fds, 1, timeout_ms);
     if (rc != 1) {
         set_err(rc == 0 ? ETIMEDOUT : errno);
         return false;
     }
+    if (sw_unlikely(!is_available(SW_EVENT_NULL))) {
+        return false;
+    }
+    set_err(0);
     return true;
 }
 
