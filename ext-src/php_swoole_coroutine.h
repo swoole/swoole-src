@@ -64,6 +64,7 @@ struct PHPContext {
     zend_object *exception;
     const zend_op *opline_before_exception;
     zend_output_globals *output_ptr;
+    uint32_t autoload_depth;
     /*
      * for var serialize/unserialize,
      * coroutine switching may occur in the __sleep/__wakeup magic method of the object
@@ -222,7 +223,7 @@ class PHPCoroutine {
     }
 
     static inline bool is_schedulable(PHPContext *ctx) {
-        return interrupt_thread_running && ctx->enable_scheduler &&
+        return interrupt_thread_running && ctx->enable_scheduler && ctx->autoload_depth == 0 &&
                (Timer::get_absolute_msec() - ctx->last_msec > MAX_EXEC_MSEC);
     }
 
