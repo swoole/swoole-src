@@ -1120,15 +1120,20 @@ bool HttpContext::set_header(const char *k, size_t klen, const std::string &v, b
     return set_header(k, klen, ztmp.ptr(), format);
 }
 
+// The header array is written in place, so it must stay uniquely referenced. A replaced value may run a user
+// destructor, which is deferred until the update is complete by holding an extra reference to it.
+static zend::Variable http_response_hold_header(zval *zheader, const char *key, size_t len) {
+    zval *old = zend_symtable_str_find(Z_ARRVAL_P(zheader), key, len);
+    return old ? zend::Variable(old) : zend::Variable();
+}
+
 bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool format) {
     if (UNEXPECTED(klen > SW_HTTP_HEADER_KEY_SIZE - 1)) {
         php_swoole_error(E_WARNING, "header key is too long");
         return false;
     }
 
-    // Replacing a user-assigned value can run its destructor inside array_set().
-    zend::Variable owned_header(zend::object_array(&response.zobject, response_properties.header));
-    zval *zheader = owned_header.ptr();
+    zval *zheader = zend::object_array(&response.zobject, response_properties.header);
     if (format) {
         memcpy(sw_tg_buffer()->str, k, klen);
         sw_tg_buffer()->str[klen] = '\0';
@@ -1139,6 +1144,7 @@ bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool form
         }
         k = sw_tg_buffer()->str;
     }
+    auto replaced = http_response_hold_header(zheader, k, klen);
     zend::array_set(zheader, k, klen, zvalue);
     return true;
 }
@@ -1148,8 +1154,10 @@ bool HttpContext::set_header(zend_string *key, zval *value) {
         php_swoole_error(E_WARNING, "header key is too long");
         return false;
     }
-    zend::Variable owned_header(zend::object_array(&response.zobject, response_properties.header));
-    zend::array_set(owned_header.ptr(), key, value);
+    zval *zheader = zend::object_array(&response.zobject, response_properties.header);
+    zval *old = zend_hash_find(Z_ARRVAL_P(zheader), key);
+    zend::Variable replaced = old ? zend::Variable(old) : zend::Variable();
+    zend::array_set(zheader, key, value);
     return true;
 }
 
@@ -1470,11 +1478,12 @@ static PHP_METHOD(swoole_http_response, trailer) {
         php_swoole_error(E_WARNING, "trailer key is too long");
         RETURN_FALSE;
     }
-    zend::Variable owned_trailer(zend::object_array(&ctx->response.zobject, response_properties.trailer));
-    zval *ztrailer = owned_trailer.ptr();
+    zval *ztrailer = zend::object_array(&ctx->response.zobject, response_properties.trailer);
     memcpy(key_buf, k, klen);
     key_buf[klen] = '\0';
     swoole_strtolower(key_buf, klen);
+    // keep the replaced value alive until the update completes
+    zend::Variable old_value(http_response_hold_header(ztrailer, key_buf, klen));
     if (UNEXPECTED(!v)) {
         zend::array_set(ztrailer, key_buf, klen, nullptr);
     } else {
