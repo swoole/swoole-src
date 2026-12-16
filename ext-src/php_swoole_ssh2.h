@@ -42,6 +42,23 @@ static inline SocketImpl *ssh2_get_socket(LIBSSH2_SESSION *session) {
     return (*session_data)->socket;
 }
 
+static inline double ssh2_get_poll_timeout(SocketImpl *socket, swoole::EventType event, double timeout) {
+    if (timeout != 0) {
+        return timeout;
+    }
+    return socket->get_timeout(event == SW_EVENT_WRITE ? SW_TIMEOUT_WRITE : SW_TIMEOUT_READ);
+}
+
+// libssh2 expects a call that returned EAGAIN to be repeated with the same arguments, and a later call
+// can otherwise pick up the abandoned request's state. Shutting the socket down keeps the session from
+// being used again, while its descriptor stays reserved until the session is freed.
+static inline void ssh2_abandon_session(SocketImpl *socket) {
+    // shutdown() resets the socket error; callers still need the timeout or cancellation
+    int error = socket->errCode;
+    socket->shutdown(SHUT_RDWR);
+    socket->set_err(error);
+}
+
 class ResourceGuard {
     zval zres_;
 
@@ -58,11 +75,17 @@ class ResourceGuard {
 static inline int ssh2_async_call(LIBSSH2_SESSION *session,
                                   const std::function<int(void)> &fn,
                                   double timeout = 0,
-                                  bool *timeout_event = nullptr) {
+                                  bool *timeout_event = nullptr,
+                                  bool abandon_on_failure = true) {
     auto socket = ssh2_get_socket(session);
 
     if (timeout_event) {
         *timeout_event = false;
+    }
+
+    // Refuse calls on a session abandoned mid-wait, before libssh2 can return the old request's reply
+    if (!socket->is_connected()) {
+        return LIBSSH2_ERROR_SOCKET_NONE;
     }
 
     socket->check_bound_co(SW_EVENT_READ);
@@ -72,9 +95,17 @@ static inline int ssh2_async_call(LIBSSH2_SESSION *session,
     while (1) {
         rc = fn();
         if (rc == LIBSSH2_ERROR_EAGAIN) {
-            if (!socket->poll(ssh2_get_event_type(session), timeout)) {
+            // A shut-down descriptor stays ready on Linux, so polling it would spin
+            if (!socket->is_connected()) {
+                return LIBSSH2_ERROR_SOCKET_NONE;
+            }
+            const auto event = ssh2_get_event_type(session);
+            if (!socket->poll(event, ssh2_get_poll_timeout(socket, event, timeout))) {
                 if (timeout_event) {
                     *timeout_event = socket->is_timedout();
+                }
+                if (abandon_on_failure) {
+                    ssh2_abandon_session(socket);
                 }
                 return LIBSSH2_ERROR_SOCKET_NONE;
             }
@@ -86,8 +117,14 @@ static inline int ssh2_async_call(LIBSSH2_SESSION *session,
 }
 
 template <typename T>
-static inline T *ssh2_async_call_ex(LIBSSH2_SESSION *session, const std::function<T *(void)> &fn) {
+static inline T *ssh2_async_call_ex(LIBSSH2_SESSION *session,
+                                    const std::function<T *(void)> &fn,
+                                    bool abandon_on_failure = true) {
     auto socket = ssh2_get_socket(session);
+
+    if (!socket->is_connected()) {
+        return nullptr;
+    }
 
     socket->check_bound_co(SW_EVENT_READ);
     socket->check_bound_co(SW_EVENT_WRITE);
@@ -98,12 +135,18 @@ static inline T *ssh2_async_call_ex(LIBSSH2_SESSION *session, const std::functio
         if (handle) {
             return handle;
         }
-        if (libssh2_session_last_errno(session) == LIBSSH2_ERROR_EAGAIN && socket->poll(ssh2_get_event_type(session))) {
-            // A retry can return NULL without setting an error, so clear the EAGAIN first as libssh2's own wait does
-            libssh2_session_set_last_error(session, LIBSSH2_ERROR_NONE, NULL);
-            continue;
+        if (libssh2_session_last_errno(session) != LIBSSH2_ERROR_EAGAIN || !socket->is_connected()) {
+            break;
         }
-        break;
+        const auto event = ssh2_get_event_type(session);
+        if (!socket->poll(event, ssh2_get_poll_timeout(socket, event, 0))) {
+            if (abandon_on_failure) {
+                ssh2_abandon_session(socket);
+            }
+            break;
+        }
+        // A retry can return NULL without setting an error, so clear the EAGAIN first as libssh2's own wait does
+        libssh2_session_set_last_error(session, LIBSSH2_ERROR_NONE, NULL);
     }
     return nullptr;
 }
@@ -111,11 +154,11 @@ static inline T *ssh2_async_call_ex(LIBSSH2_SESSION *session, const std::functio
 static inline int ssh2_release_call(LIBSSH2_SESSION *session, const std::function<int(void)> &fn, double timeout = 0) {
     auto socket = ssh2_get_socket(session);
 
-    if (socket->has_bound()) {
+    if (socket->has_bound() || !socket->is_connected()) {
         return fn();
     }
     if (swoole_coroutine_is_in()) {
-        return ssh2_async_call(session, fn, timeout);
+        return ssh2_async_call(session, fn, timeout, nullptr, false);
     }
     if (EG(flags) & EG_FLAGS_IN_SHUTDOWN) {
         return fn();
