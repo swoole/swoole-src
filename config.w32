@@ -180,6 +180,7 @@ if (PHP_SWOOLE != "no") {
 		swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_statement.c ";
 		if (PHP_VERSION_ID >= 84) {
 			swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_sql_parser.c ";
+			swoole_source_files += "thirdparty\\pdo_sqlite\\pdo_sqlite.c ";
 		}
 	}
 
