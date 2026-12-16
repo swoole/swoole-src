@@ -23,6 +23,7 @@
 #include "swoole_async.h"
 
 #include <cassert>
+#include <chrono>
 
 namespace swoole {
 namespace network {
@@ -471,6 +472,34 @@ int Client::close() {
     return sw_close_socket(fd);
 }
 
+namespace {
+// All fragments of a proxy handshake share one read timeout. Restore it before TLS or application I/O.
+class ProxyReadTimeout {
+    using Clock = std::chrono::steady_clock;
+    double &timeout_;
+    const double original_;
+    const Clock::time_point start_;
+
+  public:
+    explicit ProxyReadTimeout(Socket *socket)
+        : timeout_(socket->read_timeout),
+          original_(timeout_),
+          start_(original_ > 0 ? Clock::now() : Clock::time_point{}) {}
+
+    ~ProxyReadTimeout() {
+        timeout_ = original_;
+    }
+
+    bool update() {
+        if (original_ <= 0) {
+            return true;
+        }
+        timeout_ = original_ - std::chrono::duration<double>(Clock::now() - start_).count();
+        return timeout_ > 0;
+    }
+};
+}  // namespace
+
 static int Client_tcp_connect_sync(Client *cli, const char *host, int port, double timeout, int nonblock) {
     cli->set_timeout(timeout);
     if (timeout > 0) {
@@ -503,19 +532,11 @@ static int Client_tcp_connect_sync(Client *cli, const char *host, int port, doub
                 return SW_ERR;
             }
             ctx->state = SW_SOCKS5_STATE_HANDSHAKE;
-            const double read_timeout = cli->socket->read_timeout;
-            const double deadline = read_timeout > 0 ? microtime() + read_timeout : 0;
-            ON_SCOPE_EXIT {
-                cli->socket->read_timeout = read_timeout;
-            };
+            ProxyReadTimeout read_timeout(cli->socket);
             while (true) {
-                if (read_timeout > 0) {
-                    const double remaining = deadline - microtime();
-                    if (remaining <= 0) {
-                        swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
-                        return SW_ERR;
-                    }
-                    cli->socket->read_timeout = remaining;
+                if (!read_timeout.update()) {
+                    swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
+                    return SW_ERR;
                 }
                 const ssize_t n = cli->recv(recv_buf->str, ctx->get_recv_length(), 0);
                 if (n == 0) {
@@ -540,19 +561,11 @@ static int Client_tcp_connect_sync(Client *cli, const char *host, int port, doub
 
             String recv_buf(cli->input_buffer_size);
             bool response_complete = false;
-            const double read_timeout = cli->socket->read_timeout;
-            const double deadline = read_timeout > 0 ? microtime() + read_timeout : 0;
-            ON_SCOPE_EXIT {
-                cli->socket->read_timeout = read_timeout;
-            };
+            ProxyReadTimeout read_timeout(cli->socket);
             while (recv_buf.length < recv_buf.size) {
-                if (read_timeout > 0) {
-                    const double remaining = deadline - microtime();
-                    if (remaining <= 0) {
-                        swoole_set_last_error(SW_ERROR_HTTP_PROXY_HANDSHAKE_FAILED);
-                        return SW_ERR;
-                    }
-                    cli->socket->read_timeout = remaining;
+                if (!read_timeout.update()) {
+                    swoole_set_last_error(SW_ERROR_HTTP_PROXY_HANDSHAKE_FAILED);
+                    return SW_ERR;
                 }
 
                 const ssize_t n_peek =
