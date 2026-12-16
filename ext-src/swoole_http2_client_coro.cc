@@ -1089,6 +1089,10 @@ ReturnCode Client::receive_frame(
             return SW_ERROR;
         }
     }
+    // Clear stale socket errors so an immediate recv() failure is not masked as an earlier timeout.
+    if (socket->errCode != 0) {
+        socket->set_err(0);
+    }
     const auto received = socket->recv_packet(timeout);
     if (received <= 0) {
         if (drain_timed_out) {
@@ -1100,7 +1104,9 @@ ReturnCode Client::receive_frame(
             socket->set_err(ECONNRESET);
         }
         io_error();
-        if (socket->has_close_wait() || (is_draining() && (received == 0 || socket->errCode != ECANCELED))) {
+        const bool keep_draining =
+            received < 0 && (socket->errCode == ECANCELED || (upload == 0 && socket->is_timedout()));
+        if (socket->has_close_wait() || (is_draining() && !keep_draining)) {
             close();
             return SW_CLOSE;
         }
