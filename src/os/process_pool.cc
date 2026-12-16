@@ -611,18 +611,14 @@ int ProcessPool::run_with_task_protocol(ProcessPool *pool, Worker *worker) {
 
     out.buf.info.server_fd = worker->id;
 
-    if (pool->schedule_by_sysvmsg) {
-        out.mtype = 0;
-    } else {
-        out.mtype = worker->id + 1;
-    }
-
     pool->at_worker_enter(worker);
     while (pool->is_worker_running(worker)) {
         /**
          * fetch task
          */
         if (pool->use_msgqueue) {
+            // msgrcv() overwrites the selector with the received message type.
+            out.mtype = pool->schedule_by_sysvmsg ? 0 : worker->id + 1;
             n = pool->queue->pop((QueueNode *) &out, sizeof(out.buf));
             if (n < 0 && catch_system_error(errno) == SW_ERROR) {
                 swoole_sys_warning("[Worker#%d] msgrcv(%d) failed", worker->id, pool->queue->get_id());
@@ -778,7 +774,6 @@ int ProcessPool::run_with_stream_protocol(ProcessPool *pool, Worker *worker) {
         // msgrcv() also writes the message type prefix before the payload.
         pool->packet_buffer = new char[offsetof(QueueNode, mdata) + pool->max_packet_size_];
         outbuf = reinterpret_cast<QueueNode *>(pool->packet_buffer);
-        outbuf->mtype = 0;
     } else {
         pool->packet_buffer = new char[pool->max_packet_size_];
     }
@@ -792,6 +787,7 @@ int ProcessPool::run_with_stream_protocol(ProcessPool *pool, Worker *worker) {
          * fetch task
          */
         if (pool->use_msgqueue) {
+            outbuf->mtype = 0;
             n = pool->queue->pop(outbuf, pool->max_packet_size_);
             /**
              * A fatal error has occurred; the message queue is no longer available, and the loop must be exited.
@@ -804,7 +800,6 @@ int ProcessPool::run_with_stream_protocol(ProcessPool *pool, Worker *worker) {
                 goto _end;
             }
             swoole_trace_log(SW_TRACE_WORKER, "pop from MsgQ#%d %lu bytes", pool->queue->get_id(), (ulong_t) n);
-            outbuf->mtype = 0;
             msg.data = outbuf->mdata;
         } else if (pool->use_socket) {
             Socket *conn = pool->stream_info_->socket->accept();

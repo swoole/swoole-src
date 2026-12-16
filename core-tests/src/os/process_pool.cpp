@@ -360,6 +360,40 @@ TEST(process_pool, msgqueue) {
     test_func_task_protocol(pool);
 }
 
+TEST(process_pool, task_protocol_selects_message_type_on_every_receive) {
+    for (bool preemptive : {false, true}) {
+        SCOPED_TRACE(preemptive);
+        ProcessPool pool{};
+        ASSERT_EQ(pool.create(2, IPC_PRIVATE, SW_IPC_MSGQUEUE), SW_OK);
+        ON_SCOPE_EXIT {
+            pool.destroy();
+        };
+        pool.set_start_id(0);
+        pool.schedule_by_sysvmsg = preemptive;
+        pool.get_worker(0)->init();
+        pool.running = true;
+        std::string received;
+        pool.ptr = &received;
+        pool.onTask = [](ProcessPool *pool, Worker *, EventData *task) -> int {
+            auto &received = *static_cast<std::string *>(pool->ptr);
+            received += task->data[0];
+            pool->running = received.size() < 2;
+            return SW_OK;
+        };
+
+        // The third task lets a worker restricted to type 1 finish without blocking.
+        EventData task{};
+        task.info.len = 1;
+        for (int i = 0; i < 3; i++) {
+            task.data[0] = 'a' + i;
+            int target = i % 2;
+            ASSERT_EQ(pool.dispatch(&task, &target), SW_OK);
+        }
+        pool.main_loop(&pool, pool.get_worker(0));
+        EXPECT_EQ(received, preemptive ? "ab" : "ac");
+    }
+}
+
 TEST(process_pool, msgqueue_2) {
     auto key = 0x9501 + __LINE__;
     auto msg_id_ = msgget(key, IPC_CREAT);
