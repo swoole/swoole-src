@@ -454,8 +454,6 @@ Context::~Context() {
     }
 }
 
-static std::function<void(Context &ctx)> http_server_on_request;
-
 std::shared_ptr<Server> listen(const std::string &addr, const std::function<void(Context &ctx)> &cb, int mode) {
     auto server = std::make_shared<Server>(static_cast<Server::Mode>(mode));
     auto index = addr.find(':');
@@ -475,9 +473,7 @@ std::shared_ptr<Server> listen(const std::string &addr, const std::function<void
         return nullptr;
     }
 
-    http_server_on_request = cb;
-
-    server->onReceive = [](Server *server, RecvData *req) {
+    server->onReceive = [cb](Server *server, RecvData *req) {
         SessionId session_id = req->info.fd;
         Connection *conn = server->get_connection_verify_no_ssl(session_id);
         if (!conn) {
@@ -488,7 +484,7 @@ std::shared_ptr<Server> listen(const std::string &addr, const std::function<void
         impl.upload_preprocessed = (req->info.ext_flags & SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED) != 0;
         Context ctx(server, session_id, &impl);
         if (impl.parse(ctx, req->data, req->info.len)) {
-            http_server_on_request(ctx);
+            cb(ctx);
         } else {
             impl.destroy_multipart_parser();
             server->send(session_id, SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));
