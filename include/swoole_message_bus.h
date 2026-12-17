@@ -43,6 +43,13 @@ struct PipeBuffer {
     bool is_end() const {
         return info.flags & SW_EVENT_DATA_END;
     }
+
+    bool is_single_chunk() const {
+        // BEGIN and END on the same chunk mean the whole message arrived in one datagram.
+        // Ignore additional flags such as OBJ_PTR, which prepare_packet() sets before delivery.
+        constexpr uint8_t mask = SW_EVENT_DATA_CHUNK | SW_EVENT_DATA_BEGIN | SW_EVENT_DATA_END;
+        return (info.flags & mask) == mask;
+    }
 };
 
 /**
@@ -75,18 +82,25 @@ struct PacketTask {
  * MessageBus is the IPC layer used to exchange packets between the master, the reactor
  * threads/processes and the workers through unix sockets.
  *
- * A packet larger than the buffer is sent in chunks, the receiver accumulates the chunks
- * in packet_pool_ and notifies the upper layer when the last chunk has been received.
+ * Unchunked data stays in the receive buffer. A sender can also request chunk framing for
+ * a single datagram so the receiver can hand its payload to PHP. Only messages spanning
+ * multiple datagrams need a packet_pool_ entry to track interleaved chunks.
  * Each thread/process owns its own MessageBus and its own buffer.
  */
 class MessageBus {
   private:
     /**
-     * Allocator of the strings in packet_pool_. It can be sw_zend_string_allocator(),
+     * Allocator of received payloads. It can be sw_zend_string_allocator(),
      * because the packet memory may be moved to the PHP layer by move_packet().
      * Notice: buffer_ does NOT use this allocator.
      */
     const Allocator *allocator_;
+    /**
+     * Reuse one String wrapper for complete single chunks. Each payload is allocated separately
+     * with allocator_ so PHP can keep it after the next receive. move_packet() detaches str
+     * but leaves size intact so count() includes the current packet until pop().
+     */
+    String single_packet_;
     /**
      * The chunks of the packets which are being received, indexed by msg_id.
      * The entry is created by the first chunk(is_begin()) and erased by pop() after
@@ -150,17 +164,19 @@ class MessageBus {
     ~MessageBus();
 
     /**
-     * Whether there is any unprocessed packet in packet_pool_.
+     * Whether there are no unprocessed receive packets.
      */
     bool empty() const {
-        return packet_pool_.empty();
+        return count() == 0;
     }
 
     /**
-     * Number of the unprocessed packets in packet_pool_.
+     * Number of unprocessed receive packets.
      */
     size_t count() const {
-        return packet_pool_.size();
+        // Each pool entry counts as one message. A nonzero capacity marks one additional
+        // single-chunk message, even after move_packet() detaches its payload and before pop().
+        return packet_pool_.size() + (single_packet_.size != 0 ? 1 : 0);
     }
 
     /**
@@ -168,11 +184,12 @@ class MessageBus {
      * With a Zend allocator, call this before the PHP request heap is destroyed.
      */
     void clear() {
+        single_packet_ = String();
         packet_pool_.clear();
     }
 
     /**
-     * Set the allocator of the strings in packet_pool_, it has no effect on buffer_.
+     * Set the allocator of received payloads. It has no effect on buffer_.
      * In the PHP extension it is usually set to sw_zend_string_allocator(), since the
      * packet memory may be moved to the PHP layer by move_packet().
      */
@@ -199,8 +216,7 @@ class MessageBus {
 
     /**
      * Always send the data in chunked mode, even if it fits in a single packet, so that
-     * all the packets are reassembled from packet_pool_ on the receiving side.
-     * It is used by the message buses of the thread mode(reactor thread/worker threads).
+     * the receiver can transfer ownership of the payload to PHP.
      */
     void set_always_chunked_transfer() {
         always_chunked_transfer_ = true;
@@ -222,7 +238,7 @@ class MessageBus {
     }
 
     /**
-     * Get the total memory used by the message bus(the internal buffer and packet_pool_).
+     * Get the total capacity of the internal buffer and received payloads.
      */
     size_t get_memory_size() const;
     /**
@@ -259,42 +275,42 @@ class MessageBus {
      */
     bool write(network::Socket *sock, SendData *packet) const;
     /**
-     * Receive data from socket, if only one chunk is received, packet will be saved in packet_pool.
-     * Then continue to listen to readable events, waiting for more chunks.
+     * Receive a packet, keeping incomplete messages in packet_pool_ across reads.
      * @return: >0: receive a complete packet, 0: continue to wait for data, -1: an error occurred
      */
     ssize_t read(network::Socket *sock);
     /**
      * Receive a packet by reading it into buffer_ directly(only for the dgram type socket,
      * where each read returns a complete packet). If the packet is chunked, the payload is
-     * accumulated in packet_pool_ instead of buffer_.
+     * accumulated in a separate String.
      * @return: >0: receive a complete packet, 0: continue to wait for data, -1: an error occurred
      */
     ssize_t read_with_buffer(network::Socket *sock);
     /**
-     * The last chunk of data has been received, return address and length, start processing this packet.
-     * Notice: the returned address may point to the memory of packet_pool_, not to buffer_.
+     * Borrow the current payload. The pointer must not be retained across pop(), clear() or reuse
+     * of this bus unless ownership was transferred with move_packet().
      */
     PacketPtr get_packet() const;
     /**
-     * Get the internal buffer. Notice: the caller must ensure that alloc_buffer() has
-     * been called, the buffer will not be allocated on demand.
+     * Borrow the internal buffer after alloc_buffer(). Copy header fields needed across reads or pass().
      */
     PipeBuffer *get_buffer() const {
         return buffer_;
     }
     /**
-     * Pop the data memory address to the outer layer, no longer managed by MessageBus.
-     * The ownership of the packet memory is transferred to the caller(used by the PHP
-     * layer, which wraps it as a zend_string).
+     * Transfer the current chunked payload to the caller, who must release it using the matching
+     * allocator. Returns nullptr for inline data or an already moved payload. Still call pop().
      */
     char *move_packet();
     /**
-     * The processing of this data packet has been completed, and the relevant memory has been released.
-     * It only drops the accumulated chunks of the packet whose END flag has been received.
+     * Finish consuming the current packet. Release any payload still owned by the bus and
+     * preserve other messages awaiting further chunks.
      */
     void pop() {
-        if (buffer_->is_end()) {
+        if (buffer_->is_single_chunk()) {
+            // Reset the wrapper even after a move. Erasing by ID here could drop a pending message with ID zero.
+            single_packet_ = String();
+        } else if (buffer_->is_end()) {
             packet_pool_.erase(buffer_->info.msg_id);
         }
     }
