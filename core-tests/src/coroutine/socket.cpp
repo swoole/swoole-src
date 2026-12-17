@@ -1846,6 +1846,22 @@ TEST(coroutine_socket, deferred_close_waiter_can_outlive_its_receiver) {
     });
 }
 
+TEST(coroutine_socket, close_preserves_last_error) {
+    coroutine::run([](void *) {
+        Socket socket(SW_SOCK_TCP);
+        ASSERT_GE(socket.get_fd(), 0);
+        socket.set_err(ETIMEDOUT);
+        errno = EAGAIN;
+        swoole_set_last_error(ECANCELED);
+
+        ASSERT_TRUE(socket.close());
+        EXPECT_EQ(socket.errCode, 0);
+        EXPECT_STREQ(socket.errMsg, "");
+        EXPECT_EQ(errno, EAGAIN);
+        EXPECT_EQ(swoole_get_last_error(), ECANCELED);
+    });
+}
+
 TEST(coroutine_socket, cancel) {
     coroutine::run([&](void *arg) {
         auto pair = create_socket_pair();
