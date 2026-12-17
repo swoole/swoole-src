@@ -22,7 +22,9 @@
 #include <sys/signalfd.h>
 #endif
 
+#include <atomic>
 #include <csignal>
+#include <fcntl.h>
 
 #ifdef HAVE_KQUEUE
 #ifdef USE_KQUEUE_IDE_HELPER
@@ -76,9 +78,171 @@ static bool swoole_signalfd_update() {
     return true;
 }
 #endif
+static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_BOOL_LOCK_FREE == 2 && ATOMIC_LONG_LOCK_FREE == 2 &&
+                  sizeof(pid_t) <= sizeof(long),
+              "signal dispatch requires lock-free integer and bool atomics");
+
+enum SignalState : int {
+    SIGNAL_INACTIVE = 0,
+    SIGNAL_ARMED = 1,
+    SIGNAL_PENDING = 2,
+};
+
 static Signal signals[SW_SIGNO_MAX];
-static bool triggered_signals[SW_SIGNO_MAX];
+static std::atomic<int> signal_states[SW_SIGNO_MAX];
 static struct sigaction origin_actions[SW_SIGNO_MAX];
+
+static Reactor *signal_reactor = nullptr;
+static std::atomic<pid_t> signal_reactor_pid{0};
+// Process-lifetime self-pipe kept open for the creating PID so an in-flight foreign-thread signal
+// handler cannot write to a closed or reused descriptor.
+static int wake_read_fd = -1;
+static std::atomic<int> wake_write_fd{-1};
+static std::atomic<pid_t> wake_owner_pid{0};
+static Socket *wake_socket = nullptr;
+
+static inline bool signal_dispatch_load() {
+    return __atomic_load_n(&SwooleG.signal_dispatch, __ATOMIC_SEQ_CST);
+}
+
+static inline void signal_dispatch_set(bool value) {
+    (void) __atomic_exchange_n(&SwooleG.signal_dispatch, value, __ATOMIC_SEQ_CST);
+}
+
+static bool has_native_signal(bool pending_only) {
+    SW_LOOP_N(SW_SIGNO_MAX) {
+        const int state = signal_states[i].load();
+        if (pending_only ? state == SIGNAL_PENDING : state != SIGNAL_INACTIVE) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void wake_write() {
+    if (wake_owner_pid.load() != getpid()) {
+        return;
+    }
+    const int wfd = wake_write_fd.load();
+    if (wfd < 0) {
+        return;
+    }
+    const uint8_t one = 1;
+    while (write(wfd, &one, sizeof(one)) < 0 && errno == EINTR) {
+    }
+}
+
+static void wake_drain() {
+    if (wake_read_fd < 0 || wake_owner_pid.load() != getpid()) {
+        return;
+    }
+    uint8_t buf[64];
+    ssize_t n;
+    while ((n = read(wake_read_fd, buf, sizeof(buf))) > 0 || (n < 0 && errno == EINTR)) {
+    }
+}
+
+static void wake_detach(Reactor *reactor) {
+    if (!wake_socket) {
+        return;
+    }
+    // A fork child shares the parent's epoll instance; never delete an inherited registration from it.
+    if (wake_owner_pid.load() == getpid() && reactor && reactor->get_socket(wake_socket->fd) == wake_socket &&
+        wake_socket->events && !wake_socket->removed) {
+        reactor->del(wake_socket);
+    }
+    wake_socket->move_fd();
+    wake_socket->free();
+    wake_socket = nullptr;
+}
+
+static void wake_reset_forked() {
+    const pid_t owner_pid = wake_owner_pid.load();
+    if (owner_pid > 0 && owner_pid != getpid()) {
+        wake_detach(nullptr);
+        wake_owner_pid.store(0);
+        const int wfd = wake_write_fd.exchange(-1);
+        if (wake_read_fd >= 0) {
+            close(wake_read_fd);
+            wake_read_fd = -1;
+        }
+        if (wfd >= 0) {
+            close(wfd);
+        }
+    }
+}
+
+static int swoole_signal_event_callback(Reactor *reactor, Event *event) {
+    if (event->socket == wake_socket) {
+        wake_drain();
+        return SW_OK;
+    }
+#ifdef HAVE_SIGNALFD
+    return swoole_signalfd_event_callback(reactor, event);
+#else
+    return SW_OK;
+#endif
+}
+
+static void wake_setup(Reactor *reactor) {
+    wake_reset_forked();
+    if (!reactor || !swoole_is_main_thread()) {
+        return;
+    }
+    if (wake_read_fd < 0) {
+        int fds[2];
+        if (pipe(fds) < 0) {
+            swoole_sys_warning("pipe() failed");
+            goto _fallback;
+        }
+        for (int fd : fds) {
+            int fd_flags = fcntl(fd, F_GETFD);
+            int fl_flags = fcntl(fd, F_GETFL);
+            if (fd_flags < 0 || fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) < 0 || fl_flags < 0 ||
+                fcntl(fd, F_SETFL, fl_flags | O_NONBLOCK) < 0) {
+                swoole_sys_warning("fcntl() on signal wakeup pipe failed");
+                close(fds[0]);
+                close(fds[1]);
+                goto _fallback;
+            }
+        }
+        wake_read_fd = fds[0];
+        wake_write_fd.store(fds[1]);
+        wake_owner_pid.store(getpid());
+    }
+    if (!reactor->isset_handler(SW_FD_SIGNAL, SW_EVENT_READ)) {
+        reactor->set_handler(SW_FD_SIGNAL, SW_EVENT_READ, swoole_signal_event_callback);
+    }
+    if (!wake_socket) {
+        wake_socket = swoole::make_socket(wake_read_fd, SW_FD_SIGNAL);
+    }
+    if (!(wake_socket->events & SW_EVENT_READ)) {
+        if (reactor->add_read_event(wake_socket) != SW_OK) {
+            wake_socket->move_fd();
+            wake_socket->free();
+            wake_socket = nullptr;
+            goto _fallback;
+        }
+        if (signal_dispatch_load() && has_native_signal(true)) {
+            wake_write();
+        }
+    }
+    return;
+_fallback:
+    if (!reactor->defer_tasks) {
+        reactor->defer([](void *) {}, nullptr);
+    }
+}
+
+static void wake_clear() {
+    SW_LOOP_N(SW_SIGNO_MAX) {
+        signal_states[i].store(SIGNAL_INACTIVE);
+    }
+    signal_dispatch_set(false);
+    wake_detach(sw_reactor());
+    wake_reset_forked();
+    wake_drain();
+}
 
 bool swoole_signal_is_valid(int64_t signo) {
     return signo > 0 && signo < SW_SIGNO_MAX && signo != SIGKILL && signo != SIGSTOP;
@@ -135,6 +299,7 @@ SignalHandler swoole_sigaction_set(int signo, SignalHandler func, bool restart, 
     }
 
     if (func == SIG_IGN || func == SIG_DFL) {
+        signal_states[signo].store(SIGNAL_INACTIVE);
         signals[signo].handler = nullptr;
         signals[signo].activated = false;
     }
@@ -177,8 +342,26 @@ SignalHandler swoole_signal_set(int signo, SignalHandler handler, bool safety) {
         return nullptr;
     }
 #ifdef HAVE_SIGNALFD
-    if (SwooleG.enable_signalfd && swoole_event_is_available()) {
+    const bool is_native = signals[signo].activated && sigismember(&signalfd_mask, signo) == 0;
+    if (!is_native && SwooleG.enable_signalfd && swoole_event_is_available()) {
         return swoole_signalfd_set(signo, handler);
+    }
+    bool unblock_signalfd = false;
+    if (sigismember(&signalfd_mask, signo) == 1) {
+        sigdelset(&signalfd_mask, signo);
+        swoole_signalfd_update();
+        if (handler == nullptr) {
+            signal_states[signo].store(SIGNAL_INACTIVE);
+            sw_memset_zero(&signals[signo], sizeof(Signal));
+            sigset_t unblock;
+            sigemptyset(&unblock);
+            sigaddset(&unblock, signo);
+            pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr);
+            return nullptr;
+        }
+        // signalfd never saved origin_actions[signo]; let the native path capture it before unblocking.
+        signals[signo].activated = false;
+        unblock_signalfd = true;
     }
 #endif
 #ifdef HAVE_KQUEUE
@@ -191,6 +374,7 @@ SignalHandler swoole_signal_set(int signo, SignalHandler handler, bool safety) {
 #endif
 
     if (handler == nullptr && signals[signo].activated) {
+        signal_states[signo].store(SIGNAL_INACTIVE);
         sw_memset_zero(&signals[signo], sizeof(Signal));
         sigaction(signo, &origin_actions[signo], nullptr);
         return nullptr;
@@ -203,24 +387,49 @@ SignalHandler swoole_signal_set(int signo, SignalHandler handler, bool safety) {
     signals[signo].handler = handler;
     signals[signo].activated = true;
     signals[signo].signo = signo;
+    SignalHandler prev_handler = nullptr;
     if (handler == SIG_IGN) {
+        signal_states[signo].store(SIGNAL_INACTIVE);
         // Let the kernel discard it, so the process is not woken and no handler runs in signal context.
         // swoole_sigaction_set() is not used here because it drops the entry for SIG_IGN.
         struct sigaction act{}, oact{};
         act.sa_handler = SIG_IGN;
         sigemptyset(&act.sa_mask);
-        return sigaction(signo, &act, &oact) < 0 ? nullptr : oact.sa_handler;
+        prev_handler = sigaction(signo, &act, &oact) < 0 ? nullptr : oact.sa_handler;
+    } else {
+        const bool use_safety = safety || swoole_event_is_available();
+        wake_setup(swoole_event_is_available() ? sw_reactor() : nullptr);
+        int expected = SIGNAL_INACTIVE;
+        signal_states[signo].compare_exchange_strong(expected, SIGNAL_ARMED);
+        prev_handler =
+            swoole_sigaction_set(signo, use_safety ? signal_handler_safety : signal_handler_simple, false, true);
     }
-    return swoole_sigaction_set(signo, safety ? signal_handler_safety : signal_handler_simple, false, true);
+#ifdef HAVE_SIGNALFD
+    if (unblock_signalfd) {
+        sigset_t unblock;
+        sigemptyset(&unblock);
+        sigaddset(&unblock, signo);
+        pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr);
+    }
+#endif
+    return prev_handler;
 }
 
 static void signal_handler_safety(int signo) {
-    triggered_signals[signo] = true;
-    SwooleG.signal_dispatch = true;
+    const int saved_errno = errno;
+    if (signo > 0 && signo < SW_SIGNO_MAX) {
+        int expected = SIGNAL_ARMED;
+        if (signal_states[signo].compare_exchange_strong(expected, SIGNAL_PENDING)) {
+            signal_dispatch_set(true);
+            wake_write();
+        }
+    }
+    errno = saved_errno;
 }
 
 static void signal_handler_simple(int signo) {
-    if (sw_reactor()) {
+    // Check the published reactor PID instead of sw_reactor() so foreign threads never touch thread_local SwooleTG.
+    if (signal_reactor_pid.load() == getpid()) {
         signal_handler_safety(signo);
     } else {
         static int _lock = 0;
@@ -235,20 +444,24 @@ static void signal_handler_simple(int signo) {
 }
 
 void swoole_signal_dispatch() {
-    if (!SwooleG.signal_dispatch) {
+    if (!signal_dispatch_load() || !swoole_is_main_thread()) {
         return;
     }
-    // Clear the flags before the callbacks, so a signal caught while one runs stays pending.
-    SwooleG.signal_dispatch = false;
+    // Clear the flag before the callbacks, so a signal caught while one runs stays pending.
+    signal_dispatch_set(false);
     SW_LOOP_N(SW_SIGNO_MAX) {
-        if (triggered_signals[i]) {
-            triggered_signals[i] = false;
+        if (signal_states[i].load() != SIGNAL_PENDING) {
+            continue;
+        }
+        int expected = SIGNAL_PENDING;
+        if (signal_states[i].compare_exchange_strong(expected, SIGNAL_ARMED)) {
             swoole_signal_callback(i);
         }
     }
-    if (SwooleG.signal_dispatch && sw_reactor()) {
-        // Keeps the reactor alive for another dispatch pass.
-        sw_reactor()->defer([](void *) {}, nullptr);
+    Reactor *reactor = sw_reactor();
+    if (!wake_socket && signal_dispatch_load() && reactor && !reactor->defer_tasks) {
+        // Keeps the reactor alive for another dispatch pass when no wakeup pipe is attached.
+        reactor->defer([](void *) {}, nullptr);
     }
 }
 
@@ -284,7 +497,7 @@ uint32_t swoole_signal_get_listener_num() {
 
 void swoole_signal_clear() {
 #ifdef HAVE_SIGNALFD
-    if (SwooleG.enable_signalfd && swoole_signalfd_is_available()) {
+    if (swoole_signalfd_is_available()) {
         // handlers installed through sigaction while no reactor was available are not part of the signalfd
         SW_LOOP_N(SW_SIGNO_MAX) {
             if (signals[i].activated && !sigismember(&signalfd_mask, i)) {
@@ -292,6 +505,7 @@ void swoole_signal_clear() {
             }
         }
         swoole_signalfd_clear();
+        wake_clear();
         return;
     }
 #endif
@@ -304,6 +518,7 @@ void swoole_signal_clear() {
                 swoole_signal_set(i, nullptr);
             }
         }
+        wake_clear();
         return;
     }
 #endif
@@ -314,16 +529,40 @@ void swoole_signal_clear() {
         }
     }
     sw_memset_zero(signals, sizeof(signals));
+    wake_clear();
 }
 
 void swoole_signal_init_reactor(Reactor *reactor) {
-    reactor->set_exit_condition(Reactor::EXIT_CONDITION_SIGNAL_LISTENER,
-                                [](Reactor *reactor, size_t &event_num) -> bool {
-                                    return SwooleG.signal_listener_num == 0 or !SwooleG.wait_signal;
-                                });
+    wake_reset_forked();
+    signal_reactor = reactor;
+    signal_reactor_pid.store(getpid());
+    reactor->set_exit_condition(
+        Reactor::EXIT_CONDITION_SIGNAL_LISTENER, [](Reactor *reactor, size_t &event_num) -> bool {
+            if (wake_socket && wake_socket->events && signal_reactor == reactor && event_num > 0) {
+                event_num--;
+            }
+            if (signal_dispatch_load() && has_native_signal(true)) {
+                return false;
+            }
+            return SwooleG.signal_listener_num == 0 or !SwooleG.wait_signal;
+        });
+    reactor->add_destroy_callback([reactor](void *) {
+        if (wake_socket && (wake_owner_pid.load() != getpid() || reactor->get_socket(wake_socket->fd) == wake_socket)) {
+            wake_detach(reactor);
+        }
+        if (signal_reactor == reactor) {
+            signal_reactor = nullptr;
+            if (signal_reactor_pid.load() == getpid()) {
+                signal_reactor_pid.store(0);
+            }
+        }
+    });
+    if (has_native_signal(false)) {
+        wake_setup(reactor);
+    }
 #ifdef HAVE_SIGNALFD
     // a signalfd registered with an earlier reactor keeps its signals blocked until a reactor reads it
-    if (SwooleG.enable_signalfd && swoole_signalfd_is_available()) {
+    if (swoole_signalfd_is_available()) {
         swoole_signalfd_setup(reactor);
     }
 #endif
@@ -343,6 +582,8 @@ SignalGuard::SignalGuard(const std::vector<int> &signal_numbers, SignalHandler h
 #ifdef HAVE_SIGNALFD
     bool update_signalfd = false;
 #endif
+    const bool use_safety = safety || swoole_event_is_available();
+    wake_setup(swoole_event_is_available() ? sw_reactor() : nullptr);
     for (int signo : signal_numbers) {
         SavedSignal saved{};
         saved.signo = signo;
@@ -357,7 +598,8 @@ SignalGuard::SignalGuard(const std::vector<int> &signal_numbers, SignalHandler h
         signals[signo].handler = handler;
         signals[signo].signo = signo;
         signals[signo].activated = true;
-        swoole_sigaction_set(signo, safety ? signal_handler_safety : signal_handler_simple, false, true);
+        signal_states[signo].store(SIGNAL_ARMED);
+        swoole_sigaction_set(signo, use_safety ? signal_handler_safety : signal_handler_simple, false, true);
 
 #ifdef HAVE_SIGNALFD
         saved.signalfd = sigismember(&signalfd_mask, signo);
@@ -397,6 +639,12 @@ SignalGuard::~SignalGuard() {
 #endif
     for (auto it = saved_signals.rbegin(); it != saved_signals.rend(); ++it) {
         const auto &saved = *it;
+        if (saved.signal.activated && saved.signal.handler != SIG_IGN && !(saved.action.sa_flags & SA_SIGINFO) &&
+            (saved.action.sa_handler == signal_handler_safety || saved.action.sa_handler == signal_handler_simple)) {
+            signal_states[saved.signo].store(SIGNAL_ARMED);
+        } else {
+            signal_states[saved.signo].store(SIGNAL_INACTIVE);
+        }
         signals[saved.signo] = saved.signal;
         origin_actions[saved.signo] = saved.origin_action;
         sigaction(saved.signo, &saved.action, nullptr);
@@ -412,6 +660,9 @@ SignalGuard::~SignalGuard() {
         if (!saved.blocked) {
             sigaddset(&unblock, saved.signo);
         }
+    }
+    if (swoole_event_is_available() && has_native_signal(false)) {
+        wake_setup(sw_reactor());
     }
 #ifdef HAVE_SIGNALFD
     // Clearing signals inside the scope may close the descriptor. Restore it even before a new reactor exists.
@@ -505,8 +756,8 @@ bool swoole_signalfd_setup(Reactor *reactor) {
     if (!swoole_signalfd_is_available() && !swoole_signalfd_create()) {
         return false;
     }
-    if (!reactor->isset_handler(SW_FD_SIGNAL, SW_EVENT_READ)) {
-        reactor->set_handler(SW_FD_SIGNAL, SW_EVENT_READ, swoole_signalfd_event_callback);
+    if (!reactor->isset_exit_condition(Reactor::EXIT_CONDITION_SIGNALFD)) {
+        reactor->set_handler(SW_FD_SIGNAL, SW_EVENT_READ, swoole_signal_event_callback);
         reactor->set_exit_condition(Reactor::EXIT_CONDITION_SIGNALFD, [](Reactor *reactor, size_t &event_num) -> bool {
             // the signalfd registration does not keep the reactor alive, unless it has been removed already
             if (signal_socket && signal_socket->events && event_num > 0) {
@@ -578,6 +829,7 @@ static SignalHandler swoole_signal_kqueue_set(int signo, SignalHandler handler) 
     struct kevent ev;
     SignalHandler origin_handler = nullptr;
     Reactor *reactor = sw_reactor();
+    signal_states[signo].store(SIGNAL_INACTIVE);
 
     // clear signal
     if (handler == nullptr) {

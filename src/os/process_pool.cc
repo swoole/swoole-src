@@ -43,7 +43,8 @@ ExitStatus wait_process(const std::function<bool()> &should_wait) {
     }
 
     auto exit_status = wait_process(-1, WNOHANG);
-    if (exit_status.get_pid() == 0 && !SwooleG.signal_alarm && !SwooleG.signal_dispatch && should_wait()) {
+    if (exit_status.get_pid() == 0 && !SwooleG.signal_alarm &&
+        !__atomic_load_n(&SwooleG.signal_dispatch, __ATOMIC_SEQ_CST) && should_wait()) {
         // Unlike waitpid(), sigsuspend() needs a handler to wake for SIGCHLD.
         // Standalone process pools may still use its default disposition.
         struct sigaction previous_action{}, wake_action{};
