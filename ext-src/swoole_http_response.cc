@@ -1837,7 +1837,8 @@ static PHP_METHOD(swoole_http_response, recv) {
         return;
     }
     if (sw_unlikely(ZVAL_IS_NULL(return_value))) {
-        // Protocol error: fail the connection so no later frame is processed. close() clears the last error.
+        // Protocol error: fail the connection so no later frame is processed.
+        // Closing can yield or fail and replace the protocol error.
         const int error = swoole_get_last_error();
         ctx->continue_frame_buffer.reset();
         ctx->close(ctx);
