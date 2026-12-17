@@ -428,22 +428,112 @@ zend_result php_swoole_pgsql_check_liveness(pdo_dbh_t *dbh) {
 }
 
 #if PHP_VERSION_ID >= 80400
-// PHP handlers use ZEND_FASTCALL, while the shared driver helpers use the C calling convention.
-static PHP_FUNCTION(swoole_pgsql_copy_from_array) {
+BEGIN_EXTERN_C()
+#include "ext/pdo/php_pdo.h"
+#include "ext/pdo/php_pdo_error.h"
+END_EXTERN_C()
+
+/*
+ * Pdo\Pgsql methods adapted from php-src/ext/pdo_pgsql/pdo_pgsql.c
+ * Copyright (c) The PHP Group
+ * Subject to version 3.01 of the PHP license (see thirdparty/php/LICENSE).
+ */
+namespace {
+#if PHP_VERSION_ID < 80500
+#include "thirdparty/php84/pdo_pgsql/pdo_pgsql_arginfo.h"
+#else
+#include "thirdparty/php85/pdo_pgsql/pdo_pgsql_arginfo.h"
+#endif
+
+PHP_METHOD(Pdo_Pgsql, escapeIdentifier) {
+    zend_string *from = nullptr;
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "S", &from) == FAILURE) {
+        RETURN_THROWS();
+    }
+
+    pdo_dbh_t *dbh = Z_PDO_DBH_P(ZEND_THIS);
+    PDO_CONSTRUCT_CHECK;
+    PDO_DBH_CLEAR_ERR();
+
+    auto *handle = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data);
+    if (handle->server == nullptr) {
+        zend_throw_error(nullptr, "PostgreSQL connection has already been closed");
+        RETURN_THROWS();
+    }
+
+    char *escaped = PQescapeIdentifier(handle->server, ZSTR_VAL(from), ZSTR_LEN(from));
+    if (!escaped) {
+        pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
+        PDO_HANDLE_DBH_ERR();
+        RETURN_THROWS();
+    }
+
+    RETVAL_STRING(escaped);
+    PQfreemem(escaped);
+}
+
+PHP_METHOD(Pdo_Pgsql, copyFromArray) {
     pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
 
-static PHP_FUNCTION(swoole_pgsql_copy_from_file) {
+PHP_METHOD(Pdo_Pgsql, copyFromFile) {
     pgsqlCopyFromFile_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
 
-static PHP_FUNCTION(swoole_pgsql_copy_to_array) {
+PHP_METHOD(Pdo_Pgsql, copyToFile) {
+    pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+PHP_METHOD(Pdo_Pgsql, copyToArray) {
     pgsqlCopyToArray_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
 
-static PHP_FUNCTION(swoole_pgsql_copy_to_file) {
-    pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+PHP_METHOD(Pdo_Pgsql, lobCreate) {
+    pgsqlLOBCreate_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
+
+PHP_METHOD(Pdo_Pgsql, lobOpen) {
+    pgsqlLOBOpen_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+PHP_METHOD(Pdo_Pgsql, lobUnlink) {
+    pgsqlLOBUnlink_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+PHP_METHOD(Pdo_Pgsql, getNotify) {
+    pgsqlGetNotify_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+PHP_METHOD(Pdo_Pgsql, getPid) {
+    pgsqlGetPid_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+PHP_METHOD(Pdo_Pgsql, setNoticeCallback) {
+    zend_fcall_info fci = empty_fcall_info;
+    zend_fcall_info_cache fcc = empty_fcall_info_cache;
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "F!", &fci, &fcc) == FAILURE) {
+        RETURN_THROWS();
+    }
+
+    pdo_dbh_t *dbh = Z_PDO_DBH_P(ZEND_THIS);
+    pdo_pgsql_db_handle *handle = nullptr;
+    PDO_CONSTRUCT_CHECK_WITH_CLEANUP(cleanup);
+
+    handle = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data);
+    pdo_pgsql_cleanup_notice_callback(handle);
+
+    if (ZEND_FCC_INITIALIZED(fcc)) {
+        handle->notice_callback = static_cast<zend_fcall_info_cache *>(emalloc(sizeof(zend_fcall_info_cache)));
+        zend_fcc_dup(handle->notice_callback, &fcc);
+    }
+
+    return;
+
+cleanup:
+    zend_release_fcall_info_cache(&fcc);
+    RETURN_THROWS();
+}
+}  // namespace
 #endif
 
 void php_swoole_pgsql_minit(int module_id) {
@@ -471,13 +561,12 @@ void php_swoole_pgsql_minit(int module_id) {
 #if PHP_VERSION_ID >= 80400
     auto *ce = static_cast<zend_class_entry *>(zend_hash_str_find_ptr(CG(class_table), ZEND_STRL("pdo\\pgsql")));
     if (ce) {
-        php_pdo_register_driver_specific_ce(&swoole_pdo_pgsql_driver, ce);
         // Native pdo_pgsql may have registered the class first. Reuse our COPY helpers while retaining its signatures.
         const std::pair<const char *, zif_handler> copy_methods[] = {
-            {"copyfromarray", ZEND_FN(swoole_pgsql_copy_from_array)},
-            {"copyfromfile", ZEND_FN(swoole_pgsql_copy_from_file)},
-            {"copytoarray", ZEND_FN(swoole_pgsql_copy_to_array)},
-            {"copytofile", ZEND_FN(swoole_pgsql_copy_to_file)},
+            {"copyfromarray", ZEND_MN(Pdo_Pgsql_copyFromArray)},
+            {"copyfromfile", ZEND_MN(Pdo_Pgsql_copyFromFile)},
+            {"copytoarray", ZEND_MN(Pdo_Pgsql_copyToArray)},
+            {"copytofile", ZEND_MN(Pdo_Pgsql_copyToFile)},
         };
         for (const auto &method : copy_methods) {
             auto *fn = static_cast<zend_function *>(
@@ -486,7 +575,11 @@ void php_swoole_pgsql_minit(int module_id) {
                 fn->internal_function.handler = method.second;
             }
         }
+    } else {
+        ce = register_class_Pdo_Pgsql(php_pdo_get_dbh_ce());
+        ce->create_object = pdo_dbh_new;
     }
+    php_pdo_register_driver_specific_ce(&swoole_pdo_pgsql_driver, ce);
 #endif
 }
 
