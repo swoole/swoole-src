@@ -1958,7 +1958,9 @@ bool Socket::close_impl(const std::function<void(Socket *)> &before_release) {
         state->finish(EBADF);
     }
     if (!state || !state->socket_destroyed) {
-        set_err(0);
+        // Reset only this socket's error state; cleanup closes must not clear errno or the thread's last error.
+        errCode = 0;
+        errMsg = "";
     }
     return true;
 }
