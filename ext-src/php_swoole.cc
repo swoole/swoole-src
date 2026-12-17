@@ -1569,6 +1569,8 @@ PHP_RSHUTDOWN_FUNCTION(swoole) {
 }
 
 static PHP_FUNCTION(swoole_version) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_STRING(SWOOLE_VERSION);
 }
 
@@ -1611,14 +1613,20 @@ static PHP_FUNCTION(swoole_hashcode) {
 }
 
 static PHP_FUNCTION(swoole_clear_error) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     swoole_set_last_error(0);
 }
 
 PHP_FUNCTION(swoole_last_error) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_LONG(swoole_get_last_error());
 }
 
 static PHP_FUNCTION(swoole_cpu_num) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_LONG(SW_CPU_NUM);
 }
 
@@ -1743,6 +1751,8 @@ static PHP_FUNCTION(swoole_mime_type_exists) {
 }
 
 static PHP_FUNCTION(swoole_mime_type_list) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     array_init(return_value);
     for (auto &i : swoole::mime_type::list()) {
         add_next_index_string(return_value, i.second.c_str());
@@ -1750,6 +1760,8 @@ static PHP_FUNCTION(swoole_mime_type_list) {
 }
 
 static PHP_FUNCTION(swoole_errno) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_LONG(errno);
 }
 
@@ -1877,6 +1889,8 @@ static PHP_FUNCTION(swoole_get_local_ip) {
 }
 
 static PHP_FUNCTION(swoole_get_local_mac) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto add_assoc_address = [](zval *zv, const char *name, const unsigned char *addr) {
         char buf[32];
         sw_snprintf(
@@ -1994,6 +2008,8 @@ static PHP_FUNCTION(swoole_get_local_mac) {
 }
 
 static PHP_FUNCTION(swoole_internal_call_user_shutdown_begin) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     if (SWOOLE_G(req_status) == PHP_SWOOLE_RINIT_END) {
         SWOOLE_G(req_status) = PHP_SWOOLE_CALL_USER_SHUTDOWNFUNC_BEGIN;
         RETURN_TRUE;

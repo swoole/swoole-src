@@ -127,6 +127,8 @@ static PHP_METHOD(swoole_coroutine_lock, lock) {
 }
 
 static PHP_METHOD(swoole_coroutine_lock, unlock) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     CoroutineLock *lock = co_lock_get_and_check_ptr(ZEND_THIS);
     SW_LOCK_CHECK_RETURN(lock->unlock());
 }

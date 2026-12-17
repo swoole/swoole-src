@@ -281,31 +281,43 @@ static PHP_METHOD(swoole_thread_map, find) {
 }
 
 static PHP_METHOD(swoole_thread_map, count) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto mo = map_fetch_object_check(ZEND_THIS);
     mo->map->count(return_value);
 }
 
 static PHP_METHOD(swoole_thread_map, keys) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto mo = map_fetch_object_check(ZEND_THIS);
     mo->map->keys(return_value);
 }
 
 static PHP_METHOD(swoole_thread_map, values) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto mo = map_fetch_object_check(ZEND_THIS);
     mo->map->values(return_value);
 }
 
 static PHP_METHOD(swoole_thread_map, toArray) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto mo = map_fetch_object_check(ZEND_THIS);
     mo->map->to_array(return_value);
 }
 
 static PHP_METHOD(swoole_thread_map, clean) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto mo = map_fetch_object_check(ZEND_THIS);
     mo->map->clean();
 }
 
 static PHP_METHOD(swoole_thread_map, sort) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto mo = map_fetch_object_check(ZEND_THIS);
     mo->map->sort(false);
 }

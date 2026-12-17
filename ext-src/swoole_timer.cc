@@ -279,6 +279,8 @@ static PHP_FUNCTION(swoole_timer_info) {
 }
 
 static PHP_FUNCTION(swoole_timer_stats) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     array_init(return_value);
     if (swoole_timer_is_available()) {
         add_assoc_bool(return_value, "initialized", 1);
@@ -292,6 +294,8 @@ static PHP_FUNCTION(swoole_timer_stats) {
 }
 
 static PHP_FUNCTION(swoole_timer_list) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     zval zlist;
     array_init(&zlist);
     if (EXPECTED(SwooleTG.timer)) {
@@ -327,5 +331,7 @@ static PHP_FUNCTION(swoole_timer_clear) {
 }
 
 static PHP_FUNCTION(swoole_timer_clear_all) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_BOOL(php_swoole_timer_clear_all());
 }

@@ -1129,14 +1129,20 @@ void php_swoole_coroutine_rshutdown() {
 }
 
 static PHP_METHOD(swoole_exit_exception, getFlags) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.Flags));
 }
 
 static PHP_METHOD(swoole_exit_exception, getStatus) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.Status));
 }
 
 static PHP_METHOD(swoole_coroutine_canceled_exception, getReason) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.Reason));
 }
 
@@ -1183,6 +1189,8 @@ PHP_FUNCTION(swoole_coroutine_defer) {
 }
 
 static PHP_METHOD(swoole_coroutine, stats) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     array_init(return_value);
 
     add_assoc_long_ex(return_value, ZEND_STRL("event_num"), sw_reactor() ? sw_reactor()->get_event_num() : 0);
@@ -1239,6 +1247,8 @@ static PHP_METHOD(swoole_coroutine, stats) {
 }
 
 PHP_METHOD(swoole_coroutine, getCid) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_LONG(PHPCoroutine::get_cid());
 }
 
@@ -1341,6 +1351,8 @@ static PHP_METHOD(swoole_coroutine, resume) {
 }
 
 static PHP_METHOD(swoole_coroutine, yield) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Coroutine *co = Coroutine::get_current_safe();
     user_yield_coros[co->get_cid()] = co;
 
@@ -1573,6 +1585,8 @@ static PHP_METHOD(swoole_coroutine, setTimeLimit) {
 }
 
 static PHP_METHOD(swoole_coroutine, isCanceled) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Coroutine *co = Coroutine::get_current_safe();
     RETURN_BOOL(co->is_canceled());
 }
@@ -1671,6 +1685,8 @@ static PHP_METHOD(swoole_coroutine, printBackTrace) {
 }
 
 static PHP_METHOD(swoole_coroutine, list) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     zval zlist;
     array_init(&zlist);
     for (auto &co : Coroutine::coroutines) {
@@ -1684,15 +1700,21 @@ static PHP_METHOD(swoole_coroutine, list) {
 
 #ifdef SW_CORO_TIME
 static PHP_METHOD(swoole_coroutine, getExecuteTime) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_LONG(PHPCoroutine::get_execute_time());
 }
 #endif
 
 PHP_METHOD(swoole_coroutine, enableScheduler) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_BOOL(PHPCoroutine::enable_scheduler());
 }
 
 PHP_METHOD(swoole_coroutine, disableScheduler) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_BOOL(PHPCoroutine::disable_scheduler());
 }
 

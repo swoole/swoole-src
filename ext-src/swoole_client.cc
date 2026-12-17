@@ -869,6 +869,8 @@ static PHP_METHOD(swoole_client, __construct) {
 }
 
 static PHP_METHOD(swoole_client, __destruct) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     SW_PREVENT_USER_DESTRUCT();
 
     Client *cli = php_swoole_client_get_cli(ZEND_THIS);
@@ -1334,6 +1336,8 @@ static PHP_METHOD(swoole_client, recv) {
 }
 
 static PHP_METHOD(swoole_client, isConnected) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *cli = php_swoole_client_get_cli(ZEND_THIS);
     if (!cli) {
         RETURN_FALSE;
@@ -1345,6 +1349,8 @@ static PHP_METHOD(swoole_client, isConnected) {
 }
 
 static PHP_METHOD(swoole_client, getsockname) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *cli = php_swoole_client_get_cli_safe(ZEND_THIS);
     if (!cli) {
         RETURN_FALSE;
@@ -1363,6 +1369,8 @@ static PHP_METHOD(swoole_client, getsockname) {
 
 #ifdef SW_SOCKETS
 static PHP_METHOD(swoole_client, getSocket) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     zval *zsocket = client_get_zsocket(ZEND_THIS);
     if (zsocket) {
         RETURN_ZVAL(zsocket, 1, 0);
@@ -1386,6 +1394,8 @@ static PHP_METHOD(swoole_client, getSocket) {
 #endif
 
 static PHP_METHOD(swoole_client, getpeername) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *cli = php_swoole_client_get_cli_safe(ZEND_THIS);
     if (!cli) {
         RETURN_FALSE;
@@ -1497,6 +1507,8 @@ static PHP_METHOD(swoole_client, enableSSL) {
 }
 
 static PHP_METHOD(swoole_client, getPeerCert) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *cli = php_swoole_client_get_cli_safe(ZEND_THIS);
     if (!cli) {
         RETURN_FALSE;

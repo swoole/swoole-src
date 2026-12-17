@@ -346,6 +346,8 @@ PHP_METHOD(swoole_table, column) {
 }
 
 static PHP_METHOD(swoole_table, create) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Table *table = table_get_and_check_ptr(ZEND_THIS);
 
     if (!table->create()) {
@@ -359,6 +361,8 @@ static PHP_METHOD(swoole_table, create) {
 }
 
 static PHP_METHOD(swoole_table, destroy) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     TableObject *object = table_fetch_object(Z_OBJ_P(ZEND_THIS));
     if (UNEXPECTED(object->value_conversion_depth != 0)) {
         zend_throw_error(nullptr, "Cannot destroy %s during value conversion", SW_Z_OBJCE_NAME_VAL_P(ZEND_THIS));
@@ -809,6 +813,8 @@ static PHP_METHOD(swoole_table, count) {
 }
 
 static PHP_METHOD(swoole_table, getMemorySize) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Table *table = table_get_ptr(ZEND_THIS);
     if (!table) {
         RETURN_LONG(0);
@@ -818,6 +824,8 @@ static PHP_METHOD(swoole_table, getMemorySize) {
 }
 
 static PHP_METHOD(swoole_table, getSize) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Table *table = table_get_ptr(ZEND_THIS);
     if (!table) {
         RETURN_LONG(0);
@@ -827,6 +835,8 @@ static PHP_METHOD(swoole_table, getSize) {
 }
 
 static PHP_METHOD(swoole_table, stats) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Table *table = table_get_ptr(ZEND_THIS);
     if (!table || !table->ready()) {
         RETURN_FALSE;
@@ -843,18 +853,24 @@ static PHP_METHOD(swoole_table, stats) {
 }
 
 static PHP_METHOD(swoole_table, rewind) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Table *table = table_get_and_check_ptr2(ZEND_THIS);
     table->rewind();
     table->forward();
 }
 
 static PHP_METHOD(swoole_table, valid) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Table *table = table_get_and_check_ptr2(ZEND_THIS);
     auto key = table->current();
     RETURN_BOOL(key->key_len != 0);
 }
 
 static PHP_METHOD(swoole_table, current) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Table *table = table_get_and_check_ptr2(ZEND_THIS);
     auto row = table->current();
     if (row->key_len == 0) {
@@ -864,6 +880,8 @@ static PHP_METHOD(swoole_table, current) {
 }
 
 static PHP_METHOD(swoole_table, key) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Table *table = table_get_and_check_ptr2(ZEND_THIS);
     auto row = table->current();
     if (row->key_len == 0) {
@@ -873,6 +891,8 @@ static PHP_METHOD(swoole_table, key) {
 }
 
 static PHP_METHOD(swoole_table, next) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Table *table = table_get_and_check_ptr2(ZEND_THIS);
     table->forward();
 }

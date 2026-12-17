@@ -2486,6 +2486,8 @@ static PHP_METHOD(swoole_http_client_coro, set) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, getDefer) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *phc = http_client_coro_get_client(ZEND_THIS);
 
     RETURN_BOOL(phc->defer);
@@ -2851,6 +2853,8 @@ static PHP_METHOD(swoole_http_client_coro, recv) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, close) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *phc = http_client_coro_get_client(ZEND_THIS);
     if (!ZVAL_IS_OBJECT(&phc->zsocket)) {
         // Failed requests already close their socket. Preserve the original error during cleanup.
@@ -2864,37 +2868,53 @@ static PHP_METHOD(swoole_http_client_coro, close) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, getBody) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.Body));
 }
 
 static PHP_METHOD(swoole_http_client_coro, getHeaders) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.Headers));
 }
 
 static PHP_METHOD(swoole_http_client_coro, getCookies) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.Cookies));
 }
 
 static PHP_METHOD(swoole_http_client_coro, getStatusCode) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_COPY(zend::object_get(ZEND_THIS, known_strings.StatusCode));
 }
 
 static PHP_METHOD(swoole_http_client_coro, getHeaderOut) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *phc = http_client_coro_get_client(ZEND_THIS);
     phc->get_header_out(return_value);
 }
 
 static PHP_METHOD(swoole_http_client_coro, getsockname) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *phc = http_client_coro_get_client(ZEND_THIS);
     phc->getsockname(return_value);
 }
 
 static PHP_METHOD(swoole_http_client_coro, getpeername) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *phc = http_client_coro_get_client(ZEND_THIS);
     phc->getpeername(return_value);
 }
 
 static PHP_METHOD(swoole_http_client_coro, getPeerCert) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *phc = http_client_coro_get_client(ZEND_THIS);
     phc->getpeercert(return_value);
 }

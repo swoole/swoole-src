@@ -422,6 +422,8 @@ static PHP_METHOD(swoole_process, useQueue) {
 }
 
 static PHP_METHOD(swoole_process, statQueue) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Worker *process = php_swoole_process_get_and_check_worker(ZEND_THIS);
     if (!process->queue) {
         php_swoole_fatal_error(E_WARNING, "no queue, can't get stats of the queue");
@@ -440,6 +442,8 @@ static PHP_METHOD(swoole_process, statQueue) {
 }
 
 static PHP_METHOD(swoole_process, freeQueue) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Worker *process = php_swoole_process_get_and_check_worker(ZEND_THIS);
     if (process->queue && process->queue->destroy()) {
         delete process->queue;
@@ -755,6 +759,8 @@ int php_swoole_process_start(Worker *process, zval *zobject) {
 }
 
 static PHP_METHOD(swoole_process, start) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Worker *process = php_swoole_process_get_and_check_worker(ZEND_THIS);
 
     if (process->pid && swoole_kill(process->pid, 0) == 0) {
@@ -853,6 +859,8 @@ static PHP_METHOD(swoole_process, write) {
  * export Swoole\Coroutine\Socket object
  */
 static PHP_METHOD(swoole_process, exportSocket) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto po = php_swoole_process_fetch_object(ZEND_THIS);
     if (!po->worker || po->worker->pipe_current == nullptr) {
         php_swoole_fatal_error(E_WARNING, "no pipe, cannot export stream");
@@ -1053,6 +1061,8 @@ static PHP_METHOD(swoole_process, setAffinity) {
 }
 
 static PHP_METHOD(swoole_process, getAffinity) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     cpu_set_t cpu_set;
     if (swoole_get_cpu_affinity(&cpu_set) < 0) {
         php_swoole_sys_error(E_WARNING, "sched_getaffinity() failed");

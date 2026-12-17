@@ -515,6 +515,8 @@ static PHP_METHOD(swoole_client_coro, peek) {
 }
 
 static PHP_METHOD(swoole_client_coro, isConnected) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     SocketImpl *cli = client_coro_get_socket(ZEND_THIS);
     if (cli && cli->is_connected()) {
         RETURN_TRUE;
@@ -524,6 +526,8 @@ static PHP_METHOD(swoole_client_coro, isConnected) {
 }
 
 static PHP_METHOD(swoole_client_coro, getsockname) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     CLIENT_CORO_GET_SOCKET_SAFE(cli);
 
     if (!cli->getsockname()) {
@@ -543,6 +547,8 @@ static PHP_METHOD(swoole_client_coro, getsockname) {
  * export Swoole\Coroutine\Socket object
  */
 static PHP_METHOD(swoole_client_coro, exportSocket) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto cli = client_coro_get_client(ZEND_THIS);
     if (ZVAL_IS_NULL(&cli->zsocket)) {
         RETURN_FALSE;
@@ -551,6 +557,8 @@ static PHP_METHOD(swoole_client_coro, exportSocket) {
 }
 
 static PHP_METHOD(swoole_client_coro, getpeername) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     CLIENT_CORO_GET_SOCKET_SAFE(cli);
 
     Address sa;
@@ -568,6 +576,8 @@ static PHP_METHOD(swoole_client_coro, getpeername) {
 }
 
 static PHP_METHOD(swoole_client_coro, close) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     CLIENT_CORO_GET_SOCKET_SAFE(_socket);
     // The release hook clears the Client's Socket reference; retain it through the close barrier.
     zend::Variable socket_guard(&client_coro_get_client(ZEND_THIS)->zsocket);
@@ -580,6 +590,8 @@ static PHP_METHOD(swoole_client_coro, close) {
 }
 
 static PHP_METHOD(swoole_client_coro, enableSSL) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     CLIENT_CORO_GET_SOCKET_SAFE(cli);
     if (cli->get_type() != SW_SOCK_TCP && cli->get_type() != SW_SOCK_TCP6) {
         php_swoole_socket_set_error_properties(ZEND_THIS, ESOCKTNOSUPPORT);
@@ -607,6 +619,8 @@ static PHP_METHOD(swoole_client_coro, enableSSL) {
 }
 
 static PHP_METHOD(swoole_client_coro, getPeerCert) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     CLIENT_CORO_GET_SOCKET_SAFE(cli);
     if (!cli->get_ssl()) {
         php_swoole_socket_set_error_properties(ZEND_THIS, EISCONN);

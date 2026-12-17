@@ -1355,6 +1355,8 @@ static PHP_METHOD(swoole_socket_coro, connect) {
 }
 
 static PHP_METHOD(swoole_socket_coro, checkLiveness) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     swoole_get_socket_coro(sock, ZEND_THIS);
 
     bool liveness = sock->socket->check_liveness();
@@ -1821,6 +1823,8 @@ static PHP_METHOD(swoole_socket_coro, shutdown) {
 }
 
 static PHP_METHOD(swoole_socket_coro, close) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     // Unlike ordinary I/O, close must join an in-progress close even if its release callback
     // has already detached the descriptor. Let the native close barrier decide the result.
     auto *sock = socket_coro_fetch_object(Z_OBJ_P(ZEND_THIS));
@@ -1859,6 +1863,8 @@ static PHP_METHOD(swoole_socket_coro, close) {
 }
 
 static PHP_METHOD(swoole_socket_coro, getsockname) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     swoole_get_socket_coro(sock, ZEND_THIS);
 
     if (!sock->socket->getsockname()) {
@@ -1872,6 +1878,8 @@ static PHP_METHOD(swoole_socket_coro, getsockname) {
 }
 
 static PHP_METHOD(swoole_socket_coro, getpeername) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     swoole_get_socket_coro(sock, ZEND_THIS);
 
     Address sa;
@@ -2199,6 +2207,8 @@ static PHP_METHOD(swoole_socket_coro, setProtocol) {
 }
 
 static PHP_METHOD(swoole_socket_coro, sslHandshake) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     swoole_get_socket_coro(sock, ZEND_THIS);
 
     const bool success = sock->socket->ssl_handshake();
@@ -2207,6 +2217,8 @@ static PHP_METHOD(swoole_socket_coro, sslHandshake) {
 }
 
 static PHP_METHOD(swoole_socket_coro, isClosed) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_BOOL(php_swoole_socket_is_closed(ZEND_THIS));
 }
 

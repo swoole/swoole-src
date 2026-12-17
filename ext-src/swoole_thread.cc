@@ -339,21 +339,29 @@ static PHP_METHOD(swoole_thread, __construct) {
 }
 
 static PHP_METHOD(swoole_thread, isAlive) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto pt = thread_get_php_thread(ZEND_THIS);
     RETURN_BOOL(pt->thread->is_alive());
 }
 
 static PHP_METHOD(swoole_thread, join) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto pt = thread_get_php_thread(ZEND_THIS);
     RETURN_BOOL(pt->join());
 }
 
 static PHP_METHOD(swoole_thread, joinable) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto pt = thread_get_php_thread(ZEND_THIS);
     RETURN_BOOL(pt->thread->joinable());
 }
 
 static PHP_METHOD(swoole_thread, detach) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto pt = thread_get_php_thread(ZEND_THIS);
     if (!pt->thread->joinable()) {
         RETURN_FALSE;
@@ -379,12 +387,16 @@ static PHP_METHOD(swoole_thread, getResult) {
 }
 
 static PHP_METHOD(swoole_thread, getArguments) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     if (Z_TYPE(thread_argv) == IS_ARRAY) {
         RETURN_ZVAL(&thread_argv, 1, 0);
     }
 }
 
 static PHP_METHOD(swoole_thread, getId) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
 #ifdef _WIN32
     RETURN_LONG((zend_long) GetCurrentThreadId());
 #else
@@ -393,6 +405,8 @@ static PHP_METHOD(swoole_thread, getId) {
 }
 
 static PHP_METHOD(swoole_thread, getExitStatus) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto pt = thread_get_php_thread(ZEND_THIS);
     RETURN_LONG(pt->thread->get_exit_status());
 }
@@ -429,6 +443,8 @@ static PHP_METHOD(swoole_thread, setAffinity) {
 }
 
 static PHP_METHOD(swoole_thread, getAffinity) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     cpu_set_t cpu_set;
     if (swoole_thread_get_cpu_affinity(&cpu_set) < 0) {
         php_swoole_sys_error(E_WARNING, "get thread affinity failed");
@@ -482,6 +498,8 @@ static PHP_METHOD(swoole_thread, setPriority) {
 }
 
 static PHP_METHOD(swoole_thread, getPriority) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
 #ifdef _WIN32
     HANDLE currentProcess = GetCurrentProcess();
     HANDLE currentThread = GetCurrentThread();
@@ -562,6 +580,8 @@ static PHP_METHOD(swoole_thread, getPriority) {
 }
 
 static PHP_METHOD(swoole_thread, getNativeId) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_LONG((zend_long) swoole_thread_get_native_id());
 }
 
@@ -941,6 +961,8 @@ void php_swoole_thread_php_socket_create(zval *return_value, swSocketFd sockfd) 
 #endif
 
 static PHP_METHOD(swoole_thread, getInfo) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     array_init(return_value);
     add_assoc_bool(return_value, "is_main_thread", tsrm_is_main_thread());
     add_assoc_bool(return_value, "is_shutdown", tsrm_is_shutdown());
@@ -948,10 +970,14 @@ static PHP_METHOD(swoole_thread, getInfo) {
 }
 
 static PHP_METHOD(swoole_thread, activeCount) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_LONG(thread_num.load());
 }
 
 static PHP_METHOD(swoole_thread, yield) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     std::this_thread::yield();
 }
 

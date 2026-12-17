@@ -1188,6 +1188,8 @@ const char *HttpContext::get_content_encoding() const {
 #endif
 
 static PHP_METHOD(swoole_http_request, getContent) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     HttpContext *ctx = http_request_get_and_check_context(ZEND_THIS);
     if (UNEXPECTED(!ctx)) {
         RETURN_FALSE;
@@ -1207,6 +1209,8 @@ static PHP_METHOD(swoole_http_request, getContent) {
 }
 
 static PHP_METHOD(swoole_http_request, getData) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     HttpContext *ctx = http_request_get_and_check_context(ZEND_THIS);
     if (UNEXPECTED(!ctx)) {
         RETURN_FALSE;
@@ -1333,6 +1337,8 @@ static PHP_METHOD(swoole_http_request, parse) {
 }
 
 static PHP_METHOD(swoole_http_request, getMethod) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     HttpContext *ctx = http_request_get_and_check_context(ZEND_THIS);
     if (UNEXPECTED(!ctx)) {
         RETURN_FALSE;
@@ -1349,6 +1355,8 @@ static PHP_METHOD(swoole_http_request, getMethod) {
 }
 
 static PHP_METHOD(swoole_http_request, isCompleted) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     HttpContext *ctx = http_request_get_and_check_context(ZEND_THIS);
     if (UNEXPECTED(!ctx)) {
         RETURN_FALSE;

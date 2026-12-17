@@ -194,6 +194,8 @@ PHP_METHOD(swoole_atomic, sub) {
 }
 
 PHP_METHOD(swoole_atomic, get) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     RETURN_LONG(*atomic);
 }
@@ -283,6 +285,8 @@ PHP_METHOD(swoole_atomic_long, sub) {
 }
 
 PHP_METHOD(swoole_atomic_long, get) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     sw_atomic_long_t *atomic_long = atomic_long_get_ptr(ZEND_THIS);
     RETURN_LONG(*atomic_long);
 }

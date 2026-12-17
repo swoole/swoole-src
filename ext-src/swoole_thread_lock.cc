@@ -186,6 +186,8 @@ static PHP_METHOD(swoole_thread_lock, lock) {
 }
 
 static PHP_METHOD(swoole_thread_lock, unlock) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Lock *lock = thread_lock_get_and_check_ptr(ZEND_THIS);
     SW_LOCK_CHECK_RETURN(lock->unlock());
 }

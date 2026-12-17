@@ -458,6 +458,8 @@ static PHP_METHOD(swoole_http_server_coro, set) {
 }
 
 static PHP_METHOD(swoole_http_server_coro, start) try {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
     SocketImpl *sock = hs->socket;
 
@@ -887,6 +889,8 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
 }
 
 static PHP_METHOD(swoole_http_server_coro, shutdown) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
     hs->running = false;
     hs->socket->cancel(SW_EVENT_READ);

@@ -227,21 +227,29 @@ static PHP_METHOD(swoole_thread_arraylist, find) {
 }
 
 static PHP_METHOD(swoole_thread_arraylist, count) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto ao = arraylist_fetch_object_check(ZEND_THIS);
     ao->list->count(return_value);
 }
 
 static PHP_METHOD(swoole_thread_arraylist, clean) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto ao = arraylist_fetch_object_check(ZEND_THIS);
     ao->list->clean();
 }
 
 static PHP_METHOD(swoole_thread_arraylist, toArray) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto ao = arraylist_fetch_object_check(ZEND_THIS);
     ao->list->to_array(return_value);
 }
 
 static PHP_METHOD(swoole_thread_arraylist, sort) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto ao = arraylist_fetch_object_check(ZEND_THIS);
     ao->list->sort(true);
 }

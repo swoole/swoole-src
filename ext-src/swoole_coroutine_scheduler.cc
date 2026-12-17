@@ -236,6 +236,8 @@ PHP_METHOD(swoole_coroutine_scheduler, set) try {
 }
 
 PHP_METHOD(swoole_coroutine_scheduler, getOptions) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     if (!PHPCoroutine::options) {
         return;
     }
@@ -305,6 +307,8 @@ static PHP_METHOD(swoole_coroutine_scheduler, parallel) {
 }
 
 static PHP_METHOD(swoole_coroutine_scheduler, start) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     SchedulerObject *s = scheduler_get_object(Z_OBJ_P(ZEND_THIS));
 
     if (s->started) {

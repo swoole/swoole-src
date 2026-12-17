@@ -2953,6 +2953,8 @@ static PHP_METHOD(swoole_server, addCommand) {
 }
 
 static PHP_METHOD(swoole_server, start) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     zval *zserv = ZEND_THIS;
     Server *serv = php_swoole_server_get_and_check_server(zserv);
 
@@ -3318,6 +3320,8 @@ static PHP_METHOD(swoole_server, resume) {
 }
 
 static PHP_METHOD(swoole_server, stats) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
@@ -4166,6 +4170,8 @@ static PHP_METHOD(swoole_server, protect) {
 }
 
 static PHP_METHOD(swoole_server, getWorkerId) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     if (!serv->is_worker() && !serv->is_task_worker()) {
         RETURN_FALSE;
@@ -4215,16 +4221,22 @@ static PHP_METHOD(swoole_server, getWorkerPid) {
 }
 
 static PHP_METHOD(swoole_server, getManagerPid) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     RETURN_LONG(serv->get_manager_pid());
 }
 
 static PHP_METHOD(swoole_server, getMasterPid) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     RETURN_LONG(serv->get_master_pid());
 }
 
 static PHP_METHOD(swoole_server, shutdown) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     RETURN_BOOL(serv->shutdown());
 }
@@ -4249,16 +4261,22 @@ static PHP_METHOD(swoole_server, stop) {
 // swoole_connection_iterator
 
 static PHP_METHOD(swoole_connection_iterator, __construct) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     zend_throw_error(nullptr, "please use the Swoole\\Server->connections");
 }
 
 static PHP_METHOD(swoole_connection_iterator, rewind) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
     iterator->index = 0;
     iterator->current_fd = iterator->serv->get_minfd();
 }
 
 static PHP_METHOD(swoole_connection_iterator, valid) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
     int fd = iterator->current_fd;
     int max_fd = iterator->serv->get_maxfd();
@@ -4283,21 +4301,29 @@ static PHP_METHOD(swoole_connection_iterator, valid) {
 }
 
 static PHP_METHOD(swoole_connection_iterator, current) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
     RETURN_LONG(iterator->session_id);
 }
 
 static PHP_METHOD(swoole_connection_iterator, next) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
     iterator->current_fd++;
 }
 
 static PHP_METHOD(swoole_connection_iterator, key) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
     RETURN_LONG(iterator->index);
 }
 
 static PHP_METHOD(swoole_connection_iterator, count) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
     if (iterator->port) {
         RETURN_LONG(iterator->port->get_connection_num());

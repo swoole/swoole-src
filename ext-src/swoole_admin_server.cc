@@ -578,12 +578,16 @@ std::unordered_map<std::string, uint64_t> sw_socket_parse_tcp_info(tcp_info *inf
 #endif
 
 ZEND_FUNCTION(swoole_get_vm_status) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     array_init(return_value);
     add_assoc_long_ex(return_value, ZEND_STRL("object_num"), object_store_count());
     add_assoc_long_ex(return_value, ZEND_STRL("resource_num"), zend_array_count(&EG(regular_list)));
 }
 
 ZEND_FUNCTION(swoole_get_objects) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     zend_objects_store *objects = &EG(objects_store);
     if (objects->top <= 1) {
         RETURN_FALSE;

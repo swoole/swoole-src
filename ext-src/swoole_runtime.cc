@@ -2267,6 +2267,8 @@ static PHP_METHOD(swoole_runtime, enableCoroutine) {
 }
 
 static PHP_METHOD(swoole_runtime, getHookFlags) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     RETURN_LONG(PHPCoroutine::get_hook_flags());
 }
 

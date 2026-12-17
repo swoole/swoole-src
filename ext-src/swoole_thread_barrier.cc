@@ -136,6 +136,8 @@ static PHP_METHOD(swoole_thread_barrier, __construct) {
 }
 
 static PHP_METHOD(swoole_thread_barrier, wait) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     BarrierResource *barrier = barrier_get_and_check_ptr(ZEND_THIS);
     if (barrier) {
         barrier->wait();

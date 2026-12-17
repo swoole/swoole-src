@@ -175,6 +175,8 @@ PHP_FUNCTION(swoole_coroutine_gethostbyname) {
 }
 
 PHP_FUNCTION(swoole_clear_dns_cache) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     System::clear_dns_cache();
 }
 

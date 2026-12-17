@@ -638,6 +638,8 @@ static PHP_METHOD(swoole_process_pool, sendMessage) {
 }
 
 static PHP_METHOD(swoole_process_pool, start) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     ProcessPool *pool = process_pool_get_and_check_pool(ZEND_THIS);
     if (pool->started) {
         php_swoole_fatal_error(E_WARNING, "process pool is started");
@@ -727,6 +729,8 @@ static PHP_METHOD(swoole_process_pool, start) {
 }
 
 static PHP_METHOD(swoole_process_pool, detach) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     if (current_pool == nullptr) {
         RETURN_FALSE;
     }
@@ -812,6 +816,8 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
 }
 
 static PHP_METHOD(swoole_process_pool, stop) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     if (current_pool) {
         current_pool->running = false;
         if (current_worker) {
@@ -821,6 +827,8 @@ static PHP_METHOD(swoole_process_pool, stop) {
 }
 
 static PHP_METHOD(swoole_process_pool, shutdown) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     if (current_pool) {
         RETURN_BOOL(current_pool->shutdown());
     } else {

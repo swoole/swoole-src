@@ -715,6 +715,8 @@ static PHP_METHOD(swoole_server_port, getCallback) {
 
 #ifdef SW_SOCKETS
 static PHP_METHOD(swoole_server_port, getSocket) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     ListenPort *port = php_swoole_server_port_get_and_check_ptr(ZEND_THIS);
     php_socket *socket_object = php_swoole_convert_to_socket(port->get_fd());
     if (!socket_object) {

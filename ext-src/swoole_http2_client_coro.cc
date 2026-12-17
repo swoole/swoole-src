@@ -2424,12 +2424,16 @@ static PHP_METHOD(swoole_http2_client_coro, recv) {
 static PHP_METHOD(swoole_http2_client_coro, __destruct) {}
 
 static PHP_METHOD(swoole_http2_client_coro, close) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *h2c = http2_client_coro_get_client(ZEND_THIS);
     SW_CLIENT_PRESERVE_SOCKET(&h2c->zsocket);
     RETURN_BOOL(h2c->request_close());
 }
 
 static PHP_METHOD(swoole_http2_client_coro, connect) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *h2c = http2_client_coro_get_client(ZEND_THIS);
     RETURN_BOOL(h2c->connect());
 }
@@ -2532,6 +2536,8 @@ static PHP_METHOD(swoole_http2_client_coro, read) {
 }
 
 static PHP_METHOD(swoole_http2_client_coro, ping) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *h2c = http2_client_coro_get_client(ZEND_THIS);
 
     if (!h2c->is_available()) {

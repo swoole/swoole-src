@@ -424,6 +424,8 @@ static PHP_METHOD(swoole_http_cookie, withPartitioned) {
 }
 
 static PHP_METHOD(swoole_http_cookie, toString) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto cookie = php_swoole_http_get_cooke_safety(ZEND_THIS);
     if (UNEXPECTED(!cookie)) {
         RETURN_FALSE;
@@ -436,6 +438,8 @@ static PHP_METHOD(swoole_http_cookie, toString) {
 }
 
 static PHP_METHOD(swoole_http_cookie, toArray) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto cookie = php_swoole_http_get_cooke_safety(ZEND_THIS);
     if (UNEXPECTED(!cookie)) {
         zend_throw_error(nullptr, "Swoole\\Http\\Cookie is not initialized");
@@ -445,6 +449,8 @@ static PHP_METHOD(swoole_http_cookie, toArray) {
 }
 
 static PHP_METHOD(swoole_http_cookie, reset) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto cookie = php_swoole_http_get_cooke_safety(ZEND_THIS);
     if (UNEXPECTED(!cookie)) {
         return;

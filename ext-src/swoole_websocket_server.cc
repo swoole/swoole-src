@@ -901,6 +901,8 @@ static PHP_METHOD(swoole_websocket_server, pack) {
 }
 
 static PHP_METHOD(swoole_websocket_frame, __toString) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     swoole_websocket_server_pack(ZEND_THIS, 0, 0, return_value);
 }
 

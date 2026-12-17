@@ -255,6 +255,8 @@ static PHP_METHOD(swoole_client_async, __construct) {
 }
 
 static PHP_METHOD(swoole_client_async, __destruct) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     SW_PREVENT_USER_DESTRUCT();
 
     auto cli = php_swoole_client_get_cli(ZEND_THIS);
@@ -432,6 +434,8 @@ static PHP_METHOD(swoole_client_async, connect) {
 }
 
 static PHP_METHOD(swoole_client_async, isConnected) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto cli = php_swoole_client_get_cli(ZEND_THIS);
     if (!cli) {
         RETURN_FALSE;
@@ -543,6 +547,8 @@ static PHP_METHOD(swoole_client_async, on) {
 }
 
 static PHP_METHOD(swoole_client_async, sleep) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *cli = php_swoole_client_get_cli_safe(ZEND_THIS);
     if (!cli) {
         RETURN_FALSE;
@@ -551,6 +557,8 @@ static PHP_METHOD(swoole_client_async, sleep) {
 }
 
 static PHP_METHOD(swoole_client_async, wakeup) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     Client *cli = php_swoole_client_get_cli_safe(ZEND_THIS);
     if (!cli) {
         RETURN_FALSE;

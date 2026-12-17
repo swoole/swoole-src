@@ -200,6 +200,8 @@ void php_swoole_thread_queue_minit(int module_number) {
 }
 
 static PHP_METHOD(swoole_thread_queue, __construct) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto qo = queue_fetch_object(Z_OBJ_P(ZEND_THIS));
     if (qo->queue != nullptr) {
         zend_throw_error(nullptr, "Constructor of %s can only be called once", SW_Z_OBJCE_NAME_VAL_P(ZEND_THIS));
@@ -243,11 +245,15 @@ static PHP_METHOD(swoole_thread_queue, pop) {
 }
 
 static PHP_METHOD(swoole_thread_queue, count) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto qo = queue_fetch_object_check(ZEND_THIS);
     qo->queue->count(return_value);
 }
 
 static PHP_METHOD(swoole_thread_queue, clean) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     auto qo = queue_fetch_object_check(ZEND_THIS);
     qo->queue->clean();
 }

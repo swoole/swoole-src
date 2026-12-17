@@ -799,6 +799,8 @@ bool HttpContext::compress(const char *data, size_t length) {
 #endif
 
 static PHP_METHOD(swoole_http_response, initHeader) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
     if (UNEXPECTED(!ctx)) {
         RETURN_FALSE;
@@ -811,6 +813,8 @@ static PHP_METHOD(swoole_http_response, initHeader) {
 }
 
 static PHP_METHOD(swoole_http_response, isWritable) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
     if (!ctx || (ctx->end_ || ctx->detached)) {
         RETURN_FALSE;
@@ -1546,6 +1550,8 @@ static PHP_METHOD(swoole_http_response, goaway) {
 }
 
 static PHP_METHOD(swoole_http_response, upgrade) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
     if (UNEXPECTED(!ctx)) {
         RETURN_FALSE;
@@ -1602,6 +1608,8 @@ static PHP_METHOD(swoole_http_response, push) {
 }
 
 static PHP_METHOD(swoole_http_response, close) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
     if (UNEXPECTED(!ctx)) {
         swoole_set_last_error(SW_ERROR_SESSION_CLOSED);
@@ -1842,6 +1850,8 @@ static PHP_METHOD(swoole_http_response, recv) {
 }
 
 static PHP_METHOD(swoole_http_response, detach) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
     if (!ctx) {
         RETURN_FALSE;

@@ -185,26 +185,36 @@ static PHP_METHOD(swoole_channel_coro, pop) {
 }
 
 static PHP_METHOD(swoole_channel_coro, close) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
     RETURN_BOOL(chan->close());
 }
 
 static PHP_METHOD(swoole_channel_coro, length) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
     RETURN_LONG(chan->length());
 }
 
 static PHP_METHOD(swoole_channel_coro, isEmpty) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
     RETURN_BOOL(chan->is_empty());
 }
 
 static PHP_METHOD(swoole_channel_coro, isFull) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
     RETURN_BOOL(chan->is_full());
 }
 
 static PHP_METHOD(swoole_channel_coro, stats) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
     array_init(return_value);
     add_assoc_long_ex(return_value, ZEND_STRL("consumer_num"), chan->consumer_num());
