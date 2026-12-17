@@ -143,3 +143,153 @@ TEST(os_wait, waitpid_safe) {
         ASSERT_EQ(WEXITSTATUS(status), 0);
     });
 }
+
+#if !defined(_WIN32) && !SW_USE_IOURING && !defined(SW_USE_THREAD_CONTEXT)
+static int run_waiter_with_watchdog(const std::function<void()> &fn) {
+    return test::spawn_exec_and_wait([&]() {
+        pid_t waiter = fork();
+        if (waiter < 0) {
+            _exit(1);
+        }
+        if (waiter == 0) {
+            fn();
+            _exit(0);
+        }
+        // Watchdog lives in the parent so no timer or SIGALRM masks a stalled idle reactor in waiter.
+        int status = -1;
+        pid_t reaped = 0;
+        for (int i = 0; i < 300; i++) {
+            reaped = waitpid(waiter, &status, WNOHANG);
+            if (reaped != 0) {
+                break;
+            }
+            usleep(10000);
+        }
+        if (reaped == 0) {
+            kill(waiter, SIGKILL);
+            waitpid(waiter, &status, 0);
+            _exit(2);
+        }
+        _exit(reaped == waiter && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : 3);
+    });
+}
+
+TEST(os_wait, waitpid_sigaction_before_wait_wakes_idle_reactor) {
+    ASSERT_EQ(
+        run_waiter_with_watchdog([]() {
+            swoole_signal_clear();
+            SwooleG.enable_signalfd = false;
+            SwooleG.enable_kqueue = false;
+            if (swoole_event_init(SW_EVENTLOOP_WAIT_EXIT) != SW_OK) {
+                _exit(10);
+            }
+
+            int start_pipe[2];
+            if (pipe(start_pipe) < 0) {
+                _exit(11);
+            }
+            pid_t grandchild = fork();
+            if (grandchild < 0) {
+                _exit(12);
+            }
+            if (grandchild == 0) {
+                close(start_pipe[1]);
+                char byte = 0;
+                (void) read(start_pipe[0], &byte, 1);
+                _exit(42);
+            }
+            close(start_pipe[0]);
+
+            pid_t waited = -1;
+            int child_status = -1;
+            Coroutine::create([&](void *) { waited = System::waitpid(grandchild, &child_status, 0, -1); });
+
+            const char go = 1;
+            if (write(start_pipe[1], &go, 1) != 1) {
+                _exit(13);
+            }
+            close(start_pipe[1]);
+
+            while (!__atomic_load_n(&SwooleG.signal_dispatch, __ATOMIC_SEQ_CST)) {
+                usleep(1000);
+            }
+            const int ret = swoole_event_wait();
+            swoole_signal_clear();
+            _exit(ret == SW_OK && waited == grandchild && WIFEXITED(child_status) && WEXITSTATUS(child_status) == 42
+                      ? 0
+                      : 14);
+        }),
+        0);
+}
+
+TEST(os_wait, waitpid_sigaction_with_unblocked_foreign_thread) {
+    ASSERT_EQ(
+        run_waiter_with_watchdog([]() {
+            swoole_signal_clear();
+            SwooleG.enable_signalfd = false;
+            SwooleG.enable_kqueue = false;
+
+            // Block SIGCHLD only on the owner thread so the unblocked foreign thread deterministically
+            // receives SIGCHLD while the reactor is active.
+            sigset_t chld_mask;
+            sigemptyset(&chld_mask);
+            sigaddset(&chld_mask, SIGCHLD);
+            if (pthread_sigmask(SIG_BLOCK, &chld_mask, nullptr) != 0) {
+                _exit(10);
+            }
+
+            int start_pipe[2];
+            if (pipe(start_pipe) < 0) {
+                _exit(11);
+            }
+            pid_t grandchild = fork();
+            if (grandchild < 0) {
+                _exit(12);
+            }
+            if (grandchild == 0) {
+                close(start_pipe[1]);
+                char byte = 0;
+                (void) read(start_pipe[0], &byte, 1);
+                _exit(42);
+            }
+            close(start_pipe[0]);
+
+            std::atomic<bool> ready{false};
+            std::atomic<bool> stop{false};
+            std::thread foreign([&] {
+                sigset_t empty;
+                sigemptyset(&empty);
+                pthread_sigmask(SIG_SETMASK, &empty, nullptr);
+                ready.store(true);
+                while (!stop.load()) {
+                    usleep(1000);
+                }
+            });
+            while (!ready.load()) {
+                usleep(1000);
+            }
+
+            if (swoole_event_init(SW_EVENTLOOP_WAIT_EXIT) != SW_OK) {
+                _exit(13);
+            }
+            pid_t waited = -1;
+            int child_status = -1;
+            Coroutine::create([&](void *) { waited = System::waitpid(grandchild, &child_status, 0, -1); });
+
+            const char go = 1;
+            if (write(start_pipe[1], &go, 1) != 1) {
+                _exit(14);
+            }
+            close(start_pipe[1]);
+
+            const int ret = swoole_event_wait();
+            stop.store(true);
+            foreign.join();
+            swoole_signal_clear();
+            _exit(ret == SW_OK && waited == grandchild && WIFEXITED(child_status) && WEXITSTATUS(child_status) == 42
+                      ? 0
+                      : 15);
+        }),
+        0);
+}
+#endif
