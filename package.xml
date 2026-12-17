@@ -2553,6 +2553,9 @@
             <file role="test" name="tests/swoole_mongodb/cursor.phpt" />
             <file role="test" name="tests/swoole_mongodb/FakeMongoServer.inc" />
             <file role="test" name="tests/swoole_mongodb/MongoDBUtil.inc" />
+            <file role="test" name="tests/swoole_mongodb/native_cancel_isolation.phpt" />
+            <file role="test" name="tests/swoole_mongodb/native_dns_work.phpt" />
+            <file role="test" name="tests/swoole_mongodb/native_fork_cleanup.phpt" />
             <file role="test" name="tests/swoole_mongodb/native_independent_clients.phpt" />
             <file role="test" name="tests/swoole_mongodb/native_poll_cancel.phpt" />
             <file role="test" name="tests/swoole_mongodb/native_shared_client_lock.phpt" />

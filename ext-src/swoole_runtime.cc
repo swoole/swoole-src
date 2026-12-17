@@ -2233,7 +2233,9 @@ bool PHPCoroutine::enable_hook(uint32_t flags) {
 
     if (!SWOOLE_G(enable_library)) {
         sw_unset_bit(flags, HOOK_NET_FUNCTION);
-        sw_unset_bit(flags, HOOK_MONGODB);
+        if (!php_swoole_mongodb_is_native_available()) {
+            sw_unset_bit(flags, HOOK_MONGODB);
+        }
     }
 
     hook_stream_factory(&flags);
@@ -2259,6 +2261,10 @@ bool PHPCoroutine::disable_hook() {
         return false;
     }
     return enable_hook(0);
+}
+
+bool PHPCoroutine::is_hook_enabled(uint32_t flag) {
+    return (runtime_hook_flags & flag) != 0;
 }
 
 static PHP_METHOD(swoole_runtime, enableCoroutine) {

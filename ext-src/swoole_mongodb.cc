@@ -24,9 +24,14 @@
 #include <string>
 #include <unordered_map>
 
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
+
 using swoole::AsyncEvent;
 using swoole::AsyncRequest;
 using swoole::Coroutine;
+using swoole::coroutine::ChannelBase;
 using swoole::coroutine::ChannelImpl;
 using swoole::coroutine::System;
 
@@ -50,20 +55,36 @@ struct MongodbRuntimeState {
 // Request state is per OS thread; ZTS threads must not share the same lock table.
 thread_local MongodbRuntimeState *mongodb_state = nullptr;
 
-php_mongodb_register_runtime_t mongodb_register = nullptr;
+std::atomic<php_mongodb_register_runtime_t> mongodb_register{nullptr};
 
-bool resolve_mongodb_runtime() {
-    if (mongodb_register) {
-        return true;
+php_mongodb_register_runtime_t resolve_mongodb_runtime() {
+    auto fn = mongodb_register.load(std::memory_order_acquire);
+    if (fn) {
+        return fn;
     }
     // Retry at RINIT so extension load order does not hide a later-registered mongodb module.
     auto *mongodb = static_cast<zend_module_entry *>(
         zend_hash_str_find_ptr(&module_registry, ZEND_STRL("mongodb")));
-    if (mongodb && mongodb->handle) {
-        mongodb_register = reinterpret_cast<php_mongodb_register_runtime_t>(
-            DL_FETCH_SYMBOL(mongodb->handle, "php_mongodb_register_runtime"));
+    if (!mongodb) {
+        return nullptr;
     }
-    return mongodb_register != nullptr;
+    if (mongodb->handle) {
+        fn = reinterpret_cast<php_mongodb_register_runtime_t>(
+            DL_FETCH_SYMBOL(mongodb->handle, "php_mongodb_register_runtime"));
+    } else {
+        // Support statically linked mongodb extension builds where module->handle is NULL.
+#ifdef _WIN32
+        fn = reinterpret_cast<php_mongodb_register_runtime_t>(
+            GetProcAddress(GetModuleHandle(nullptr), "php_mongodb_register_runtime"));
+#else
+        fn = reinterpret_cast<php_mongodb_register_runtime_t>(
+            dlsym(RTLD_DEFAULT, "php_mongodb_register_runtime"));
+#endif
+    }
+    if (fn) {
+        mongodb_register.store(fn, std::memory_order_release);
+    }
+    return fn;
 }
 
 bool mongodb_runtime_active() {
@@ -75,7 +96,7 @@ bool mongodb_runtime_active() {
     if (!Coroutine::get_current()) {
         return false;
     }
-    return (swoole::PHPCoroutine::get_hook_flags() & swoole::PHPCoroutine::HOOK_MONGODB) != 0;
+    return swoole::PHPCoroutine::is_hook_enabled(swoole::PHPCoroutine::HOOK_MONGODB);
 }
 
 void mongodb_check_process(MongodbRuntimeState *state) {
@@ -106,6 +127,7 @@ bool mongodb_runtime_acquire(const void *key, size_t length) {
     auto *state = mongodb_state;
     auto *co = Coroutine::get_current();
     if (!state || !state->registered || !co) {
+        errno = ESHUTDOWN;
         return false;
     }
     mongodb_check_process(state);
@@ -127,6 +149,7 @@ bool mongodb_runtime_acquire(const void *key, size_t length) {
     }
     uint8_t token = 0;
     if (!lock->channel.push(token, -1)) {
+        errno = lock->channel.get_error() == ChannelBase::ERROR_CANCELED ? ECANCELED : ESHUTDOWN;
         return false;
     }
     // push() may be cancelled; only the coroutine that acquired the token becomes the owner.
@@ -141,6 +164,7 @@ void mongodb_runtime_release(const void *key, size_t length) {
     if (!state || !state->registered || !co) {
         return;
     }
+    mongodb_check_process(state);
     MongodbLock *lock = mongodb_find_lock(state, key, length);
     if (!lock || lock->owner != co) {
         return;
@@ -161,6 +185,7 @@ void mongodb_runtime_forget(const void *key, size_t length) {
     if (!state || !state->registered) {
         return;
     }
+    mongodb_check_process(state);
     MongodbLock *lock = mongodb_find_lock(state, key, length);
     if (!lock) {
         return;
@@ -197,6 +222,9 @@ int mongodb_runtime_poll(php_mongodb_pollfd_t *fds, size_t count, int timeout_ms
 #ifdef _WIN32
     else {
         int error = errno ? errno : static_cast<int>(WSAGetLastError());
+        if (error == ECANCELED) {
+            error = WSAECONNABORTED;
+        }
         errno = error;
         WSASetLastError(error);
     }
@@ -206,22 +234,22 @@ int mongodb_runtime_poll(php_mongodb_pollfd_t *fds, size_t count, int timeout_ms
 
 void mongodb_runtime_sleep(int64_t usec) {
     int saved_errno = errno;
-    if (usec > 0) {
+    if (usec > 0 && EG(exception) == nullptr) {
         System::sleep(static_cast<double>(usec) / 1000000.0);
     }
     errno = saved_errno;
 }
 
 // work runs function on an AIO thread without Zend; cleanup is triggered by destruction of the
-// request shared by waiter and worker, so it runs exactly once even after cancellation.
+// request shared by waiter and worker, so it runs exactly once across completion, cancellation, or dispatch failure.
 struct MongodbWorkRequest : AsyncRequest {
     void (*function)(void *) = nullptr;
     void (*cleanup)(void *) = nullptr;
     void *data = nullptr;
-    std::atomic<bool> armed{false};
+    bool completed = false;
 
     ~MongodbWorkRequest() override {
-        if (armed.load(std::memory_order_acquire) && cleanup) {
+        if (cleanup) {
             cleanup(data);
         }
     }
@@ -236,19 +264,23 @@ void mongodb_work_callback(AsyncEvent *event) {
     if (event->is_canceled()) {
         return;
     }
+    auto *request = static_cast<MongodbWorkRequest *>(event->data.get());
+    request->completed = true;
     auto *co = static_cast<Coroutine *>(event->object);
     co->resume();
 }
 
 bool mongodb_runtime_work(void (*function)(void *), void (*cleanup)(void *), void *data) {
-    auto *co = Coroutine::get_current();
-    if (!co) {
-        return false;
-    }
     auto request = std::make_shared<MongodbWorkRequest>();
     request->function = function;
     request->cleanup = cleanup;
     request->data = data;
+
+    auto *co = Coroutine::get_current();
+    if (!co || EG(exception) != nullptr) {
+        // Destroying request invokes cleanup(data) once, upholding the ABI contract.
+        return false;
+    }
 
     AsyncEvent event;
     event.object = co;
@@ -258,18 +290,17 @@ bool mongodb_runtime_work(void (*function)(void *), void (*cleanup)(void *), voi
 
     AsyncEvent *dispatched = swoole::async::dispatch(&event);
     if (!dispatched) {
-        // Do not arm cleanup when queuing fails; the driver cleans up by its own refcount on false.
         return false;
     }
-    request->armed.store(true, std::memory_order_release);
 
-    if (!co->yield_ex(-1)) {
+    const bool resumed = co->yield_ex(-1);
+    if (!resumed || !request->completed) {
+        // Cancel on cancellation or an explicit resume before AIO completion so the callback
+        // never resumes an already-continued or exited coroutine.
         dispatched->set_canceled(true);
-        event.set_canceled(true);
         return false;
     }
-    event.set_canceled(dispatched->is_canceled());
-    return !event.is_canceled();
+    return true;
 }
 
 const php_mongodb_runtime_hooks mongodb_hooks = {
@@ -290,7 +321,8 @@ void php_swoole_mongodb_minit(int module_number) {
 }
 
 void php_swoole_mongodb_rinit() {
-    if (!resolve_mongodb_runtime()) {
+    auto register_fn = resolve_mongodb_runtime();
+    if (!register_fn) {
         return;
     }
     if (mongodb_state) {
@@ -298,7 +330,7 @@ void php_swoole_mongodb_rinit() {
     }
     auto *state = new MongodbRuntimeState();
     state->pid = getpid();
-    if (!mongodb_register(PHP_MONGODB_RUNTIME_ABI, sizeof(mongodb_hooks), &mongodb_hooks)) {
+    if (!register_fn(PHP_MONGODB_RUNTIME_ABI, sizeof(mongodb_hooks), &mongodb_hooks)) {
         delete state;
         php_error_docref(nullptr, E_WARNING, "MongoDB runtime ABI is incompatible with Swoole");
         return;
@@ -312,9 +344,11 @@ void php_swoole_mongodb_rshutdown() {
     if (!state) {
         return;
     }
-    if (state->registered && mongodb_register) {
+    mongodb_check_process(state);
+    auto register_fn = mongodb_register.load(std::memory_order_acquire);
+    if (state->registered && register_fn) {
         // Unregister first so later MongoDB request-client teardown uses native waits.
-        mongodb_register(PHP_MONGODB_RUNTIME_ABI, sizeof(mongodb_hooks), nullptr);
+        register_fn(PHP_MONGODB_RUNTIME_ABI, sizeof(mongodb_hooks), nullptr);
         state->registered = false;
     }
     mongodb_state = nullptr;

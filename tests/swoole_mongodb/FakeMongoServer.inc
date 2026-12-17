@@ -16,6 +16,8 @@ final class FakeMongoServer
     public int $connections = 0;
     /** @var array<string, float> */
     public array $delays = [];
+    /** @var array<string, bool> */
+    public array $closeOnCommands = [];
     /** @var array<string, int> */
     public array $commandCounts = [];
 
@@ -86,6 +88,10 @@ final class FakeMongoServer
                 if ($command === 'isMaster' || $command === 'ismaster' || $command === 'hello') {
                     $this->reply($conn, $opcode, $request_id, $this->helloResponse($connection_id));
                     continue;
+                }
+
+                if (!empty($this->closeOnCommands[$command])) {
+                    break;
                 }
 
                 $delay = $this->delays[$command] ?? 0.0;

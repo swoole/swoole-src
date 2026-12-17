@@ -13,6 +13,7 @@ use Swoole\Runtime;
 use function Swoole\Coroutine\run;
 
 require __DIR__ . '/../include/bootstrap.php';
+require __DIR__ . '/FakeMongoServer.inc';
 
 Runtime::enableCoroutine(SWOOLE_HOOK_MONGODB);
 
@@ -68,23 +69,21 @@ run(function () {
     Assert::false(Coroutine::exists($cid), 'cancelled MongoDB wait must unwind promptly');
     Assert::true($caught instanceof MongoDB\Driver\Exception\Exception);
 
-    // A cancelled operation must leave the process able to use new native clients.
-    $probe = new Coroutine\Socket(AF_INET, SOCK_STREAM, 0);
-    Assert::true($probe->bind('127.0.0.1', 0));
-    $unused_port = $probe->getsockname()['port'];
-    $probe->close();
-    $other = new MongoDB\Driver\Manager(
-        "mongodb://127.0.0.1:{$unused_port}/?directConnection=true&serverSelectionTimeoutMS=200&connectTimeoutMS=200",
-        [],
-        ['disableClientPersistence' => true]
-    );
-    $reuse_caught = null;
+    // A cancelled operation must leave the process able to use new native clients cleanly.
+    $healthy = new FakeMongoServer();
+    $healthy->start();
     try {
-        $other->executeCommand('admin', new MongoDB\Driver\Command(['ping' => 1]))->toArray();
-    } catch (Throwable $e) {
-        $reuse_caught = $e;
+        $other = new MongoDB\Driver\Manager(
+            "mongodb://127.0.0.1:{$healthy->port}/?directConnection=true&serverSelectionTimeoutMS=2000&connectTimeoutMS=2000",
+            [],
+            ['disableClientPersistence' => true]
+        );
+        $reply = $other->executeCommand('admin', new MongoDB\Driver\Command(['ping' => 1]))->toArray();
+        Assert::eq(count($reply), 1);
+        Assert::eq($reply[0]->ok, 1.0);
+    } finally {
+        $healthy->stop();
     }
-    Assert::true($reuse_caught instanceof MongoDB\Driver\Exception\Exception);
     $release->push(true);
 });
 echo "Done\n";

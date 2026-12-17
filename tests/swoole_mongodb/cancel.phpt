@@ -26,25 +26,33 @@ run(function () {
     $tracker = new MongoDBCommandTracker();
     addSubscriber($tracker);
     try {
-        $owner = Coroutine::create(function () use ($manager, $collection) {
+        $owner_error = null;
+        $waiter_error = null;
+        $owner = Coroutine::create(function () use ($manager, $collection, &$owner_error) {
             try {
                 $query = new Query(['$where' => 'function () { sleep(200); return true; }'], ['limit' => 1]);
                 $manager->executeQuery(MongoDBUtil::database() . '.' . $collection, $query)->toArray();
             } catch (Throwable $e) {
+                $owner_error = $e;
             }
         });
         Assert::true(mongodb_wait_until(fn() => $tracker->started >= 1));
-        $waiter = Coroutine::create(function () use ($manager) {
+        $waiter = Coroutine::create(function () use ($manager, &$waiter_error) {
             try {
                 $manager->executeCommand('admin', new Command(['ping' => 1]))->toArray();
             } catch (Throwable $e) {
+                $waiter_error = $e;
             }
         });
         Coroutine::sleep(0.02);
 
+        $cancel_start = microtime(true);
         Assert::true(Coroutine::cancel($waiter, true));
         Assert::true(Coroutine::cancel($owner, true));
         Assert::true(mongodb_wait_until(fn() => !Coroutine::exists($waiter) && !Coroutine::exists($owner), 2));
+        Assert::lessThan(microtime(true) - $cancel_start, 0.15);
+        Assert::true($waiter_error instanceof Throwable);
+        Assert::true($owner_error instanceof Throwable);
 
         $rows = $manager->executeQuery(MongoDBUtil::database() . '.' . $collection, new Query([]))->toArray();
         Assert::eq(count($rows), 1);
