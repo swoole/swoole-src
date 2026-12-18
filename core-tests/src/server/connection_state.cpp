@@ -627,6 +627,27 @@ TEST_F(ConnectionState, force_aborts_a_graceful_close_with_pending_output) {
     EXPECT_EQ(callbacks, 1u);
 }
 
+TEST_F(ConnectionState, connection_scan_keeps_its_initial_upper_bound_during_callbacks) {
+    auto *first = connect();
+    ASSERT_NE(first, nullptr);
+    Connection *added = nullptr;
+    std::vector<SessionId> visited;
+    server->foreach_connection([&](Connection *conn) {
+        visited.push_back(conn->session_id);
+        if (conn == first) {
+            added = connect();
+        }
+    });
+    ASSERT_NE(added, nullptr);
+    ASSERT_GT(added->fd, first->fd);
+    EXPECT_EQ(visited, std::vector<SessionId>{first->session_id});
+
+    visited.clear();
+    server->foreach_connection_on_reactor(reactor.get(),
+                                          [&](Connection *conn) { visited.push_back(conn->session_id); });
+    EXPECT_EQ(visited, (std::vector<SessionId>{first->session_id, added->session_id}));
+}
+
 TEST_F(ConnectionState, heartbeat_honors_protect_and_notifies_once_after_expiry) {
     auto *conn = connect();
     ASSERT_NE(conn, nullptr);

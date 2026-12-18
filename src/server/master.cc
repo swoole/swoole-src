@@ -2471,14 +2471,15 @@ void Server::master_signal_handler(int signo) {
     }
 }
 
+// Snapshot only the scan bounds. Callbacks may add or retire connections and need the same mutex.
+Server::ConnectionBounds Server::get_connection_bounds() const {
+    std::lock_guard<std::mutex> guard(lock_);
+    return {get_minfd(), get_maxfd()};
+}
+
 void Server::foreach_connection(const std::function<void(Connection *)> &callback) const {
-    int first, last;
-    do {
-        std::lock_guard<std::mutex> guard(lock_);
-        first = get_minfd();
-        last = get_maxfd();
-    } while (0);
-    for (int fd = first; fd <= last; fd++) {
+    const auto bounds = get_connection_bounds();
+    for (int fd = bounds.min_fd; fd <= bounds.max_fd; fd++) {
         Connection *conn = get_connection(fd);
         bool active;
         if (!conn) {
@@ -2499,17 +2500,13 @@ void Server::foreach_connection(const std::function<void(Connection *)> &callbac
 // Other reactors' sockets, parser objects and close state are never inspected. Only the bounds
 // snapshot takes the server mutex, so recv/send paths acquire no additional lock.
 void Server::foreach_connection_on_reactor(Reactor *reactor, const std::function<void(Connection *)> &callback) const {
-    int first, last;
-    do {
-        std::lock_guard<std::mutex> guard(lock_);
-        first = get_minfd();
-        last = get_maxfd();
-    } while (0);
+    const auto bounds = get_connection_bounds();
+    int first = bounds.min_fd;
     const int step = is_base_mode() ? 1 : reactor_num;
     if (!is_base_mode()) {
         first += (reactor->id + step - first % step) % step;
     }
-    for (int fd = first; fd <= last; fd += step) {
+    for (int fd = first; fd <= bounds.max_fd; fd += step) {
         auto *conn = get_connection(fd);
         if (is_valid_connection(conn)) {
             callback(conn);
@@ -2533,13 +2530,8 @@ void Server::foreach_idle_connection(double now, const std::function<bool(Sessio
     if (min_idle_time == 0) {
         return;
     }
-    int first, last;
-    do {
-        std::lock_guard<std::mutex> guard(lock_);
-        first = get_minfd();
-        last = get_maxfd();
-    } while (0);
-    for (int fd = first; fd <= last; fd++) {
+    const auto bounds = get_connection_bounds();
+    for (int fd = bounds.min_fd; fd <= bounds.max_fd; fd++) {
         auto *conn = get_connection(fd);
         if (!conn) {
             continue;
