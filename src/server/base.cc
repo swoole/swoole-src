@@ -15,7 +15,6 @@
  */
 
 #include "swoole_server.h"
-#include "swoole_util.h"
 
 namespace swoole {
 
@@ -158,10 +157,7 @@ struct Server::CloseClaim {
 // Claim the command and capture the callback arguments under the same slot lock.
 // The session may have changed since the worker looked it up.
 Server::CloseClaim Server::claim_close_worker(Connection *conn, SessionId session_id, int flags) const {
-    sw_spinlock(&conn->lock);
-    ON_SCOPE_EXIT {
-        sw_spinlock_release(&conn->lock);
-    };
+    ConnectionLock slot(conn);
     if (!conn->active || conn->session_id != session_id) {
         return {SW_ERROR_SESSION_NOT_EXIST};
     }

@@ -16,6 +16,7 @@
 
 #include <sys/uio.h>
 #include <sys/mman.h>
+#include <utility>
 
 #include "swoole_server.h"
 #include "swoole_memory.h"
@@ -95,6 +96,18 @@ static sw_inline bool Worker_discard_data(const Server *serv,
     return true;
 }
 
+bool Server::claim_connect_callback(SessionId session_id) const {
+    auto *conn = get_connection_verify_no_ssl(session_id);
+    if (!conn) {
+        return false;
+    }
+    ConnectionLock slot(conn);
+    if (!conn->active || conn->session_id != session_id || conn->is_close_worker_started()) {
+        return false;
+    }
+    return !std::exchange(conn->connect_callback_claimed, true);
+}
+
 void Server::worker_accept_event(DataHead *info) {
     Worker *worker = sw_worker();
     worker->set_status_to_busy();
@@ -147,18 +160,7 @@ void Server::worker_accept_event(DataHead *info) {
         break;
     }
     case SW_SERVER_EVENT_CONNECT: {
-        auto *conn = get_connection_verify_no_ssl(info->fd);
-        if (!conn) {
-            break;
-        }
-        bool claimed = false;
-        sw_spinlock(&conn->lock);
-        if (conn->active && conn->session_id == info->fd && !conn->is_close_worker_started()) {
-            claimed = !conn->connect_callback_claimed;
-            conn->connect_callback_claimed = true;
-        }
-        sw_spinlock_release(&conn->lock);
-        if (claimed && onConnect) {
+        if (claim_connect_callback(info->fd) && onConnect) {
             onConnect(this, info);
         }
         break;

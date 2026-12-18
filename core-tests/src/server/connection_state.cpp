@@ -1047,6 +1047,36 @@ TEST_F(ConnectionState, reentrant_reset_cannot_deliver_callback_twice) {
     EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
 }
 
+TEST_F(ConnectionState, connect_event_is_consumed_even_without_a_callback) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    DataHead event{};
+    event.type = SW_SERVER_EVENT_CONNECT;
+    event.fd = conn->session_id;
+    server->onConnect = nullptr;
+    server->worker_accept_event(&event);
+
+    server->onConnect = [](Server *, DataHead *) { FAIL() << "duplicate CONNECT"; };
+    server->worker_accept_event(&event);
+}
+
+TEST_F(ConnectionState, connect_callback_can_reenter_dispatch_after_unlocking) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    size_t connects = 0;
+    server->onConnect = [&](Server *serv, DataHead *info) {
+        ASSERT_EQ(++connects, 1u);
+        ASSERT_TRUE(sw_atomic_cmp_set(&conn->lock, 0, 1));
+        sw_spinlock_release(&conn->lock);
+        serv->worker_accept_event(info);
+    };
+    DataHead event{};
+    event.type = SW_SERVER_EVENT_CONNECT;
+    event.fd = conn->session_id;
+    server->worker_accept_event(&event);
+    EXPECT_EQ(connects, 1u);
+}
+
 TEST_F(ConnectionState, connect_callback_is_claimed_once_and_late_events_are_discarded) {
     auto *conn = connect();
     ASSERT_NE(conn, nullptr);

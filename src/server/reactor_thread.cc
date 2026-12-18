@@ -520,14 +520,18 @@ int Server::request_force_close(Reactor *reactor, Connection *conn, ConnectionCl
     if (!conn || !conn->active) {
         return SW_OK;
     }
-    if (conn->close_waiting_worker) {
-        sw_spinlock(&conn->lock);
+    if (!conn->close_waiting_worker) {
+        return request_close(reactor, conn, reason);
+    }
+    do {
+        ConnectionLock slot(conn);
         const bool callback_dispatched =
             conn->close_callback_state == CloseCallbackState::DISPATCHED || (!onClose && conn->close_worker_started);
-        sw_spinlock_release(&conn->lock);
-        return callback_dispatched ? close_connection(reactor, conn->socket) : SW_OK;
-    }
-    return request_close(reactor, conn, reason);
+        if (!callback_dispatched) {
+            return SW_OK;
+        }
+    } while (0);
+    return close_connection(reactor, conn->socket);
 }
 
 void ReactorThread::shutdown(Reactor *reactor) {

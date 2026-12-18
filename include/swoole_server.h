@@ -2374,6 +2374,7 @@ class Server {
     };
     ConnectionBounds get_connection_bounds() const;
 
+    bool claim_connect_callback(SessionId session_id) const;
     struct CloseClaim;
     CloseClaim claim_close_worker(Connection *conn, SessionId session_id, int flags) const;
     static int on_connection_close(Reactor *reactor, Event *event);
