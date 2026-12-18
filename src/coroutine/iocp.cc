@@ -14,6 +14,11 @@
   +----------------------------------------------------------------------+
 */
 
+#ifdef _WIN32
+// PHP 8.5's win32/ioutil.h uses zend_always_inline.
+#include "Zend/zend_portability.h"
+#endif
+
 #include "swoole_iocp.h"
 #include "swoole_coroutine_system.h"
 
