@@ -92,6 +92,9 @@ class Iocp {
     void detach(Reactor *reactor_);
     bool associate(swSocketFd fd);
     bool associate(HANDLE handle, ULONG_PTR key);
+    HANDLE associate_file(int fd);
+    template <typename Submit>
+    static ssize_t transfer_file(IocpOpcode opcode, int fd, size_t size, double timeout, Submit submit_io);
     ssize_t execute(IocpEvent *event, double timeout);
     bool dispatch(DWORD transferred, ULONG_PTR key, OVERLAPPED *overlapped, DWORD error);
     void finish_submission(IocpEvent *event) {

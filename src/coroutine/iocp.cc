@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <memory>
 #include <io.h>
 #include <fcntl.h>
 #ifdef realpath
@@ -836,15 +837,22 @@ ssize_t Iocp::write(swSocketFd fd, const void *buf, size_t size, double timeout)
     return send(fd, buf, size, 0, timeout);
 }
 
-static bool get_file_handle(int fd, HANDLE *handle) {
-    auto h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
-    if (h == INVALID_HANDLE_VALUE) {
+HANDLE Iocp::associate_file(int fd) {
+    auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (handle == INVALID_HANDLE_VALUE) {
         errno = EBADF;
         swoole_set_last_error(errno);
-        return false;
+        return INVALID_HANDLE_VALUE;
     }
-    *handle = h;
-    return true;
+    if (associated_files.find(fd) != associated_files.end()) {
+        return handle;
+    }
+    if (!associate(handle, static_cast<ULONG_PTR>(fd))) {
+        return INVALID_HANDLE_VALUE;
+    }
+    associated_files.insert(fd);
+    swoole_trace_log(SW_TRACE_AIO, "IOCP associate file fd=%d", fd);
+    return handle;
 }
 
 static bool get_file_offset(HANDLE handle, uint64_t *offset, bool append) {
@@ -942,114 +950,69 @@ int Iocp::close_file(int fd) {
     return _close(fd);
 }
 
-ssize_t Iocp::read_file(int fd, void *buf, size_t size, double timeout) {
+template <typename Submit>
+ssize_t Iocp::transfer_file(IocpOpcode opcode, int fd, size_t size, double timeout, Submit submit_io) {
     if (size == 0) {
         return 0;
     }
-    if (size > UINT_MAX) {
-        size = UINT_MAX;
-    }
 
-    auto iocp = get_instance();
+    auto *iocp = get_instance();
     if (!iocp) {
         return -1;
     }
-
-    HANDLE handle;
-    if (!get_file_handle(fd, &handle)) {
+    HANDLE handle = iocp->associate_file(fd);
+    if (handle == INVALID_HANDLE_VALUE) {
         return -1;
     }
-    if (iocp->associated_files.find(fd) == iocp->associated_files.end()) {
-        if (!iocp->associate(handle, static_cast<ULONG_PTR>(fd))) {
-            return -1;
-        }
-        iocp->associated_files.insert(fd);
-        swoole_trace_log(SW_TRACE_AIO, "IOCP associate file fd=%d", fd);
-    }
 
+    bool append = false;
+    if (opcode == SW_IOCP_FILE_WRITE) {
+        const auto it = iocp->file_flags.find(fd);
+        append = it != iocp->file_flags.end() && (it->second & _O_APPEND);
+    }
     uint64_t offset = 0;
-    if (!get_file_offset(handle, &offset, false)) {
+    if (!get_file_offset(handle, &offset, append)) {
         return -1;
     }
 
-    auto *event = new IocpEvent(SW_IOCP_FILE_READ, static_cast<swSocketFd>(fd));
+    auto event = std::make_unique<IocpEvent>(opcode, static_cast<swSocketFd>(fd));
     event->socket_event = false;
     event->handle = handle;
     event->overlapped.Offset = static_cast<DWORD>(offset & 0xffffffff);
     event->overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
 
-    if (!ReadFile(handle, buf, static_cast<DWORD>(size), nullptr, &event->overlapped)) {
-        DWORD error = GetLastError();
-        if (error == ERROR_HANDLE_EOF) {
-            delete event;
+    const auto length = static_cast<DWORD>(std::min<size_t>(size, UINT_MAX));
+    if (!submit_io(handle, length, &event->overlapped)) {
+        const DWORD error = GetLastError();
+        if (opcode == SW_IOCP_FILE_READ && error == ERROR_HANDLE_EOF) {
             return 0;
         }
         if (error != ERROR_IO_PENDING) {
             set_system_error(error);
-            delete event;
             return -1;
         }
     }
 
-    ssize_t n = iocp->execute(event, timeout);
+    // Even an immediate success queues a completion packet. execute() owns the event until it is dequeued.
+    ssize_t n = iocp->execute(event.release(), timeout);
     if (n >= 0) {
         set_file_offset(handle, offset + static_cast<uint64_t>(n));
     }
     return n;
 }
 
+ssize_t Iocp::read_file(int fd, void *buf, size_t size, double timeout) {
+    return transfer_file(
+        SW_IOCP_FILE_READ, fd, size, timeout, [buf](HANDLE handle, DWORD length, OVERLAPPED *overlapped) {
+            return ReadFile(handle, buf, length, nullptr, overlapped);
+        });
+}
+
 ssize_t Iocp::write_file(int fd, const void *buf, size_t size, double timeout) {
-    if (size == 0) {
-        return 0;
-    }
-    if (size > UINT_MAX) {
-        size = UINT_MAX;
-    }
-
-    auto iocp = get_instance();
-    if (!iocp) {
-        return -1;
-    }
-
-    HANDLE handle;
-    if (!get_file_handle(fd, &handle)) {
-        return -1;
-    }
-    if (iocp->associated_files.find(fd) == iocp->associated_files.end()) {
-        if (!iocp->associate(handle, static_cast<ULONG_PTR>(fd))) {
-            return -1;
-        }
-        iocp->associated_files.insert(fd);
-        swoole_trace_log(SW_TRACE_AIO, "IOCP associate file fd=%d", fd);
-    }
-
-    const auto flags_iter = iocp->file_flags.find(fd);
-    const bool append = flags_iter != iocp->file_flags.end() && (flags_iter->second & _O_APPEND);
-    uint64_t offset = 0;
-    if (!get_file_offset(handle, &offset, append)) {
-        return -1;
-    }
-
-    auto *event = new IocpEvent(SW_IOCP_FILE_WRITE, static_cast<swSocketFd>(fd));
-    event->socket_event = false;
-    event->handle = handle;
-    event->overlapped.Offset = static_cast<DWORD>(offset & 0xffffffff);
-    event->overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
-
-    if (!WriteFile(handle, buf, static_cast<DWORD>(size), nullptr, &event->overlapped)) {
-        DWORD error = GetLastError();
-        if (error != ERROR_IO_PENDING) {
-            set_system_error(error);
-            delete event;
-            return -1;
-        }
-    }
-
-    ssize_t n = iocp->execute(event, timeout);
-    if (n >= 0) {
-        set_file_offset(handle, offset + static_cast<uint64_t>(n));
-    }
-    return n;
+    return transfer_file(
+        SW_IOCP_FILE_WRITE, fd, size, timeout, [buf](HANDLE handle, DWORD length, OVERLAPPED *overlapped) {
+            return WriteFile(handle, buf, length, nullptr, overlapped);
+        });
 }
 
 ssize_t Iocp::sendfile(swSocketFd out_fd, int in_fd, int64_t *offset, size_t size, double timeout) {
