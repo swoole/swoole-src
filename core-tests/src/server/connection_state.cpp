@@ -15,6 +15,7 @@ class CloseFactory : public Factory {
     bool reject_notification = false;
     bool throw_notification = false;
     bool reject_close_command = false;
+    bool throw_close_command = false;
     bool defer_close_command = false;
     std::function<void(DataHead *)> on_notify;
     std::atomic<size_t> close_commands{0};
@@ -46,6 +47,9 @@ class CloseFactory : public Factory {
     bool finish(SendData *data) override {
         close_commands++;
         close_flags = data->info.ext_flags;
+        if (throw_close_command) {
+            throw std::logic_error("close command failed");
+        }
         return !reject_close_command && (defer_close_command || server_->send_to_connection(data) == SW_OK);
     }
     bool end(SessionId id, int flags) override {
@@ -1043,6 +1047,32 @@ TEST_F(ConnectionState, callback_exception_releases_transport_and_preserves_exce
     EXPECT_THROW(server->finish_close(id, Server::CLOSE_ACTIVELY), std::runtime_error);
     EXPECT_EQ(callbacks, 1u);
     EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+}
+
+TEST_F(ConnectionState, failed_abort_preserves_callback_exception_and_allows_close_retry) {
+    server->onClose = [&](Server *, DataHead *) {
+        callbacks++;
+        throw std::runtime_error("callback failed");
+    };
+    for (bool throws : {false, true}) {
+        SCOPED_TRACE(throws);
+        auto *conn = connect();
+        ASSERT_NE(conn, nullptr);
+        const auto id = conn->session_id;
+        const auto before = callbacks;
+        factory->reject_close_command = !throws;
+        factory->throw_close_command = throws;
+        EXPECT_THROW(server->finish_close(id, Server::CLOSE_ACTIVELY), std::runtime_error);
+        EXPECT_TRUE(factory->close_flags.load() & Server::CLOSE_ABORT);
+        EXPECT_FALSE(conn->is_close_worker_claimed());
+        EXPECT_TRUE(conn->is_close_worker_started());
+
+        factory->reject_close_command = false;
+        factory->throw_close_command = false;
+        EXPECT_TRUE(server->finish_close(id, Server::CLOSE_ACTIVELY));
+        EXPECT_EQ(callbacks, before + 1);
+        EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+    }
 }
 
 TEST_F(ConnectionState, delayed_receive_requires_explicit_resume) {

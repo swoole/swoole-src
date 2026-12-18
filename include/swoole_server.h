@@ -2349,6 +2349,9 @@ class Server {
     void dispatch_command_response(const MessageBus &bus);
     int handle_task_command(const Worker *worker, EventData *request);
     static int on_task_worker_message(ProcessPool *pool, Worker *worker, EventData *task);
+
+    struct CloseClaim;
+    CloseClaim claim_close_worker(Connection *conn, SessionId session_id, int flags) const;
     static int on_connection_close(Reactor *reactor, Event *event);
 
     static SendData get_pipe_response(const MessageBus &bus) {
