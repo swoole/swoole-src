@@ -108,8 +108,8 @@ void php_swoole_timer_minit(int module_number) {
 
     zend::add_constant("SWOOLE_TIMER_MIN_MS", SW_TIMER_MIN_MS);
     zend::add_constant("SWOOLE_TIMER_MIN_SEC", SW_TIMER_MIN_SEC);
-    zend::add_constant("SWOOLE_TIMER_MAX_MS", SW_TIMER_MAX_MS);
-    zend::add_constant("SWOOLE_TIMER_MAX_SEC", SW_TIMER_MAX_SEC);
+    zend::add_constant("SWOOLE_TIMER_MAX_MS", ZEND_LONG_MAX);
+    zend::add_constant("SWOOLE_TIMER_MAX_SEC", swoole::msec2sec(ZEND_LONG_MAX));
 }
 
 void php_swoole_timer_rshutdown() {
@@ -132,10 +132,12 @@ bool php_swoole_timer_clear_all() {
         return false;
     }
 
+    const auto &timers = sw_timer()->get_map();
     // not emalloc() since the request heap can be at its memory limit here
     // a fatal error here would leave the PHP timers to swoole_clean() after the request heap is released
-    std::vector<long> list;
-    for (auto &kv : sw_timer()->get_map()) {
+    std::vector<swoole::TimerId> list;
+    list.reserve(timers.size());
+    for (const auto &kv : timers) {
         if (kv.second->type == TimerNode::TYPE_USER) {
             list.push_back(kv.first);
         }
@@ -193,22 +195,11 @@ static void timer_add(INTERNAL_FUNCTION_PARAMETERS, bool persistent) {
         RETURN_FALSE;
     }
 
-    // On Win64, zend_long is wider than long; reject overflow before narrowing the interval.
-    if (UNEXPECTED(ms > SW_TIMER_MAX_MS)) {
-        php_swoole_fatal_error(
-            E_WARNING, "Timer must be less than or equal to " ZEND_LONG_FMT, static_cast<zend_long>(SW_TIMER_MAX_MS));
-        goto _failed;
-    }
-
     if (UNEXPECTED(!sw_timer() && !sw_reactor() && timer_if_use_reactor())) {
         php_swoole_check_reactor();
     }
 
-    /**
-     * In certain systems, such as macOS, zend_long is the long long type,
-     * and it must be explicitly converted to long.
-     */
-    tnode = swoole_timer_add((long) ms, persistent, timer_callback, fci);
+    tnode = swoole_timer_add(ms, persistent, timer_callback, fci);
     if (UNEXPECTED(!tnode)) {
         php_swoole_fatal_error(E_WARNING, "add timer failed");
         goto _failed;

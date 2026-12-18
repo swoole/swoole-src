@@ -405,7 +405,7 @@ class Client {
     // GOAWAY carries a 31-bit ID. UINT32_MAX indicates that the peer has not sent one.
     uint32_t peer_last_stream_id = UINT32_MAX;
     zend::String peer_goaway_message;
-    long drain_timer = 0;
+    TimerId drain_timer = 0;
     bool buffered_pipeline_data = false;
     bool preserve_disconnect_error = false;
     bool drain_timed_out = false;
@@ -957,7 +957,7 @@ ReturnCode Client::receive_goaway(const char *payload, size_t length, zval *retu
             if (!(timeout > 0 && timeout < SW_SOCKET_DEFAULT_READ_TIMEOUT)) {
                 timeout = SW_SOCKET_DEFAULT_READ_TIMEOUT;
             }
-            drain_timer = swoole_timer_after(std::max(1L, static_cast<long>(timeout * 1000)),
+            drain_timer = swoole_timer_after(std::max<int64_t>(SW_TIMER_MIN_MS, sec2msec(timeout)),
                                              [this](Timer *, TimerNode *) { on_drain_timeout(); });
             if (drain_timer <= 0) {
                 close();

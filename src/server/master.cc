@@ -2021,7 +2021,7 @@ int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *fil
         _socket->last_sent_time = time<std::chrono::milliseconds>(true);
         _socket->send_timer = swoole_timer_add(sec2msec(port->max_idle_time), true, timeout_callback);
         swoole_trace_log(SW_TRACE_SERVER,
-                         "added send_timer[id=%ld], port->max_idle_time=%f",
+                         "added send_timer[id=%" PRId64 "], port->max_idle_time=%f",
                          _socket->send_timer->id,
                          port->max_idle_time);
     }

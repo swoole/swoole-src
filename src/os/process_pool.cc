@@ -879,7 +879,8 @@ int ProcessPool::run_with_message_protocol(ProcessPool *pool, Worker *worker) {
 
     auto fn = [&]() -> ReturnCode {
         while (true) {
-            if (worker->pipe_worker->wait_event(swoole_timer_get_next_msec(), SW_EVENT_READ) < 0) {
+            const auto wait_ms = std::min<int64_t>(swoole_timer_get_next_msec(), INT_MAX);
+            if (worker->pipe_worker->wait_event(static_cast<int>(wait_ms), SW_EVENT_READ) < 0) {
                 return catch_system_error(errno);
             }
             auto rv = pool->message_bus->read(worker->pipe_worker);
@@ -1137,7 +1138,7 @@ int ProcessPool::wait() {
     };
     if (max_wait_time) {
         shutdown_timer =
-            swoole_timer_add((long) max_wait_time * 1000, false, [this, &shutdown_timer](Timer *, TimerNode *) {
+            swoole_timer_add(sec2msec(max_wait_time), false, [this, &shutdown_timer](Timer *, TimerNode *) {
                 shutdown_timer = nullptr;
                 kill_all_workers();
             });

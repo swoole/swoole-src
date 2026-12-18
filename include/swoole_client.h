@@ -39,7 +39,7 @@ class Client {
 
   public:
     int id = 0;
-    long timeout_id = 0;  // timeout node id
+    TimerId timeout_id = 0;
     int sock_type_ = 0;
     int sock_domain_ = 0;
     int sock_flags_ = 0;

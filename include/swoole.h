@@ -64,6 +64,7 @@
 #include <functional>
 #include <mutex>
 #include <utility>
+#include <type_traits>
 
 typedef unsigned long ulong_t;
 
@@ -667,6 +668,7 @@ void swoole_get_system_cpu_set(cpu_set_t *set);
 namespace swoole {
 typedef long SessionId;
 typedef long TaskId;
+typedef int64_t TimerId;
 typedef uint8_t ReactorId;
 typedef uint32_t WorkerId;
 typedef swEventType EventType;
@@ -953,21 +955,35 @@ enum swEventInitFlag {
  * instead, it will be managed directly at the user space.
  */
 SW_API swoole::Timer *swoole_timer_create(bool manually_trigger = false);
-SW_API long swoole_timer_after(long ms, const swoole::TimerCallback &callback, void *private_data = nullptr);
-SW_API long swoole_timer_tick(long ms, const swoole::TimerCallback &callback, void *private_data = nullptr);
-SW_API swoole::TimerNode *swoole_timer_add(double ms,
+SW_API swoole::TimerId swoole_timer_after(int64_t ms,
+                                          const swoole::TimerCallback &callback,
+                                          void *private_data = nullptr);
+SW_API swoole::TimerId swoole_timer_tick(int64_t ms,
+                                         const swoole::TimerCallback &callback,
+                                         void *private_data = nullptr);
+SW_API swoole::TimerNode *swoole_timer_add(double timeout,
                                            bool persistent,
                                            const swoole::TimerCallback &callback,
                                            void *private_data = nullptr);
-SW_API swoole::TimerNode *swoole_timer_add(long ms,
+SW_API swoole::TimerNode *swoole_timer_add(int64_t ms,
                                            bool persistent,
                                            const swoole::TimerCallback &callback,
                                            void *private_data = nullptr);
+
+// Integer arguments are milliseconds. Keep them distinct from the seconds overload even when long is 32 bits.
+template <typename T, std::enable_if_t<std::is_integral<T>::value, int> = 0>
+inline swoole::TimerNode *swoole_timer_add(T ms,
+                                           bool persistent,
+                                           const swoole::TimerCallback &callback,
+                                           void *private_data = nullptr) {
+    return swoole_timer_add(static_cast<int64_t>(ms), persistent, callback, private_data);
+}
+
 SW_API bool swoole_timer_del(swoole::TimerNode *tnode);
-SW_API bool swoole_timer_exists(long timer_id);
-SW_API void swoole_timer_delay(swoole::TimerNode *tnode, long delay_ms);
-SW_API swoole::TimerNode *swoole_timer_get(long timer_id);
-SW_API bool swoole_timer_clear(long timer_id);
+SW_API bool swoole_timer_exists(swoole::TimerId timer_id);
+SW_API void swoole_timer_delay(swoole::TimerNode *tnode, int64_t delay_ms);
+SW_API swoole::TimerNode *swoole_timer_get(swoole::TimerId timer_id);
+SW_API bool swoole_timer_clear(swoole::TimerId timer_id);
 SW_API void swoole_timer_free();
 SW_API void swoole_timer_select();
 SW_API int64_t swoole_timer_get_next_msec();

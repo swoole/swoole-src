@@ -4928,7 +4928,7 @@ struct Options {
     bool test_shutdown_event = false;
 };
 
-static long test_timer;
+static TimerId test_timer;
 
 static void test_kill_worker(Server::Mode mode, const Options &options) {
     Server serv(mode);

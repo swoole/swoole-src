@@ -874,8 +874,7 @@ static int ReactorThread_onRead(Reactor *reactor, Event *event) {
     if (!conn->is_close_requested() && !conn->timer && serv->is_process_mode() && serv->max_queued_bytes &&
         conn->get_recv_queued_bytes() > serv->max_queued_bytes) {
         conn->waiting_time = 1;
-        conn->timer =
-            swoole_timer_add((long) conn->waiting_time, false, ReactorThread_resume_data_receiving, event->socket);
+        conn->timer = swoole_timer_add(conn->waiting_time, false, ReactorThread_resume_data_receiving, event->socket);
         if (conn->timer) {
             conn->recv_throttled = 1;
             serv->update_recv_interest(reactor, conn);
@@ -1270,7 +1269,7 @@ static void ReactorThread_resume_data_receiving(Timer *timer, TimerNode *tnode) 
         if (conn->waiting_time != 1024) {
             conn->waiting_time *= 2;
         }
-        conn->timer = swoole_timer_add((long) conn->waiting_time, false, ReactorThread_resume_data_receiving, socket);
+        conn->timer = swoole_timer_add(conn->waiting_time, false, ReactorThread_resume_data_receiving, socket);
         conn->recv_throttled = conn->timer != nullptr;
     }
     serv->update_recv_interest(timer->get_reactor(), conn);

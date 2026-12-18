@@ -18,13 +18,6 @@ Swoole\Timer::after(1, static function () use (&$called) {
     $count = Swoole\Timer::stats()['num'];
     Assert::false(@Swoole\Timer::after(PHP_INT_MAX, static function () { Assert::true(false); }));
     Assert::false(@Swoole\Timer::tick(PHP_INT_MAX, static function () { Assert::true(false); }));
-    if (SWOOLE_TIMER_MAX_MS < PHP_INT_MAX) {
-        // Include an interval whose low 32 bits would otherwise become a valid 1 ms timer.
-        foreach ([SWOOLE_TIMER_MAX_MS + 1, 4294967297] as $interval) {
-            Assert::false(@Swoole\Timer::after($interval, static function () { Assert::true(false); }));
-            Assert::false(@Swoole\Timer::tick($interval, static function () { Assert::true(false); }));
-        }
-    }
     Assert::same(Swoole\Timer::stats()['num'], $count);
     Assert::same(Swoole\Timer::info($id), $before);
 });

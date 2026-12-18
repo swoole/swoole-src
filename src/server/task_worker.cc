@@ -257,8 +257,7 @@ struct Server::TaskResultChannel {
                 discard(result);
                 return;
             }
-            const uint64_t timeout_msec = static_cast<uint64_t>(server->max_wait_time) * 2000;
-            const auto delay = static_cast<long>(clamp<uint64_t>(timeout_msec, SW_TIMER_MIN_MS, SW_TIMER_MAX_MS));
+            const auto delay = std::max<int64_t>(SW_TIMER_MIN_MS, sec2msec(server->max_wait_time) * 2);
             forwarder->expiry_timer = swoole_timer_add(delay, false, [this, pid](Timer *, TimerNode *node) {
                 auto iter = forwarders.find(pid);
                 if (iter == forwarders.end() || iter->second->expiry_timer != node) {
