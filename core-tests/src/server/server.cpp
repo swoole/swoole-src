@@ -4228,16 +4228,19 @@ TEST(server, forward_message) {
 
     ASSERT_EQ(serv.create(), SW_OK);
 
+    // Require more than one pipe datagram and verify the tail of the assembled reply.
+    const string response = string(SW_IPC_BUFFER_MAX_SIZE, 'x') + packet;
     std::thread t1([&]() {
         swoole_signal_block_all();
 
         lock.lock();
 
         network::SyncClient c(SW_SOCK_TCP);
-        c.connect(TEST_HOST, port->port);
-        c.send(packet, strlen(packet));
-        char buf[1024];
-        c.recv(buf, sizeof(buf));
+        EXPECT_TRUE(c.connect(TEST_HOST, port->port, 5));
+        EXPECT_EQ(c.send(packet, strlen(packet)), static_cast<ssize_t>(strlen(packet)));
+        string received(response.size(), '\0');
+        EXPECT_EQ(c.recv(&received[0], received.size(), MSG_WAITALL), static_cast<ssize_t>(response.size()));
+        EXPECT_MEMEQ(received.data(), response.data(), response.size());
         c.close();
 
         kill(getpid(), SIGTERM);
@@ -4245,11 +4248,10 @@ TEST(server, forward_message) {
 
     serv.onWorkerStart = [&lock](Server *serv, Worker *worker) { lock.unlock(); };
 
-    serv.onPipeMessage = [](Server *serv, EventData *req) -> void {
+    serv.onPipeMessage = [&response](Server *serv, EventData *req) -> void {
         SessionId client_fd;
         memcpy(&client_fd, req->data, sizeof(client_fd));
-        string resp = string("Server: ") + string(packet);
-        serv->send(client_fd, resp.c_str(), resp.length());
+        EXPECT_TRUE(serv->send(client_fd, response.data(), response.size()));
     };
 
     serv.onReceive = [](Server *serv, RecvData *req) -> int {

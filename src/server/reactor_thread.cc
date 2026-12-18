@@ -635,7 +635,6 @@ int ReactorThread::close_connection(Reactor *reactor, SessionId session_id, Conn
  * receive data from worker process pipe
  */
 int Server::on_reactor_thread_pipe_read(Reactor *reactor, Event *ev) {
-    SendData _send;
     auto *serv = static_cast<Server *>(reactor->ptr);
     ReactorThread *thread = serv->get_thread(reactor->id);
     size_t heartbeat_closes = 0;
@@ -703,16 +702,13 @@ int Server::on_reactor_thread_pipe_read(Reactor *reactor, Event *ev) {
             break;
         }
         default: {
-            PacketPtr packet = thread->message_bus.get_packet();
-            _send.info = resp->info;
-            _send.info.len = packet.length;
-            _send.data = packet.data;
+            auto response = get_pipe_response(thread->message_bus);
             // The worker has already reported the file as sent, so the client would wait for a body that never comes.
-            if (serv->send_to_connection(&_send) < 0 && _send.info.type == SW_SERVER_EVENT_SEND_FILE) {
-                Connection *conn = serv->get_connection_verify_no_ssl(_send.info.fd);
+            if (serv->send_to_connection(&response) < 0 && response.info.type == SW_SERVER_EVENT_SEND_FILE) {
+                Connection *conn = serv->get_connection_verify_no_ssl(response.info.fd);
                 // Repeated errors use the same idempotent close transition, including while waiting for a worker.
                 if (conn) {
-                    thread->close_connection(reactor, _send.info.fd);
+                    thread->close_connection(reactor, response.info.fd);
                 }
             }
             break;

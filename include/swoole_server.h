@@ -2350,6 +2350,15 @@ class Server {
     int handle_task_command(const Worker *worker, EventData *request);
     static int on_task_worker_message(ProcessPool *pool, Worker *worker, EventData *task);
     static int on_connection_close(Reactor *reactor, Event *event);
+
+    static SendData get_pipe_response(const MessageBus &bus) {
+        const auto packet = bus.get_packet();
+        SendData response{bus.get_buffer()->info, packet.data};
+        // The header can describe a PacketPtr. Use the payload length and borrow its data until pop().
+        response.info.len = packet.length;
+        return response;
+    }
+
     static int on_reactor_process_pipe_read(Reactor *reactor, Event *event);
     static int on_reactor_thread_pipe_read(Reactor *reactor, Event *event);
     friend int ReactorThread::init(Server *serv, Reactor *reactor, uint16_t reactor_id);
