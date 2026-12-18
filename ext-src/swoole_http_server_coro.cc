@@ -888,6 +888,9 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
 }
 
 static PHP_METHOD(swoole_http_server_coro, shutdown) {
+    // cancel() resumes other coroutines synchronously; start() may return and release the last
+    // reference to the server, so keep it alive until the client list has been processed.
+    zend::Variable self(ZEND_THIS);
     HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
     hs->running = false;
     hs->socket->cancel(SW_EVENT_READ);

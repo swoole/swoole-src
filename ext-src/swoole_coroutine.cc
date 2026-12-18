@@ -751,11 +751,15 @@ void PHPCoroutine::destroy_context(PHPContext *ctx) {
         OBJ_RELEASE(context);
     }
 
-    Z_TRY_DELREF(ctx->fci.function_name);
+    // The caller may release its callable first, so this may be the last reference.
+    zval function_name = ctx->fci.function_name;
     ZVAL_UNDEF(&ctx->fci.function_name);
+    zval_ptr_dtor(&function_name);
     sw_zend_fci_cache_discard(&ctx->fci_cache);
 
-    Z_TRY_DELREF(ctx->return_value);
+    zval return_value = ctx->return_value;
+    ZVAL_UNDEF(&ctx->return_value);
+    zval_ptr_dtor(&return_value);
 
     fiber_context_try_destroy(ctx, get_origin_context(ctx));
 
