@@ -917,6 +917,47 @@ TEST(reactor, writev_partial_send_preserves_queued_bytes_and_following_writes) {
     EXPECT_FALSE(sender->isset_writable_event());
 }
 
+TEST(reactor, write_retries_interrupt_before_buffering) {
+    network::Socket socket{};
+    socket.nonblock = true;
+    socket.buffer_size = 4;
+    int attempts = 0;
+    auto send = [&]() -> ssize_t {
+        if (++attempts == 1) {
+            sw_set_errno(EINTR);
+            return -1;
+        }
+        return 4;
+    };
+    auto append = [](Buffer *) { ADD_FAILURE() << "a completed write must not be queued"; };
+    EXPECT_EQ(Reactor::write_func(nullptr, &socket, 4, send, append), 4);
+    EXPECT_EQ(attempts, 2);
+    EXPECT_EQ(socket.out_buffer, nullptr);
+    EXPECT_FALSE(socket.isset_writable_event());
+}
+
+TEST(reactor, write_preserves_pending_data_at_buffer_limit) {
+    Buffer buffer(64);
+    network::Socket socket{};
+    socket.nonblock = true;
+    socket.buffer_size = 8;
+    socket.out_buffer = &buffer;
+    socket.events = SW_EVENT_WRITE;
+    socket.ssl_send_ = true;
+    auto send = []() -> ssize_t {
+        ADD_FAILURE() << "a pending write must not be bypassed";
+        return -1;
+    };
+    auto append = [](Buffer *out) { out->append(SW_STRL("data")); };
+    ASSERT_EQ(Reactor::write_func(nullptr, &socket, 4, send, append), 4);
+    socket.ssl_send_ = false;
+    ASSERT_EQ(Reactor::write_func(nullptr, &socket, 4, send, append), 4);
+    EXPECT_EQ(Reactor::write_func(nullptr, &socket, 4, send, append), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_OUTPUT_BUFFER_OVERFLOW);
+    EXPECT_EQ(buffer.length(), 8u);
+    EXPECT_EQ(buffer.count(), 2u);
+}
+
 TEST(reactor, write_uses_socket_error_for_backpressure_and_failure) {
     ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
     ON_SCOPE_EXIT {

@@ -298,6 +298,29 @@ int Reactor::_close(Reactor *reactor, Socket *socket) {
     return SW_OK;
 }
 
+// Return the number of bytes sent now. Zero leaves the whole write for the output buffer.
+template <typename SendFn>
+static ssize_t try_send(Socket *socket, const SendFn &send_fn) {
+    if (socket->ssl_send_) {
+        return 0;
+    }
+    while (true) {
+        const auto sent = send_fn();
+        if (sent > 0) {
+            return sent;
+        }
+        // On Windows the socket error is independent of the C runtime's errno.
+        const int error = sw_errno();
+        if (socket->catch_write_error(error) == SW_WAIT) {
+            return 0;
+        }
+        if (error != EINTR) {
+            swoole_set_last_error(error);
+            return SW_ERR;
+        }
+    }
+}
+
 // These callbacks run synchronously and never escape this call. Keep their concrete
 // types so ordinary writes do not allocate temporary std::function targets.
 template <typename SendFn, typename AppendFn>
@@ -325,59 +348,33 @@ static ssize_t reactor_write_impl(
         return SW_ERR;
     }
 
+    size_t offset = 0;
     if (Buffer::empty(buffer)) {
-        ssize_t retval;
-        int error;
-        if (socket->ssl_send_) {
-            goto _alloc_buffer;
+        const auto sent = try_send(socket, send_fn);
+        if (sent < 0 || static_cast<size_t>(sent) == _len) {
+            return sent;
         }
-    _do_send:
-        retval = send_fn();
 
-        if (retval > 0) {
-            if ((ssize_t) _len == retval) {
-                return retval;
-            } else {
-                goto _alloc_buffer;
-            }
+        // A short write has already committed its prefix. Always queue the rest.
+        offset = static_cast<size_t>(sent);
+        if (!socket->out_buffer) {
+            buffer = new Buffer(socket->chunk_size);
+            socket->out_buffer = buffer;
         }
-        // Socket failures use WSAGetLastError() on Windows, independently of the C runtime's errno.
-        // Read it only after a failed send, and preserve it across buffering and error classification.
-        error = sw_errno();
-        if (socket->catch_write_error(error) == SW_WAIT) {
-        _alloc_buffer:
-            if (!socket->out_buffer) {
-                buffer = new Buffer(socket->chunk_size);
-                socket->out_buffer = buffer;
-            }
-            if (!socket->isset_writable_event()) {
-                reactor->add_write_event(socket);
-            }
-            /**
-             * Part of the data has been successfully written to the kernel's socket buffer,
-             * and at this point, writing to the memory queue is permitted under any circumstances.
-             * Ensure that the async write operation either succeeds completely or fails entirely.
-             */
-            goto _append_buffer;
-        } else if (error == EINTR) {
-            goto _do_send;
-        } else {
-            swoole_set_last_error(error);
-            return SW_ERR;
+        if (!socket->isset_writable_event()) {
+            reactor->add_write_event(socket);
         }
-    } else {
-        if (buffer->length() + _len > socket->buffer_size) {
-            swoole_error_log(SW_LOG_WARNING,
-                             SW_ERROR_OUTPUT_BUFFER_OVERFLOW,
-                             "socket#%d output buffer overflow: (%u/%u)",
-                             socket->get_fd(),
-                             buffer->length(),
-                             socket->buffer_size);
-            return SW_ERR;
-        }
-    _append_buffer:
-        append_fn(buffer);
+    } else if (buffer->length() + _len > socket->buffer_size) {
+        swoole_error_log(SW_LOG_WARNING,
+                         SW_ERROR_OUTPUT_BUFFER_OVERFLOW,
+                         "socket#%d output buffer overflow: (%u/%u)",
+                         socket->get_fd(),
+                         buffer->length(),
+                         socket->buffer_size);
+        return SW_ERR;
     }
+
+    append_fn(buffer, offset);
     return _len;
 }
 
@@ -387,17 +384,13 @@ ssize_t Reactor::write_func(const Reactor *reactor,
                             const size_t _len,
                             const std::function<ssize_t()> &send_fn,
                             const std::function<void(Buffer *buffer)> &append_fn) {
-    return reactor_write_impl(reactor, socket, _len, send_fn, append_fn);
+    return reactor_write_impl(
+        reactor, socket, _len, send_fn, [&append_fn](Buffer *buffer, size_t) { append_fn(buffer); });
 }
 
 ssize_t Reactor::_write(Reactor *reactor, Socket *socket, const void *buf, size_t n) {
-    ssize_t send_bytes = 0;
-    auto send_fn = [&send_bytes, socket, buf, n]() -> ssize_t {
-        send_bytes = socket->send(buf, n, 0);
-        return send_bytes;
-    };
-    auto append_fn = [&send_bytes, socket, buf, n](Buffer *buffer) {
-        ssize_t offset = send_bytes > 0 ? send_bytes : 0;
+    auto send_fn = [socket, buf, n]() { return socket->send(buf, n, 0); };
+    auto append_fn = [socket, buf, n](Buffer *buffer, size_t offset) {
         buffer->append_data(static_cast<const char *>(buf) + offset, n - offset, socket->is_stream());
     };
     return reactor_write_impl(reactor, socket, n, send_fn, append_fn);
@@ -409,17 +402,12 @@ ssize_t Reactor::_writev(Reactor *reactor, Socket *socket, const iovec *iov, siz
         return SW_ERR;
     }
 
-    ssize_t send_bytes = 0;
     size_t n = 0;
     SW_LOOP_N(iovcnt) {
         n += iov[i].iov_len;
     }
-    auto send_fn = [&send_bytes, socket, iov, iovcnt]() -> ssize_t {
-        send_bytes = socket->writev(iov, iovcnt);
-        return send_bytes;
-    };
-    auto append_fn = [&send_bytes, socket, iov, iovcnt](Buffer *buffer) {
-        ssize_t offset = send_bytes > 0 ? send_bytes : 0;
+    auto send_fn = [socket, iov, iovcnt]() { return socket->writev(iov, iovcnt); };
+    auto append_fn = [socket, iov, iovcnt](Buffer *buffer, size_t offset) {
         buffer->append_iov(iov, iovcnt, offset, socket->is_stream());
     };
     return reactor_write_impl(reactor, socket, n, send_fn, append_fn);
