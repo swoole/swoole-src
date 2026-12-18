@@ -118,6 +118,24 @@ TEST_F(DatagramDispatch, stream_and_routing_only_calls_keep_connection_policy) {
     EXPECT_EQ(server->schedule_worker(route_key, nullptr), 2);
 }
 
+TEST(server, schedule_ipmod_uses_32_bit_keys_before_modulo) {
+    Server server(Server::MODE_PROCESS);
+    server.dispatch_mode = Server::DISPATCH_IPMOD;
+    server.worker_num = 5;
+    DgramPacket packet{};
+    SendData data{};
+    data.info.type = SW_SERVER_EVENT_RECV_DGRAM;
+    data.data = reinterpret_cast<const char *>(&packet);
+
+    // With five workers the full 64-bit hashes would select workers 1 and 0.
+    ASSERT_TRUE(packet.socket_addr.assign(SW_SOCK_UDP6, "::1", 9501, false));
+    EXPECT_EQ(server.schedule_worker(-7, &data), 0);
+    ASSERT_TRUE(packet.socket_addr.assign(SW_SOCK_UNIX_DGRAM, "/tmp/sw-ipmod", 0, false));
+    EXPECT_EQ(server.schedule_worker(-7, &data), 2);
+    packet.socket_addr.len = offsetof(sockaddr_un, sun_path);
+    EXPECT_EQ(server.schedule_worker(-7, &data), static_cast<uint32_t>(-7) % server.worker_num);
+}
+
 TEST_F(DatagramDispatch, ipv6_ipmod_ignores_port_flowinfo_and_scope) {
     server->dispatch_mode = Server::DISPATCH_IPMOD;
     struct Case {

@@ -2383,6 +2383,7 @@ class Server {
     static int on_connection_write(Reactor *reactor, Event *event);
     static int64_t get_datagram_dispatch_key(const network::Address &peer);
     static int on_packet_received(Reactor *reactor, Event *event);
+    static uint32_t get_ipmod_key(const network::Address &peer, uint32_t fallback);
 
     bool claim_connect_callback(SessionId session_id) const;
     struct CloseClaim;

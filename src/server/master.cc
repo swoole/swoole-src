@@ -1748,6 +1748,27 @@ bool Server::has_kernel_nobufs_error(SessionId session_id) const {
     }
 }
 
+// IPMOD uses the low 32 bits of the address hash before taking the worker count modulus.
+uint32_t Server::get_ipmod_key(const Address &peer, uint32_t fallback) {
+    if (Socket::is_inet4(peer.type)) {
+        // Host order lets power-of-two worker counts use the host bits of the address.
+        return ntohl(peer.addr.inet_v4.sin_addr.s_addr);
+    }
+    if (Socket::is_inet6(peer.type)) {
+        // Exclude the port, flowinfo, scope and sockaddr padding.
+        const auto &ip = peer.addr.inet_v6.sin6_addr;
+        return static_cast<uint32_t>(swoole_hash_php(reinterpret_cast<const char *>(&ip), sizeof(ip)));
+    }
+    if (Socket::is_local(peer.type)) {
+        const auto length = peer.get_unix_path_length();
+        if (length > 0) {
+            return static_cast<uint32_t>(swoole_hash_php(peer.get_unix_path(), length));
+        }
+    }
+    // Unnamed Unix peers and unknown address families fall back to FDMOD.
+    return fallback;
+}
+
 int Server::schedule_worker(int fd, SendData *data) {
     uint32_t key = 0;
     // A datagram's fd is an opaque routing key, never an index into the connection table.
@@ -1778,35 +1799,16 @@ int Server::schedule_worker(int fd, SendData *data) {
     // Using the FD touch access to hash
     else if (dispatch_mode == DISPATCH_FDMOD) {
         key = fd;
-    }
-    // Using the IP touch access to hash
-    else if (dispatch_mode == DISPATCH_IPMOD) {
-        Address *addr;
+    } else if (dispatch_mode == DISPATCH_IPMOD) {
         if (is_dgram) {
-            auto *packet = (DgramPacket *) data->data;
-            addr = &packet->socket_addr;
+            const auto *packet = reinterpret_cast<const DgramPacket *>(data->data);
+            key = get_ipmod_key(packet->socket_addr, fd);
         } else {
-            Connection *conn = get_connection(fd);
+            const auto *conn = get_connection(fd);
             if (sw_unlikely(conn == nullptr)) {
                 return fd % worker_num;
             }
-            addr = &conn->info;
-        }
-        if (Socket::is_inet4(addr->type)) {
-            // Normalize byte order before modulo. On little-endian hosts, raw s_addr
-            // makes power-of-two worker counts depend on the first octet, concentrating
-            // clients from the same subnet on one worker instead of using the host bits.
-            key = ntohl(addr->addr.inet_v4.sin_addr.s_addr);
-        } else if (Socket::is_inet6(addr->type)) {
-            // IP affinity must not depend on the port, flowinfo, scope or sockaddr padding.
-            const auto &ip = addr->addr.inet_v6.sin6_addr;
-            key = swoole_hash_php(reinterpret_cast<const char *>(&ip), sizeof(ip));
-        } else if (Socket::is_local(addr->type)) {
-            const size_t length = addr->get_unix_path_length();
-            // Unnamed Unix peers have no path to hash; use the FDMOD fallback.
-            key = length ? swoole_hash_php(addr->get_unix_path(), length) : static_cast<uint32_t>(fd);
-        } else {
-            key = fd;
+            key = get_ipmod_key(conn->info, fd);
         }
     } else if (is_dgram && dispatch_mode != DISPATCH_IDLE_WORKER) {
         // Only ROUND, FDMOD, IPMOD and IDLE_WORKER apply to datagrams. Fall back per
