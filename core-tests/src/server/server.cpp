@@ -2866,6 +2866,10 @@ TEST(server, task_sync_spurious_notifications_do_not_extend_timeout) {
     EXPECT_GT(notifications.load(), 0);
     EXPECT_LT(elapsed, 1.0);  // Wide scheduling margin; the broken loop lasts at least two seconds.
     EXPECT_ERREQ(SW_ERROR_SOCKET_POLL_TIMEOUT);
+    EXPECT_EQ(serv.get_task_result()->info.type, 0);
+    const std::string late_result(sizeof(task.data), 'x');
+    EXPECT_FALSE(serv.finish(late_result.data(), late_result.size(), 0, &task));
+    EXPECT_EQ(serv.get_task_result()->info.type, 0);
 }
 
 TEST(server, task_finish_preserves_id_without_allocating_another) {
@@ -2884,12 +2888,14 @@ TEST(server, task_finish_preserves_id_without_allocating_another) {
 
     EventData request{};
     request.info.type = SW_SERVER_EVENT_TASK;
-    request.info.fd = 123;
+    // The previous and current requests share their low 32 bits.
+    constexpr TaskId generation = TaskId{1} << 32;
+    request.info.fd = generation + 123;
     request.info.reactor_id = 0;
     const auto before = SwooleG.task_id_counter->load();
     serv.task_results[0].info = request.info;  // Publish the expected synchronous request.
     EventData stale = request;
-    stale.info.fd--;
+    stale.info.fd -= generation;
     EXPECT_FALSE(serv.finish(SW_STRL("stale single"), 0, &stale));
     stale.info.ext_flags = SW_TASK_WAITALL;
     EXPECT_FALSE(serv.finish(SW_STRL("stale batch"), 0, &stale));
@@ -2909,10 +2915,10 @@ TEST(server, task_finish_preserves_id_without_allocating_another) {
     *reinterpret_cast<sw_atomic_t *>(result->data) = 0;
     swoole_strlcpy(result->data + 4, path.c_str(), SW_TASK_TMP_PATH_SIZE);
     request.info.ext_flags = SW_TASK_WAITALL;
-    request.info.msg_id = 42;
+    request.info.msg_id = generation + 42;
     result->info = request.info;
     stale = request;
-    stale.info.msg_id--;
+    stale.info.msg_id -= generation;
     EXPECT_FALSE(serv.finish(SW_STRL("previous batch"), 0, &stale));
     stale.info.ext_flags = 0;
     EXPECT_FALSE(serv.finish(SW_STRL("previous single"), 0, &stale));
@@ -3098,6 +3104,7 @@ TEST(server, task_wait_multi_dispatch_fail_restores_tasking_num) {
         mt.fail = [&fail_count](uint16_t) { fail_count++; };
 
         EXPECT_FALSE(serv.task_sync(mt, 0.01));
+        EXPECT_EQ(serv.get_task_result()->info.type, 0);
         EXPECT_EQ(fail_count, 1);
         EXPECT_EQ(serv.get_tasking_num(), 0);
         EXPECT_TRUE(mt.map.empty());

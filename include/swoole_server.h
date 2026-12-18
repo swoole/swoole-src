@@ -2287,6 +2287,7 @@ class Server {
 
   private:
     struct TaskResultChannel;
+    class TaskResultSlot;
     size_t pending_task_count_ = 0;
     std::shared_ptr<TaskResultChannel> task_result_channel_;
     std::string task_result_directory_;
@@ -2347,6 +2348,7 @@ class Server {
     static bool send_command_response(
         MessageBus &bus, network::Socket *socket, int64_t request_id, WorkerId worker_id, const std::string &result);
     void dispatch_command_response(const MessageBus &bus);
+    ssize_t send_async_task_result(const Worker *worker, const EventData &result, const char *data, size_t length);
     int handle_task_command(const Worker *worker, EventData *request);
     static int on_task_worker_message(ProcessPool *pool, Worker *worker, EventData *task);
 
