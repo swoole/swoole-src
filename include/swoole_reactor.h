@@ -40,6 +40,10 @@ class ReactorImpl {
   protected:
     Reactor *reactor_;
 
+    bool check_add(const network::Socket *socket, int events, int max_events) const;
+    bool check_set(const network::Socket *socket, int events) const;
+    bool check_del(const network::Socket *socket) const;
+
   public:
     explicit ReactorImpl(Reactor *_reactor) {
         reactor_ = _reactor;

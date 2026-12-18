@@ -1436,6 +1436,30 @@ TEST(reactor, poll_readiness_after_fd_reuse) {
     ASSERT_EQ(close(pipe_fds[1]), 0);
 }
 
+TEST(reactor, poll_rejected_changes_preserve_reused_fd) {
+    Reactor reactor(1, Reactor::TYPE_POLL);
+    network::Socket original{}, replacement{}, other{};
+    original.fd = replacement.fd = 42;
+    other.fd = 43;
+    ASSERT_EQ(reactor.add(&original, SW_EVENT_READ), SW_OK);
+    ASSERT_EQ(reactor.del(&original), SW_OK);
+    ASSERT_EQ(reactor.add(&replacement, SW_EVENT_WRITE), SW_OK);
+
+    EXPECT_EQ(reactor.del(&original), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_SOCKET_NOT_EXISTS);
+    EXPECT_EQ(reactor.add(&original, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_EVENT_ADD_FAILED);
+    EXPECT_EQ(reactor.add(&other, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_EVENT_ADD_FAILED);
+    EXPECT_EQ(reactor.set(&other, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_SOCKET_NOT_EXISTS);
+
+    EXPECT_EQ(reactor.get_event_num(), 1);
+    EXPECT_EQ(reactor.get_socket(replacement.fd), &replacement);
+    EXPECT_EQ(replacement.events, SW_EVENT_WRITE);
+    EXPECT_EQ(reactor.del(&replacement), SW_OK);
+}
+
 TEST(reactor, poll_extra) {
     Reactor reactor(32, Reactor::TYPE_POLL);
 

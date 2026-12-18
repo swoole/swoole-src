@@ -47,6 +47,65 @@ ReactorImpl *make_reactor_iocp(Reactor *_reactor, int max_events);
 ReactorImpl *make_reactor_poll(Reactor *_reactor, int max_events);
 #endif
 
+// Poll and IOCP both use the reactor's fd map to validate registrations before changing backend state.
+bool ReactorImpl::check_add(const Socket *socket, int events, int max_events) const {
+    if (reactor_->_exists(socket)) {
+        swoole_error_log(
+            SW_LOG_WARNING,
+            SW_ERROR_EVENT_ADD_FAILED,
+            "[Reactor#%d] failed to add events[fd=%d, fd_type=%d, events=%d], the socket#%d is already exists",
+            reactor_->id,
+            socket->fd,
+            socket->fd_type,
+            events,
+            socket->fd);
+        swoole_print_backtrace_on_error();
+        return false;
+    }
+
+    if (reactor_->get_event_num() == static_cast<size_t>(max_events)) {
+        swoole_error_log(
+            SW_LOG_WARNING, SW_ERROR_EVENT_ADD_FAILED, "too many sockets, the max events is %d", max_events);
+        swoole_print_backtrace_on_error();
+        return false;
+    }
+    return true;
+}
+
+bool ReactorImpl::check_set(const Socket *socket, int events) const {
+    if (!reactor_->_exists(socket)) {
+        swoole_error_log(
+            SW_LOG_WARNING,
+            SW_ERROR_SOCKET_NOT_EXISTS,
+            "[Reactor#%d] failed to set events[fd=%d, fd_type=%d, events=%d], the socket#%d has already been removed",
+            reactor_->id,
+            socket->fd,
+            socket->fd_type,
+            events,
+            socket->fd);
+        swoole_print_backtrace_on_error();
+        return false;
+    }
+    return true;
+}
+
+bool ReactorImpl::check_del(const Socket *socket) const {
+    if (!socket->removed && reactor_->_exists(socket)) {
+        return true;
+    }
+
+    swoole_error_log(SW_LOG_WARNING,
+                     SW_ERROR_SOCKET_NOT_EXISTS,
+                     "[Reactor#%d] failed to delete events[fd=%d, fd_type=%d], the socket#%d %s",
+                     reactor_->id,
+                     socket->fd,
+                     socket->fd_type,
+                     socket->fd,
+                     socket->removed ? "has already been removed" : "is not exists");
+    swoole_print_backtrace_on_error();
+    return false;
+}
+
 void ReactorImpl::after_removal_failure(const Socket *_socket) const {
     if (!_socket->silent_remove) {
         swoole_error_log(SW_LOG_WARNING,

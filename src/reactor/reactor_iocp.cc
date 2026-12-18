@@ -312,24 +312,7 @@ class ReactorIocp final : public ReactorImpl {
     }
 
     int add(Socket *socket, int events) override {
-        if (reactor_->_exists(socket)) {
-            swoole_error_log(
-                SW_LOG_WARNING,
-                SW_ERROR_EVENT_ADD_FAILED,
-                "[Reactor#%d] failed to add events[fd=%d, fd_type=%d, events=%d], the socket#%d is already exists",
-                reactor_->id,
-                socket->fd,
-                socket->fd_type,
-                events,
-                socket->fd);
-            swoole_print_backtrace_on_error();
-            return SW_ERR;
-        }
-
-        if (reactor_->get_event_num() == static_cast<size_t>(max_events_)) {
-            swoole_error_log(
-                SW_LOG_WARNING, SW_ERROR_EVENT_ADD_FAILED, "too many sockets, the max events is %d", max_events_);
-            swoole_print_backtrace_on_error();
+        if (!check_add(socket, events, max_events_)) {
             return SW_ERR;
         }
 
@@ -360,17 +343,7 @@ class ReactorIocp final : public ReactorImpl {
     }
 
     int set(Socket *socket, int events) override {
-        if (!reactor_->_exists(socket)) {
-            swoole_error_log(
-                SW_LOG_WARNING,
-                SW_ERROR_SOCKET_NOT_EXISTS,
-                "[Reactor#%d] failed to set events[fd=%d, fd_type=%d, events=%d], the socket#%d has already been removed",
-                reactor_->id,
-                socket->fd,
-                socket->fd_type,
-                events,
-                socket->fd);
-            swoole_print_backtrace_on_error();
+        if (!check_set(socket, events)) {
             return SW_ERR;
         }
 
@@ -394,28 +367,7 @@ class ReactorIocp final : public ReactorImpl {
     }
 
     int del(Socket *socket) override {
-        if (socket->removed) {
-            swoole_error_log(
-                SW_LOG_WARNING,
-                SW_ERROR_SOCKET_NOT_EXISTS,
-                "[Reactor#%d] failed to delete events[fd=%d, fd_type=%d], the socket#%d has already been removed",
-                reactor_->id,
-                socket->fd,
-                socket->fd_type,
-                socket->fd);
-            swoole_print_backtrace_on_error();
-            return SW_ERR;
-        }
-
-        if (!reactor_->_exists(socket)) {
-            swoole_error_log(SW_LOG_WARNING,
-                             SW_ERROR_SOCKET_NOT_EXISTS,
-                             "[Reactor#%d] failed to delete events[fd=%d, fd_type=%d], the socket#%d is not exists",
-                             reactor_->id,
-                             socket->fd,
-                             socket->fd_type,
-                             socket->fd);
-            swoole_print_backtrace_on_error();
+        if (!check_del(socket)) {
             return SW_ERR;
         }
 
