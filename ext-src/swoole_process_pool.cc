@@ -734,7 +734,7 @@ static PHP_METHOD(swoole_process_pool, detach) {
 }
 
 static PHP_METHOD(swoole_process_pool, getProcess) {
-    long worker_id = -1;
+    zend_long worker_id = -1;
 
     if (current_pool == nullptr) {
         RETURN_FALSE;
@@ -745,7 +745,7 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
     }
 
     if (worker_id >= current_pool->worker_num) {
-        php_swoole_error(E_WARNING, "invalid worker_id[%ld]", worker_id);
+        php_swoole_error(E_WARNING, "invalid worker_id[" ZEND_LONG_FMT "]", worker_id);
         RETURN_FALSE;
     } else if (worker_id < 0) {
         worker_id = swoole_get_worker_id();

@@ -323,8 +323,8 @@ PHP_METHOD(swoole_table, __construct) {
 PHP_METHOD(swoole_table, column) {
     char *name;
     size_t len;
-    long type;
-    long size = 0;
+    zend_long type;
+    zend_long size = 0;
 
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "sl|l", &name, &len, &type, &size) == FAILURE) {
         RETURN_FALSE;
