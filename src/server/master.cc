@@ -1583,16 +1583,7 @@ bool Server::command(WorkerId process_id,
 
     const int command_id = iter->second.id;
     const int accepted_process_types = iter->second.accepted_process_types;
-    int64_t request_id = command_current_request_id++;
-    Socket *pipe_sock;
-
-    SendData task{};
-    task.info.fd = request_id;
-    task.info.reactor_id = process_id;
-    task.info.server_fd = command_id;
-    task.info.type = SW_SERVER_EVENT_COMMAND_REQUEST;
-    task.info.len = msg.length();
-    task.data = msg.c_str();
+    const int64_t request_id = command_current_request_id++;
 
     command_callbacks.emplace(request_id, Command::Request(fn, on_error));
     if (out_request_id) {
@@ -1610,7 +1601,32 @@ bool Server::command(WorkerId process_id,
         return false;
     }
 
-    if (process_type == Command::REACTOR_THREAD) {
+    if (process_type == Command::MASTER) {
+        auto result = call_command_handler_in_master(command_id, msg);
+        // The callback consumes its entry before invoking user code, which can reenter command().
+        dispatched = true;
+        call_command_callback(request_id, result);
+    } else {
+        dispatched = dispatch_command_request(process_id, process_type, command_id, request_id, msg);
+    }
+    return dispatched;
+}
+
+bool Server::dispatch_command_request(WorkerId process_id,
+                                      Command::ProcessType process_type,
+                                      int command_id,
+                                      int64_t request_id,
+                                      const std::string &msg) {
+    // task_pack() supplies its own flags and worker metadata. Only overwrite command fields.
+    const auto set_command_header = [request_id, command_id](DataHead &info) {
+        info.type = SW_SERVER_EVENT_COMMAND_REQUEST;
+        info.fd = request_id;
+        info.server_fd = command_id;
+    };
+
+    Socket *pipe_sock;
+    switch (process_type) {
+    case Command::REACTOR_THREAD:
         if (!is_process_mode()) {
             swoole_error_log(SW_LOG_NOTICE, SW_ERROR_OPERATION_NOT_SUPPORT, "unsupported [server_mode]");
             return false;
@@ -1620,13 +1636,15 @@ bool Server::command(WorkerId process_id,
             return false;
         }
         pipe_sock = get_worker(process_id)->pipe_worker;
-    } else if (process_type == Command::EVENT_WORKER) {
+        break;
+    case Command::EVENT_WORKER:
         if (process_id >= worker_num) {
             swoole_error_log(SW_LOG_NOTICE, SW_ERROR_INVALID_PARAMS, "invalid worker_id[%d]", process_id);
             return false;
         }
         pipe_sock = get_worker(process_id)->pipe_master;
-    } else if (process_type == Command::TASK_WORKER) {
+        break;
+    case Command::TASK_WORKER: {
         if (process_id >= task_worker_num) {
             swoole_error_log(SW_LOG_NOTICE, SW_ERROR_INVALID_PARAMS, "invalid task_worker_id[%d]", process_id);
             return false;
@@ -1635,17 +1653,12 @@ bool Server::command(WorkerId process_id,
         if (!task_pack(&buf, msg.c_str(), msg.length())) {
             return false;
         }
-        buf.info.type = SW_SERVER_EVENT_COMMAND_REQUEST;
-        buf.info.fd = request_id;
-        buf.info.server_fd = command_id;
-        int _dst_worker_id = process_id;
+        set_command_header(buf.info);
+        int dst_worker_id = process_id;
         // Commands share task IPC, but bypass onTask and must not enter ordinary task accounting.
-        if (get_task_worker_pool()->dispatch(&buf, &_dst_worker_id) != SW_OK) {
-            return false;
-        }
-        dispatched = true;
-        return true;
-    } else if (process_type == Command::MANAGER) {
+        return get_task_worker_pool()->dispatch(&buf, &dst_worker_id) == SW_OK;
+    }
+    case Command::MANAGER: {
         EventData buf;
         if (msg.length() >= sizeof(buf.data)) {
             swoole_error_log(SW_LOG_NOTICE,
@@ -1656,30 +1669,22 @@ bool Server::command(WorkerId process_id,
             return false;
         }
         memset(&buf.info, 0, sizeof(buf.info));
-        buf.info.type = SW_SERVER_EVENT_COMMAND_REQUEST;
-        buf.info.fd = request_id;
-        buf.info.server_fd = command_id;
+        set_command_header(buf.info);
         buf.info.len = msg.length();
         memcpy(buf.data, msg.c_str(), msg.length());
-        if (get_event_worker_pool()->push_message(&buf) < 0) {
-            return false;
-        }
-        dispatched = true;
-        return true;
-    } else if (process_type == Command::MASTER) {
-        auto result = call_command_handler_in_master(command_id, msg);
-        dispatched = true;
-        call_command_callback(request_id, result);
-        return true;
-    } else {
+        return get_event_worker_pool()->push_message(&buf) >= 0;
+    }
+    default:
         swoole_error_log(SW_LOG_NOTICE, SW_ERROR_OPERATION_NOT_SUPPORT, "unsupported [process_type]");
         return false;
     }
-    if (!message_bus.write(pipe_sock, &task)) {
-        return false;
-    }
-    dispatched = true;
-    return true;
+
+    SendData task{};
+    set_command_header(task.info);
+    task.info.reactor_id = process_id;
+    task.info.len = msg.length();
+    task.data = msg.c_str();
+    return message_bus.write(pipe_sock, &task);
 }
 
 bool Server::store_pipe_fd(UnixSocket *p) {

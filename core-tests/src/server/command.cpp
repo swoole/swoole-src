@@ -85,7 +85,9 @@ class TaskCommandTest : public testing::Test {
 }  // namespace
 
 TEST_F(TaskCommandTest, commands_preserve_payload_without_changing_task_statistics) {
-    const std::string payload = "{\"value\":42}";
+    constexpr int64_t first_id = (int64_t{1} << 40) + 7;
+    server.command_current_request_id = first_id;
+    const std::string payload("before\0after", 12);
     int64_t request_id = -1;
     bool completed = false;
     ASSERT_TRUE(server.command(0,
@@ -103,6 +105,7 @@ TEST_F(TaskCommandTest, commands_preserve_payload_without_changing_task_statisti
     EventData message{};
     receive(&message);
     EXPECT_EQ(message.info.type, SW_SERVER_EVENT_COMMAND_REQUEST);
+    EXPECT_EQ(request_id, first_id);
     EXPECT_EQ(message.info.fd, request_id);
     EXPECT_EQ(message.info.server_fd, server.commands.at("echo").id);
     EXPECT_EQ(std::string(message.data, message.info.len), payload);

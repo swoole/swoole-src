@@ -2339,6 +2339,11 @@ class Server {
     std::unordered_map<uint16_t, network::Address> local_addr_v4_map;
     std::unordered_map<uint16_t, network::Address> local_addr_v6_map;
 
+    bool dispatch_command_request(WorkerId process_id,
+                                  Command::ProcessType process_type,
+                                  int command_id,
+                                  int64_t request_id,
+                                  const std::string &msg);
     static bool send_command_response(
         MessageBus &bus, network::Socket *socket, int64_t request_id, WorkerId worker_id, const std::string &result);
     void dispatch_command_response(const MessageBus &bus);
