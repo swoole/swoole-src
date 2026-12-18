@@ -26,17 +26,6 @@ class IocpSocket : public Socket {
     BIO *rbio = nullptr;
     BIO *wbio = nullptr;
 
-    class IoBinding {
-        IocpSocket *owner;
-        EventType events;
-
-      public:
-        IoBinding(IocpSocket *socket, EventType events);
-        ~IoBinding();
-        IoBinding(const IoBinding &) = delete;
-        IoBinding &operator=(const IoBinding &) = delete;
-    };
-
     bool ssl_bio_write();
     bool ssl_bio_read();
     bool ssl_bio_prepare();
@@ -53,16 +42,6 @@ class IocpSocket : public Socket {
     ssize_t iocp_writev(const struct iovec *iovec, int count);
     ssize_t iocp_sendfile(const File &file, int64_t *offset, size_t size);
     network::Socket *iocp_accept(double timeout);
-
-    void check_return_value(ssize_t retval) {
-        if (retval >= 0) {
-            set_err(0);
-        } else if (errno == ECANCELED || errno == ETIMEDOUT || errCode == 0) {
-            // close() temporarily records CO_SOCKET_CLOSE_WAIT while waking
-            // pending operations. Expose the final operation error instead.
-            set_err(errno);
-        }
-    }
 
   public:
     IocpSocket(SocketType sock_type) : Socket(sock_type) {}

@@ -240,14 +240,9 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
     }
 
     if (socket->has_kernel_nobufs()) {
-        if (sw_likely(event == SW_EVENT_READ)) {
-            read_co = co;
+        {
+            IoBinding binding(this, event == SW_EVENT_READ ? SW_EVENT_READ : SW_EVENT_WRITE, co);
             System::sleep(0.01);
-            clear_bound_co(SW_EVENT_READ);
-        } else {
-            write_co = co;
-            System::sleep(0.01);
-            clear_bound_co(SW_EVENT_WRITE);
         }
         return !is_closed();
     }
@@ -275,22 +270,18 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
 
     Coroutine::CancelFunc cancel_fn = [this, event](Coroutine *co) { return cancel(event); };
 
-    if (sw_likely(event == SW_EVENT_READ)) {
-        read_co = co;
-        read_co->yield(&cancel_fn);
-        clear_bound_co(SW_EVENT_READ);
-    } else if (event == SW_EVENT_WRITE) {
-        if (sw_unlikely(!zero_copy && _n > 0 && *_buf != get_write_buffer()->str)) {
-            write_buffer->clear();
-            write_buffer->append(static_cast<const char *>(*_buf), _n);
-            *_buf = write_buffer->str;
-        }
-        write_co = co;
-        write_co->yield(&cancel_fn);
-        clear_bound_co(SW_EVENT_WRITE);
-    } else {
+    if (sw_unlikely(event != SW_EVENT_READ && event != SW_EVENT_WRITE)) {
         assert(0);
         return false;
+    }
+    if (event == SW_EVENT_WRITE && sw_unlikely(!zero_copy && _n > 0 && *_buf != get_write_buffer()->str)) {
+        write_buffer->clear();
+        write_buffer->append(static_cast<const char *>(*_buf), _n);
+        *_buf = write_buffer->str;
+    }
+    {
+        IoBinding binding(this, event, co);
+        co->yield(&cancel_fn);
     }
     (event == SW_EVENT_READ ? read_want_event : write_want_event) = SW_EVENT_NULL;
     // The other coroutine may wait for the same event when we use SSL, keep it registered for that one.
@@ -731,12 +722,11 @@ bool Socket::connect(const std::string &_host, int _port, int flags) {
                 ssl_host_name = connect_host;
             }
         });
-        /* locked like wait_event */
-        read_co = write_co = Coroutine::get_current_safe();
+        // Restore the resolver state before unbinding can notify close waiters.
+        IoBinding binding(this, SW_EVENT_RDWR);
         resolve_state_ = ResolveState::WAITING;
         ON_SCOPE_EXIT {
             resolve_state_ = ResolveState::IDLE;
-            clear_bound_co(SW_EVENT_RDWR);
         };
         std::string addr = swoole_name_resolver_lookup(connect_host, ctx);
         // A custom resolver may return an address after cancellation. Never start a connection with it.

@@ -28,17 +28,6 @@ class UringSocket : public Socket {
     BIO *rbio = nullptr;
     BIO *wbio = nullptr;
 
-    class IoBinding {
-        UringSocket *owner;
-        EventType events;
-
-      public:
-        IoBinding(UringSocket *socket, EventType events);
-        ~IoBinding();
-        IoBinding(const IoBinding &) = delete;
-        IoBinding &operator=(const IoBinding &) = delete;
-    };
-
     bool ssl_bio_write();
     bool ssl_bio_read();
     bool ssl_bio_prepare();
@@ -55,14 +44,6 @@ class UringSocket : public Socket {
     ssize_t uring_writev(const struct iovec *iovec, int count);
     ssize_t uring_sendfile(const File &file, int64_t *offset, size_t size);
     network::Socket *uring_accept(double timeout);
-
-    void check_return_value(ssize_t retval) {
-        if (retval >= 0) {
-            set_err(0);
-        } else if (errno == ECANCELED || errno == ETIMEDOUT || errCode == 0) {
-            set_err(errno);
-        }
-    }
 
   public:
     void ssl_close() const override;

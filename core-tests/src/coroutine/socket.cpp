@@ -1846,6 +1846,30 @@ TEST(coroutine_socket, deferred_close_waiter_can_outlive_its_receiver) {
     });
 }
 
+TEST(coroutine_socket, cancel_read_preserves_write_binding) {
+    coroutine::run([](void *) {
+        auto pair = create_socket_pair();
+        auto &socket = *pair.first;
+        // Both polls suspend before the reactor runs. Cancel each direction independently.
+        auto wait = [&](swoole::EventType event) {
+            return Coroutine::create([&, event](void *) {
+                EXPECT_FALSE(socket.poll(event, 1));
+                EXPECT_EQ(socket.errCode, ECANCELED);
+                EXPECT_FALSE(socket.has_bound(event));
+            });
+        };
+        const auto reader = wait(SW_EVENT_READ);
+        const auto writer = wait(SW_EVENT_WRITE);
+        EXPECT_EQ(socket.get_bound_cid(SW_EVENT_READ), reader);
+        EXPECT_EQ(socket.get_bound_cid(SW_EVENT_WRITE), writer);
+        EXPECT_TRUE(socket.cancel(SW_EVENT_READ));
+        EXPECT_FALSE(socket.has_bound(SW_EVENT_READ));
+        EXPECT_EQ(socket.get_bound_cid(SW_EVENT_WRITE), writer);
+        EXPECT_TRUE(socket.cancel(SW_EVENT_WRITE));
+        EXPECT_FALSE(socket.has_bound());
+    });
+}
+
 TEST(coroutine_socket, cancel) {
     coroutine::run([&](void *arg) {
         auto pair = create_socket_pair();
