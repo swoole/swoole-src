@@ -1006,21 +1006,23 @@ TEST(process_pool, listen_rejects_truncated_stream_packet) {
         }
     };
 
-    network::SyncClient c1(SW_SOCK_TCP);
-    network::SyncClient c2(SW_SOCK_TCP);
-    network::SyncClient c3(SW_SOCK_TCP);
-    ASSERT_TRUE(c1.connect("127.0.0.1", port));
-    ASSERT_TRUE(c2.connect("127.0.0.1", port));
-    ASSERT_TRUE(c3.connect("127.0.0.1", port));
-
-    uint32_t packet_len = htonl(8);
-    ASSERT_EQ(c1.send((char *) &packet_len, sizeof(packet_len)), static_cast<ssize_t>(sizeof(packet_len)));
-    ASSERT_EQ(c1.send(SW_STRL("message1")), 8);
-    ASSERT_EQ(c2.send((char *) &packet_len, sizeof(packet_len)), static_cast<ssize_t>(sizeof(packet_len)));
-    ASSERT_EQ(c2.send(SW_STRL("xx")), 2);
-    ASSERT_EQ(c2.get_client()->shutdown(SHUT_WR), SW_OK);
-    ASSERT_EQ(c3.send((char *) &packet_len, sizeof(packet_len)), static_cast<ssize_t>(sizeof(packet_len)));
-    ASSERT_EQ(c3.send(SW_STRL("sentinel")), 8);
+    auto send_frame = [port](uint32_t length, const std::string &payload, size_t header_size = sizeof(uint32_t)) {
+        network::SyncClient client(SW_SOCK_TCP);
+        ASSERT_TRUE(client.connect("127.0.0.1", port));
+        const uint32_t header = htonl(length);
+        ASSERT_EQ(client.send(reinterpret_cast<const char *>(&header), header_size), static_cast<ssize_t>(header_size));
+        if (!payload.empty()) {
+            ASSERT_EQ(client.send(payload), static_cast<ssize_t>(payload.size()));
+        }
+        ASSERT_EQ(client.get_client()->shutdown(SHUT_WR), SW_OK);
+    };
+    ASSERT_NO_FATAL_FAILURE(send_frame(8, "message1"));
+    ASSERT_NO_FATAL_FAILURE(send_frame(8, "", 3));
+    ASSERT_NO_FATAL_FAILURE(send_frame(0, ""));
+    ASSERT_NO_FATAL_FAILURE(send_frame(65, ""));
+    ASSERT_NO_FATAL_FAILURE(send_frame(8, "xx"));
+    ASSERT_NO_FATAL_FAILURE(send_frame(64, std::string(64, 'a')));
+    ASSERT_NO_FATAL_FAILURE(send_frame(8, "sentinel"));
 
     auto *worker = pool.get_worker(0);
     worker->init();
@@ -1028,9 +1030,10 @@ TEST(process_pool, listen_rejects_truncated_stream_packet) {
     pool.main_loop(&pool, worker);
     pool.destroy();
 
-    ASSERT_EQ(messages.size(), 2);
+    ASSERT_EQ(messages.size(), 3);
     EXPECT_EQ(messages[0], "message1");
-    EXPECT_EQ(messages[1], "sentinel");
+    EXPECT_EQ(messages[1], std::string(64, 'a'));
+    EXPECT_EQ(messages[2], "sentinel");
 }
 
 TEST(process_pool, listen_rejects_truncated_task_packet) {

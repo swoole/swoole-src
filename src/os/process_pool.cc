@@ -601,84 +601,114 @@ void ProcessPool::at_worker_exit(Worker *worker) {
     }
 }
 
+struct ProcessPool::WorkerPacket {
+    void *data;
+    uint32_t capacity;
+    QueueNode *queue_node;
+    ssize_t length;
+};
+
+static ssize_t recv_stream_payload(Socket *conn, void *data, uint32_t capacity) {
+    uint32_t header = 0;
+    if (conn->recv_sync(&header, sizeof(header), MSG_WAITALL) != sizeof(header)) {
+        return SW_ERR;
+    }
+    // Stream workers allow a uint32_t limit, while Stream::recv_sync uses a signed int.
+    const ssize_t length = ntohl(header);
+    if (length <= 0 || length > capacity) {
+        return SW_ERR;
+    }
+    return conn->recv_sync(data, length, MSG_WAITALL) == length ? length : SW_ERR;
+}
+
+ReturnCode ProcessPool::recv_worker_packet(const Worker *worker, swProtocolType protocol, WorkerPacket &packet) {
+    if (use_msgqueue) {
+        // msgrcv() overwrites the selector with the received message type.
+        packet.queue_node->mtype = protocol == SW_PROTOCOL_TASK && !schedule_by_sysvmsg ? worker->id + 1 : 0;
+        packet.length = queue->pop(packet.queue_node, packet.capacity);
+        if (packet.length < 0) {
+            const auto result = catch_system_error(errno);
+            if (result == SW_ERROR) {
+                swoole_sys_warning("[Worker#%d] msgrcv(%d) failed", worker->id, queue->get_id());
+            }
+            return result;
+        }
+        if (protocol == SW_PROTOCOL_STREAM) {
+            swoole_trace_log(SW_TRACE_WORKER, "pop from MsgQ#%d %lu bytes", queue->get_id(), (ulong_t) packet.length);
+        }
+    } else if (use_socket) {
+        auto *conn = stream_info_->socket->accept();
+        if (!conn) {
+            const auto result = catch_system_error(errno);
+            if (result == SW_ERROR) {
+                swoole_sys_warning("[Worker#%d] accept(%d) failed", worker->id, stream_info_->socket->get_fd());
+            }
+            return result;
+        }
+        if (protocol == SW_PROTOCOL_TASK) {
+            // A silent client must not hold the task worker forever.
+            conn->set_timeout(SW_PROCESS_POOL_STREAM_RECV_TIMEOUT, SW_TIMEOUT_READ);
+            packet.length = Stream::recv_sync(conn, packet.data, packet.capacity);
+        } else {
+            packet.length = recv_stream_payload(conn, packet.data, packet.capacity);
+        }
+        // A bad frame affects only this client. Keep accepting new connections.
+        if (packet.length <= 0) {
+            conn->free();
+            return SW_CONTINUE;
+        }
+        stream_info_->last_connection = conn;
+    } else {
+        auto *pipe = worker->pipe_worker;
+        pipe->set_timeout(msec2sec(swoole_timer_get_next_msec()), SW_TIMEOUT_READ);
+        packet.length = pipe->read_sync(packet.data, packet.capacity);
+        if (packet.length < 0) {
+            const auto result = catch_system_error(errno);
+            if (result == SW_ERROR) {
+                swoole_sys_warning("[Worker#%d] read(%d) failed", worker->id, pipe->fd);
+            }
+            return result;
+        }
+    }
+    return SW_READY;
+}
+
 int ProcessPool::run_with_task_protocol(ProcessPool *pool, Worker *worker) {
     struct {
         long mtype;
         EventData buf;
     } out{};
-
-    ssize_t n = 0;
-
     out.buf.info.server_fd = worker->id;
+    WorkerPacket packet{&out.buf, sizeof(out.buf), reinterpret_cast<QueueNode *>(&out), 0};
 
     pool->at_worker_enter(worker);
     while (pool->is_worker_running(worker)) {
-        /**
-         * fetch task
-         */
-        if (pool->use_msgqueue) {
-            // msgrcv() overwrites the selector with the received message type.
-            out.mtype = pool->schedule_by_sysvmsg ? 0 : worker->id + 1;
-            n = pool->queue->pop((QueueNode *) &out, sizeof(out.buf));
-            if (n < 0 && catch_system_error(errno) == SW_ERROR) {
-                swoole_sys_warning("[Worker#%d] msgrcv(%d) failed", worker->id, pool->queue->get_id());
-                break;
-            }
-        } else if (pool->use_socket) {
-            Socket *conn = pool->stream_info_->socket->accept();
-            if (conn == nullptr) {
-                if (catch_system_error(errno) == SW_ERROR) {
-                    swoole_sys_warning(
-                        "[Worker#%d] accept(%d) failed", worker->id, pool->stream_info_->socket->get_fd());
-                    break;
-                } else {
-                    goto _end;
-                }
-            }
-            // The worker serves one connection at a time, a silent client must not hold it forever.
-            conn->set_timeout(SW_PROCESS_POOL_STREAM_RECV_TIMEOUT, SW_TIMEOUT_READ);
-            n = Stream::recv_sync(conn, &out.buf, sizeof(out.buf));
-            if (n <= 0) {
-                conn->free();
-                goto _end;
-            }
-            pool->stream_info_->last_connection = conn;
-        } else {
-            worker->pipe_worker->set_timeout(msec2sec(swoole_timer_get_next_msec()), SW_TIMEOUT_READ);
-            n = worker->pipe_worker->read_sync(&out.buf, sizeof(out.buf));
-            if (n < 0 && catch_system_error(errno) == SW_ERROR) {
-                swoole_sys_warning("[Worker#%d] read(%d) failed", worker->id, worker->pipe_worker->fd);
-                break;
-            }
+        const auto result = pool->recv_worker_packet(worker, SW_PROTOCOL_TASK, packet);
+        if (result == SW_ERROR) {
+            break;
         }
-
-        if (n < 0) {
-            goto _end;
-        }
-        do {
-            uint64_t packet_size = sizeof(out.buf.info) + (uint64_t) out.buf.info.len;
-            if ((uint64_t) n != packet_size ||
+        if (result == SW_READY) {
+            const uint64_t packet_size = sizeof(out.buf.info) + static_cast<uint64_t>(out.buf.info.len);
+            if (static_cast<uint64_t>(packet.length) != packet_size ||
                 ((out.buf.info.ext_flags & SW_TASK_TMPFILE) && out.buf.info.len != sizeof(PacketTask))) {
                 swoole_error_log(SW_LOG_WARNING,
                                  SW_ERROR_PROTOCOL_ERROR,
                                  "[Worker#%d] bad task packet, received data length[%zd], packet length[%" PRIu64 "]",
                                  worker->id,
-                                 n,
+                                 packet.length,
                                  packet_size);
             } else if (pool->onTask(pool, worker, &out.buf) < 0) {
                 swoole_warning("[Worker#%d] the execution of task#%" PRId64 " has failed",
                                worker->id,
                                pool->get_task_id(&out.buf));
             }
-        } while (0);
-        if (pool->use_socket && pool->stream_info_->last_connection) {
-            int _end = 0;
-            pool->stream_info_->last_connection->send_sync((void *) &_end, sizeof(_end));
-            pool->stream_info_->last_connection->free();
-            pool->stream_info_->last_connection = nullptr;
+            if (pool->use_socket && pool->stream_info_->last_connection) {
+                int end = 0;
+                pool->stream_info_->last_connection->send_sync(&end, sizeof(end));
+                pool->stream_info_->last_connection->free();
+                pool->stream_info_->last_connection = nullptr;
+            }
         }
-
-    _end:
         worker_end_callback();
     }
     pool->at_worker_exit(worker);
@@ -769,7 +799,6 @@ int ProcessPool::run_async(ProcessPool *pool, Worker *worker) {
 }
 
 int ProcessPool::run_with_stream_protocol(ProcessPool *pool, Worker *worker) {
-    ssize_t n;
     RecvData msg{};
     msg.info.reactor_id = -1;
 
@@ -787,86 +816,28 @@ int ProcessPool::run_with_stream_protocol(ProcessPool *pool, Worker *worker) {
 
     pool->at_worker_enter(worker);
     while (pool->is_worker_running(worker)) {
-        /**
-         * fetch task
-         */
-        if (pool->use_msgqueue) {
-            outbuf->mtype = 0;
-            n = pool->queue->pop(outbuf, pool->max_packet_size_);
-            /**
-             * A fatal error has occurred; the message queue is no longer available, and the loop must be exited.
-             */
-            if (n < 0) {
-                if (catch_system_error(errno) == SW_ERROR) {
-                    swoole_sys_warning("[Worker#%d] msgrcv(%d) failed", worker->id, pool->queue->get_id());
-                    break;
+        WorkerPacket packet{outbuf ? outbuf->mdata : pool->packet_buffer, pool->max_packet_size_, outbuf, 0};
+        const auto result = pool->recv_worker_packet(worker, SW_PROTOCOL_STREAM, packet);
+        if (result == SW_ERROR) {
+            break;
+        }
+        if (result == SW_READY) {
+            msg.data = static_cast<const char *>(packet.data);
+            msg.info.len = packet.length;
+            pool->onMessage(pool, &msg);
+
+            if (pool->use_socket && pool->stream_info_->last_connection) {
+                String *resp_buf = pool->stream_info_->response_buffer;
+                if (resp_buf && resp_buf->length > 0) {
+                    int _l = htonl(resp_buf->length);
+                    pool->stream_info_->last_connection->send_sync(&_l, sizeof(_l));
+                    pool->stream_info_->last_connection->send_sync(resp_buf->str, resp_buf->length);
+                    resp_buf->clear();
                 }
-                goto _end;
+                pool->stream_info_->last_connection->free();
+                pool->stream_info_->last_connection = nullptr;
             }
-            swoole_trace_log(SW_TRACE_WORKER, "pop from MsgQ#%d %lu bytes", pool->queue->get_id(), (ulong_t) n);
-            msg.data = outbuf->mdata;
-        } else if (pool->use_socket) {
-            Socket *conn = pool->stream_info_->socket->accept();
-            if (conn == nullptr) {
-                if (catch_system_error(errno) == SW_ERROR) {
-                    swoole_sys_warning(
-                        "[Worker#%d] accept(%d) failed", worker->id, pool->stream_info_->socket->get_fd());
-                    break;
-                } else {
-                    goto _end;
-                }
-            }
-            uint32_t packet_len = 0;
-            if (conn->recv_sync(&packet_len, sizeof(packet_len), MSG_WAITALL) != (ssize_t) sizeof(packet_len)) {
-                goto _close;
-            }
-            n = ntohl(packet_len);
-            /**
-             * Errors occurring during client connections do not affect subsequent requests,
-             * they continue after closure.
-             */
-            if (n <= 0) {
-                goto _close;
-            } else if (n > pool->max_packet_size_) {
-                goto _close;
-            }
-            if (conn->recv_sync(pool->packet_buffer, n, MSG_WAITALL) != n) {
-            _close:
-                conn->free();
-                goto _end;
-            }
-            msg.data = pool->packet_buffer;
-            pool->stream_info_->last_connection = conn;
-        } else {
-            worker->pipe_worker->set_timeout(msec2sec(swoole_timer_get_next_msec()), SW_TIMEOUT_READ);
-            n = worker->pipe_worker->read_sync(pool->packet_buffer, pool->max_packet_size_);
-            if (n < 0 && catch_system_error(errno) == SW_ERROR) {
-                swoole_sys_warning("[Worker#%d] read(%d) failed", worker->id, worker->pipe_worker->fd);
-                break;
-            }
-            msg.data = pool->packet_buffer;
         }
-
-        if (n < 0) {
-            goto _end;
-        }
-
-        msg.info.len = n;
-        pool->onMessage(pool, &msg);
-
-        if (pool->use_socket && pool->stream_info_->last_connection) {
-            String *resp_buf = pool->stream_info_->response_buffer;
-            if (resp_buf && resp_buf->length > 0) {
-                int _l = htonl(resp_buf->length);
-                pool->stream_info_->last_connection->send_sync(&_l, sizeof(_l));
-                pool->stream_info_->last_connection->send_sync(resp_buf->str, resp_buf->length);
-                resp_buf->clear();
-            }
-            pool->stream_info_->last_connection->free();
-            pool->stream_info_->last_connection = nullptr;
-        }
-
-    _end:
         worker_end_callback();
     }
     pool->at_worker_exit(worker);
