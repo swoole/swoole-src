@@ -19,7 +19,6 @@
 namespace swoole {
 using network::Socket;
 
-static int ReactorProcess_onClose(Reactor *reactor, Event *event);
 static void ReactorProcess_onTimeout(Timer *timer, TimerNode *tnode);
 
 int Server::start_reactor_processes() {
@@ -217,7 +216,7 @@ int Server::reactor_process_main_loop(ProcessPool *pool, Worker *worker) {
     // connect
     reactor->set_handler(SW_FD_STREAM_SERVER, SW_EVENT_READ, accept_connection);
     // close
-    reactor->default_error_handler = ReactorProcess_onClose;
+    reactor->default_error_handler = Server::on_connection_close;
     // pipe
     reactor->set_handler(SW_FD_PIPE, SW_EVENT_READ, Server::on_reactor_process_pipe_read);
 
@@ -313,18 +312,6 @@ int Server::reactor_process_main_loop(ProcessPool *pool, Worker *worker) {
     serv->worker_stop_callback(worker);
 
     return retval;
-}
-
-static int ReactorProcess_onClose(Reactor *reactor, Event *event) {
-    auto *serv = static_cast<Server *>(reactor->ptr);
-    Connection *conn = serv->get_connection(event->fd);
-    if (!conn || !conn->active || conn->socket != event->socket) {
-        return SW_OK;
-    }
-    const auto reason = event->socket->recv_eof ? ConnectionCloseReason::PEER_EOF
-                        : conn->close_errno     ? ConnectionCloseReason::IO_ERROR
-                                                : ConnectionCloseReason::SOCKET_EVENT;
-    return serv->request_close(reactor, conn, reason);
 }
 
 static void ReactorProcess_onTimeout(Timer *timer, TimerNode *tnode) {

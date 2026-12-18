@@ -1427,6 +1427,40 @@ class ConnectionHandoff : public ConnectionState {
     }
 };
 
+TEST_F(ConnectionHandoff, close_event_checks_socket_identity_before_selecting_the_reason) {
+    const auto started = server->is_started();
+    server->set_started(true);
+    ON_SCOPE_EXIT {
+        server->set_started(started);
+    };
+    ASSERT_EQ(server->get_thread(0)->init(server.get(), reactor.get(), 0), SW_OK);
+    const auto on_close = reactor->default_error_handler;
+    ASSERT_NE(on_close, nullptr);
+    for (auto reason :
+         {ConnectionCloseReason::SOCKET_EVENT, ConnectionCloseReason::IO_ERROR, ConnectionCloseReason::PEER_EOF}) {
+        SCOPED_TRACE(static_cast<int>(reason));
+        auto *conn = connect();
+        ASSERT_NE(conn, nullptr);
+        const auto before = factory->notifications;
+        network::Socket stale{};
+        stale.fd = conn->fd;
+        Event event{};
+        event.fd = conn->fd;
+        event.socket = &stale;
+        ASSERT_EQ(on_close(reactor.get(), &event), SW_OK);
+        ASSERT_FALSE(conn->is_close_requested());
+        EXPECT_EQ(factory->notifications, before);
+
+        // An observed EOF takes precedence even if a socket error was also recorded.
+        conn->close_errno = reason == ConnectionCloseReason::SOCKET_EVENT ? 0 : ECONNRESET;
+        conn->socket->recv_eof = reason == ConnectionCloseReason::PEER_EOF;
+        event.socket = conn->socket;
+        EXPECT_EQ(on_close(reactor.get(), &event), SW_OK);
+        EXPECT_EQ(conn->close_reason, static_cast<sw_atomic_t>(reason));
+        EXPECT_EQ(factory->notifications, before + 1);
+    }
+}
+
 TEST_F(ConnectionHandoff, worker_exit_reclaims_dispatching_close_without_heartbeat) {
     auto *conn = connect();
     ASSERT_NE(conn, nullptr);

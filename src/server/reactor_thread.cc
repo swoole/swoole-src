@@ -29,7 +29,6 @@ static int ReactorThread_onPipeWrite(Reactor *reactor, Event *ev);
 static int ReactorThread_onRead(Reactor *reactor, Event *ev);
 static int ReactorThread_onWrite(Reactor *reactor, Event *ev);
 static int ReactorThread_onPacketReceived(Reactor *reactor, Event *event);
-static int ReactorThread_onClose(Reactor *reactor, Event *event);
 static void ReactorThread_resume_data_receiving(Timer *timer, TimerNode *tnode);
 
 static inline ReturnCode ReactorThread_verify_ssl_state(Reactor *reactor, ListenPort *port, Socket *_socket) {
@@ -419,12 +418,10 @@ int Server::close_connection(Reactor *reactor, Socket *socket) {
     return Reactor::_close(reactor, socket);
 }
 
-/**
- * close the connection
- */
-static int ReactorThread_onClose(Reactor *reactor, Event *event) {
+int Server::on_connection_close(Reactor *reactor, Event *event) {
     auto *serv = static_cast<Server *>(reactor->ptr);
     Connection *conn = serv->get_connection(event->fd);
+    // An earlier event in this batch may have closed the socket and freed its fd for reuse.
     if (!conn || !conn->active || conn->socket != event->socket) {
         return SW_OK;
     }
@@ -1007,7 +1004,7 @@ int ReactorThread::init(Server *serv, Reactor *reactor, uint16_t reactor_id) {
     reactor->wait_exit = false;
     reactor->max_socket = serv->get_max_connection();
     reactor->close = Server::close_connection;
-    reactor->default_error_handler = ReactorThread_onClose;
+    reactor->default_error_handler = Server::on_connection_close;
 
     reactor->set_handler(SW_FD_PIPE, SW_EVENT_READ, Server::on_reactor_thread_pipe_read);
     reactor->set_handler(SW_FD_PIPE, SW_EVENT_WRITE, ReactorThread_onPipeWrite);

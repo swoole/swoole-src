@@ -2349,6 +2349,7 @@ class Server {
     void dispatch_command_response(const MessageBus &bus);
     int handle_task_command(const Worker *worker, EventData *request);
     static int on_task_worker_message(ProcessPool *pool, Worker *worker, EventData *task);
+    static int on_connection_close(Reactor *reactor, Event *event);
     static int on_reactor_process_pipe_read(Reactor *reactor, Event *event);
     static int on_reactor_thread_pipe_read(Reactor *reactor, Event *event);
     friend int ReactorThread::init(Server *serv, Reactor *reactor, uint16_t reactor_id);
