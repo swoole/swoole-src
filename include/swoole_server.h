@@ -2381,6 +2381,8 @@ class Server {
     int handle_close_command(Reactor *reactor, Connection *conn, uint16_t flags) const;
     bool update_buffer_watermark(Connection *conn, ServerEventType event) const;
     static int on_connection_write(Reactor *reactor, Event *event);
+    static int64_t get_datagram_dispatch_key(const network::Address &peer);
+    static int on_packet_received(Reactor *reactor, Event *event);
 
     bool claim_connect_callback(SessionId session_id) const;
     struct CloseClaim;

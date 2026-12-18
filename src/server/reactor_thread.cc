@@ -27,7 +27,6 @@ using namespace network;
 
 static int ReactorThread_onPipeWrite(Reactor *reactor, Event *ev);
 static int ReactorThread_onRead(Reactor *reactor, Event *ev);
-static int ReactorThread_onPacketReceived(Reactor *reactor, Event *event);
 static void ReactorThread_resume_data_receiving(Timer *timer, TimerNode *tnode);
 
 static inline ReturnCode ReactorThread_verify_ssl_state(Reactor *reactor, ListenPort *port, Socket *_socket) {
@@ -90,81 +89,70 @@ static inline ReturnCode ReactorThread_verify_ssl_state(Reactor *reactor, Listen
     return SW_READY;
 }
 
-/**
- * for udp
- */
-static int ReactorThread_onPacketReceived(Reactor *reactor, Event *event) {
-    int fd = event->fd;
+// DataHead::fd carries an opaque routing key for datagrams. Keep the signed IPv4 value
+// in network byte order and exclude ports and sockaddr padding from the other keys.
+int64_t Server::get_datagram_dispatch_key(const Address &peer) {
+    if (peer.type == SW_SOCK_UDP) {
+        return static_cast<int32_t>(peer.addr.inet_v4.sin_addr.s_addr);
+    }
+    if (peer.type == SW_SOCK_UDP6) {
+        const auto &ip = peer.addr.inet_v6.sin6_addr;
+        return simd::hash_crc32c(reinterpret_cast<const char *>(&ip), sizeof(ip));
+    }
+    // An unnamed Unix sender has an empty path, whose CRC32C is zero.
+    return simd::hash_crc32c(peer.get_unix_path(), peer.get_unix_path_length());
+}
 
-    auto serv = static_cast<Server *>(reactor->ptr);
-    Connection *server_sock = serv->get_connection(fd);
-    Socket *sock = server_sock->socket;
-    SendData task = {};
-    DgramPacket *pkt;
-
+int Server::on_packet_received(Reactor *reactor, Event *event) {
+    const int fd = event->fd;
+    auto *serv = static_cast<Server *>(reactor->ptr);
+    auto *listener = serv->get_connection(fd);
+    auto *socket = listener->socket;
+    SendData task{};
     task.info.server_fd = fd;
     task.info.reactor_id = SwooleTG.id;
     task.info.type = SW_SERVER_EVENT_RECV_DGRAM;
     task.info.time = microtime();
 
-_do_recvfrom:
-    // In BASE/THREAD mode dispatch() runs onPacket synchronously, and the handler may grow the thread-local
-    // buffer (taskwait results, compressed pushes), which reallocates str. Re-read it for every datagram.
-    pkt = reinterpret_cast<DgramPacket *>(sw_tg_buffer()->str);
-    pkt->socket_addr.type = pkt->socket_type = server_sock->socket_type;
-
-    ssize_t ret = sock->recvfrom(pkt->data, sw_tg_buffer()->size - sizeof(*pkt), 0, &pkt->socket_addr);
-    // Unlike a stream EOF, a zero-length datagram is a successfully received packet.
-    if (ret < 0) {
-        if (errno == EAGAIN) {
-            return SW_OK;
-        } else {
+    while (true) {
+        // BASE/THREAD may run onPacket synchronously and grow the thread-local buffer.
+        // Fetch its storage again after every dispatch.
+        auto *buffer = sw_tg_buffer();
+        auto *packet = reinterpret_cast<DgramPacket *>(buffer->str);
+        auto &peer = packet->socket_addr;
+        peer.type = packet->socket_type = listener->socket_type;
+        const auto length = socket->recvfrom(packet->data, buffer->size - sizeof(*packet), 0, &peer);
+        if (length < 0) {
+            if (errno == EAGAIN) {
+                return SW_OK;
+            }
             swoole_sys_warning("recvfrom(%d) failed", fd);
             return SW_ERR;
         }
-    }
 
-    auto port = static_cast<ListenPort *>(server_sock->object);
-    // Preserve the default of ignoring empty datagrams, while continuing to drain the socket.
-    // Even when enabled, an empty DTLS datagram contains no record and cannot start a session.
-    if (sw_unlikely(ret == 0) && (!serv->enable_empty_packet || port->is_dtls())) {
-        goto _do_recvfrom;
-    }
-
-#ifdef SW_SUPPORT_DTLS
-    if (port->is_dtls()) {
-        auto *socket = serv->accept_dtls_socket(port, &pkt->socket_addr, pkt->data, ret);
-        if (!socket) {
-            return SW_ERR;
+        auto *port = static_cast<ListenPort *>(listener->object);
+        // Empty datagrams are valid, but an empty DTLS packet cannot start a session.
+        if (sw_unlikely(length == 0) && (!serv->enable_empty_packet || port->is_dtls())) {
+            continue;
         }
-        serv->dispatch_connection(reactor, socket, port, port->get_fd());
-
-        return SW_OK;
-    }
+#ifdef SW_SUPPORT_DTLS
+        if (port->is_dtls()) {
+            auto *client = serv->accept_dtls_socket(port, &peer, packet->data, length);
+            if (!client) {
+                return SW_ERR;
+            }
+            serv->dispatch_connection(reactor, client, port, port->get_fd());
+            return SW_OK;
+        }
 #endif
 
-    if (pkt->socket_type == SW_SOCK_UDP) {
-        task.info.fd = *reinterpret_cast<int *>(&pkt->socket_addr.addr.inet_v4.sin_addr);
-    } else if (pkt->socket_type == SW_SOCK_UDP6) {
-        // Hash only the 16-byte address, without formatting into the shared TLS text buffer
-        // or including the sender's port, sockaddr padding and unrelated buffer contents.
-        const auto &addr = pkt->socket_addr.addr.inet_v6.sin6_addr;
-        task.info.fd = swoole::simd::hash_crc32c(reinterpret_cast<const char *>(&addr), sizeof(addr));
-    } else {
-        // A Unix sockaddr length includes its header and possibly pathname padding.
-        // Hash only the peer path; unnamed senders use the empty-path CRC32C (zero).
-        const auto &addr = pkt->socket_addr;
-        task.info.fd = swoole::simd::hash_crc32c(addr.get_unix_path(), addr.get_unix_path_length());
-    }
-
-    pkt->length = ret;
-    task.info.len = sizeof(*pkt) + ret;
-    task.data = reinterpret_cast<char *>(pkt);
-
-    if (!serv->factory_->dispatch(&task)) {
-        return SW_ERR;
-    } else {
-        goto _do_recvfrom;
+        task.info.fd = get_datagram_dispatch_key(peer);
+        packet->length = length;
+        task.info.len = sizeof(*packet) + length;
+        task.data = reinterpret_cast<const char *>(packet);
+        if (!serv->factory_->dispatch(&task)) {
+            return SW_ERR;
+        }
     }
 }
 
@@ -744,7 +732,7 @@ void Server::init_reactor(Reactor *reactor) {
         sw_tg_buffer()->extend();
     }
     // UDP Packet
-    reactor->set_handler(SW_FD_DGRAM_SERVER, SW_EVENT_READ, ReactorThread_onPacketReceived);
+    reactor->set_handler(SW_FD_DGRAM_SERVER, SW_EVENT_READ, on_packet_received);
     // Write
     reactor->set_handler(SW_FD_SESSION, SW_EVENT_WRITE, on_connection_write);
     // Read
