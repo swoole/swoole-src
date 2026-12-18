@@ -729,22 +729,25 @@ int ProcessPool::on_pipe_error(Reactor *reactor, Event *event) {
     return SW_OK;
 }
 
+void ProcessPool::dispatch_message() {
+    const auto packet = message_bus->get_packet();
+    RecvData msg{message_bus->get_buffer()->info, packet.data};
+    msg.info.len = packet.length;
+
+    // The callback borrows the assembled payload until pop() releases its chunks.
+    onMessage(this, &msg);
+    message_bus->pop();
+}
+
 int ProcessPool::recv_message(Reactor *reactor, Event *event) {
     auto *pool = static_cast<ProcessPool *>(reactor->ptr);
     const auto rv = pool->message_bus->read(event->socket);
     if (sw_unlikely(rv < 0)) {
         return on_pipe_error(reactor, event);
-    } else if (rv == 0) {
-        return SW_OK;
     }
-    auto pipe_buffer = pool->message_bus->get_buffer();
-    auto packet = pool->message_bus->get_packet();
-    RecvData msg;
-    msg.info = pipe_buffer->info;
-    msg.info.len = packet.length;
-    msg.data = packet.data;
-    pool->onMessage(pool, &msg);
-    pool->message_bus->pop();
+    if (rv > 0) {
+        pool->dispatch_message();
+    }
     return SW_OK;
 }
 
@@ -878,24 +881,17 @@ int ProcessPool::run_with_message_protocol(ProcessPool *pool, Worker *worker) {
         return SW_ERR;
     }
 
-    auto fn = [&]() -> ReturnCode {
+    auto wait_for_message = [pool, worker]() -> ReturnCode {
         while (true) {
             const auto wait_ms = std::min<int64_t>(swoole_timer_get_next_msec(), INT_MAX);
             if (worker->pipe_worker->wait_event(static_cast<int>(wait_ms), SW_EVENT_READ) < 0) {
                 return catch_system_error(errno);
             }
-            auto rv = pool->message_bus->read(worker->pipe_worker);
+            const auto rv = pool->message_bus->read(worker->pipe_worker);
             if (rv < 0) {
                 return errno == EINTR ? SW_CONTINUE : SW_ERROR;
-            } else if (rv > 0) {
-                auto pipe_buffer = pool->message_bus->get_buffer();
-                auto packet = pool->message_bus->get_packet();
-                RecvData msg;
-                msg.info = pipe_buffer->info;
-                msg.info.len = packet.length;
-                msg.data = packet.data;
-                pool->onMessage(pool, &msg);
-                pool->message_bus->pop();
+            }
+            if (rv > 0) {
                 return SW_READY;
             }
         }
@@ -907,17 +903,15 @@ int ProcessPool::run_with_message_protocol(ProcessPool *pool, Worker *worker) {
 
     pool->at_worker_enter(worker);
     while (pool->is_worker_running(worker)) {
-        switch (fn()) {
-        case SW_CONTINUE:
-        case SW_READY:
-            worker_end_callback();
-            break;
-        case SW_ERROR:
-        default:
+        const auto result = wait_for_message();
+        if (result == SW_READY) {
+            pool->dispatch_message();
+        } else if (result != SW_CONTINUE) {
             swoole_sys_warning("[Worker #%d]failed to read data from pipe", worker->id);
             worker->shutdown();
-            break;
+            continue;
         }
+        worker_end_callback();
     }
     pool->at_worker_exit(worker);
 
