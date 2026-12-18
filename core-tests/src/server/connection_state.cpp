@@ -950,6 +950,22 @@ TEST_F(ConnectionState, graceful_close_has_one_marker_and_abort_does_not_repeat_
     EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
 }
 
+TEST_F(ConnectionState, reset_command_overrides_a_queued_graceful_close) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    ASSERT_EQ(send(conn, "pending", 7), SW_OK);
+    ASSERT_EQ(control(conn, SW_SERVER_EVENT_CLOSE), SW_OK);
+    ASSERT_TRUE(conn->active);
+    ASSERT_TRUE(conn->close_queued);
+    ASSERT_EQ(conn->socket->out_buffer->count(), 2u);
+
+    EXPECT_EQ(control(conn, SW_SERVER_EVENT_CLOSE, Server::CLOSE_RESET), SW_OK);
+    EXPECT_TRUE(conn->is_close_reset());
+    EXPECT_TRUE(conn->is_session_released());
+    EXPECT_EQ(server->get_close_count(), 1);
+}
+
 TEST_F(ConnectionState, failed_notification_releases_transport_without_waiting_for_ack) {
     auto *conn = connect();
     ASSERT_NE(conn, nullptr);

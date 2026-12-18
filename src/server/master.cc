@@ -1872,6 +1872,38 @@ bool Server::try_direct_send(Connection *conn, const char *&data, uint32_t &leng
     }
 }
 
+// Only a newly queued close marker needs the caller to arm the write event.
+int Server::handle_close_command(Reactor *reactor, Connection *conn, uint16_t flags) const {
+    conn->close_worker_received = 1;
+    conn->close_waiting_worker = 0;
+    conn->begin_close(ConnectionCloseReason::APPLICATION);
+    if (flags & CLOSE_RESET) {
+        conn->request_reset();
+    }
+    if (flags & (CLOSE_ABORT | CLOSE_RESET)) {
+        conn->close_abort = true;
+    }
+
+    auto *socket = conn->socket;
+    if (!conn->is_close_aborting()) {
+        // Stop reading before draining the output that preceded this command.
+        if (update_recv_interest(reactor, conn) < 0) {
+            return SW_ERR;
+        }
+        if (conn->close_queued) {
+            return SW_OK;
+        }
+        if (!Buffer::empty(socket->out_buffer)) {
+            socket->out_buffer->alloc(BufferChunk::TYPE_CLOSE, 0);
+            conn->close_queued = 1;
+            return SW_CONTINUE;
+        }
+    }
+
+    reactor->close(reactor, socket);
+    return SW_OK;
+}
+
 /**
  * Owning reactor only: PROCESS master reactor, BASE worker reactor, or THREAD event-worker reactor.
  * Worker processes submit commands through the factory/IPC instead of touching sockets here.
@@ -1943,24 +1975,9 @@ int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *fil
     Socket *_socket = conn->socket;
 
     if (_send->info.type == SW_SERVER_EVENT_CLOSE) {
-        conn->close_worker_received = 1;
-        conn->close_waiting_worker = 0;
-        conn->begin_close(ConnectionCloseReason::APPLICATION);
-        if (_send->info.ext_flags & CLOSE_RESET) {
-            conn->request_reset();
-        }
-        if (_send->info.ext_flags & (CLOSE_ABORT | CLOSE_RESET)) {
-            conn->close_abort = true;
-        }
-        if (conn->is_close_aborting()) {
-            goto _close_fd;
-        }
-        // A graceful close drains its existing output, but never accepts more input.
-        if (update_recv_interest(reactor, conn) < 0) {
-            return SW_ERR;
-        }
-        if (conn->close_queued) {
-            return SW_OK;
+        const int result = handle_close_command(reactor, conn, _send->info.ext_flags);
+        if (result != SW_CONTINUE) {
+            return result;
         }
     } else if (_send->info.type == SW_SERVER_EVENT_PAUSE_RECV || _send->info.type == SW_SERVER_EVENT_RESUME_RECV) {
         if (conn->is_close_requested()) {
@@ -1978,17 +1995,7 @@ int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *fil
         discard_sendfile(&_send->info, _send->data);
         swoole_set_last_error(SW_ERROR_SESSION_CLOSING);
         return SW_ERR;
-    }
-
-    if (Buffer::empty(_socket->out_buffer)) {
-        /**
-         * close connection.
-         */
-        if (_send->info.type == SW_SERVER_EVENT_CLOSE) {
-        _close_fd:
-            reactor->close(reactor, _socket);
-            return SW_OK;
-        }
+    } else if (Buffer::empty(_socket->out_buffer)) {
         if (_send->info.type != SW_SERVER_EVENT_SEND_FILE && try_direct_send(conn, _send_data, _send_length)) {
             return SW_OK;
         }
@@ -1997,11 +2004,7 @@ int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *fil
         }
     }
 
-    // close connection
-    if (_send->info.type == SW_SERVER_EVENT_CLOSE) {
-        _socket->out_buffer->alloc(BufferChunk::TYPE_CLOSE, 0);
-        conn->close_queued = 1;
-    } else if (_send->info.type == SW_SERVER_EVENT_SEND_FILE) {
+    if (_send->info.type == SW_SERVER_EVENT_SEND_FILE) {
         auto *task = (SendfileTask *) _send_data;
         // Hand the delete token to the request that now owns the transfer, and clear it from
         // the event so a synchronous base/thread caller does not delete the file again.
@@ -2012,7 +2015,7 @@ int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *fil
         if (result < 0) {
             return SW_ERR;
         }
-    } else {
+    } else if (_send->info.type != SW_SERVER_EVENT_CLOSE) {
         // connection output buffer overflow
         if (_socket->out_buffer->length() >= _socket->buffer_size) {
             if (send_yield) {
