@@ -2350,6 +2350,8 @@ class Server {
     int handle_task_command(const Worker *worker, EventData *request);
     static int on_task_worker_message(ProcessPool *pool, Worker *worker, EventData *task);
 
+    bool reserve_session(int fd, ReactorId reactor_id, SessionId &session_id) const;
+
     struct ConnectionBounds {
         int min_fd;
         int max_fd;

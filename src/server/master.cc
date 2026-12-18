@@ -2873,6 +2873,29 @@ const char *Server::get_remote_addr(Connection *conn) {
     return conn->info.get_addr();
 }
 
+// Search before locking the connection slot so workers need not wait for a full table scan.
+bool Server::reserve_session(int fd, ReactorId reactor_id, SessionId &session_id) const {
+    sw_spinlock(&gs->spinlock);
+    ON_SCOPE_EXIT {
+        sw_spinlock_release(&gs->spinlock);
+    };
+
+    SessionId candidate = gs->session_round;
+    SW_LOOP_N(max_connection) {
+        auto *session = get_session(++candidate);
+        if (session->fd != 0) {
+            continue;
+        }
+        session->fd = fd;
+        session->id = candidate;
+        session->reactor_id = reactor_id;
+        gs->session_round = candidate;
+        session_id = candidate;
+        return true;
+    }
+    return false;
+}
+
 /**
  * Owning reactor only: BASE worker process, PROCESS master process, or THREAD event-worker thread.
  * The TCP acceptor never calls this in multi-reactor mode; fd % reactor_num fixes the owner.
@@ -2926,28 +2949,13 @@ Connection *Server::add_connection(const ListenPort *ls, Socket *_socket, int se
     ReactorId reactor_id = is_base_mode() ? swoole_get_worker_id() : fd % reactor_num;
     auto *reactor = sw_reactor();
     assert(!reactor || reactor->ptr != this || is_base_mode() || single_thread || reactor_id == reactor->id);
-    // Reserve a session while the connection is still inactive. A full session table
-    // search must not make workers spin on the connection slot.
-    sw_spinlock(&gs->spinlock);
-    SessionId session_id = gs->session_round;
-    // get session id
-    SW_LOOP_N(max_connection) {
-        Session *session = get_session(++session_id);
-        // available slot
-        if (session->fd == 0) {
-            session->fd = fd;
-            session->id = session_id;
-            session->reactor_id = reactor_id;
-            gs->session_round = session_id;
-            goto _find_available_slot;
-        }
-    }
-    sw_spinlock_release(&gs->spinlock);
-    swoole_error_log(SW_LOG_WARNING, SW_ERROR_SERVER_TOO_MANY_SOCKET, "no available session slot, fd=%d", fd);
-    return nullptr;
 
-_find_available_slot:
-    sw_spinlock_release(&gs->spinlock);
+    SessionId session_id;
+    if (!reserve_session(fd, reactor_id, session_id)) {
+        swoole_error_log(SW_LOG_WARNING, SW_ERROR_SERVER_TOO_MANY_SOCKET, "no available session slot, fd=%d", fd);
+        return nullptr;
+    }
+
     const double connect_time = microtime();
     // Keep the lock intact across descriptor reuse. The reset also excludes active
     // and the heartbeat/terminal tail so concurrent readers can still validate the slot.

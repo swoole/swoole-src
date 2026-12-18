@@ -627,6 +627,32 @@ TEST_F(ConnectionState, force_aborts_a_graceful_close_with_pending_output) {
     EXPECT_EQ(callbacks, 1u);
 }
 
+TEST_F(ConnectionState, full_session_scan_keeps_the_cursor_and_can_retry_the_last_slot) {
+    const SessionId start = UINT32_MAX;
+    const auto limit = server->get_max_connection();
+    ASSERT_GT(limit, 1u);
+    server->set_start_session_id(start);
+    for (uint32_t i = 1; i <= limit; ++i) {
+        server->get_session(start + i)->fd = port->get_fd();
+    }
+
+    EXPECT_EQ(connect(), nullptr);
+    EXPECT_ERREQ(SW_ERROR_SERVER_TOO_MANY_SOCKET);
+    EXPECT_EQ(server->get_session_round(), start);
+    EXPECT_EQ(server->get_accept_count(), 0);
+
+    auto *last = server->get_session(start + limit);
+    last->fd = 0;
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    EXPECT_EQ(conn->session_id, start + limit);
+    EXPECT_EQ(server->get_session_round(), conn->session_id);
+    EXPECT_EQ(last->id, conn->session_id);
+    EXPECT_EQ(last->fd, conn->fd);
+    EXPECT_EQ(last->reactor_id, conn->reactor_id);
+    EXPECT_EQ(server->get_accept_count(), 1);
+}
+
 TEST_F(ConnectionState, connection_scan_keeps_its_initial_upper_bound_during_callbacks) {
     auto *first = connect();
     ASSERT_NE(first, nullptr);
