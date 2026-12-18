@@ -316,37 +316,7 @@ int Server::close_connection(Reactor *reactor, Socket *socket) {
     }
     socket->close_wait = 1;
     ListenPort *port = serv->get_port_by_server_fd(conn->server_fd);
-    const int fd = socket->fd;
-    std::string certificate_file;
-    do {
-        // Serialize the membership change and scan with publication on other reactors.
-        // An owner waiting for a bounds scan must not hold its slot lock.
-        std::lock_guard<std::mutex> guard(serv->lock_);
-        sw_spinlock(&conn->lock);
-        if (!conn->is_close_requested()) {
-            conn->begin_close(conn->recv_shutdown ? ConnectionCloseReason::WORKER_SHUTDOWN
-                                                  : ConnectionCloseReason::SERVER_ERROR);
-            conn->close_abort = true;
-        }
-        serv->get_session(conn->session_id)->fd = 0;
-        conn->session_released = true;
-        conn->active = 0;
-        if (conn->has_ssl_client_cert) {
-            certificate_file = serv->get_ssl_client_cert_file(conn);
-            conn->has_ssl_client_cert = false;
-        }
-        sw_spinlock_release(&conn->lock);
-
-        if (fd == serv->get_maxfd()) {
-            const int min_fd = serv->get_minfd();
-            int find_max_fd = fd - 1;
-            while (find_max_fd > min_fd && !serv->is_valid_connection(serv->get_connection(find_max_fd))) {
-                --find_max_fd;
-            }
-            serv->set_maxfd(find_max_fd);
-        }
-    } while (0);
-
+    const auto certificate_file = serv->retire_connection(conn);
     if (!certificate_file.empty()) {
         unlink(certificate_file.c_str());
     }

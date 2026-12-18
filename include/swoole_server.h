@@ -2350,7 +2350,23 @@ class Server {
     int handle_task_command(const Worker *worker, EventData *request);
     static int on_task_worker_message(ProcessPool *pool, Worker *worker, EventData *task);
 
+    class ConnectionLock {
+        Connection *conn_;
+
+      public:
+        explicit ConnectionLock(Connection *conn) : conn_(conn) {
+            sw_spinlock(&conn_->lock);
+        }
+        ~ConnectionLock() {
+            sw_spinlock_release(&conn_->lock);
+        }
+        ConnectionLock(const ConnectionLock &) = delete;
+        ConnectionLock &operator=(const ConnectionLock &) = delete;
+    };
+
     bool reserve_session(int fd, ReactorId reactor_id, SessionId &session_id) const;
+    void publish_connection(Connection *conn) const;
+    std::string retire_connection(Connection *conn) const;
 
     struct ConnectionBounds {
         int min_fd;

@@ -653,6 +653,27 @@ TEST_F(ConnectionState, full_session_scan_keeps_the_cursor_and_can_retry_the_las
     EXPECT_EQ(server->get_accept_count(), 1);
 }
 
+TEST_F(ConnectionState, retiring_highest_fd_skips_gaps_and_preserves_the_listener) {
+    const int listener = port->get_fd();
+    auto *first = connect();
+    auto *middle = connect();
+    auto *last = connect();
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(middle, nullptr);
+    ASSERT_NE(last, nullptr);
+    ASSERT_LT(first->fd, middle->fd);
+    ASSERT_LT(middle->fd, last->fd);
+    EXPECT_EQ(server->get_maxfd(), last->fd);
+
+    ASSERT_EQ(Server::close_connection(reactor.get(), middle->socket), SW_OK);
+    EXPECT_EQ(server->get_maxfd(), last->fd);
+    ASSERT_EQ(Server::close_connection(reactor.get(), last->socket), SW_OK);
+    EXPECT_EQ(server->get_maxfd(), first->fd);
+    ASSERT_EQ(Server::close_connection(reactor.get(), first->socket), SW_OK);
+    EXPECT_EQ(server->get_maxfd(), listener);
+    EXPECT_EQ(server->get_minfd(), listener);
+}
+
 TEST_F(ConnectionState, connection_scan_keeps_its_initial_upper_bound_during_callbacks) {
     auto *first = connect();
     ASSERT_NE(first, nullptr);

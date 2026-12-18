@@ -2471,6 +2471,62 @@ void Server::master_signal_handler(int signo) {
     }
 }
 
+// The owner serializes publication and retirement with the same bounds mutex. Take it
+// before the slot lock, and release the slot before updating or scanning the fd range.
+void Server::publish_connection(Connection *conn) const {
+    std::lock_guard<std::mutex> guard(lock_);
+    do {
+        ConnectionLock slot(conn);
+        // Keep the previous generation's terminal state until the new connection is ready.
+        sw_atomic_store_release(&conn->close_reason, 0);
+        conn->session_released = false;
+        conn->close_callback_state = CloseCallbackState::NONE;
+        conn->connect_callback_claimed = false;
+        conn->close_worker_started = false;
+        conn->close_worker_claimed = false;
+        sw_atomic_memory_barrier();
+        conn->active = 1;
+    } while (0);
+
+    const int fd = conn->fd;
+    if (fd > get_maxfd()) {
+        set_maxfd(fd);
+    } else if (fd < get_minfd()) {
+        set_minfd(fd);
+    }
+}
+
+std::string Server::retire_connection(Connection *conn) const {
+    const int fd = conn->socket->fd;
+    std::string certificate_file;
+    std::lock_guard<std::mutex> guard(lock_);
+    do {
+        ConnectionLock slot(conn);
+        if (!conn->is_close_requested()) {
+            conn->begin_close(conn->recv_shutdown ? ConnectionCloseReason::WORKER_SHUTDOWN
+                                                  : ConnectionCloseReason::SERVER_ERROR);
+            conn->close_abort = true;
+        }
+        get_session(conn->session_id)->fd = 0;
+        conn->session_released = true;
+        conn->active = 0;
+        if (conn->has_ssl_client_cert) {
+            certificate_file = get_ssl_client_cert_file(conn);
+            conn->has_ssl_client_cert = false;
+        }
+    } while (0);
+
+    if (fd == get_maxfd()) {
+        const int min_fd = get_minfd();
+        int max_fd = fd - 1;
+        while (max_fd > min_fd && !is_valid_connection(get_connection(max_fd))) {
+            --max_fd;
+        }
+        set_maxfd(max_fd);
+    }
+    return certificate_file;
+}
+
 // Snapshot only the scan bounds. Callbacks may add or retire connections and need the same mutex.
 Server::ConnectionBounds Server::get_connection_bounds() const {
     std::lock_guard<std::mutex> guard(lock_);
@@ -2996,30 +3052,9 @@ Connection *Server::add_connection(const ListenPort *ls, Socket *_socket, int se
         sw_atomic_fetch_add(&ls->gs->connection_num, 1);
     }
 
-    // The slot is still inactive and only its owner can publish it. Release the slot
-    // lock before waiting for the bounds mutex, which can be held by a retiring reactor.
+    // Release the slot before waiting for the bounds mutex held by a retiring reactor.
     sw_spinlock_release(&connection->lock);
-    do {
-        std::lock_guard<std::mutex> guard(lock_);
-        sw_spinlock(&connection->lock);
-        // Preserve the old terminal facts until the new generation is published.
-        sw_atomic_store_release(&connection->close_reason, 0);
-        connection->session_released = false;
-        connection->close_callback_state = CloseCallbackState::NONE;
-        connection->connect_callback_claimed = 0;
-        connection->close_worker_started = 0;
-        connection->close_worker_claimed = 0;
-        sw_atomic_memory_barrier();
-        connection->active = 1;
-        sw_spinlock_release(&connection->lock);
-        // Publish activity before expanding scan bounds. A concurrent retirement must not
-        // shrink maxfd past a new slot whose generation is still being initialized.
-        if (fd > get_maxfd()) {
-            set_maxfd(fd);
-        } else if (fd < get_minfd()) {
-            set_minfd(fd);
-        }
-    } while (0);
+    publish_connection(connection);
     return connection;
 }
 
