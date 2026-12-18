@@ -30,7 +30,10 @@ Expand-Archive $archive -DestinationPath $tools -Force
 $pack = Get-ChildItem $tools -Directory | Where-Object { Test-Path "$_\phpize.bat" }
 if (@($pack).Count -ne 1) { throw "Invalid development pack for PHP $version" }
 $env:DEVPACK_PATH = $pack.FullName
-$env:PATH = "$env:DEVPACK_PATH;$env:PATH"
+# configure.bat also needs the SDK's bison and re2c. Keep MSVC's
+# link.exe ahead of MSYS2 and limit PATH changes to this build step.
+$sdk = Join-Path $env:GITHUB_WORKSPACE '.setup-swoole\tools'
+$env:PATH = "$env:DEVPACK_PATH;$env:PATH;$sdk\bin;$sdk\msys2\usr\bin"
 $env:FIX_PICKLE = '1'
 $phpize = Join-Path $env:DEVPACK_PATH 'script\phpize.js'
 $script = [IO.File]::ReadAllText($phpize).Replace('var c, i, ok, n;', 'var c, i, ok, n="";')

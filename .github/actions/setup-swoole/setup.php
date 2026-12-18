@@ -64,13 +64,26 @@ function fingerprint(): array
         $embed = "$home/php8embed.lib";
     } else {
         $home = command('php-config', '--prefix');
-        if (command('php-config', '--version') !== PHP_VERSION
-            || realpath(command('php-config', '--php-binary')) !== realpath(PHP_BINARY)
-            || realpath("$home/bin/phpize") !== realpath(command('sh', '-c', 'command -v phpize'))
-            || !preg_match('/PHP Api Version:\s*' . $api[1] . '\b/i', command('phpize', '-v'))) {
-            throw new RuntimeException('PHP, php-config and phpize must belong to the same installation');
+        // Homebrew and setup-php can expose wrapper scripts on PATH.
+        // Use PHP's own SDK for both phpize and configure.
+        $bin = "$home/bin";
+        if (!is_dir($bin) || realpath($bin) !== realpath(PHP_BINDIR)) {
+            throw new RuntimeException("php-config selected $bin, CLI was built for " . PHP_BINDIR);
         }
-        $data['configure'] = command('php-config', '--configure-options');
+        $version = command("$bin/php-config", '--version');
+        if ($version !== PHP_VERSION) {
+            throw new RuntimeException("php-config reports $version, CLI reports " . PHP_VERSION);
+        }
+        $include = command("$bin/php-config", '--include-dir');
+        $header = file_get_contents("$include/main/php.h");
+        if (!preg_match('/^#define\s+PHP_API_VERSION\s+' . $api[1] . '\b/m', $header)) {
+            throw new RuntimeException("PHP API in $include/main/php.h does not match CLI API $api[1]");
+        }
+        if (!is_executable("$bin/phpize")) {
+            throw new RuntimeException("Missing executable: $bin/phpize");
+        }
+        output('php-bin', $bin);
+        $data['configure'] = command("$bin/php-config", '--configure-options');
         $data['compiler'] = command(getenv('CXX') ?: 'c++', '--version');
         $data['libraries'] = command('sh', '-c',
             'for lib in libssl libcrypto zlib libbrotlienc libbrotlidec libcurl libzstd libnghttp2; do '

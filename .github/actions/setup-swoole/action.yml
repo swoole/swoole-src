@@ -83,16 +83,26 @@ runs:
       shell: bash
       working-directory: .setup-swoole/source
       env:
+        PHP_BIN: ${{ steps.config.outputs.php-bin }}
         JOBS: ${{ steps.config.outputs.jobs }}
         DESTINATION: ${{ steps.config.outputs.extension }}
         CONFIGURE_OPTIONS: ${{ inputs.configure-options }}
       run: |
         set -eo pipefail
         read -ra options <<< "$CONFIGURE_OPTIONS"
-        phpize
-        ./configure --with-php-config="$(command -v php-config)" --enable-swoole "${options[@]}"
+        "$PHP_BIN/phpize"
+        ./configure --with-php-config="$PHP_BIN/php-config" --enable-swoole "${options[@]}"
         make -j"$JOBS"
         cp modules/swoole.so "$DESTINATION"
+
+    - name: Fetch PHP SDK build tools
+      if: runner.os == 'Windows' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/checkout@v4
+      with:
+        repository: php/php-sdk-binary-tools
+        ref: 73f9b80a55bf82cb4d3218c1e985a426ce289367
+        path: .setup-swoole/tools
+        persist-credentials: false
 
     - name: Build Windows extension
       if: runner.os == 'Windows' && steps.restore.outputs.cache-hit != 'true'
