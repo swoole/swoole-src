@@ -65,6 +65,62 @@ TEST(message_bus, release_pipe_sockets) {
     message_bus.release_pipe_sockets();
 }
 
+TEST(message_bus, chunk_budget_preserves_partial_packet) {
+    constexpr size_t chunk_size = 16;
+    constexpr size_t chunks = (SW_WORKER_MAX_RECV_CHUNK_COUNT + 1) / 2 + 1;
+    const std::string payload(chunks * chunk_size, 'x');
+    for (bool buffered : {false, true}) {
+        SCOPED_TRACE(buffered);
+        UnixSocket pipe(false, SOCK_DGRAM);
+        ASSERT_TRUE(pipe.ready());
+        MessageBus bus;
+        bus.set_buffer_size(sizeof(DataHead) + chunk_size);
+        bus.set_id_generator([] { return 1; });
+        bus.alloc_buffer();
+        SendData data{};
+        data.info.len = payload.size();
+        data.data = payload.data();
+        ASSERT_TRUE(bus.write(pipe.get_socket(true), &data));
+
+        auto *reader = pipe.get_socket(false);
+        if (buffered) {
+            ASSERT_EQ(bus.read_with_buffer(reader), SW_OK);
+            EXPECT_FALSE(bus.empty());
+            ASSERT_GT(bus.read_with_buffer(reader), 0);
+        } else {
+            ASSERT_GT(bus.read(reader), 0);
+        }
+        auto packet = bus.get_packet();
+        EXPECT_EQ(std::string(packet.data, packet.length), payload);
+        bus.pop();
+        EXPECT_TRUE(bus.empty());
+    }
+}
+
+TEST(message_bus, missing_begin_consumes_only_the_invalid_datagram) {
+    for (bool buffered : {false, true}) {
+        SCOPED_TRACE(buffered);
+        UnixSocket pipe(false, SOCK_DGRAM);
+        ASSERT_TRUE(pipe.ready());
+        MessageBus bus;
+        bus.alloc_buffer();
+        auto *writer = pipe.get_socket(true);
+        auto *reader = pipe.get_socket(false);
+        DataHead info{};
+        info.flags = SW_EVENT_DATA_CHUNK | SW_EVENT_DATA_END;
+        ASSERT_EQ(writer->write(&info, sizeof(info)), sizeof(info));
+        info.flags = 0;
+        info.msg_id = 42;
+        ASSERT_EQ(writer->write(&info, sizeof(info)), sizeof(info));
+
+        auto read = [&]() { return buffered ? bus.read_with_buffer(reader) : bus.read(reader); };
+        EXPECT_EQ(read(), buffered ? SW_ERR : SW_OK);
+        EXPECT_TRUE(bus.empty());
+        ASSERT_EQ(read(), sizeof(info));
+        EXPECT_EQ(bus.get_buffer()->info.msg_id, 42);
+    }
+}
+
 struct TestPacket {
     SessionId fd;
     std::string data;

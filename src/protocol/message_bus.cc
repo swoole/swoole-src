@@ -19,9 +19,6 @@
 #include "swoole_message_bus.h"
 #include "swoole_process_pool.h"
 
-#include <cassert>
-
-using swoole::network::Address;
 using swoole::network::Socket;
 
 namespace swoole {
@@ -93,175 +90,108 @@ String *MessageBus::get_packet_buffer() {
     return packet_buffer;
 }
 
-ReturnCode MessageBus::prepare_packet(uint16_t &recv_chunk_count, String *packet_buffer) {
-    recv_chunk_count++;
-    if (!buffer_->is_end()) {
-        /**
-         * if the reactor thread sends too many chunks to the worker process,
-         * the worker process may receive chunks all the time,
-         * resulting in the worker process being unable to handle other tasks.
-         * in order to make the worker process handle tasks fairly,
-         * the maximum number of consecutive chunks received by the worker is limited.
-         */
+ssize_t MessageBus::read_peeked_chunk(Socket *sock, String *packet_buffer) {
+    const size_t remaining = buffer_->info.len - packet_buffer->length;
+    const size_t capacity = SW_MIN(buffer_size_ - sizeof(DataHead), remaining);
+    char *dest = packet_buffer->str + packet_buffer->length;
+
+#ifdef _WIN32
+    ssize_t n = recv(sock->get_fd(), reinterpret_cast<char *>(&buffer_->info), sizeof(DataHead), 0);
+    if (n > 0 && remaining > 0) {
+        const ssize_t payload = recv(sock->get_fd(), dest, capacity, 0);
+        if (payload > 0) {
+            n += payload;
+        }
+    }
+#else
+    struct iovec buffers[2] = {{&buffer_->info, sizeof(DataHead)}, {dest, capacity}};
+    const ssize_t n = readv(sock->get_fd(), buffers, 2);
+#endif
+    if (n == 0) {
+        swoole_warning(
+            "receive pipeline data error, pipe_fd=%d, reactor_id=%d", sock->get_fd(), buffer_->info.reactor_id);
+        return SW_ERR;
+    }
+    if (n < 0) {
+        // Peeking the header does not commit the chunk if the subsequent read would block.
+        return sock->catch_read_error(errno) == SW_WAIT ? SW_OK : SW_ERR;
+    }
+    packet_buffer->length += n - sizeof(DataHead);
+    swoole_trace("append msgid=%" PRIu64 ", buffer=%p, n=%ld", buffer_->info.msg_id, packet_buffer, n);
+    return n;
+}
+
+template <MessageBus::ReadMode mode>
+ssize_t MessageBus::read_packet(Socket *sock) {
+    constexpr bool buffered = mode == ReadMode::BUFFERED;
+    auto &info = buffer_->info;
+    uint16_t recv_chunk_count = 0;
+    while (true) {
+        // The peek path requires a complete, atomically delivered DataHead.
+        ssize_t n = buffered ? sock->read(buffer_, buffer_size_)
+                             : recv(sock->get_fd(), reinterpret_cast<char *>(&info), sizeof(info), MSG_PEEK);
+        if (n < 0) {
+            return sock->catch_read_error(errno) == SW_WAIT ? SW_OK : SW_ERR;
+        }
+        if (n == 0) {
+            swoole_warning("receive data from socket#%d returns 0", sock->get_fd());
+            return SW_ERR;
+        }
+        if (!buffer_->is_chunked()) {
+            return buffered ? n : sock->read(buffer_, sizeof(info) + info.len);
+        }
+
+        auto *packet_buffer = get_packet_buffer();
+        if (!packet_buffer) {
+            swoole_error_log(SW_LOG_WARNING,
+                             SW_ERROR_SERVER_WORKER_ABNORMAL_PIPE_DATA,
+                             "abnormal pipeline data, msg_id=%" PRIu64 ", pipe_fd=%d, reactor_id=%d",
+                             info.msg_id,
+                             sock->get_fd(),
+                             info.reactor_id);
+            if (buffered) {
+                return SW_ERR;
+            }
+            // Only the peek path still has the invalid message in the socket.
+            recv(sock->get_fd(), reinterpret_cast<char *>(&info), sizeof(info), 0);
+            return SW_OK;
+        }
+
+        if (buffered) {
+            packet_buffer->append(buffer_->data, n - sizeof(info));
+        } else {
+            n = read_peeked_chunk(sock, packet_buffer);
+            if (n <= 0) {
+                return n;
+            }
+        }
+
+        if (buffer_->is_end()) {
+            // Pass the assembled packet through EventData without copying the payload.
+            info.flags |= SW_EVENT_DATA_OBJ_PTR;
+            memcpy(buffer_->data, &packet_buffer, sizeof(packet_buffer));
+            swoole_trace("msg_id=%" PRIu64 ", len=%u", info.msg_id, info.len);
+            return n;
+        }
+
+        // Preserve the per-round budget: buffered reads count both the datagram and the assembled chunk.
+        recv_chunk_count += buffered ? 2 : 1;
         if (recv_chunk_count >= SW_WORKER_MAX_RECV_CHUNK_COUNT) {
             swoole_trace_log(SW_TRACE_WORKER,
                              "worker#%d receives the chunk data to the maximum[%d], return to event loop",
                              swoole_get_worker_id(),
                              recv_chunk_count);
-            return SW_WAIT;
+            return SW_OK;
         }
-        return SW_CONTINUE;
-    } else {
-        /**
-         * Because we don't want to split the EventData parameters into DataHead and data,
-         * we store the value of the worker_buffer pointer in EventData.data.
-         * The value of this pointer will be fetched in the Server::get_pipe_packet() function.
-         */
-        buffer_->info.flags |= SW_EVENT_DATA_OBJ_PTR;
-        memcpy(buffer_->data, &packet_buffer, sizeof(packet_buffer));
-        swoole_trace("msg_id=%" PRIu64 ", len=%u", buffer_->info.msg_id, buffer_->info.len);
-
-        return SW_READY;
     }
 }
 
-/**
- * @return -1: a fatal error has occurred and needs to be terminated
- * @return 0: continue
- * @return >0: success
- */
 ssize_t MessageBus::read(Socket *sock) {
-    ssize_t recv_n = 0;
-    uint16_t recv_chunk_count = 0;
-    DataHead *info = &buffer_->info;
-    struct iovec buffers[2];
-
-_read_from_pipe:
-    recv_n = recv(sock->get_fd(), reinterpret_cast<char *>(info), sizeof(buffer_->info), MSG_PEEK);
-    if (recv_n < 0) {
-        if (sock->catch_read_error(errno) == SW_WAIT) {
-            return SW_OK;
-        }
-        return SW_ERR;
-    } else if (recv_n == 0) {
-        swoole_warning("receive data from socket#%d returns 0", sock->get_fd());
-        return SW_ERR;
-    }
-
-    // The read path assumes a complete DataHead is available after MSG_PEEK.
-    // Callers currently rely on pipe/socket semantics that deliver the header atomically.
-    if (!buffer_->is_chunked()) {
-        return sock->read(buffer_, sizeof(buffer_->info) + buffer_->info.len);
-    }
-
-    auto packet_buffer = get_packet_buffer();
-    if (packet_buffer == nullptr) {
-        swoole_error_log(SW_LOG_WARNING,
-                         SW_ERROR_SERVER_WORKER_ABNORMAL_PIPE_DATA,
-                         "abnormal pipeline data, msg_id=%" PRIu64 ", pipe_fd=%d, reactor_id=%d",
-                         info->msg_id,
-                         sock->get_fd(),
-                         info->reactor_id);
-        // Read data from the socket buffer and discard it.
-        recv(sock->get_fd(), reinterpret_cast<char *>(info), sizeof(buffer_->info), 0);
-        return SW_OK;
-    }
-
-    size_t remain_len = buffer_->info.len - packet_buffer->length;
-    buffers[0].iov_base = info;
-    buffers[0].iov_len = sizeof(buffer_->info);
-    buffers[1].iov_base = packet_buffer->str + packet_buffer->length;
-    buffers[1].iov_len = SW_MIN(buffer_size_ - sizeof(buffer_->info), remain_len);
-
-#ifdef _WIN32
-    // Windows: use two separate recv() calls instead of readv
-    recv_n = recv(sock->get_fd(), reinterpret_cast<char *>(info), sizeof(buffer_->info), 0);
-    if (recv_n > 0 && remain_len > 0) {
-        ssize_t n2 = recv(sock->get_fd(),
-                          packet_buffer->str + packet_buffer->length,
-                          SW_MIN(buffer_size_ - sizeof(buffer_->info), remain_len),
-                          0);
-        if (n2 > 0) {
-            recv_n += n2;
-        }
-    }
-#else
-    recv_n = readv(sock->get_fd(), buffers, 2);
-#endif
-    if (recv_n == 0) {
-        swoole_warning("receive pipeline data error, pipe_fd=%d, reactor_id=%d", sock->get_fd(), info->reactor_id);
-        return SW_ERR;
-    }
-    if (recv_n < 0) {
-        // A failed read must not be treated as the arrival of the chunk that was peeked.
-        return sock->catch_read_error(errno) == SW_WAIT ? SW_OK : SW_ERR;
-    }
-    if (recv_n > 0) {
-        packet_buffer->length += (recv_n - sizeof(buffer_->info));
-        swoole_trace("append msgid=%" PRIu64 ", buffer=%p, n=%ld", buffer_->info.msg_id, packet_buffer, recv_n);
-    }
-
-    switch (prepare_packet(recv_chunk_count, packet_buffer)) {
-    case SW_READY:
-        return recv_n;
-    case SW_CONTINUE:
-        goto _read_from_pipe;
-    case SW_WAIT:
-        return SW_OK;
-    default:
-        assert(0);
-        return SW_ERR;
-    }
+    return read_packet<ReadMode::PEEK_HEADER>(sock);
 }
 
-/**
- * Notice: only supports dgram type socket
- */
 ssize_t MessageBus::read_with_buffer(Socket *sock) {
-    ssize_t recv_n;
-    uint16_t recv_chunk_count = 0;
-
-_read_from_pipe:
-    recv_n = sock->read(buffer_, buffer_size_);
-    if (recv_n < 0) {
-        if (sock->catch_read_error(errno) == SW_WAIT) {
-            return SW_OK;
-        }
-        return SW_ERR;
-    } else if (recv_n == 0) {
-        swoole_warning("receive data from socket#%d returns 0", sock->get_fd());
-        return SW_ERR;
-    }
-
-    recv_chunk_count++;
-
-    if (!buffer_->is_chunked()) {
-        return recv_n;
-    }
-
-    String *packet_buffer = get_packet_buffer();
-    if (packet_buffer == nullptr) {
-        swoole_error_log(SW_LOG_WARNING,
-                         SW_ERROR_SERVER_WORKER_ABNORMAL_PIPE_DATA,
-                         "abnormal pipeline data, msg_id=%" PRIu64 ", pipe_fd=%d, reactor_id=%d",
-                         buffer_->info.msg_id,
-                         sock->get_fd(),
-                         buffer_->info.reactor_id);
-        return SW_ERR;
-    }
-    packet_buffer->append(buffer_->data, recv_n - sizeof(buffer_->info));
-
-    switch (prepare_packet(recv_chunk_count, packet_buffer)) {
-    case SW_READY:
-        return recv_n;
-    case SW_CONTINUE:
-        goto _read_from_pipe;
-    case SW_WAIT:
-        return SW_OK;
-    default:
-        assert(0);
-        return SW_ERR;
-    }
+    return read_packet<ReadMode::BUFFERED>(sock);
 }
 
 ssize_t MessageBus::enqueue_write(Socket *sock, const iovec *iov, size_t iovcnt) const {

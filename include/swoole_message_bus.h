@@ -130,13 +130,11 @@ class MessageBus {
      *         (abnormal pipeline data), the caller must discard the data.
      */
     String *get_packet_buffer();
-    /**
-     * Handle one received chunk of the current packet.
-     * @param recv_chunk_count number of the chunks received in the current event loop round
-     * @return SW_READY: the last chunk has been received, SW_CONTINUE: keep reading,
-     *         SW_WAIT: the consecutive chunk limit is reached, return to the event loop
-     */
-    ReturnCode prepare_packet(uint16_t &recv_chunk_count, String *packet_buffer);
+    enum class ReadMode { PEEK_HEADER, BUFFERED };
+
+    template <ReadMode mode>
+    ssize_t read_packet(network::Socket *sock);
+    ssize_t read_peeked_chunk(network::Socket *sock, String *packet_buffer);
 
   public:
     /**
