@@ -381,7 +381,6 @@ static int TaskWorker_onPipeReceive(Reactor *reactor, Event *event);
 static int TaskWorker_loop_async(ProcessPool *pool, Worker *worker);
 static void TaskWorker_onStart(ProcessPool *pool, Worker *worker);
 static void TaskWorker_onStop(ProcessPool *pool, Worker *worker);
-static int TaskWorker_onTask(ProcessPool *pool, Worker *worker, EventData *task);
 
 static SW_THREAD_LOCAL EventData *latest_task = nullptr;
 
@@ -391,7 +390,7 @@ static SW_THREAD_LOCAL EventData *latest_task = nullptr;
 bool Server::init_task_workers() {
     ProcessPool *pool = get_task_worker_pool();
     pool->ptr = this;
-    pool->onTask = TaskWorker_onTask;
+    pool->onTask = on_task_worker_message;
     pool->onWorkerStart = TaskWorker_onStart;
     pool->onWorkerStop = TaskWorker_onStop;
     /**
@@ -416,35 +415,28 @@ bool Server::init_task_workers() {
     return true;
 }
 
-static int TaskWorker_call_command_handler(const ProcessPool *pool, const Worker *worker, EventData *req) {
-    auto *serv = static_cast<Server *>(pool->ptr);
-    int command_id = serv->get_command_id(req);
-    const auto iter = serv->command_handlers.find(command_id);
-    if (iter == serv->command_handlers.end()) {
+int Server::handle_task_command(const Worker *worker, EventData *request) {
+    const int command_id = get_command_id(request);
+    const auto iter = command_handlers.find(command_id);
+    if (iter == command_handlers.end()) {
         swoole_error_log(SW_LOG_ERROR, SW_ERROR_SERVER_INVALID_COMMAND, "Unknown command[%d]", command_id);
         return SW_OK;
     }
 
     Server::Command::Handler handler = iter->second;
     PacketPtr packet;
-    if (!Server::task_unpack(req, sw_tg_buffer(), &packet)) {
+    if (!Server::task_unpack(request, sw_tg_buffer(), &packet)) {
         return SW_OK;
     }
 
-    auto result = handler(serv, std::string(packet.data, packet.length));
+    const auto result = handler(this, std::string(packet.data, packet.length));
 
-    SendData task{};
-    task.info.fd = serv->get_task_id(req);
-    task.info.reactor_id = worker->id;
-    task.info.server_fd = -1;
-    task.info.type = SW_SERVER_EVENT_COMMAND_RESPONSE;
-    task.info.len = result.length();
-    task.data = result.c_str();
-
-    return serv->message_bus.write(serv->get_command_reply_socket(), &task) ? SW_OK : SW_ERR;
+    const auto sent =
+        send_command_response(message_bus, get_command_reply_socket(), get_task_id(request), worker->id, result);
+    return sent ? SW_OK : SW_ERR;
 }
 
-static int TaskWorker_onTask(ProcessPool *pool, Worker *worker, EventData *task) {
+int Server::on_task_worker_message(ProcessPool *pool, Worker *worker, EventData *task) {
     int ret = SW_OK;
     auto *serv = static_cast<Server *>(pool->ptr);
     auto *previous_task = latest_task;
@@ -465,7 +457,7 @@ static int TaskWorker_onTask(ProcessPool *pool, Worker *worker, EventData *task)
         }
         return SW_OK;
     } else if (task->info.type == SW_SERVER_EVENT_COMMAND_REQUEST) {
-        ret = TaskWorker_call_command_handler(pool, worker, task);
+        ret = serv->handle_task_command(worker, task);
     } else {
         ret = serv->onTask(serv, task);
         /**

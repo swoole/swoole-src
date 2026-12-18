@@ -249,6 +249,39 @@ TEST_F(ThreadCommandTest, other_threads_cannot_access_the_request_registry) {
     EXPECT_TRUE(server.command_callbacks.empty());
 }
 
+TEST_F(ServerCommandTest, chunked_response_preserves_request_id_and_binary_payload) {
+    UnixSocket pipe(false, SOCK_DGRAM);
+    ASSERT_TRUE(pipe.ready());
+    auto &bus = server.message_bus;
+    bus.set_buffer_size(sizeof(DataHead) + 128);
+    bus.alloc_buffer();
+
+    constexpr int64_t request_id = (int64_t{1} << 40) + 7;
+    std::string payload(300, 'x');
+    payload[127] = '\0';
+    SendData request{};
+    request.info.type = SW_SERVER_EVENT_COMMAND_REQUEST;
+    request.info.server_fd = server.commands.at("echo").id;
+    request.info.fd = request_id;
+    request.info.len = payload.size();
+    request.data = payload.data();
+    bus.pass(&request);
+    server.call_command_handler(bus, 3, pipe.get_socket(true));
+
+    std::string reply;
+    server.command_callbacks.emplace(request_id, [&](Server *, const std::string &result) { reply = result; });
+    Reactor reactor;
+    reactor.ptr = &server;
+    Event event{};
+    event.socket = pipe.get_socket(false);
+    ASSERT_EQ(Server::accept_command_result(&reactor, &event), SW_OK);
+    EXPECT_EQ(bus.get_buffer()->info.type, SW_SERVER_EVENT_COMMAND_RESPONSE);
+    EXPECT_EQ(bus.get_buffer()->info.reactor_id, 3);
+    EXPECT_EQ(reply, payload);
+    EXPECT_TRUE(server.command_callbacks.empty());
+    EXPECT_TRUE(bus.empty());
+}
+
 TEST(server_command, callback_is_consumed_before_invocation) {
     Server server(Server::MODE_BASE);
     int calls = 0;

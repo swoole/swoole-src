@@ -479,15 +479,7 @@ void Server::read_worker_message(ProcessPool *pool, EventData *msg) {
     Command::Handler handler = iter->second;
     const auto result = handler(serv, std::string(msg->data, msg->info.len));
 
-    SendData task{};
-    task.info.fd = msg->info.fd;
-    task.info.reactor_id = 0;
-    task.info.server_fd = -1;
-    task.info.type = SW_SERVER_EVENT_COMMAND_RESPONSE;
-    task.info.len = result.length();
-    task.data = result.c_str();
-
-    serv->message_bus.write(serv->get_command_reply_socket(), &task);
+    send_command_response(serv->message_bus, serv->get_command_reply_socket(), msg->info.fd, 0, result);
 }
 
 bool Server::reload(bool only_reload_taskworker) const {

@@ -123,6 +123,25 @@ void Server::cancel_all_commands() {
     }
 }
 
+bool Server::send_command_response(
+    MessageBus &bus, Socket *socket, int64_t request_id, WorkerId worker_id, const std::string &result) {
+    SendData response{};
+    response.info.fd = request_id;
+    response.info.reactor_id = worker_id;
+    response.info.server_fd = -1;
+    response.info.type = SW_SERVER_EVENT_COMMAND_RESPONSE;
+    response.info.len = result.length();
+    response.data = result.c_str();
+    return bus.write(socket, &response);
+}
+
+void Server::dispatch_command_response(const MessageBus &bus) {
+    const auto request_id = bus.get_buffer()->info.fd;
+    const auto packet = bus.get_packet();
+    // A callback can reenter the server. Copy the complete reply before handing control to it.
+    call_command_callback(request_id, std::string(packet.data, packet.length));
+}
+
 void Server::call_command_handler(MessageBus &mb, uint16_t worker_id, Socket *sock) {
     const PipeBuffer *buffer = mb.get_buffer();
     const int command_id = buffer->info.server_fd;
@@ -136,15 +155,7 @@ void Server::call_command_handler(MessageBus &mb, uint16_t worker_id, Socket *so
     const auto packet = mb.get_packet();
     const auto result = handler(this, std::string(packet.data, packet.length));
 
-    SendData task{};
-    task.info.fd = buffer->info.fd;
-    task.info.reactor_id = worker_id;
-    task.info.server_fd = -1;
-    task.info.type = SW_SERVER_EVENT_COMMAND_RESPONSE;
-    task.info.len = result.length();
-    task.data = result.c_str();
-
-    mb.write(sock, &task);
+    send_command_response(mb, sock, buffer->info.fd, worker_id, result);
 }
 
 std::string Server::call_command_handler_in_master(int command_id, const std::string &msg) {
@@ -165,11 +176,7 @@ int Server::accept_command_result(Reactor *reactor, Event *event) {
         return SW_OK;
     }
 
-    auto packet = serv->message_bus.get_packet();
-    std::string result(packet.data, packet.length);
-
-    auto buffer = serv->message_bus.get_buffer();
-    serv->call_command_callback(buffer->info.fd, result);
+    serv->dispatch_command_response(serv->message_bus);
     serv->message_bus.pop();
 
     return SW_OK;

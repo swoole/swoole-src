@@ -26,7 +26,6 @@ namespace swoole {
 using namespace network;
 
 static int ReactorThread_onPipeWrite(Reactor *reactor, Event *ev);
-static int ReactorThread_onPipeRead(Reactor *reactor, Event *ev);
 static int ReactorThread_onRead(Reactor *reactor, Event *ev);
 static int ReactorThread_onWrite(Reactor *reactor, Event *ev);
 static int ReactorThread_onPacketReceived(Reactor *reactor, Event *event);
@@ -638,7 +637,7 @@ int ReactorThread::close_connection(Reactor *reactor, SessionId session_id, Conn
 /**
  * receive data from worker process pipe
  */
-static int ReactorThread_onPipeRead(Reactor *reactor, Event *ev) {
+int Server::on_reactor_thread_pipe_read(Reactor *reactor, Event *ev) {
     SendData _send;
     auto *serv = static_cast<Server *>(reactor->ptr);
     ReactorThread *thread = serv->get_thread(reactor->id);
@@ -673,8 +672,7 @@ static int ReactorThread_onPipeRead(Reactor *reactor, Event *ev) {
             break;
         }
         case SW_SERVER_EVENT_COMMAND_RESPONSE: {
-            auto packet = thread->message_bus.get_packet();
-            serv->call_command_callback(resp->info.fd, std::string(packet.data, packet.length));
+            serv->dispatch_command_response(thread->message_bus);
             break;
         }
         case SW_SERVER_EVENT_SHUTDOWN: {
@@ -1011,7 +1009,7 @@ int ReactorThread::init(Server *serv, Reactor *reactor, uint16_t reactor_id) {
     reactor->close = Server::close_connection;
     reactor->default_error_handler = ReactorThread_onClose;
 
-    reactor->set_handler(SW_FD_PIPE, SW_EVENT_READ, ReactorThread_onPipeRead);
+    reactor->set_handler(SW_FD_PIPE, SW_EVENT_READ, Server::on_reactor_thread_pipe_read);
     reactor->set_handler(SW_FD_PIPE, SW_EVENT_WRITE, ReactorThread_onPipeWrite);
 
     // listen UDP port

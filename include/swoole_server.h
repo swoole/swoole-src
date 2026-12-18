@@ -2339,6 +2339,15 @@ class Server {
     std::unordered_map<uint16_t, network::Address> local_addr_v4_map;
     std::unordered_map<uint16_t, network::Address> local_addr_v6_map;
 
+    static bool send_command_response(
+        MessageBus &bus, network::Socket *socket, int64_t request_id, WorkerId worker_id, const std::string &result);
+    void dispatch_command_response(const MessageBus &bus);
+    int handle_task_command(const Worker *worker, EventData *request);
+    static int on_task_worker_message(ProcessPool *pool, Worker *worker, EventData *task);
+    static int on_reactor_process_pipe_read(Reactor *reactor, Event *event);
+    static int on_reactor_thread_pipe_read(Reactor *reactor, Event *event);
+    friend int ReactorThread::init(Server *serv, Reactor *reactor, uint16_t reactor_id);
+
     void create_pipe_buffers();
     void release_pipe_buffers();
     bool create_worker(Worker *worker);

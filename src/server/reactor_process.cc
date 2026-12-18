@@ -19,7 +19,6 @@
 namespace swoole {
 using network::Socket;
 
-static int ReactorProcess_onPipeRead(Reactor *reactor, Event *event);
 static int ReactorProcess_onClose(Reactor *reactor, Event *event);
 static void ReactorProcess_onTimeout(Timer *timer, TimerNode *tnode);
 
@@ -93,7 +92,7 @@ int Server::start_reactor_processes() {
     return retval;
 }
 
-static int ReactorProcess_onPipeRead(Reactor *reactor, Event *event) {
+int Server::on_reactor_process_pipe_read(Reactor *reactor, Event *event) {
     SendData _send;
     auto *serv = static_cast<Server *>(reactor->ptr);
     auto *factory = serv->factory_;
@@ -153,9 +152,7 @@ static int ReactorProcess_onPipeRead(Reactor *reactor, Event *event) {
         break;
     }
     case SW_SERVER_EVENT_COMMAND_RESPONSE: {
-        int64_t request_id = pipe_buffer->info.fd;
-        auto packet = serv->message_bus.get_packet();
-        serv->call_command_callback(request_id, std::string(packet.data, packet.length));
+        serv->dispatch_command_response(serv->message_bus);
         break;
     }
     default:
@@ -222,7 +219,7 @@ int Server::reactor_process_main_loop(ProcessPool *pool, Worker *worker) {
     // close
     reactor->default_error_handler = ReactorProcess_onClose;
     // pipe
-    reactor->set_handler(SW_FD_PIPE, SW_EVENT_READ, ReactorProcess_onPipeRead);
+    reactor->set_handler(SW_FD_PIPE, SW_EVENT_READ, Server::on_reactor_process_pipe_read);
 
     serv->store_listen_socket();
 
