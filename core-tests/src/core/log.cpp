@@ -56,6 +56,31 @@ TEST(log, level) {
     }
 }
 
+TEST(log, line_format_and_explicit_length) {
+    Logger logger;
+    logger.set_level(SW_LOG_DEBUG);
+    ASSERT_TRUE(logger.set_date_format("fixed"));
+    std::unique_ptr<FILE, decltype(&fclose)> stream(tmpfile(), fclose);
+    ASSERT_NE(stream, nullptr);
+    logger.set_stream(stream.get());
+
+    const char *names[] = {"DEBUG", "TRACE", "INFO", "NOTICE", "WARNING", "ERROR", "INFO"};
+    for (int level = SW_LOG_DEBUG; level <= SW_LOG_NONE; ++level) {
+        logger.put(level, "text-truncated", 4);
+    }
+
+    rewind(stream.get());
+    char line[128];
+    for (auto *name : names) {
+        ASSERT_NE(fgets(line, sizeof(line), stream.get()), nullptr);
+        EXPECT_EQ(std::string(line, 7), "[fixed ");
+        const char *suffix = strchr(line, ']');
+        ASSERT_NE(suffix, nullptr);
+        EXPECT_EQ(std::string(suffix), std::string("]\t") + name + "\ttext\n");
+    }
+    EXPECT_EQ(fgetc(stream.get()), EOF);
+}
+
 TEST(log, date_format) {
     sw_logger()->reset();
     sw_logger()->set_date_format("day %d of %B in the year %Y. Time: %I:%S %p");
