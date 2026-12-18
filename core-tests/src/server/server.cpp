@@ -762,11 +762,14 @@ static void test_process(bool single_thread = false) {
     Mutex *lock = new Mutex(true);
     lock->lock();
 
-    ListenPort *port = serv.add_port(SW_SOCK_TCP, TEST_HOST, 0);
-    if (!port) {
+    auto *tcp = serv.add_port(SW_SOCK_TCP, TEST_HOST, 0);
+    if (!tcp) {
         swoole_warning("listen failed, [error=%d]", swoole_get_last_error());
         exit(2);
     }
+    auto *udp = serv.add_port(SW_SOCK_UDP, TEST_HOST, 0);
+    ASSERT_NE(udp, nullptr);
+    serv.onPacket = [](Server *, RecvData *) { return SW_OK; };
 
     ASSERT_EQ(serv.create(), SW_OK);
 
@@ -780,7 +783,11 @@ static void test_process(bool single_thread = false) {
     ASSERT_ERREQ(SW_ERROR_WRONG_OPERATION);
 
     thread t1;
-    serv.onStart = [&lock, &t1](Server *serv) {
+    serv.onStart = [&lock, &t1, tcp, udp](Server *serv) {
+        // Only in single-thread mode does the master also own the datagram reactor.
+        EXPECT_EQ(sw_reactor()->get_socket(tcp->socket->fd), tcp->socket);
+        EXPECT_EQ(sw_reactor()->get_socket(udp->socket->fd), serv->single_thread ? udp->socket : nullptr);
+
         t1 = thread([=]() {
             swoole_signal_block_all();
 

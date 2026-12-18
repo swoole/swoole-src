@@ -2357,6 +2357,7 @@ class Server {
     int start_reactor_threads();
     int start_reactor_processes();
     int start_worker_threads();
+    Reactor *init_master_reactor();
     int start_master_thread(Reactor *reactor);
     void start_heartbeat_thread();
     bool reload_worker_threads(bool only_reload_taskworker) const;

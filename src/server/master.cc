@@ -590,6 +590,26 @@ int Server::start_check() {
     return SW_OK;
 }
 
+Reactor *Server::init_master_reactor() {
+    if (swoole_event_init(0) < 0) {
+        return nullptr;
+    }
+
+    auto *reactor = sw_reactor();
+    for (auto *port : ports) {
+        // ReactorThread::init registers datagram sockets on their owning reactors.
+        if (port->is_dgram()) {
+            continue;
+        }
+        if (port->listen() < 0) {
+            swoole_event_free();
+            return nullptr;
+        }
+        reactor->add(port->socket, SW_EVENT_READ);
+    }
+    return reactor;
+}
+
 int Server::start_master_thread(Reactor *reactor) {
     swoole_set_thread_type(THREAD_MASTER);
     swoole_set_thread_id(single_thread ? 0 : reactor_num);

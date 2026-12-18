@@ -971,60 +971,28 @@ void Server::heartbeat_check(Timer *timer, TimerNode *tnode) {
     static_cast<Server *>(reactor->ptr)->check_idle_connections(reactor);
 }
 
-/**
- * [master]
- */
 int Server::start_reactor_threads() {
-    if (swoole_event_init(0) < 0) {
+    auto *reactor = init_master_reactor();
+    if (!reactor) {
         return SW_ERR;
     }
-
-    Reactor *reactor = sw_reactor();
-
-    for (const auto port : ports) {
-        if (port->is_dgram()) {
-            continue;
-        }
-        if (port->listen() < 0) {
-            swoole_event_free();
-            return SW_ERR;
-        }
-        reactor->add(port->socket, SW_EVENT_READ);
-    }
-
     store_listen_socket();
 
     if (single_thread) {
         get_thread(0)->init(this, reactor, 0);
-        goto _init_master_thread;
-    }
-    /**
-     * multi-threads
-     */
-    else {
-        /**
-         * set a special id
-         */
+        if (heartbeat_check_interval >= 1) {
+            heartbeat_timer = swoole_timer_add(sec2msec(heartbeat_check_interval), true, heartbeat_check, reactor);
+        }
+    } else {
+        // Reserve IDs [0, reactor_num) for the reactor threads.
         reactor->id = reactor_num;
         SwooleTG.id = reactor_num;
-    }
-
-    SW_LOOP_N(reactor_num) {
-        get_thread(i)->thread = std::thread([=]() {
-            swoole_thread_init(false);
-            reactor_thread_main_loop(this, i);
-            swoole_thread_clean(false);
-        });
-    }
-
-_init_master_thread:
-
-    /**
-     * heartbeat thread
-     */
-    if (heartbeat_check_interval >= 1) {
-        if (single_thread) {
-            heartbeat_timer = swoole_timer_add(sec2msec(heartbeat_check_interval), true, heartbeat_check, reactor);
+        SW_LOOP_N(reactor_num) {
+            get_thread(i)->thread = std::thread([this, i]() {
+                swoole_thread_init(false);
+                reactor_thread_main_loop(this, i);
+                swoole_thread_clean(false);
+            });
         }
     }
 
