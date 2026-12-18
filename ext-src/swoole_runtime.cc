@@ -2251,16 +2251,17 @@ bool PHPCoroutine::disable_hook() {
 }
 
 static PHP_METHOD(swoole_runtime, enableCoroutine) {
-    if (!SWOOLE_G(cli)) {
-        php_swoole_fatal_error(E_ERROR, "must be used in PHP CLI mode");
-        RETURN_FALSE;
-    }
     zend_long flags = PHPCoroutine::HOOK_ALL;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(flags)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (!SWOOLE_G(cli)) {
+        php_swoole_fatal_error(E_ERROR, "must be used in PHP CLI mode");
+        RETURN_FALSE;
+    }
 
     PHPCoroutine::set_hook_flags(flags);
     RETURN_BOOL(PHPCoroutine::enable_hook(flags));
@@ -2271,15 +2272,16 @@ static PHP_METHOD(swoole_runtime, getHookFlags) {
 }
 
 static PHP_METHOD(swoole_runtime, setHookFlags) {
-    if (!SWOOLE_G(cli)) {
-        php_swoole_fatal_error(E_ERROR, "must be used in PHP CLI mode");
-        RETURN_FALSE;
-    }
     zend_long flags = PHPCoroutine::HOOK_ALL;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(flags)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (!SWOOLE_G(cli)) {
+        php_swoole_fatal_error(E_ERROR, "must be used in PHP CLI mode");
+        RETURN_FALSE;
+    }
 
     PHPCoroutine::set_hook_flags(flags);
     RETURN_BOOL(PHPCoroutine::enable_hook(flags));
@@ -2508,8 +2510,6 @@ static int stream_array_emulate_read_fd_set(zval *stream_array) {
 }
 
 static PHP_FUNCTION(swoole_stream_select) {
-    Coroutine::get_current_safe();
-
     zval *r_array, *w_array, *e_array;
     zend_long sec, usec = 0;
     zend_bool secnull;
@@ -2524,6 +2524,8 @@ static PHP_FUNCTION(swoole_stream_select) {
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG_OR_NULL(usec, usecnull)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Coroutine::get_current_safe();
 
     if (secnull && !usecnull) {
         if (usec != 0) {

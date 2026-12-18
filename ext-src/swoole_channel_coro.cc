@@ -145,7 +145,6 @@ static PHP_METHOD(swoole_channel_coro, __construct) {
 }
 
 static PHP_METHOD(swoole_channel_coro, push) {
-    PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
     zval *zdata;
     double timeout = -1;
 
@@ -155,6 +154,7 @@ static PHP_METHOD(swoole_channel_coro, push) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
     if (EXPECTED(chan->wait_push(timeout))) {
         zval data;
         ZVAL_COPY(&data, zdata);
@@ -168,7 +168,6 @@ static PHP_METHOD(swoole_channel_coro, push) {
 }
 
 static PHP_METHOD(swoole_channel_coro, pop) {
-    PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
     double timeout = -1;
 
     ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
@@ -176,6 +175,7 @@ static PHP_METHOD(swoole_channel_coro, pop) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
     zval zdata;
     if (EXPECTED(chan->pop(&zdata, timeout))) {
         RETURN_ZVAL(&zdata, 0, 0);

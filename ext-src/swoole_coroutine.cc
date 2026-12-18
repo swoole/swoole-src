@@ -242,6 +242,14 @@ static int coro_exit_handler(zend_execute_data *execute_data) {
 #else
 SW_EXTERN_C_BEGIN
 PHP_FUNCTION(swoole_exit) {
+    zend_string *message = NULL;
+    zend_long status = 0;
+
+    ZEND_PARSE_PARAMETERS_START(0, 1)
+    Z_PARAM_OPTIONAL
+    Z_PARAM_STR_OR_LONG(message, status)
+    ZEND_PARSE_PARAMETERS_END();
+
     zend_long flags = 0;
     if (Coroutine::get_current()) {
         flags |= SW_EXIT_IN_COROUTINE;
@@ -252,14 +260,6 @@ PHP_FUNCTION(swoole_exit) {
         flags |= SW_EXIT_IN_SERVER;
     }
 #endif
-
-    zend_string *message = NULL;
-    zend_long status = 0;
-
-    ZEND_PARSE_PARAMETERS_START(0, 1)
-    Z_PARAM_OPTIONAL
-    Z_PARAM_STR_OR_LONG(message, status)
-    ZEND_PARSE_PARAMETERS_END();
 
     if (flags) {
         zend_object *obj =
@@ -1367,7 +1367,6 @@ static PHP_METHOD(swoole_coroutine, yield) {
 }
 
 static PHP_METHOD(swoole_coroutine, join) {
-    Coroutine *co = Coroutine::get_current_safe();
     zval *cid_array;
     double timeout = -1;
 
@@ -1376,6 +1375,8 @@ static PHP_METHOD(swoole_coroutine, join) {
     Z_PARAM_OPTIONAL
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Coroutine *co = Coroutine::get_current_safe();
 
     if (zend::array_count(cid_array) == 0) {
         swoole_set_last_error(SW_ERROR_INVALID_PARAMS);
@@ -1586,10 +1587,6 @@ static PHP_METHOD(swoole_coroutine, isCanceled) {
 }
 
 PHP_FUNCTION(swoole_test_kernel_coroutine) {
-    if (!PHPCoroutine::is_activated()) {
-        RETURN_FALSE;
-    }
-
     zend_long count = 100;
     double sleep_time = 1.0;
 
@@ -1598,6 +1595,10 @@ PHP_FUNCTION(swoole_test_kernel_coroutine) {
     Z_PARAM_LONG(count)
     Z_PARAM_DOUBLE(sleep_time)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (!PHPCoroutine::is_activated()) {
+        RETURN_FALSE;
+    }
 
     Coroutine::create([=](void *ptr) {
         SW_LOOP_N(count) {

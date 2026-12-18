@@ -2051,18 +2051,11 @@ static void server_ctor(zval *zserv, Server *serv) {
 }
 
 static PHP_METHOD(swoole_server, __construct) {
-    zval *zserv = ZEND_THIS;
     char *host;
     size_t host_len = 0;
     zend_long sock_type = SW_SOCK_TCP;
     zend_long serv_port = 0;
     zend_long serv_mode = Server::MODE_BASE;
-
-    if (!SWOOLE_G(cli)) {
-        zend_throw_exception_ex(
-            swoole_exception_ce, -1, "%s can only be used in CLI mode", SW_Z_OBJCE_NAME_VAL_P(zserv));
-        RETURN_FALSE;
-    }
 
     ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 4)
     Z_PARAM_STRING(host, host_len)
@@ -2071,6 +2064,13 @@ static PHP_METHOD(swoole_server, __construct) {
     Z_PARAM_LONG(serv_mode)
     Z_PARAM_LONG(sock_type)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    zval *zserv = ZEND_THIS;
+    if (!SWOOLE_G(cli)) {
+        zend_throw_exception_ex(
+            swoole_exception_ce, -1, "%s can only be used in CLI mode", SW_Z_OBJCE_NAME_VAL_P(zserv));
+        RETURN_FALSE;
+    }
 
     // Parameter parsing can run user code, so inspect native state only after it.
     ServerObject *server_object = server_fetch_object(Z_OBJ_P(ZEND_THIS));
@@ -2208,6 +2208,13 @@ static PHP_METHOD(swoole_server, set) try {
         swoole_set_last_error(SW_ERROR_SERVER_UNRELATED_THREAD);
         RETURN_FALSE;
     }
+    zval *zset = nullptr, *ztmp;
+    HashTable *vht;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_ARRAY(zset)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     ServerObject *server_object = server_fetch_object(Z_OBJ_P(ZEND_THIS));
 #ifdef SW_THREAD
     zend::String bootstrap;
@@ -2217,13 +2224,6 @@ static PHP_METHOD(swoole_server, set) try {
                                            SW_Z_OBJCE_NAME_VAL_P(ZEND_THIS));
         RETURN_THROWS();
     }
-
-    zval *zset = nullptr, *ztmp;
-    HashTable *vht;
-
-    ZEND_PARSE_PARAMETERS_START(1, 1)
-    Z_PARAM_ARRAY(zset)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     vht = Z_ARRVAL_P(zset);
 
@@ -2717,12 +2717,6 @@ static PHP_METHOD(swoole_server, set) try {
 }
 
 static PHP_METHOD(swoole_server, on) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (!serv->is_worker_thread() && serv->is_started()) {
-        php_swoole_fatal_error(E_WARNING, "server is running, unable to register event callback function");
-        RETURN_FALSE;
-    }
-
     zval *name;
     zval *cb;
 
@@ -2730,6 +2724,12 @@ static PHP_METHOD(swoole_server, on) {
     Z_PARAM_ZVAL(name)
     Z_PARAM_ZVAL(cb)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (!serv->is_worker_thread() && serv->is_started()) {
+        php_swoole_fatal_error(E_WARNING, "server is running, unable to register event callback function");
+        RETURN_FALSE;
+    }
 
     zend::String _event_name_ori(name);
     zend::String _event_name_tolower(zend_string_tolower(_event_name_ori.get()), false);
@@ -2789,12 +2789,6 @@ static PHP_METHOD(swoole_server, getCallback) {
 }
 
 static PHP_METHOD(swoole_server, listen) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (!serv->is_worker_thread() && serv->is_started()) {
-        php_swoole_fatal_error(E_WARNING, "server is running, cannot add listener");
-        RETURN_FALSE;
-    }
-
     char *host;
     size_t host_len;
     zend_long sock_type;
@@ -2805,6 +2799,12 @@ static PHP_METHOD(swoole_server, listen) {
     Z_PARAM_LONG(port)
     Z_PARAM_LONG(sock_type)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (!serv->is_worker_thread() && serv->is_started()) {
+        php_swoole_fatal_error(E_WARNING, "server is running, cannot add listener");
+        RETURN_FALSE;
+    }
 
     ListenPort *ls;
     if (serv->is_worker_thread()) {
@@ -2824,12 +2824,6 @@ static PHP_METHOD(swoole_server, listen) {
 extern Worker *php_swoole_process_get_and_check_worker(const zval *zobject);
 
 static PHP_METHOD(swoole_server, addProcess) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (!serv->is_worker_thread() && serv->is_started()) {
-        php_swoole_fatal_error(E_WARNING, "server is running, cannot add process");
-        RETURN_FALSE;
-    }
-
     int worker_id;
     Worker *worker;
     zval *process;
@@ -2837,6 +2831,12 @@ static PHP_METHOD(swoole_server, addProcess) {
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_ZVAL(process)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (!serv->is_worker_thread() && serv->is_started()) {
+        php_swoole_fatal_error(E_WARNING, "server is running, cannot add process");
+        RETURN_FALSE;
+    }
 
     if (!ZVAL_IS_OBJECT(process) || !instanceof_function(Z_OBJCE_P(process), swoole_process_ce)) {
         php_swoole_fatal_error(E_ERROR, "object is not instanceof swoole_process");
@@ -2878,12 +2878,6 @@ static PHP_METHOD(swoole_server, addProcess) {
 }
 
 static PHP_METHOD(swoole_server, addCommand) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (serv->is_started()) {
-        php_swoole_fatal_error(E_WARNING, "server is running, can't add command");
-        RETURN_FALSE;
-    }
-
     char *name;
     size_t l_name;
     zend_long accepted_process_types;
@@ -2894,6 +2888,12 @@ static PHP_METHOD(swoole_server, addCommand) {
     Z_PARAM_LONG(accepted_process_types)
     Z_PARAM_ZVAL(zfn)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (serv->is_started()) {
+        php_swoole_fatal_error(E_WARNING, "server is running, can't add command");
+        RETURN_FALSE;
+    }
 
     // A PHP Callable belongs to the registering VM. Worker VMs do not have a local
     // command registry yet, so never publish this Callable for another thread to execute.
@@ -3076,12 +3076,6 @@ static PHP_METHOD(swoole_server, start) {
 }
 
 static PHP_METHOD(swoole_server, send) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zval *zfd;
     zend_string *sdata;
     zend_long server_socket = -1;
@@ -3092,6 +3086,12 @@ static PHP_METHOD(swoole_server, send) {
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(server_socket)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (UNEXPECTED(ZVAL_IS_NULL(zfd))) {
         php_swoole_fatal_error(E_WARNING, "fd can not be null");
@@ -3131,12 +3131,6 @@ static PHP_METHOD(swoole_server, send) {
 }
 
 static PHP_METHOD(swoole_server, sendto) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     char *addr;
     size_t addr_len;
     zend_long port;
@@ -3152,6 +3146,12 @@ static PHP_METHOD(swoole_server, sendto) {
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(server_socket_fd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (len == 0) {
         php_swoole_error_ex(E_WARNING, SW_ERROR_NO_PAYLOAD, "the data sent must not be empty");
@@ -3207,12 +3207,6 @@ static PHP_METHOD(swoole_server, sendto) {
 }
 
 static PHP_METHOD(swoole_server, sendfile) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd;
     zend_string *file = nullptr;
     zend_object *descriptor = nullptr;
@@ -3228,6 +3222,12 @@ static PHP_METHOD(swoole_server, sendfile) {
     Z_PARAM_LONG(length)
     Z_PARAM_BOOL(delete_file)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (descriptor) {
         if (ZEND_NUM_ARGS() > 2) {
@@ -3267,12 +3267,6 @@ static PHP_METHOD(swoole_server, sendfile) {
 }
 
 static PHP_METHOD(swoole_server, close) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd;
     zend_bool reset = false;
 
@@ -3282,37 +3276,43 @@ static PHP_METHOD(swoole_server, close) {
     Z_PARAM_BOOL(reset)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    RETURN_BOOL(serv->close(fd, reset));
-}
-
-static PHP_METHOD(swoole_server, pause) {
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
         RETURN_FALSE;
     }
 
+    RETURN_BOOL(serv->close(fd, reset));
+}
+
+static PHP_METHOD(swoole_server, pause) {
     zend_long fd;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(fd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     RETURN_BOOL(serv->feedback(fd, SW_SERVER_EVENT_PAUSE_RECV));
 }
 
 static PHP_METHOD(swoole_server, resume) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(fd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     RETURN_BOOL(serv->feedback(fd, SW_SERVER_EVENT_RESUME_RECV));
 }
@@ -3374,12 +3374,6 @@ static PHP_METHOD(swoole_server, stats) {
 }
 
 static PHP_METHOD(swoole_server, reload) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_bool only_reload_taskworker = false;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -3387,22 +3381,28 @@ static PHP_METHOD(swoole_server, reload) {
     Z_PARAM_BOOL(only_reload_taskworker)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    RETURN_BOOL(serv->reload(only_reload_taskworker));
-}
-
-static PHP_METHOD(swoole_server, heartbeat) {
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
         RETURN_FALSE;
     }
 
+    RETURN_BOOL(serv->reload(only_reload_taskworker));
+}
+
+static PHP_METHOD(swoole_server, heartbeat) {
     zend_bool close_connection = false;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(close_connection)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (serv->heartbeat_check_interval < 1) {
         RETURN_FALSE;
@@ -3415,17 +3415,6 @@ static PHP_METHOD(swoole_server, heartbeat) {
 }
 
 static PHP_METHOD(swoole_server, taskwait) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
-    if (!serv->is_worker()) {
-        php_swoole_fatal_error(E_WARNING, "taskwait method can only be used in the worker process");
-        RETURN_FALSE;
-    }
-
     zval *zdata;
     double timeout = SW_TASKWAIT_TIMEOUT;
     zend_long dst_worker_id = -1;
@@ -3436,6 +3425,17 @@ static PHP_METHOD(swoole_server, taskwait) {
     Z_PARAM_DOUBLE(timeout)
     Z_PARAM_LONG(dst_worker_id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
+
+    if (!serv->is_worker()) {
+        php_swoole_fatal_error(E_WARNING, "taskwait method can only be used in the worker process");
+        RETURN_FALSE;
+    }
 
     if (php_swoole_server_task_check_param(serv, dst_worker_id) < 0) {
         RETURN_FALSE;
@@ -3619,6 +3619,15 @@ static bool php_swoole_server_task_wait_coroutine(
 // Both public methods have one validation and result contract. Only the wait mechanism
 // depends on the calling context; taskCo() also works in non-coroutine workers in 6.3.
 static void php_swoole_server_task_wait_multi(INTERNAL_FUNCTION_PARAMETERS) {
+    zval *ztasks;
+    double timeout = SW_TASKWAIT_TIMEOUT;
+
+    ZEND_PARSE_PARAMETERS_START(1, 2)
+    Z_PARAM_ARRAY(ztasks)
+    Z_PARAM_OPTIONAL
+    Z_PARAM_DOUBLE(timeout)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
@@ -3629,14 +3638,6 @@ static void php_swoole_server_task_wait_multi(INTERNAL_FUNCTION_PARAMETERS) {
             E_WARNING, "%s method can only be used in the worker process", ZSTR_VAL(EX(func)->common.function_name));
         RETURN_FALSE;
     }
-
-    zval *ztasks;
-    double timeout = SW_TASKWAIT_TIMEOUT;
-    ZEND_PARSE_PARAMETERS_START(1, 2)
-    Z_PARAM_ARRAY(ztasks)
-    Z_PARAM_OPTIONAL
-    Z_PARAM_DOUBLE(timeout)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     if (php_swoole_server_task_check_param(serv, -1) < 0) {
         RETURN_FALSE;
@@ -3675,13 +3676,6 @@ static PHP_METHOD(swoole_server, taskCo) {
 }
 
 static PHP_METHOD(swoole_server, task) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-    ServerObject *server_object = server_fetch_object(Z_OBJ_P(ZEND_THIS));
-
     zval *zdata;
     zend_long dst_worker_id = -1;
     zval *zfn = nullptr;
@@ -3692,6 +3686,13 @@ static PHP_METHOD(swoole_server, task) {
     Z_PARAM_LONG(dst_worker_id)
     Z_PARAM_ZVAL(zfn)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
+    ServerObject *server_object = server_fetch_object(Z_OBJ_P(ZEND_THIS));
 
     if (php_swoole_server_task_check_param(serv, dst_worker_id) < 0) {
         RETURN_FALSE;
@@ -3737,12 +3738,6 @@ static PHP_METHOD(swoole_server, command) {
     zval *zdata;
     zend_bool json_decode = true;
 
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     ZEND_PARSE_PARAMETERS_START(4, 5)
     Z_PARAM_STRING(name, l_name)
     Z_PARAM_LONG(process_id)
@@ -3751,6 +3746,12 @@ static PHP_METHOD(swoole_server, command) {
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(json_decode)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (process_id < 0 || process_id > UINT32_MAX) {
         php_swoole_fatal_error(E_WARNING, "invalid process_id[" ZEND_LONG_FMT "]", process_id);
@@ -3821,6 +3822,14 @@ static PHP_METHOD(swoole_server, command) {
 }
 
 static PHP_METHOD(swoole_server, sendMessage) {
+    zval *zmessage;
+    zend_long worker_id = -1;
+
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+    Z_PARAM_ZVAL(zmessage)
+    Z_PARAM_LONG(worker_id)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
@@ -3830,14 +3839,6 @@ static PHP_METHOD(swoole_server, sendMessage) {
         php_swoole_fatal_error(E_WARNING, "onPipeMessage is null, can't use sendMessage");
         RETURN_FALSE;
     }
-
-    zval *zmessage;
-    zend_long worker_id = -1;
-
-    ZEND_PARSE_PARAMETERS_START(2, 2)
-    Z_PARAM_ZVAL(zmessage)
-    Z_PARAM_LONG(worker_id)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     if ((serv->is_worker() || serv->is_task_worker()) && worker_id == swoole_get_worker_id()) {
         php_swoole_fatal_error(E_WARNING, "can't send messages to self");
@@ -3857,6 +3858,12 @@ static PHP_METHOD(swoole_server, sendMessage) {
 }
 
 static PHP_METHOD(swoole_server, finish) {
+    zval *zdata;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_ZVAL(zdata)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
@@ -3869,27 +3876,21 @@ static PHP_METHOD(swoole_server, finish) {
         RETURN_FALSE;
     }
 
+    RETURN_BOOL(php_swoole_server_task_finish(serv, zdata, nullptr));
+}
+
+static PHP_METHOD(swoole_server_task, finish) {
     zval *zdata;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_ZVAL(zdata)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    RETURN_BOOL(php_swoole_server_task_finish(serv, zdata, nullptr));
-}
-
-static PHP_METHOD(swoole_server_task, finish) {
     Server *serv = php_swoole_server_task_get_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
         RETURN_FALSE;
     }
-
-    zval *zdata;
-
-    ZEND_PARSE_PARAMETERS_START(1, 1)
-    Z_PARAM_ZVAL(zdata)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     DataHead *info = php_swoole_server_task_get_info(ZEND_THIS);
     RETURN_BOOL(php_swoole_server_task_finish(serv, zdata, (EventData *) info));
@@ -3929,12 +3930,6 @@ static PHP_METHOD(swoole_server_task, unpack) {
 }
 
 static PHP_METHOD(swoole_server, bind) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd = 0;
     zend_long uid = 0;
 
@@ -3942,6 +3937,12 @@ static PHP_METHOD(swoole_server, bind) {
     Z_PARAM_LONG(fd)
     Z_PARAM_LONG(uid)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (uid > UINT32_MAX || uid < INT32_MIN) {
         php_swoole_fatal_error(E_WARNING, "uid can not be greater than %u or less than %d", UINT32_MAX, INT32_MIN);
@@ -3965,8 +3966,6 @@ static PHP_METHOD(swoole_server, bind) {
 
 #ifdef SW_SOCKETS
 static PHP_METHOD(swoole_server, getSocket) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-
     zend_long port = 0;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -3974,6 +3973,7 @@ static PHP_METHOD(swoole_server, getSocket) {
     Z_PARAM_LONG(port)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     const ListenPort *lp = serv->get_port(port);
     php_socket *socket_object = php_swoole_convert_to_socket(lp->get_fd());
 
@@ -3985,12 +3985,6 @@ static PHP_METHOD(swoole_server, getSocket) {
 #endif
 
 static PHP_METHOD(swoole_server, getClientInfo) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd;
     zend_long reactor_id = -1;
     zend_bool ignore_error = false;
@@ -4001,6 +3995,12 @@ static PHP_METHOD(swoole_server, getClientInfo) {
     Z_PARAM_LONG(reactor_id)
     Z_PARAM_BOOL(ignore_error)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     ClientInfoSnapshot info;
     if (!serv->get_client_info(fd, info)) {
@@ -4045,12 +4045,6 @@ static PHP_METHOD(swoole_server, getClientInfo) {
 }
 
 static PHP_METHOD(swoole_server, getClientList) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long start_session_id = 0;
     zend_long find_count = 10;
 
@@ -4059,6 +4053,12 @@ static PHP_METHOD(swoole_server, getClientList) {
     Z_PARAM_LONG(start_session_id)
     Z_PARAM_LONG(find_count)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     // exceeded the maximum number of searches
     if (find_count > SW_MAX_FIND_COUNT) {
@@ -4078,12 +4078,6 @@ static PHP_METHOD(swoole_server, getClientList) {
 }
 
 static PHP_METHOD(swoole_server, sendwait) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd;
     char *data;
     size_t length;
@@ -4092,6 +4086,12 @@ static PHP_METHOD(swoole_server, sendwait) {
     Z_PARAM_LONG(fd)
     Z_PARAM_STRING(data, length)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (length == 0) {
         php_swoole_error_ex(E_WARNING, SW_ERROR_NO_PAYLOAD, "the data sent must not be empty");
@@ -4114,17 +4114,17 @@ static PHP_METHOD(swoole_server, sendwait) {
 }
 
 static PHP_METHOD(swoole_server, exists) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long session_id;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(session_id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     Connection *conn = serv->get_connection_verify(session_id);
     if (!conn) {
@@ -4137,12 +4137,6 @@ static PHP_METHOD(swoole_server, exists) {
 }
 
 static PHP_METHOD(swoole_server, protect) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long session_id;
     zend_bool value = true;
 
@@ -4151,6 +4145,12 @@ static PHP_METHOD(swoole_server, protect) {
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(value)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     Connection *conn = serv->get_connection_verify(session_id);
     if (!conn) {
@@ -4175,18 +4175,18 @@ static PHP_METHOD(swoole_server, getWorkerId) {
 }
 
 static PHP_METHOD(swoole_server, getWorkerStatus) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long worker_id = -1;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(worker_id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     worker_id = worker_id < 0 ? swoole_get_worker_id() : worker_id;
     Worker *worker = serv->get_worker(worker_id);
@@ -4198,7 +4198,6 @@ static PHP_METHOD(swoole_server, getWorkerStatus) {
 }
 
 static PHP_METHOD(swoole_server, getWorkerPid) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     zend_long worker_id = -1;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -4206,6 +4205,7 @@ static PHP_METHOD(swoole_server, getWorkerPid) {
     Z_PARAM_LONG(worker_id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     worker_id = worker_id < 0 ? swoole_get_worker_id() : worker_id;
     Worker *worker = serv->get_worker(worker_id);
     if (!worker) {
@@ -4230,18 +4230,18 @@ static PHP_METHOD(swoole_server, shutdown) {
 }
 
 static PHP_METHOD(swoole_server, stop) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long worker_id = -1;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(worker_id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     RETURN_BOOL(serv->kill_worker(worker_id));
 }
@@ -4307,14 +4307,15 @@ static PHP_METHOD(swoole_connection_iterator, count) {
 }
 
 static PHP_METHOD(swoole_connection_iterator, offsetExists) {
-    ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
-    zval *zserv = php_swoole_server_zval_ptr(iterator->serv);
     zval *zfd;
     zval retval;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_ZVAL(zfd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
+    zval *zserv = php_swoole_server_zval_ptr(iterator->serv);
 
     zend::object_call(zserv, known_strings.Exists, &retval, zfd);
     RETVAL_BOOL(ZVAL_IS_TRUE(&retval));
@@ -4322,14 +4323,15 @@ static PHP_METHOD(swoole_connection_iterator, offsetExists) {
 }
 
 static PHP_METHOD(swoole_connection_iterator, offsetGet) {
-    ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
-    zval *zserv = php_swoole_server_zval_ptr(iterator->serv);
     zval *zfd;
     zval retval;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_ZVAL(zfd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
+    zval *zserv = php_swoole_server_zval_ptr(iterator->serv);
 
     zend::object_call(zserv, known_strings.GetClientInfo, &retval, zfd);
     RETVAL_ZVAL(&retval, 0, 0);

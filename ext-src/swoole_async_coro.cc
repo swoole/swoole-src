@@ -78,18 +78,18 @@ void php_swoole_set_aio_option(const HashTable *vht) try {
 }
 
 PHP_FUNCTION(swoole_async_set) try {
-    SW_MUST_BE_MAIN_THREAD();
-    if (sw_reactor()) {
-        php_swoole_throw_setting_exception("eventLoop has already been created. unable to change settings");
-        RETURN_THROWS();
-    }
-
     zval *zset = nullptr;
     zval *ztmp;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_ARRAY(zset)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    SW_MUST_BE_MAIN_THREAD();
+    if (sw_reactor()) {
+        php_swoole_throw_setting_exception("eventLoop has already been created. unable to change settings");
+        RETURN_THROWS();
+    }
 
     HashTable *vht = Z_ARRVAL_P(zset);
 
@@ -133,8 +133,6 @@ PHP_FUNCTION(swoole_async_set) try {
 }
 
 PHP_FUNCTION(swoole_async_dns_lookup_coro) {
-    Coroutine::get_current_safe();
-
     zval *domain;
     zend_long type = AF_INET;
     double timeout = swoole::network::Socket::default_dns_timeout;
@@ -145,6 +143,8 @@ PHP_FUNCTION(swoole_async_dns_lookup_coro) {
     Z_PARAM_DOUBLE(timeout)
     Z_PARAM_LONG(type)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Coroutine::get_current_safe();
 
     if (Z_TYPE_P(domain) != IS_STRING) {
         php_swoole_fatal_error(E_WARNING, "invalid domain name");

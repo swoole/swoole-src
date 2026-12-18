@@ -474,7 +474,6 @@ static PHP_METHOD(swoole_process, kill) {
 }
 
 static PHP_METHOD(swoole_process, signal) {
-    SW_MUST_BE_MAIN_THREAD();
     zend_long signo = 0;
     zval *zcallback = nullptr;
     zend::Callable *fci_cache = nullptr;
@@ -484,6 +483,8 @@ static PHP_METHOD(swoole_process, signal) {
     Z_PARAM_OPTIONAL
     Z_PARAM_ZVAL_EX(zcallback, 1, 0)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    SW_MUST_BE_MAIN_THREAD();
 
     if (!SWOOLE_G(cli)) {
         php_swoole_fatal_error(E_ERROR, "%s::signal can only be used in CLI mode", SW_Z_OBJCE_NAME_VAL_P(ZEND_THIS));

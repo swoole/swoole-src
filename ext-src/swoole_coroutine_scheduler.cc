@@ -252,13 +252,6 @@ static void scheduler_add_task(SchedulerObject *s, SchedulerTask *task) {
 }
 
 static PHP_METHOD(swoole_coroutine_scheduler, add) {
-    SchedulerObject *s = scheduler_get_object(Z_OBJ_P(ZEND_THIS));
-    if (s->started) {
-        php_swoole_fatal_error(
-            E_WARNING, "scheduler is running, unable to execute %s->add", SW_Z_OBJCE_NAME_VAL_P(ZEND_THIS));
-        return;
-    }
-
     zend_fcall_info fci;
     zend_fcall_info_cache fci_cache;
 
@@ -266,6 +259,13 @@ static PHP_METHOD(swoole_coroutine_scheduler, add) {
     Z_PARAM_FUNC(fci, fci_cache)
     Z_PARAM_VARIADIC('*', fci.params, fci.param_count)
     ZEND_PARSE_PARAMETERS_END_EX(return);
+
+    SchedulerObject *s = scheduler_get_object(Z_OBJ_P(ZEND_THIS));
+    if (s->started) {
+        php_swoole_fatal_error(
+            E_WARNING, "scheduler is running, unable to execute %s->add", SW_Z_OBJCE_NAME_VAL_P(ZEND_THIS));
+        return;
+    }
 
     auto *task = static_cast<SchedulerTask *>(ecalloc(1, sizeof(SchedulerTask)));
     task->fci = fci;
@@ -275,13 +275,6 @@ static PHP_METHOD(swoole_coroutine_scheduler, add) {
 }
 
 static PHP_METHOD(swoole_coroutine_scheduler, parallel) {
-    SchedulerObject *s = scheduler_get_object(Z_OBJ_P(ZEND_THIS));
-    if (s->started) {
-        php_swoole_fatal_error(
-            E_WARNING, "scheduler is running, unable to execute %s->parallel", SW_Z_OBJCE_NAME_VAL_P(ZEND_THIS));
-        return;
-    }
-
     zend_long count;
     zend_fcall_info fci;
     zend_fcall_info_cache fci_cache;
@@ -291,6 +284,13 @@ static PHP_METHOD(swoole_coroutine_scheduler, parallel) {
     Z_PARAM_FUNC(fci, fci_cache)
     Z_PARAM_VARIADIC('*', fci.params, fci.param_count)
     ZEND_PARSE_PARAMETERS_END_EX(return);
+
+    SchedulerObject *s = scheduler_get_object(Z_OBJ_P(ZEND_THIS));
+    if (s->started) {
+        php_swoole_fatal_error(
+            E_WARNING, "scheduler is running, unable to execute %s->parallel", SW_Z_OBJCE_NAME_VAL_P(ZEND_THIS));
+        return;
+    }
 
     if (count <= 0) {
         zend_argument_value_error(1, "must be greater than 0");

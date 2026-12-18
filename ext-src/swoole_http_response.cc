@@ -820,17 +820,17 @@ static PHP_METHOD(swoole_http_response, isWritable) {
 }
 
 static PHP_METHOD(swoole_http_response, end) {
-    HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        RETURN_FALSE;
-    }
-
     zend_string *sdata = nullptr;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_STR_OR_NULL(sdata)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        RETURN_FALSE;
+    }
 
     if (ctx->onAfterResponse) {
         ctx->onAfterResponse(ctx);
@@ -1211,16 +1211,6 @@ static PHP_METHOD(swoole_http_response, sendHttp2File) {
 }
 
 static PHP_METHOD(swoole_http_response, sendfile) {
-    HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        RETURN_FALSE;
-    }
-
-    if (ctx->send_chunked) {
-        php_swoole_fatal_error(E_WARNING, "can't use sendfile when HTTP chunk is enabled");
-        RETURN_FALSE;
-    }
-
     zend_string *file = nullptr;
     zend_object *descriptor = nullptr;
     zend_long offset = 0;
@@ -1234,6 +1224,16 @@ static PHP_METHOD(swoole_http_response, sendfile) {
     Z_PARAM_LONG(length)
     Z_PARAM_BOOL(delete_file)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        RETURN_FALSE;
+    }
+
+    if (ctx->send_chunked) {
+        php_swoole_fatal_error(E_WARNING, "can't use sendfile when HTTP chunk is enabled");
+        RETURN_FALSE;
+    }
 
     if (descriptor) {
         if (ZEND_NUM_ARGS() > 1) {
@@ -1403,16 +1403,6 @@ static PHP_METHOD(swoole_http_response, status) {
 }
 
 static PHP_METHOD(swoole_http_response, disconnect) {
-    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        swoole_set_last_error(SW_ERROR_SESSION_CLOSED);
-        RETURN_FALSE;
-    }
-    if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
-        php_swoole_fatal_error(E_WARNING, "fd[%" PRId64 "] is not a websocket conncetion", ctx->fd);
-        RETURN_FALSE;
-    }
-
     zend_long code = WebSocket::CLOSE_NORMAL;
     zend_string *reason = zend_empty_string;
     zend_long flags = WebSocket::FLAG_FIN;
@@ -1422,6 +1412,16 @@ static PHP_METHOD(swoole_http_response, disconnect) {
     Z_PARAM_LONG(code)
     Z_PARAM_STR(reason)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        swoole_set_last_error(SW_ERROR_SESSION_CLOSED);
+        RETURN_FALSE;
+    }
+    if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
+        php_swoole_fatal_error(E_WARNING, "fd[%ld] is not a websocket conncetion", ctx->fd);
+        RETURN_FALSE;
+    }
 
     String *http_buffer = ctx->get_write_buffer();
 
@@ -1495,17 +1495,17 @@ static PHP_METHOD(swoole_http_response, trailer) {
 }
 
 static PHP_METHOD(swoole_http_response, ping) {
-    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        RETURN_FALSE;
-    }
-
     zend_string *zdata = zend_empty_string;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_STR(zdata)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        RETURN_FALSE;
+    }
 
     if (ctx->http2) {
         RETURN_BOOL(swoole_http2_server_ping(ctx));
@@ -1525,15 +1525,6 @@ static PHP_METHOD(swoole_http_response, ping) {
 }
 
 static PHP_METHOD(swoole_http_response, goaway) {
-    HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        RETURN_FALSE;
-    }
-    if (UNEXPECTED(!ctx->http2)) {
-        php_swoole_fatal_error(E_WARNING, "fd[%" PRId64 "] is not a HTTP2 conncetion", ctx->fd);
-        RETURN_FALSE;
-    }
-
     zend_long error_code = SW_HTTP2_ERROR_NO_ERROR;
     zend_string *debug_data = nullptr;
 
@@ -1542,6 +1533,15 @@ static PHP_METHOD(swoole_http_response, goaway) {
     Z_PARAM_LONG(error_code)
     Z_PARAM_STR_OR_NULL(debug_data)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        RETURN_FALSE;
+    }
+    if (UNEXPECTED(!ctx->http2)) {
+        php_swoole_fatal_error(E_WARNING, "fd[%ld] is not a HTTP2 conncetion", ctx->fd);
+        RETURN_FALSE;
+    }
 
     RETURN_BOOL(swoole_http2_server_goaway(ctx, error_code, debug_data));
 }
@@ -1559,16 +1559,6 @@ static PHP_METHOD(swoole_http_response, upgrade) {
 }
 
 static PHP_METHOD(swoole_http_response, push) {
-    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        swoole_set_last_error(SW_ERROR_SESSION_CLOSED);
-        RETURN_FALSE;
-    }
-    if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
-        php_swoole_fatal_error(E_WARNING, "fd[%" PRId64 "] is not a websocket conncetion", ctx->fd);
-        RETURN_FALSE;
-    }
-
     zval *zdata;
     zend_long opcode = WebSocket::OPCODE_TEXT;
     zval *zflags = nullptr;
@@ -1580,6 +1570,16 @@ static PHP_METHOD(swoole_http_response, push) {
     Z_PARAM_LONG(opcode)
     Z_PARAM_ZVAL_EX(zflags, 1, 0)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        swoole_set_last_error(SW_ERROR_SESSION_CLOSED);
+        RETURN_FALSE;
+    }
+    if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
+        php_swoole_fatal_error(E_WARNING, "fd[%ld] is not a websocket conncetion", ctx->fd);
+        RETURN_FALSE;
+    }
 
     if (zflags != nullptr) {
         flags = zval_get_long(zflags);
@@ -1805,6 +1805,13 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
 }
 
 static PHP_METHOD(swoole_http_response, recv) {
+    double timeout = 0;
+
+    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
+    Z_PARAM_OPTIONAL
+    Z_PARAM_DOUBLE(timeout)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
     if (UNEXPECTED(!ctx)) {
         swoole_set_last_error(SW_ERROR_SESSION_CLOSED);
@@ -1814,13 +1821,6 @@ static PHP_METHOD(swoole_http_response, recv) {
         php_swoole_fatal_error(E_WARNING, "fd[%" PRId64 "] is not a websocket conncetion", ctx->fd);
         RETURN_FALSE;
     }
-
-    double timeout = 0;
-
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
-    Z_PARAM_OPTIONAL
-    Z_PARAM_DOUBLE(timeout)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     WebSocket::recv_frame(ctx->websocket_settings,
                           ctx->websocket_compression,
