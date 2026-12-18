@@ -351,6 +351,39 @@ TEST_F(ConnectionState, small_stream_writes_flush_in_order_before_close) {
     EXPECT_EQ(received, expected);
 }
 
+TEST_F(ConnectionState, direct_send_only_queues_the_unsent_suffix) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    auto *socket = conn->socket;
+    ASSERT_TRUE(socket->direct_send);
+    ASSERT_TRUE(socket->set_nonblock());
+    ASSERT_TRUE(socket->set_send_buffer_size(4096));
+    ASSERT_TRUE(peers.back()->set_recv_buffer_size(4096));
+
+    std::string payload(1024 * 1024, '\0');
+    for (size_t i = 0; i < payload.size(); ++i) {
+        payload[i] = static_cast<char>(i % 251);
+    }
+    ASSERT_EQ(send(conn, payload.data(), payload.size()), SW_OK);
+    auto *buffer = socket->out_buffer;
+    ASSERT_NE(buffer, nullptr);
+    ASSERT_GT(buffer->length(), 0u);
+    ASSERT_LT(buffer->length(), payload.size());
+    EXPECT_EQ(conn->send_queued_bytes, buffer->length());
+    EXPECT_TRUE(socket->isset_writable_event());
+
+    size_t offset = payload.size() - buffer->length();
+    while (!buffer->empty()) {
+        const auto *chunk = buffer->front();
+        ASSERT_EQ(chunk->type, BufferChunk::TYPE_DATA);
+        ASSERT_LE(offset + chunk->length, payload.size());
+        ASSERT_EQ(memcmp(chunk->value.str, payload.data() + offset, chunk->length), 0);
+        offset += chunk->length;
+        buffer->pop();
+    }
+    EXPECT_EQ(offset, payload.size());
+}
+
 TEST_F(ConnectionState, short_writes_publish_remaining_send_queue) {
     auto *conn = connect();
     ASSERT_NE(conn, nullptr);

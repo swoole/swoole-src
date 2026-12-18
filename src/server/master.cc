@@ -1849,6 +1849,29 @@ void Server::discard_sendfile(DataHead *info, const char *data) {
     }
 }
 
+// On a short write, leave only the unsent suffix for the output queue.
+bool Server::try_direct_send(Connection *conn, const char *&data, uint32_t &length) {
+    auto *socket = conn->socket;
+    if (!socket->direct_send) {
+        return false;
+    }
+    while (true) {
+        const auto sent = socket->send(data, length, 0);
+        if (sent == length) {
+            conn->last_send_time = microtime();
+            return true;
+        }
+        if (sent > 0) {
+            data += sent;
+            length -= sent;
+            return false;
+        }
+        if (errno != EINTR) {
+            return false;
+        }
+    }
+}
+
 /**
  * Owning reactor only: PROCESS master reactor, BASE worker reactor, or THREAD event-worker reactor.
  * Worker processes submit commands through the factory/IPC instead of touching sockets here.
@@ -1966,33 +1989,11 @@ int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *fil
             reactor->close(reactor, _socket);
             return SW_OK;
         }
-        // Direct send
-        if (_send->info.type != SW_SERVER_EVENT_SEND_FILE) {
-            if (!_socket->direct_send) {
-                goto _buffer_send;
-            }
-
-        _direct_send:
-            ssize_t n = _socket->send(_send_data, _send_length, 0);
-            if (n == _send_length) {
-                conn->last_send_time = microtime();
-                return SW_OK;
-            } else if (n > 0) {
-                _send_data += n;
-                _send_length -= n;
-                goto _buffer_send;
-            } else if (errno == EINTR) {
-                goto _direct_send;
-            } else {
-                goto _buffer_send;
-            }
+        if (_send->info.type != SW_SERVER_EVENT_SEND_FILE && try_direct_send(conn, _send_data, _send_length)) {
+            return SW_OK;
         }
-        // buffer send
-        else {
-        _buffer_send:
-            if (!_socket->out_buffer) {
-                _socket->out_buffer = new Buffer(SW_SEND_BUFFER_SIZE);
-            }
+        if (!_socket->out_buffer) {
+            _socket->out_buffer = new Buffer(SW_SEND_BUFFER_SIZE);
         }
     }
 

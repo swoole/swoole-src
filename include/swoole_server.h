@@ -2374,6 +2374,7 @@ class Server {
     };
     ConnectionBounds get_connection_bounds() const;
     int prepare_feedback(DataHead &info) const;
+    static bool try_direct_send(Connection *conn, const char *&data, uint32_t &length);
 
     bool claim_connect_callback(SessionId session_id) const;
     struct CloseClaim;
