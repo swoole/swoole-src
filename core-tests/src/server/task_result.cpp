@@ -33,7 +33,7 @@ class TaskResult : public testing::Test {
     std::vector<EventData> received;
     uint32_t saved_buffer_size = 0;
     // The endpoint lives in this test's private directory; no real process is signalled.
-    const pid_t owner = 1;
+    static constexpr pid_t owner = 1;
 
     void SetUp() override {
         saved_reactor = SwooleTG.reactor;
@@ -90,7 +90,7 @@ class TaskResult : public testing::Test {
         SwooleG.server = saved_server;
     }
 
-    EventData result(TaskId id, uint16_t flags = SW_TASK_CALLBACK, pid_t pid = 1) {
+    EventData result(TaskId id, uint16_t flags = SW_TASK_CALLBACK, pid_t pid = owner) {
         EventData message{};
         message.info.type = SW_SERVER_EVENT_FINISH;
         message.info.fd = id;
@@ -119,13 +119,13 @@ class TaskResult : public testing::Test {
         return message;
     }
 
-    network::Socket *listen_as_owner() {
+    network::Socket *listen_as_owner(pid_t pid = owner) {
         auto *socket = make_socket(SW_SOCK_UNIX_DGRAM, SW_FD_TASK_RESULT, SW_SOCK_NONBLOCK | SW_SOCK_CLOEXEC);
         if (!socket) {
             return nullptr;
         }
         peers.push_back(socket);
-        if (!socket->set_buffer_size(2048) || socket->bind(server->get_task_result_socket_path(owner)) < 0) {
+        if (!socket->set_buffer_size(2048) || socket->bind(server->get_task_result_socket_path(pid)) < 0) {
             return nullptr;
         }
         return socket;
@@ -170,7 +170,7 @@ class TaskResult : public testing::Test {
         return count;
     }
 
-    std::vector<TaskId> drain(network::Socket *peer) {
+    std::vector<TaskId> drain(network::Socket *peer, pid_t pid = owner) {
         std::vector<TaskId> ids;
         for (size_t round = 0; round < 512; round++) {
             EventData message{};
@@ -178,7 +178,7 @@ class TaskResult : public testing::Test {
             while ((n = peer->recv(&message, sizeof(message), 0)) >= 0) {
                 EXPECT_EQ(n, static_cast<ssize_t>(message.size()));
                 EXPECT_EQ(message.info.type, SW_SERVER_EVENT_FINISH);
-                EXPECT_EQ(message.info.task_source_pid, static_cast<uint32_t>(owner));
+                EXPECT_EQ(message.info.task_source_pid, static_cast<uint32_t>(pid));
                 ids.push_back(message.info.fd);
                 if (!(message.info.ext_flags & SW_TASK_TMPFILE)) {
                     EXPECT_EQ(std::string(message.data, message.info.len),
@@ -405,6 +405,32 @@ TEST_F(TaskResult, forwarding_preserves_payload_and_reuses_the_original_expiry) 
     EXPECT_EQ(sw_timer()->count(), 0u);
     reactor->execute_end_callbacks();
     EXPECT_TRUE(reactor->if_exit());
+}
+
+TEST_F(TaskResult, expiring_one_forwarder_keeps_the_other_owners_socket_and_deadline) {
+    const pid_t other_owner = getpid() + 1;
+    auto *first = listen_as_owner();
+    auto *second = listen_as_owner(other_owner);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    auto message = result(1);
+    server->finish_task(&message);
+    auto *first_expiry = expiry();
+    ASSERT_NE(first_expiry, nullptr);
+    message = result(2, SW_TASK_COROUTINE, other_owner);
+    server->finish_task(&message);
+    ASSERT_EQ(expiry_count(), 2u);
+
+    expire_now(first_expiry);
+    auto *remaining = expiry();
+    ASSERT_NE(remaining, nullptr);
+    const auto deadline = remaining->exec_msec;
+    message = result(3, SW_TASK_CALLBACK, other_owner);
+    server->finish_task(&message);
+    ASSERT_EQ(expiry(), remaining);
+    EXPECT_EQ(remaining->exec_msec, deadline);
+    EXPECT_EQ(drain(first), (std::vector<TaskId>{1}));
+    EXPECT_EQ(drain(second, other_owner), (std::vector<TaskId>{2, 3}));
 }
 
 TEST_F(TaskResult, backpressure_preserves_fifo_and_blocks_exit_without_write_interest) {

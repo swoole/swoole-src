@@ -30,37 +30,34 @@ using network::Socket;
 struct Server::TaskResultChannel {
     Server *server;
     Socket *receiver = nullptr;
+
+    static void cancel_timer(TimerNode *&timer) {
+        if (timer) {
+            if (swoole_timer_is_available()) {
+                swoole_timer_del(timer);
+            }
+            timer = nullptr;
+        }
+    }
+
     struct Forwarder {
         Socket *socket;
         TimerNode *expiry_timer = nullptr;
         std::deque<std::string> messages;
 
-        void cancel_expiry_timer() {
-            if (expiry_timer) {
-                if (swoole_timer_is_available()) {
-                    swoole_timer_del(expiry_timer);
-                }
-                expiry_timer = nullptr;
-            }
+        Forwarder(Socket *socket, uint32_t pid) : socket(socket) {
+            socket->object = reinterpret_cast<void *>(static_cast<uintptr_t>(pid));
         }
 
         ~Forwarder() {
-            cancel_expiry_timer();
+            cancel_timer(expiry_timer);
             socket->free();
         }
     };
-    std::unordered_map<uint32_t, std::unique_ptr<Forwarder>> forwarders;
+    using ForwarderMap = std::unordered_map<uint32_t, std::unique_ptr<Forwarder>>;
+    ForwarderMap forwarders;
     size_t queued_bytes = 0;
     TimerNode *retry_timer = nullptr;
-
-    void cancel_retry() {
-        if (retry_timer) {
-            if (swoole_timer_is_available()) {
-                swoole_timer_del(retry_timer);
-            }
-            retry_timer = nullptr;
-        }
-    }
 
     void schedule_retry() {
         if (retry_timer) {
@@ -74,7 +71,7 @@ struct Server::TaskResultChannel {
                 flush(pid);
             }
             if (queued_bytes == 0 && retry_timer == node) {
-                cancel_retry();
+                cancel_timer(retry_timer);
             }
         });
         if (!retry_timer) {
@@ -100,7 +97,7 @@ struct Server::TaskResultChannel {
         }
         forwarder.messages.clear();
         if (queued_bytes == 0) {
-            cancel_retry();
+            cancel_timer(retry_timer);
         }
     }
 
@@ -166,7 +163,7 @@ struct Server::TaskResultChannel {
     }
 
     void close() {
-        cancel_retry();
+        cancel_timer(retry_timer);
         for (auto &entry : forwarders) {
             discard_queue(*entry.second);
         }
@@ -189,7 +186,7 @@ struct Server::TaskResultChannel {
         // Housekeeping must not keep a draining worker alive. Its existing exit
         // budget already bounds any queued forwards after these timers are gone.
         for (auto &entry : forwarders) {
-            entry.second->cancel_expiry_timer();
+            cancel_timer(entry.second->expiry_timer);
         }
         if (receiver) {
             return true;
@@ -238,45 +235,53 @@ struct Server::TaskResultChannel {
             sw_reactor()->remove_write_event(forwarder.socket);
         }
         if (queued_bytes == 0) {
-            cancel_retry();
+            cancel_timer(retry_timer);
         }
     }
 
-    void forward(EventData *result) {
+    ForwarderMap::iterator prepare_forwarder(const EventData *result) {
         const uint32_t pid = result->info.task_source_pid;
         auto iter = forwarders.find(pid);
+        if (iter != forwarders.end()) {
+            return iter;
+        }
+
+        auto *socket = make_socket(SW_SOCK_UNIX_DGRAM, SW_FD_TASK_RESULT, SW_SOCK_NONBLOCK | SW_SOCK_CLOEXEC);
+        if (!socket) {
+            discard(result);
+            return forwarders.end();
+        }
+        auto forwarder = std::make_unique<Forwarder>(socket, pid);
+        const auto address = server->get_task_result_socket_path(pid);
+        if (!socket->set_buffer_size(SW_IPC_MAX_SIZE * 2) || socket->connect(address, 0) < 0) {
+            // The owner has already exited; never run its callback in this process.
+            discard(result);
+            return forwarders.end();
+        }
+
+        const auto delay = std::max<int64_t>(SW_TIMER_MIN_MS, sec2msec(server->max_wait_time) * 2);
+        forwarder->expiry_timer = swoole_timer_add(delay, false, [this, pid](Timer *, TimerNode *node) {
+            auto iter = forwarders.find(pid);
+            if (iter == forwarders.end() || iter->second->expiry_timer != node) {
+                return;
+            }
+            // The timer owns the executing node; the forwarder must not delete it.
+            iter->second->expiry_timer = nullptr;
+            discard_queue(*iter->second);
+            forwarders.erase(iter);
+        });
+        if (!forwarder->expiry_timer) {
+            swoole_warning("failed to schedule task result socket expiration");
+            discard(result);
+            return forwarders.end();
+        }
+        return forwarders.emplace(pid, std::move(forwarder)).first;
+    }
+
+    void forward(EventData *result) {
+        auto iter = prepare_forwarder(result);
         if (iter == forwarders.end()) {
-            auto *socket = make_socket(SW_SOCK_UNIX_DGRAM, SW_FD_TASK_RESULT, SW_SOCK_NONBLOCK | SW_SOCK_CLOEXEC);
-            if (!socket) {
-                discard(result);
-                return;
-            }
-            auto forwarder = std::make_unique<Forwarder>();
-            forwarder->socket = socket;
-            socket->object = reinterpret_cast<void *>(static_cast<uintptr_t>(pid));
-            const auto address = server->get_task_result_socket_path(pid);
-            if (!socket->set_buffer_size(SW_IPC_MAX_SIZE * 2) || socket->connect(address, 0) < 0) {
-                // The owner has already exited; never run its callback in this process.
-                discard(result);
-                return;
-            }
-            const auto delay = std::max<int64_t>(SW_TIMER_MIN_MS, sec2msec(server->max_wait_time) * 2);
-            forwarder->expiry_timer = swoole_timer_add(delay, false, [this, pid](Timer *, TimerNode *node) {
-                auto iter = forwarders.find(pid);
-                if (iter == forwarders.end() || iter->second->expiry_timer != node) {
-                    return;
-                }
-                // The timer owns the executing node; the forwarder must not delete it.
-                iter->second->expiry_timer = nullptr;
-                discard_queue(*iter->second);
-                forwarders.erase(iter);
-            });
-            if (!forwarder->expiry_timer) {
-                swoole_warning("failed to schedule task result socket expiration");
-                discard(result);
-                return;
-            }
-            iter = forwarders.emplace(pid, std::move(forwarder)).first;
+            return;
         }
         auto &forwarder = *iter->second;
         if (forwarder.messages.empty()) {
@@ -285,7 +290,7 @@ struct Server::TaskResultChannel {
                 return;
             }
             if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != ENOBUFS)) {
-                swoole_sys_warning("forward task result to worker[%u] failed", pid);
+                swoole_sys_warning("forward task result to worker[%u] failed", iter->first);
                 discard(result);
                 forwarders.erase(iter);
                 return;
