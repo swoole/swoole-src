@@ -46,10 +46,7 @@ TimerCallback Server::get_timeout_callback(ListenPort *port, Reactor *reactor, C
             return;
         }
         do {
-            sw_spinlock(&conn->lock);
-            ON_SCOPE_EXIT {
-                sw_spinlock_release(&conn->lock);
-            };
+            ConnectionLock slot(conn);
             if (!conn->is_current_session(session_id) || conn->protect) {
                 return;
             }
@@ -1485,40 +1482,38 @@ void Server::destroy() {
     SwooleG.server = nullptr;
 }
 
-/**
- * Worker-side control API (event/task worker processes, or THREAD workers).
- * Capture the caller's session id and reactor route under the slot lock, then release it before
- * IPC or owner-side execution. Never rebuild the target session id from a possibly reused conn.
- * The owning reactor validates the command again before changing readiness.
- */
-bool Server::feedback(SessionId session_id, enum ServerEventType event) {
-    Connection *conn = get_connection_verify(session_id);
+// Keep the caller's session id even if the slot was reused between lookup and locking.
+int Server::prepare_feedback(DataHead &info) const {
+    auto *conn = get_connection_verify(info.fd);
     if (!conn) {
-        swoole_set_last_error(SW_ERROR_SESSION_NOT_EXIST);
-        return false;
+        return SW_ERROR_SESSION_NOT_EXIST;
     }
-    SendData _send{};
-    _send.info.type = event;
-    _send.info.fd = session_id;
-    sw_spinlock(&conn->lock);
-    if (!conn->is_current_session(session_id) || !conn->is_ssl_ready()) {
-        sw_spinlock_release(&conn->lock);
-        swoole_set_last_error(SW_ERROR_SESSION_NOT_EXIST);
-        return false;
+    ConnectionLock slot(conn);
+    if (!conn->is_current_session(info.fd) || !conn->is_ssl_ready()) {
+        return SW_ERROR_SESSION_NOT_EXIST;
     }
     if (conn->is_close_requested()) {
-        sw_spinlock_release(&conn->lock);
-        swoole_set_last_error(SW_ERROR_SESSION_CLOSING);
+        return SW_ERROR_SESSION_CLOSING;
+    }
+    info.reactor_id = conn->reactor_id;
+    return SW_OK;
+}
+
+// Workers release the slot before IPC or local dispatch. The owner validates the session again.
+bool Server::feedback(SessionId session_id, ServerEventType event) {
+    SendData data{};
+    data.info.type = event;
+    data.info.fd = session_id;
+    const int error = prepare_feedback(data.info);
+    if (error != SW_OK) {
+        swoole_set_last_error(error);
         return false;
     }
-    _send.info.reactor_id = conn->reactor_id;
-    sw_spinlock_release(&conn->lock);
 
     if (is_process_mode()) {
-        return send_to_reactor_thread(reinterpret_cast<EventData *>(&_send.info), sizeof(_send.info), session_id) > 0;
-    } else {
-        return send_to_connection(&_send) == SW_OK;
+        return send_to_reactor_thread(reinterpret_cast<EventData *>(&data.info), sizeof(data.info), session_id) > 0;
     }
+    return send_to_connection(&data) == SW_OK;
 }
 
 bool Server::command(WorkerId process_id,
@@ -2537,13 +2532,14 @@ void Server::foreach_connection(const std::function<void(Connection *)> &callbac
     const auto bounds = get_connection_bounds();
     for (int fd = bounds.min_fd; fd <= bounds.max_fd; fd++) {
         Connection *conn = get_connection(fd);
-        bool active;
         if (!conn) {
             continue;
         }
-        sw_spinlock(&conn->lock);
-        active = is_valid_connection(conn);
-        sw_spinlock_release(&conn->lock);
+        bool active;
+        do {
+            ConnectionLock slot(conn);
+            active = is_valid_connection(conn);
+        } while (0);
         // This is a candidate snapshot, not a pin. Cross-role callbacks must validate the
         // generation under the slot lock; only an owner-reactor callback may dereference Socket.
         if (active) {
@@ -2599,10 +2595,7 @@ void Server::foreach_idle_connection(double now, const std::function<bool(Sessio
         SessionId session_id = 0;
         ReactorId owner = 0;
         do {
-            sw_spinlock(&conn->lock);
-            ON_SCOPE_EXIT {
-                sw_spinlock_release(&conn->lock);
-            };
+            ConnectionLock slot(conn);
             if (conn->active && !is_healthy_connection(now, conn)) {
                 session_id = conn->session_id;
                 owner = conn->reactor_id;
@@ -2635,10 +2628,7 @@ void Server::close_idle_connection(Reactor *reactor, SessionId session_id) const
         return;
     }
     do {
-        sw_spinlock(&conn->lock);
-        ON_SCOPE_EXIT {
-            sw_spinlock_release(&conn->lock);
-        };
+        ConnectionLock slot(conn);
         if (!conn->is_current_session(session_id) || conn->reactor_id != reactor->id ||
             is_healthy_connection(microtime(), conn)) {
             return;
@@ -2653,16 +2643,17 @@ std::vector<SessionId> Server::heartbeat(bool close_connection) const {
     double now = microtime();
 
     foreach_connection([this, now, close_connection, &expired_sessions](Connection *conn) {
-        sw_spinlock(&conn->lock);
-        const SessionId session_id = conn->session_id;
-        if (!conn->is_current_session(session_id) || is_healthy_connection(now, conn)) {
-            sw_spinlock_release(&conn->lock);
-            return;
-        }
-        if (close_connection) {
-            conn->begin_close(ConnectionCloseReason::IDLE_TIMEOUT);
-        }
-        sw_spinlock_release(&conn->lock);
+        SessionId session_id;
+        do {
+            ConnectionLock slot(conn);
+            session_id = conn->session_id;
+            if (!conn->is_current_session(session_id) || is_healthy_connection(now, conn)) {
+                return;
+            }
+            if (close_connection) {
+                conn->begin_close(ConnectionCloseReason::IDLE_TIMEOUT);
+            }
+        } while (0);
         if (close_connection) {
             factory_->end(session_id, CLOSE_ACTIVELY | CLOSE_ABORT);
         }
@@ -2704,9 +2695,10 @@ bool Server::store_ssl_client_cert(Connection *conn, const String &certificate) 
     if (file.write_all(certificate.str, certificate.length) != certificate.length) {
         return false;
     }
-    sw_spinlock(&conn->lock);
-    conn->has_ssl_client_cert = true;
-    sw_spinlock_release(&conn->lock);
+    do {
+        ConnectionLock slot(conn);
+        conn->has_ssl_client_cert = true;
+    } while (0);
     published = true;
     return true;
 }
@@ -2719,11 +2711,8 @@ bool Server::get_client_info(SessionId session_id, ClientInfoSnapshot &snapshot)
         return false;
     }
     File certificate(-1);
-    {
-        sw_spinlock(&conn->lock);
-        ON_SCOPE_EXIT {
-            sw_spinlock_release(&conn->lock);
-        };
+    do {
+        ConnectionLock slot(conn);
         if (!conn->is_current_session(session_id) || !conn->is_ssl_ready()) {
             return false;
         }
@@ -2760,7 +2749,7 @@ bool Server::get_client_info(SessionId session_id, ClientInfoSnapshot &snapshot)
             snapshot.server_port = 0;
             snapshot.has_server_port = false;
         }
-    }
+    } while (0);
     snapshot.ssl_client_cert.clear();
     snapshot.has_ssl_client_cert = false;
     if (certificate.ready()) {
@@ -3013,47 +3002,48 @@ Connection *Server::add_connection(const ListenPort *ls, Socket *_socket, int se
     }
 
     const double connect_time = microtime();
-    // Keep the lock intact across descriptor reuse. The reset also excludes active
-    // and the heartbeat/terminal tail so concurrent readers can still validate the slot.
-    sw_spinlock(&connection->lock);
-    sw_memset_zero(reinterpret_cast<char *>(connection) + sizeof(connection->active),
-                   offsetof(Connection, lock) - sizeof(connection->active));
-    connection->session_id = session_id;
+    do {
+        ConnectionLock slot(connection);
+        // Keep the lock intact across descriptor reuse. The reset also excludes active
+        // and the heartbeat/terminal tail so concurrent readers can still validate the slot.
+        sw_memset_zero(reinterpret_cast<char *>(connection) + sizeof(connection->active),
+                       offsetof(Connection, lock) - sizeof(connection->active));
+        connection->session_id = session_id;
 
-    _socket->object = connection;
+        _socket->object = connection;
 
-    connection->fd = fd;
-    connection->reactor_id = reactor_id;
-    connection->server_fd = server_fd;
-    connection->connect_time = connect_time;
-    connection->set_last_recv_time(connect_time);
-    connection->worker_id = -1;
-    connection->socket_type = ls->type;
-    connection->socket = _socket;
-    connection->ssl = _socket->ssl != nullptr;
+        connection->fd = fd;
+        connection->reactor_id = reactor_id;
+        connection->server_fd = server_fd;
+        connection->connect_time = connect_time;
+        connection->set_last_recv_time(connect_time);
+        connection->worker_id = -1;
+        connection->socket_type = ls->type;
+        connection->socket = _socket;
+        connection->ssl = _socket->ssl != nullptr;
 
-    connection->info = peer_address;
-    connection->info.type = connection->socket_type;
-    connection->local_port = local_port;
-    connection->local_addr_index = local_addr_index;
+        connection->info = peer_address;
+        connection->info.type = connection->socket_type;
+        connection->local_port = local_port;
+        connection->local_addr_index = local_addr_index;
 
-    if (!ls->ssl) {
-        _socket->direct_send = 1;
-    }
+        if (!ls->ssl) {
+            _socket->direct_send = 1;
+        }
 
-    // Different reactor owners publish connections concurrently; these aggregate counters are shared.
-    sw_atomic_long_fetch_add(&gs->accept_count, 1);
-    sw_atomic_long_fetch_add(&ls->gs->accept_count, 1);
-    if (is_base_mode()) {
-        sw_atomic_fetch_add(&gs->connection_nums[reactor_id], 1);
-        sw_atomic_fetch_add(&ls->gs->connection_nums[reactor_id], 1);
-    } else {
-        sw_atomic_fetch_add(&gs->connection_num, 1);
-        sw_atomic_fetch_add(&ls->gs->connection_num, 1);
-    }
+        // Different reactor owners publish connections concurrently; these aggregate counters are shared.
+        sw_atomic_long_fetch_add(&gs->accept_count, 1);
+        sw_atomic_long_fetch_add(&ls->gs->accept_count, 1);
+        if (is_base_mode()) {
+            sw_atomic_fetch_add(&gs->connection_nums[reactor_id], 1);
+            sw_atomic_fetch_add(&ls->gs->connection_nums[reactor_id], 1);
+        } else {
+            sw_atomic_fetch_add(&gs->connection_num, 1);
+            sw_atomic_fetch_add(&ls->gs->connection_num, 1);
+        }
+    } while (0);
 
     // Release the slot before waiting for the bounds mutex held by a retiring reactor.
-    sw_spinlock_release(&connection->lock);
     publish_connection(connection);
     return connection;
 }

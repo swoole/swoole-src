@@ -680,6 +680,7 @@ TEST_F(ConnectionState, connection_scan_keeps_its_initial_upper_bound_during_cal
     Connection *added = nullptr;
     std::vector<SessionId> visited;
     server->foreach_connection([&](Connection *conn) {
+        EXPECT_EQ(sw_atomic_load_acquire(&conn->lock), 0u);
         visited.push_back(conn->session_id);
         if (conn == first) {
             added = connect();
@@ -1315,9 +1316,20 @@ TEST_F(ConnectionState, cached_reader_cannot_account_data_to_a_reused_descriptor
     ASSERT_TRUE(server->feedback(replacement->session_id, SW_SERVER_EVENT_PAUSE_RECV));
     EXPECT_TRUE(replacement->recv_paused);
     EXPECT_FALSE(server->feedback(old_id, SW_SERVER_EVENT_RESUME_RECV));
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_SESSION_NOT_EXIST);
     EXPECT_TRUE(replacement->recv_paused);
     EXPECT_TRUE(replacement->socket->removed);
     EXPECT_TRUE(server->feedback(replacement->session_id, SW_SERVER_EVENT_RESUME_RECV));
+}
+
+TEST_F(ConnectionState, feedback_releases_the_slot_when_close_has_started) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->begin_close(ConnectionCloseReason::PEER_EOF);
+    EXPECT_FALSE(server->feedback(conn->session_id, SW_SERVER_EVENT_PAUSE_RECV));
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_SESSION_CLOSING);
+    EXPECT_EQ(sw_atomic_load_acquire(&conn->lock), 0u);
+    EXPECT_FALSE(conn->recv_paused);
 }
 
 TEST_F(ConnectionState, passive_close_preserves_data_queued_before_worker_close_processing) {

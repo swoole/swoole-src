@@ -2373,6 +2373,7 @@ class Server {
         int max_fd;
     };
     ConnectionBounds get_connection_bounds() const;
+    int prepare_feedback(DataHead &info) const;
 
     bool claim_connect_callback(SessionId session_id) const;
     struct CloseClaim;
