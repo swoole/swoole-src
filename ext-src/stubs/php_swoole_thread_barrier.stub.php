@@ -1,7 +1,9 @@
 <?php
 namespace Swoole\Thread {
-    class Barrier {
+    #ifdef SW_THREAD
+    final class Barrier {
         public function __construct(int $count) {}
         public function wait(): void {}
     }
+    #endif
 }
