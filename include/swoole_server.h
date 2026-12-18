@@ -2374,6 +2374,9 @@ class Server {
     };
     ConnectionBounds get_connection_bounds() const;
     int prepare_feedback(DataHead &info) const;
+    static Buffer *ensure_output_buffer(network::Socket *socket);
+    static bool take_sendfile_delete_flag(DataHead &info);
+    static int queue_sendfile(network::Socket *socket, SendData &event, const std::shared_ptr<File> *file);
     static bool try_direct_send(Connection *conn, const char *&data, uint32_t &length);
     int handle_close_command(Reactor *reactor, Connection *conn, uint16_t flags) const;
 

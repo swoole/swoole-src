@@ -279,6 +279,37 @@ TEST_F(CertificateFile, reactor_cleanup_removes_peer_certificate_without_a_worke
     EXPECT_FALSE(file_exists(path));
 }
 
+TEST_F(ConnectionState, queued_sendfile_owns_deletion_until_the_queue_is_released) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    auto file = make_tmpfile();
+    ASSERT_TRUE(file.ready());
+    const auto path = file.get_path();
+    ON_SCOPE_EXIT {
+        unlink(path.c_str());
+    };
+    ASSERT_EQ(file.write_all(SW_STRL("payload")), 7u);
+    file.close();
+
+    alignas(network::SendfileTask) char storage[SW_IPC_BUFFER_SIZE]{};
+    auto *task = reinterpret_cast<network::SendfileTask *>(storage);
+    ASSERT_LT(path.size(), sizeof(storage) - sizeof(*task));
+    swoole_strlcpy(task->filename, path.c_str(), sizeof(storage) - sizeof(*task));
+    SendData event{};
+    event.info.fd = conn->session_id;
+    event.info.type = SW_SERVER_EVENT_SEND_FILE;
+    event.info.len = sizeof(*task) + path.size() + 1;
+    event.info.ext_flags = SW_SERVER_SENDFILE_DELETE;
+    event.data = storage;
+
+    ASSERT_EQ(server->send_to_connection(&event), SW_OK);
+    EXPECT_EQ(event.info.ext_flags & SW_SERVER_SENDFILE_DELETE, 0);
+    Server::discard_sendfile(&event.info, event.data);
+    EXPECT_TRUE(file_exists(path));
+    ASSERT_EQ(control(conn, SW_SERVER_EVENT_CLOSE, Server::CLOSE_ABORT), SW_OK);
+    EXPECT_FALSE(file_exists(path));
+}
+
 TEST_F(ConnectionState, sendwait_does_not_overtake_queued_output) {
     auto *conn = connect();
     ASSERT_NE(conn, nullptr);

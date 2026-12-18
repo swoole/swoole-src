@@ -1841,12 +1841,38 @@ int Server::schedule_worker(int fd, SendData *data) {
     return key % worker_num;
 }
 
+Buffer *Server::ensure_output_buffer(Socket *socket) {
+    if (!socket->out_buffer) {
+        socket->out_buffer = new Buffer(SW_SEND_BUFFER_SIZE);
+    }
+    return socket->out_buffer;
+}
+
+// A synchronous caller may also discard a failed event. Only the first consumer owns deletion.
+bool Server::take_sendfile_delete_flag(DataHead &info) {
+    if (info.type != SW_SERVER_EVENT_SEND_FILE || !(info.ext_flags & SW_SERVER_SENDFILE_DELETE)) {
+        return false;
+    }
+    info.ext_flags &= ~SW_SERVER_SENDFILE_DELETE;
+    return true;
+}
+
 void Server::discard_sendfile(DataHead *info, const char *data) {
-    if (info->type == SW_SERVER_EVENT_SEND_FILE && (info->ext_flags & SW_SERVER_SENDFILE_DELETE)) {
+    if (take_sendfile_delete_flag(*info)) {
         const auto *task = reinterpret_cast<const SendfileTask *>(data);
-        info->ext_flags &= ~SW_SERVER_SENDFILE_DELETE;
         swoole_coroutine_unlink(task->filename);
     }
+}
+
+int Server::queue_sendfile(Socket *socket, SendData &event, const std::shared_ptr<File> *file) {
+    ensure_output_buffer(socket);
+    const auto *task = reinterpret_cast<const SendfileTask *>(event.data);
+    const bool delete_file = take_sendfile_delete_flag(event.info);
+    // Static file ranges share an open file and carry no filename in the event.
+    if (file) {
+        return socket->sendfile_async(*file, task->offset, task->length);
+    }
+    return socket->sendfile_async(task->filename, task->offset, task->length, delete_file);
 }
 
 // On a short write, leave only the unsent suffix for the output queue.
@@ -1911,32 +1937,26 @@ int Server::handle_close_command(Reactor *reactor, Connection *conn, uint16_t fl
  * flags; readiness, output queues and physical socket release remain owned by this one reactor.
  * @return SW_OK or SW_ERR
  */
-int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *file) const {
-    const SessionId session_id = _send->info.fd;
-    const char *_send_data = _send->data;
-    uint32_t _send_length = _send->info.len;
-
-    Connection *conn;
-    if (_send->info.type != SW_SERVER_EVENT_CLOSE) {
-        conn = get_connection_verify(session_id);
-    } else {
-        conn = get_connection_verify_no_ssl(session_id);
-    }
+int Server::send_to_connection(SendData *event, const std::shared_ptr<File> *file) const {
+    const SessionId session_id = event->info.fd;
+    const auto type = event->info.type;
+    auto *conn =
+        type == SW_SERVER_EVENT_CLOSE ? get_connection_verify_no_ssl(session_id) : get_connection_verify(session_id);
     if (!conn) {
-        if (_send->info.type == SW_SERVER_EVENT_SEND_DATA) {
+        if (type == SW_SERVER_EVENT_SEND_DATA) {
             swoole_error_log(SW_LOG_TRACE,
                              SW_ERROR_SESSION_NOT_EXIST,
                              "send %d byte failed, session#%" PRId64 " does not exist",
-                             _send_length,
+                             event->info.len,
                              session_id);
         } else {
             swoole_error_log(SW_LOG_TRACE,
                              SW_ERROR_SESSION_NOT_EXIST,
                              "send event[%d] failed, session#%" PRId64 " does not exist",
-                             _send->info.type,
+                             type,
                              session_id);
         }
-        discard_sendfile(&_send->info, _send->data);
+        discard_sendfile(&event->info, event->data);
         return SW_ERR;
     }
 
@@ -1950,74 +1970,55 @@ int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *fil
     }
 
     if (!is_process_mode() && conn->overflow &&
-        (_send->info.type == SW_SERVER_EVENT_SEND_DATA || _send->info.type == SW_SERVER_EVENT_SEND_FILE)) {
-        /**
-         * The peer has already closed the connection, this state is terminal: the output buffer
-         * will never be drained again(conn->overflow is only reset by the write event), so the send
-         * must not be reported as a transient overflow. Otherwise a send-yield caller(coroutine)
-         * would re-enqueue itself and never be woken up again, because neither the buffer-empty
-         * nor the close event will fire after the peer is gone.
-         */
+        (type == SW_SERVER_EVENT_SEND_DATA || type == SW_SERVER_EVENT_SEND_FILE)) {
+        // A peer abort is terminal. A send-yield waiter would never receive another wakeup.
         if (conn->is_close_aborting()) {
             swoole_error_log(SW_LOG_NOTICE, SW_ERROR_SESSION_CLOSED_BY_CLIENT, "socket#%d is closed by client", fd);
-            discard_sendfile(&_send->info, _send->data);
-            return SW_ERR;
-        }
-        if (send_yield) {
+        } else if (send_yield) {
             swoole_set_last_error(SW_ERROR_OUTPUT_SEND_YIELD);
         } else {
             swoole_error_log(SW_LOG_WARNING, SW_ERROR_OUTPUT_BUFFER_OVERFLOW, "socket#%d output buffer overflow", fd);
         }
-        discard_sendfile(&_send->info, _send->data);
+        discard_sendfile(&event->info, event->data);
         return SW_ERR;
     }
 
-    Socket *_socket = conn->socket;
+    Socket *socket = conn->socket;
 
-    if (_send->info.type == SW_SERVER_EVENT_CLOSE) {
-        const int result = handle_close_command(reactor, conn, _send->info.ext_flags);
+    if (type == SW_SERVER_EVENT_CLOSE) {
+        const int result = handle_close_command(reactor, conn, event->info.ext_flags);
         if (result != SW_CONTINUE) {
             return result;
         }
-    } else if (_send->info.type == SW_SERVER_EVENT_PAUSE_RECV || _send->info.type == SW_SERVER_EVENT_RESUME_RECV) {
+    } else if (type == SW_SERVER_EVENT_PAUSE_RECV || type == SW_SERVER_EVENT_RESUME_RECV) {
         if (conn->is_close_requested()) {
             swoole_set_last_error(SW_ERROR_SESSION_CLOSING);
             return SW_ERR;
         }
-        conn->recv_paused = _send->info.type == SW_SERVER_EVENT_PAUSE_RECV;
-        if (_send->info.type == SW_SERVER_EVENT_RESUME_RECV) {
+        conn->recv_paused = type == SW_SERVER_EVENT_PAUSE_RECV;
+        if (type == SW_SERVER_EVENT_RESUME_RECV) {
             conn->recv_delayed = 0;
         }
         return update_recv_interest(reactor, conn);
     } else if (conn->is_close_aborting() || conn->close_worker_received) {
         // Data already queued before a graceful close command may arrive after the close cause was published.
         // Once that command is consumed, or a transport failure aborts output, no later writes are accepted.
-        discard_sendfile(&_send->info, _send->data);
+        discard_sendfile(&event->info, event->data);
         swoole_set_last_error(SW_ERROR_SESSION_CLOSING);
         return SW_ERR;
-    } else if (Buffer::empty(_socket->out_buffer)) {
-        if (_send->info.type != SW_SERVER_EVENT_SEND_FILE && try_direct_send(conn, _send_data, _send_length)) {
-            return SW_OK;
-        }
-        if (!_socket->out_buffer) {
-            _socket->out_buffer = new Buffer(SW_SEND_BUFFER_SIZE);
-        }
-    }
-
-    if (_send->info.type == SW_SERVER_EVENT_SEND_FILE) {
-        auto *task = (SendfileTask *) _send_data;
-        // Hand the delete token to the request that now owns the transfer, and clear it from
-        // the event so a synchronous base/thread caller does not delete the file again.
-        const bool delete_file = _send->info.ext_flags & SW_SERVER_SENDFILE_DELETE;
-        _send->info.ext_flags &= ~SW_SERVER_SENDFILE_DELETE;
-        const int result = file ? conn->socket->sendfile_async(*file, task->offset, task->length)
-                                : conn->socket->sendfile_async(task->filename, task->offset, task->length, delete_file);
-        if (result < 0) {
+    } else if (type == SW_SERVER_EVENT_SEND_FILE) {
+        if (queue_sendfile(socket, *event, file) < 0) {
             return SW_ERR;
         }
-    } else if (_send->info.type != SW_SERVER_EVENT_CLOSE) {
-        // connection output buffer overflow
-        if (_socket->out_buffer->length() >= _socket->buffer_size) {
+    } else {
+        const char *data = event->data;
+        uint32_t length = event->info.len;
+        if (Buffer::empty(socket->out_buffer) && try_direct_send(conn, data, length)) {
+            return SW_OK;
+        }
+
+        auto *buffer = ensure_output_buffer(socket);
+        if (buffer->length() >= socket->buffer_size) {
             if (send_yield) {
                 swoole_set_last_error(SW_ERROR_OUTPUT_SEND_YIELD);
             } else {
@@ -2030,35 +2031,35 @@ int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *fil
             }
         }
 
-        _socket->out_buffer->append_data(_send_data, _send_length, _socket->is_stream());
-        conn->send_queued_bytes = _socket->out_buffer->length();
+        buffer->append_data(data, length, socket->is_stream());
+        conn->send_queued_bytes = buffer->length();
 
-        if (onBufferFull && conn->high_watermark == 0 && _socket->out_buffer->length() >= port->buffer_high_watermark) {
+        if (onBufferFull && conn->high_watermark == 0 && buffer->length() >= port->buffer_high_watermark) {
             // BASE/THREAD native callbacks are synchronous and may send again or close this session.
             // Publish the transition first, so reentrant sends cannot dispatch Full recursively.
             conn->high_watermark = 1;
             if (sw_unlikely(!notify(conn, SW_SERVER_EVENT_BUFFER_FULL))) {
                 swoole_trace_log(SW_TRACE_SERVER, "failed to dispatch BufferFull for session#%" PRId64, session_id);
             }
-            if (!conn->active || conn->session_id != session_id || conn->socket != _socket) {
+            if (!conn->active || conn->session_id != session_id || conn->socket != socket) {
                 return SW_OK;
             }
         }
     }
 
-    if (port->max_idle_time > 0 && _socket->send_timer == nullptr) {
+    if (port->max_idle_time > 0 && socket->send_timer == nullptr) {
         const auto timeout_callback = get_timeout_callback(port, reactor, conn);
-        _socket->write_timeout = port->max_idle_time;
-        _socket->last_sent_time = time<std::chrono::milliseconds>(true);
-        _socket->send_timer = swoole_timer_add(sec2msec(port->max_idle_time), true, timeout_callback);
+        socket->write_timeout = port->max_idle_time;
+        socket->last_sent_time = time<std::chrono::milliseconds>(true);
+        socket->send_timer = swoole_timer_add(sec2msec(port->max_idle_time), true, timeout_callback);
         swoole_trace_log(SW_TRACE_SERVER,
                          "added send_timer[id=%" PRId64 "], port->max_idle_time=%f",
-                         _socket->send_timer->id,
+                         socket->send_timer->id,
                          port->max_idle_time);
     }
 
-    if (!_socket->isset_writable_event()) {
-        reactor->add_write_event(_socket);
+    if (!socket->isset_writable_event()) {
+        reactor->add_write_event(socket);
     }
 
     return SW_OK;
