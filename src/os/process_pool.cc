@@ -666,8 +666,9 @@ int ProcessPool::run_with_task_protocol(ProcessPool *pool, Worker *worker) {
                                  n,
                                  packet_size);
             } else if (pool->onTask(pool, worker, &out.buf) < 0) {
-                swoole_warning(
-                    "[Worker#%d] the execution of task#%ld has failed", worker->id, pool->get_task_id(&out.buf));
+                swoole_warning("[Worker#%d] the execution of task#%" PRId64 " has failed",
+                               worker->id,
+                               pool->get_task_id(&out.buf));
             }
         } while (0);
         if (pool->use_socket && pool->stream_info_->last_connection) {

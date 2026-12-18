@@ -248,7 +248,7 @@ void format(String *buf, ReplyType type, const std::string &value) {
     }
 }
 
-void format(String *buf, ReplyType type, long value) {
+void format(String *buf, ReplyType type, int64_t value) {
     buf->format(":%" PRId64 "\r\n", value);
 }
 

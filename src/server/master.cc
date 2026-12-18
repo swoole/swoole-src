@@ -1844,13 +1844,13 @@ int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *fil
         if (_send->info.type == SW_SERVER_EVENT_SEND_DATA) {
             swoole_error_log(SW_LOG_TRACE,
                              SW_ERROR_SESSION_NOT_EXIST,
-                             "send %d byte failed, session#%ld does not exist",
+                             "send %d byte failed, session#%" PRId64 " does not exist",
                              _send_length,
                              session_id);
         } else {
             swoole_error_log(SW_LOG_TRACE,
                              SW_ERROR_SESSION_NOT_EXIST,
-                             "send event[%d] failed, session#%ld does not exist",
+                             "send event[%d] failed, session#%" PRId64 " does not exist",
                              _send->info.type,
                              session_id);
         }
@@ -2007,7 +2007,7 @@ int Server::send_to_connection(SendData *_send, const std::shared_ptr<File> *fil
             // Publish the transition first, so reentrant sends cannot dispatch Full recursively.
             conn->high_watermark = 1;
             if (sw_unlikely(!notify(conn, SW_SERVER_EVENT_BUFFER_FULL))) {
-                swoole_trace_log(SW_TRACE_SERVER, "failed to dispatch BufferFull for session#%ld", session_id);
+                swoole_trace_log(SW_TRACE_SERVER, "failed to dispatch BufferFull for session#%" PRId64, session_id);
             }
             if (!conn->active || conn->session_id != session_id || conn->socket != _socket) {
                 return SW_OK;
@@ -2048,15 +2048,15 @@ bool Server::notify(Connection *conn, ServerEventType event) const {
 /**
  * @process Worker
  */
-bool Server::sendfile(SessionId session_id, const char *file, uint32_t l_file, off_t offset, size_t length) const {
+bool Server::sendfile(SessionId session_id, const char *file, uint32_t l_file, int64_t offset, size_t length) const {
     bool delete_file = false;
     return sendfile(session_id, file, l_file, offset, length, delete_file);
 }
 
 bool Server::sendfile(
-    SessionId session_id, const char *file, uint32_t l_file, off_t offset, size_t length, bool &delete_file) const {
+    SessionId session_id, const char *file, uint32_t l_file, int64_t offset, size_t length, bool &delete_file) const {
     if (sw_unlikely(session_id <= 0)) {
-        swoole_error_log(SW_LOG_WARNING, SW_ERROR_SESSION_INVALID_ID, "invalid fd[%ld]", session_id);
+        swoole_error_log(SW_LOG_WARNING, SW_ERROR_SESSION_INVALID_ID, "invalid fd[%" PRId64 "]", session_id);
         return false;
     }
 
@@ -2096,7 +2096,7 @@ bool Server::sendfile(
         return false;
     }
     if (offset < 0 || file_stat.st_size <= offset) {
-        swoole_error_log(SW_LOG_WARNING, SW_ERROR_SYSTEM_CALL_FAIL, "file[offset=%ld] is empty", (long) offset);
+        swoole_error_log(SW_LOG_WARNING, SW_ERROR_SYSTEM_CALL_FAIL, "file[offset=%" PRId64 "] is empty", offset);
         return false;
     }
     if (length > static_cast<size_t>(file_stat.st_size - offset)) {
@@ -2141,7 +2141,7 @@ bool Server::sendwait(SessionId session_id, const void *data, uint32_t length) c
     if (!conn) {
         swoole_error_log(SW_LOG_TRACE,
                          SW_ERROR_SESSION_NOT_EXIST,
-                         "send %d byte failed, because session#%ld is not exists",
+                         "send %d byte failed, because session#%" PRId64 " is not exists",
                          length,
                          session_id);
         return false;
@@ -2149,7 +2149,7 @@ bool Server::sendwait(SessionId session_id, const void *data, uint32_t length) c
     if (!Buffer::empty(conn->socket->out_buffer)) {
         swoole_error_log(SW_LOG_NOTICE,
                          SW_ERROR_OPERATION_NOT_SUPPORT,
-                         "sendwait() cannot bypass queued output, session#%ld; use send()",
+                         "sendwait() cannot bypass queued output, session#%" PRId64 "; use send()",
                          session_id);
         return false;
     }

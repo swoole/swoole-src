@@ -580,11 +580,12 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
 #endif
         if (!(header_flags & HTTP_HEADER_CONTENT_LENGTH)) {
             constexpr size_t prefix_length = sizeof("Content-Length: ") - 1;
-            char result[prefix_length + 3 * sizeof(long) + 2];
-            memcpy(result, "Content-Length: ", prefix_length);
-            int convert_result = swoole_itoa(result + prefix_length, length);
-            memcpy(result + prefix_length + convert_result, "\r\n", 2);
-            http_buffer->append(result, prefix_length + convert_result + 2);
+            char result[prefix_length + MAX_LENGTH_OF_LONG + 2];
+            char *end = result + sizeof(result) - 2;
+            char *start = zend_print_ulong_to_buf(end, length) - prefix_length;
+            memcpy(start, "Content-Length: ", prefix_length);
+            memcpy(end, SW_CRLF, 2);
+            http_buffer->append(start, end + 2 - start);
         }
     }
 
@@ -842,7 +843,7 @@ static PHP_METHOD(swoole_http_response, end) {
     ctx->end(sdata, return_value);
 }
 
-bool HttpContext::send_file(zend_string *file, off_t offset, size_t length, bool delete_file) {
+bool HttpContext::send_file(zend_string *file, int64_t offset, size_t length, bool delete_file) {
     ON_SCOPE_EXIT {
         if (delete_file) {
             swoole_coroutine_unlink(file->val);
@@ -1260,8 +1261,8 @@ static PHP_METHOD(swoole_http_response, sendfile) {
         RETURN_FALSE;
     }
 
-    struct stat file_stat;
-    if (stat(file->val, &file_stat) < 0) {
+    swoole::FileStatus file_stat;
+    if (sw_stat(file->val, &file_stat) < 0) {
         php_swoole_sys_error(E_WARNING, "stat(%s) failed", file->val);
         RETURN_FALSE;
     }
@@ -1408,7 +1409,7 @@ static PHP_METHOD(swoole_http_response, disconnect) {
         RETURN_FALSE;
     }
     if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
-        php_swoole_fatal_error(E_WARNING, "fd[%ld] is not a websocket conncetion", ctx->fd);
+        php_swoole_fatal_error(E_WARNING, "fd[%" PRId64 "] is not a websocket conncetion", ctx->fd);
         RETURN_FALSE;
     }
 
@@ -1529,7 +1530,7 @@ static PHP_METHOD(swoole_http_response, goaway) {
         RETURN_FALSE;
     }
     if (UNEXPECTED(!ctx->http2)) {
-        php_swoole_fatal_error(E_WARNING, "fd[%ld] is not a HTTP2 conncetion", ctx->fd);
+        php_swoole_fatal_error(E_WARNING, "fd[%" PRId64 "] is not a HTTP2 conncetion", ctx->fd);
         RETURN_FALSE;
     }
 
@@ -1564,7 +1565,7 @@ static PHP_METHOD(swoole_http_response, push) {
         RETURN_FALSE;
     }
     if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
-        php_swoole_fatal_error(E_WARNING, "fd[%ld] is not a websocket conncetion", ctx->fd);
+        php_swoole_fatal_error(E_WARNING, "fd[%" PRId64 "] is not a websocket conncetion", ctx->fd);
         RETURN_FALSE;
     }
 
@@ -1810,7 +1811,7 @@ static PHP_METHOD(swoole_http_response, recv) {
         RETURN_FALSE;
     }
     if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
-        php_swoole_fatal_error(E_WARNING, "fd[%ld] is not a websocket conncetion", ctx->fd);
+        php_swoole_fatal_error(E_WARNING, "fd[%" PRId64 "] is not a websocket conncetion", ctx->fd);
         RETURN_FALSE;
     }
 
@@ -1870,7 +1871,8 @@ static PHP_METHOD(swoole_http_response, create) {
         if (instanceof_function(Z_OBJCE_P(zobject), swoole_server_ce)) {
             serv = php_swoole_server_get_and_check_server(zobject);
             if (serv->get_connection_verify(fd) == nullptr) {
-                php_swoole_fatal_error(E_WARNING, "parameter $2 (%ld) must be valid connection session_id", (long) fd);
+                php_swoole_fatal_error(
+                    E_WARNING, "parameter $2 (" ZEND_LONG_FMT ") must be valid connection session_id", fd);
                 RETURN_FALSE;
             }
         } else

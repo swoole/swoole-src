@@ -43,7 +43,7 @@ END_EXTERN_C()
 struct Prof {
     std::string fname;
     std::string file_pos;
-    long began_at;
+    int64_t began_at;
     CoroutineId cid;
 };
 
@@ -64,7 +64,7 @@ struct AllocStat {
 };
 
 struct BlockingDetectionSpan {
-    zend_long began_at;
+    int64_t began_at;
     size_t switch_count;
     PHPContext::SwapCallback swap_callback;
 };
@@ -114,7 +114,7 @@ static void *tracer_realloc(void *ptr, size_t size MM_LINE_DC MM_LINE_ORIG_DC);
 static void hook_emalloc();
 static void unhook_emalloc();
 
-static long tracer_get_time_us() {
+static int64_t tracer_get_time_us() {
     return swoole::time<std::chrono::microseconds>(true);
 }
 
@@ -221,7 +221,7 @@ static ProfContext &tracer_get_ctx(CoroutineId tid) {
     }
 }
 
-static zend_string *tracer_format_number(long num) {
+static zend_string *tracer_format_number(int64_t num) {
 #if PHP_VERSION_ID >= 80300
     return _php_math_number_format_long(num, 0, ".", 1, ",", 1);
 #else
@@ -492,7 +492,7 @@ static void profiling_end() {
     add_next_index_zval(&TracerG.prof_events, &event);
 
 #if DEBUG
-    printf("fn=%s, begun_at=%f, dr=%f, at=%s\n",
+    printf("fn=%s, begun_at=%" PRId64 ", dr=%" PRId64 ", at=%s\n",
            prof.fname.c_str(),
            prof.began_at,
            te - prof.began_at,

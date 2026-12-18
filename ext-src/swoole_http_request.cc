@@ -452,7 +452,7 @@ void HttpContext::destroy_multipart_parser() {
 bool HttpContext::get_multipart_boundary(
     const char *at, size_t length, size_t offset, char **out_boundary_str, int *out_boundary_len) {
     if (!http_server::parse_multipart_boundary(at, length, offset, out_boundary_str, out_boundary_len)) {
-        swoole_warning("boundary of multipart/form-data not found, fd:%ld", fd);
+        swoole_warning("boundary of multipart/form-data not found, fd:%" PRId64, fd);
         /* make it same with protocol error */
         parser.error = HPE_INVALID_HEADER_TOKEN;
         return false;
@@ -607,7 +607,7 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
         Connection *conn = serv->get_connection_verify_no_ssl(ctx->fd);
         ListenPort *port = conn ? serv->get_port_by_server_fd(conn->server_fd) : nullptr;
         if (!port) {
-            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_CLOSED, "session[%ld] is closed", ctx->fd);
+            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_CLOSED, "session[%" PRId64 "] is closed", ctx->fd);
             return -1;
         }
         if (port->open_websocket_protocol) {

@@ -84,12 +84,12 @@ static sw_inline bool Worker_discard_data(const Server *serv,
         return false;
     }
     if (status == Connection::ReceiveEventStatus::CLOSED) {
-        swoole_trace_log(SW_TRACE_SERVER, "discard queued data for closing session#%ld", info->fd);
+        swoole_trace_log(SW_TRACE_SERVER, "discard queued data for closing session#%" PRId64, info->fd);
         return true;
     }
     swoole_error_log(SW_LOG_WARNING,
                      SW_ERROR_SESSION_DISCARD_TIMEOUT_DATA,
-                     "[2] ignore data[%u bytes] received from session#%ld",
+                     "[2] ignore data[%u bytes] received from session#%" PRId64,
                      info->len,
                      info->fd);
     return true;
@@ -124,8 +124,10 @@ void Server::worker_accept_event(DataHead *info) {
             status = is_process_mode() ? conn->prepare_receive_event(info->fd, length, info->time)
                                        : conn->prepare_receive_event_on_reactor(info->fd, length, info->time);
             if (length > 0 && status == Connection::ReceiveEventStatus::READY) {
-                swoole_trace_log(
-                    SW_TRACE_SERVER, "[Worker] session_id=%ld, len=%u", info->fd, static_cast<uint32_t>(length));
+                swoole_trace_log(SW_TRACE_SERVER,
+                                 "[Worker] session_id=%" PRId64 ", len=%u",
+                                 info->fd,
+                                 static_cast<uint32_t>(length));
             }
         }
         if (!Worker_discard_data(this, status, info)) {

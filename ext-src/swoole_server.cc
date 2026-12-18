@@ -1180,7 +1180,7 @@ static void php_swoole_server_onPipeMessage(Server *serv, EventData *req) {
     }
 
     swoole_trace_log(SW_TRACE_SERVER,
-                     "PipeMessage: fd=%ld|len=%d|src_worker_id=%d|data=%.*s\n",
+                     "PipeMessage: fd=%" PRId64 "|len=%d|src_worker_id=%d|data=%.*s\n",
                      req->info.fd,
                      req->info.len,
                      req->info.reactor_id,
@@ -1433,7 +1433,7 @@ static int php_swoole_server_onFinish(Server *serv, EventData *req) {
     if (req->info.ext_flags & SW_TASK_COROUTINE) {
         auto task_co_iterator = server_object->property->task_coroutine_map.find(task_id);
         if (task_co_iterator == server_object->property->task_coroutine_map.end()) {
-            swoole_error_log(SW_LOG_WARNING, SW_ERROR_TASK_TIMEOUT, "task[%ld] has expired", task_id);
+            swoole_error_log(SW_LOG_WARNING, SW_ERROR_TASK_TIMEOUT, "task[%" PRId64 "] has expired", task_id);
             return SW_OK;
         }
         TaskCo *task_co = task_co_iterator->second;
@@ -1453,7 +1453,7 @@ static int php_swoole_server_onFinish(Server *serv, EventData *req) {
             }
         }
         if (task_index < 0) {
-            php_swoole_fatal_error(E_WARNING, "task[%ld] is invalid", task_id);
+            php_swoole_fatal_error(E_WARNING, "task[%" PRId64 "] is invalid", task_id);
             return SW_OK;
         }
         (void) add_index_zval(task_co->result, task_index, zresult.ptr());
@@ -1472,7 +1472,7 @@ static int php_swoole_server_onFinish(Server *serv, EventData *req) {
     if (task_callback) {
         auto callback_iterator = server_object->property->task_callbacks.find(task_id);
         if (callback_iterator == server_object->property->task_callbacks.end()) {
-            swoole_error_log(SW_LOG_WARNING, SW_ERROR_TASK_TIMEOUT, "task[%ld] has expired", task_id);
+            swoole_error_log(SW_LOG_WARNING, SW_ERROR_TASK_TIMEOUT, "task[%" PRId64 "] has expired", task_id);
             return SW_OK;
         } else {
             cb = callback_iterator->second;

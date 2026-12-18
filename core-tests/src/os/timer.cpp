@@ -36,6 +36,17 @@ using swoole::TimerNode;
 
 static_assert(!std::is_copy_constructible<Timer>::value, "Timer owns its nodes exclusively");
 static_assert(!std::is_copy_assignable<Timer>::value, "Timer owns its nodes exclusively");
+static_assert(std::is_same<decltype(swoole::time<std::chrono::microseconds>(true)), int64_t>::value,
+              "The monotonic clock must not narrow to a 32-bit long");
+
+TEST(timer, absolute_msec_preserves_steady_clock) {
+    using namespace std::chrono;
+    const auto before = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    const auto now = Timer::get_absolute_msec();
+    const auto after = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    EXPECT_GE(now, before);
+    EXPECT_LE(now, after);
+}
 
 TEST(timer, indexed_heap_preserves_cancel_and_expiry) {
     Timer timer(true);

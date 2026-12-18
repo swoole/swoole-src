@@ -34,7 +34,7 @@ class Client {
     std::shared_ptr<ClientDnsRequest> dns_request_;
     int (*connect_)(Client *cli, const char *host, int port, double timeout, int sock_flag) = nullptr;
     ssize_t (*send_)(Client *cli, const char *data, size_t length, int flags) = nullptr;
-    int (*sendfile_)(Client *cli, const char *filename, off_t offset, size_t length) = nullptr;
+    int (*sendfile_)(Client *cli, const char *filename, int64_t offset, size_t length) = nullptr;
     ssize_t (*recv_)(Client *cli, char *data, size_t length, int flags) = nullptr;
 
   public:
@@ -149,7 +149,7 @@ class Client {
         return send_(this, _data, _length, _flags);
     }
 
-    int sendfile(const char *_filename, off_t _offset = 0, size_t _length = 0) {
+    int sendfile(const char *_filename, int64_t _offset = 0, size_t _length = 0) {
         return sendfile_(this, _filename, _offset, _length);
     }
 
@@ -331,7 +331,7 @@ class SyncClient {
         return client.send(buf, len, 0);
     }
 
-    bool sendfile(const char *filename, off_t offset = 0, size_t length = 0) {
+    bool sendfile(const char *filename, int64_t offset = 0, size_t length = 0) {
         return client.sendfile(filename, offset, length) == SW_OK;
     }
 

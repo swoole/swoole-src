@@ -2121,9 +2121,13 @@ class Server {
      * This function is used for sending files in the HTTP server.
      * It will read the file from disk and send it to the client.
      */
-    bool sendfile(SessionId session_id, const char *file, uint32_t l_file, off_t offset, size_t length) const;
-    bool sendfile(
-        SessionId session_id, const char *file, uint32_t l_file, off_t offset, size_t length, bool &delete_file) const;
+    bool sendfile(SessionId session_id, const char *file, uint32_t l_file, int64_t offset, size_t length) const;
+    bool sendfile(SessionId session_id,
+                  const char *file,
+                  uint32_t l_file,
+                  int64_t offset,
+                  size_t length,
+                  bool &delete_file) const;
     bool sendwait(SessionId session_id, const void *data, uint32_t length) const;
     bool close(SessionId session_id, bool reset = false) const;
 

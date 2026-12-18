@@ -1029,11 +1029,19 @@ static PHP_METHOD(swoole_client, send) {
 static PHP_METHOD(swoole_client, sendto) {
     char *host;
     size_t host_len;
-    long port;
+    zend_long port;
     char *data;
     size_t len;
 
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "sls", &host, &host_len, &port, &data, &len) == FAILURE) {
+    ZEND_PARSE_PARAMETERS_START(3, 3)
+    Z_PARAM_STRING(host, host_len)
+    Z_PARAM_LONG(port)
+    Z_PARAM_STRING(data, len)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (UNEXPECTED(port < 0 || port > UINT16_MAX)) {
+        swoole_set_last_error(SW_ERROR_BAD_PORT);
+        zend::object_update(ZEND_THIS, known_strings.ErrCode, sw_socket_public_error(SW_ERROR_BAD_PORT));
         RETURN_FALSE;
     }
 
@@ -1048,7 +1056,7 @@ static PHP_METHOD(swoole_client, sendto) {
             php_swoole_error(E_WARNING, "connection to the server is being established");
             RETURN_FALSE;
         }
-        cli = php_swoole_client_new(ZEND_THIS, host, host_len, port);
+        cli = php_swoole_client_new(ZEND_THIS, host, host_len, static_cast<int>(port));
         if (cli == nullptr) {
             RETURN_FALSE;
         }
@@ -1056,7 +1064,7 @@ static PHP_METHOD(swoole_client, sendto) {
         php_swoole_client_set_cli(ZEND_THIS, cli);
     }
 
-    auto rv = cli->sendto(std::string(host, host_len), port, data, len);
+    auto rv = cli->sendto(std::string(host, host_len), static_cast<int>(port), data, len);
     if (rv < 0) {
         zend::object_set(ZEND_THIS, ZEND_STRL("errCode"), sw_socket_public_error(swoole_get_last_error()));
     }
@@ -1532,11 +1540,16 @@ static PHP_METHOD(swoole_client, shutdown) {
     if (!cli) {
         RETURN_FALSE;
     }
-    long _how;
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "l", &_how) == FAILURE) {
+    zend_long how;
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_LONG(how)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (UNEXPECTED(how != SHUT_RD && how != SHUT_WR && how != SHUT_RDWR)) {
+        swoole_set_last_error(EINVAL);
         RETURN_FALSE;
     }
-    SW_CHECK_RETURN(cli->shutdown(_how));
+    SW_CHECK_RETURN(cli->shutdown(static_cast<int>(how)));
 }
 
 PHP_FUNCTION(swoole_client_select) {

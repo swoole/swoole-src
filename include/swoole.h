@@ -216,7 +216,7 @@ void *sw_realloc(void *ptr, size_t size);
 // Evaluates to the number of elements in 'array'
 #define SW_ARRAY_SIZE(array) (sizeof(array) / sizeof(array[0]))
 
-#define SW_DEFAULT_ALIGNMENT sizeof(unsigned long)
+#define SW_DEFAULT_ALIGNMENT alignof(void *)
 #define SW_MEM_ALIGNED_SIZE(size) SW_MEM_ALIGNED_SIZE_EX(size, SW_DEFAULT_ALIGNMENT)
 #define SW_MEM_ALIGNED_SIZE_EX(size, alignment) (((size) + ((alignment) -1LL)) & ~((alignment) -1LL))
 
@@ -666,8 +666,8 @@ void swoole_get_system_cpu_set(cpu_set_t *set);
 #endif
 
 namespace swoole {
-typedef long SessionId;
-typedef long TaskId;
+typedef int64_t SessionId;
+typedef int64_t TaskId;
 typedef int64_t TimerId;
 typedef int64_t CoroutineId;
 typedef uint8_t ReactorId;
@@ -830,7 +830,7 @@ struct Global {
     uint32_t signal_listener_num;
     uint32_t signal_async_listener_num;
 
-    long trace_flags;
+    int64_t trace_flags;
 
     void (*fatal_error)(int code, const char *str, ...);
     void (*print_backtrace)();
@@ -932,7 +932,7 @@ SW_API bool swoole_is_ignored_error(int code);
 SW_API bool swoole_is_main_thread();
 SW_API void swoole_set_log_level(int level);
 SW_API void swoole_set_log_file(const char *file);
-SW_API void swoole_set_trace_flags(long flags);
+SW_API void swoole_set_trace_flags(int64_t flags);
 SW_API void swoole_set_print_backtrace_on_error(bool enable = true);
 SW_API void swoole_set_stdout_stream(FILE *fp);
 SW_API void swoole_set_dns_server(const std::string &server);

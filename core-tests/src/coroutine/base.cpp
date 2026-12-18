@@ -89,7 +89,7 @@ TEST(coroutine_base, get_current) {
 TEST(coroutine_base, get_init_msec) {
     Coroutine::create([](void *arg) {
         auto co = Coroutine::get_current();
-        long init_msec = co->get_init_msec();
+        int64_t init_msec = co->get_init_msec();
 
         ASSERT_GT(init_msec, 0);
     });
@@ -323,12 +323,12 @@ TEST(coroutine_base, get_peak_num) {
 }
 
 TEST(coroutine_base, get_elapsed) {
-    long elapsed_time = 0;
+    int64_t elapsed_time = 0;
     Coroutine::create(
         [](void *arg) {
             auto co = Coroutine::get_current();
             usleep(2000);
-            *(long *) arg = Coroutine::get_elapsed(co->get_cid());
+            *static_cast<int64_t *>(arg) = Coroutine::get_elapsed(co->get_cid());
         },
         &elapsed_time);
     ASSERT_GE(elapsed_time, 2);

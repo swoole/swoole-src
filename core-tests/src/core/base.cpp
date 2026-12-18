@@ -569,9 +569,13 @@ TEST(base, log_level) {
 }
 
 TEST(base, trace_flag) {
-    int flags = SwooleG.trace_flags;
-    swoole_set_trace_flags(SW_TRACE_CARES);
-    EXPECT_EQ(SW_TRACE_CARES, SwooleG.trace_flags);
+    const auto flags = SwooleG.trace_flags;
+    for (int64_t mask : {SW_TRACE_CARES, SW_TRACE_ZLIB, SW_TRACE_CO_SQLITE, SW_TRACE_THREAD, SW_TRACE_ALL}) {
+        swoole_set_trace_flags(mask);
+        EXPECT_EQ(mask, SwooleG.trace_flags);
+    }
+    swoole_set_trace_flags(SW_TRACE_CARES | SW_TRACE_THREAD);
+    EXPECT_EQ(SW_TRACE_CARES | SW_TRACE_THREAD, SwooleG.trace_flags);
     swoole_set_trace_flags(flags);
 }
 

@@ -165,7 +165,7 @@ ssize_t UringSocket::uring_writev(const struct iovec *iovec, int count) {
     return Iouring::writev(socket->get_fd(), iovec, count, socket->write_timeout);
 }
 
-ssize_t UringSocket::uring_sendfile(const File &file, off_t *offset, size_t size) {
+ssize_t UringSocket::uring_sendfile(const File &file, int64_t *offset, size_t size) {
     return Iouring::sendfile(socket->get_fd(), file.get_fd(), offset, size, socket->write_timeout);
 }
 
@@ -349,7 +349,7 @@ bool UringSocket::poll(EventType _type, double timeout) {
     return true;
 }
 
-bool UringSocket::sendfile(const char *filename, off_t offset, size_t length) {
+bool UringSocket::sendfile(const char *filename, int64_t offset, size_t length) {
     if (sw_unlikely(!is_available(SW_EVENT_WRITE))) {
         return false;
     }
@@ -698,7 +698,7 @@ ssize_t UringSocket::ssl_send(const void *_buf, size_t _n) {
     }
 }
 
-ssize_t UringSocket::ssl_sendfile(const File &file, off_t *offset, size_t size) {
+ssize_t UringSocket::ssl_sendfile(const File &file, int64_t *offset, size_t size) {
     char buf[SW_BUFFER_SIZE_BIG];
     size_t total = 0;
 

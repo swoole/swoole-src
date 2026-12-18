@@ -2614,8 +2614,8 @@ static PHP_METHOD(swoole_http_client_coro, addFile) {
         php_swoole_error(E_WARNING, "parameter $length[" ZEND_LONG_FMT "] must be greater than or equal to 0", length);
         RETURN_FALSE;
     }
-    struct stat file_stat;
-    if (stat(path, &file_stat) < 0) {
+    swoole::FileStatus file_stat;
+    if (sw_stat(path, &file_stat) < 0) {
         php_swoole_sys_error(E_WARNING, "stat(%s) failed", path);
         RETURN_FALSE;
     }

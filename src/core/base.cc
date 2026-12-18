@@ -268,7 +268,7 @@ SW_API void swoole_set_log_file(const char *file) {
     }
 }
 
-SW_API void swoole_set_trace_flags(long flags) {
+SW_API void swoole_set_trace_flags(int64_t flags) {
     SwooleG.trace_flags = flags;
 }
 

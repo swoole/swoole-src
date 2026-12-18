@@ -1047,14 +1047,14 @@ ssize_t Iocp::write_file(int fd, const void *buf, size_t size, double timeout) {
     return n;
 }
 
-ssize_t Iocp::sendfile(swSocketFd out_fd, int in_fd, off_t *offset, size_t size, double timeout) {
+ssize_t Iocp::sendfile(swSocketFd out_fd, int in_fd, int64_t *offset, size_t size, double timeout) {
     if (size == 0) {
         return 0;
     }
 
     char buffer[SW_BUFFER_SIZE_BIG];
     size_t total = 0;
-    off_t current_offset = offset ? *offset : 0;
+    int64_t current_offset = offset ? *offset : 0;
     while (total < size) {
         size_t read_size = std::min(size - total, sizeof(buffer));
         ssize_t n = sw_pread(in_fd, buffer, read_size, current_offset + total);

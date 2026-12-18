@@ -171,7 +171,7 @@ class PHPCoroutine {
         return sw_likely(ctx) ? ctx->pcid : 0;
     }
 
-    static inline long get_elapsed(CoroutineId cid = 0) {
+    static inline int64_t get_elapsed(CoroutineId cid = 0) {
         return sw_likely(activated) ? Coroutine::get_elapsed(cid) : -1;
     }
 
@@ -258,7 +258,7 @@ class PHPCoroutine {
         return activated;
     }
 
-    static inline long get_execute_time(CoroutineId cid = 0) {
+    static inline int64_t get_execute_time(CoroutineId cid = 0) {
         return sw_likely(activated) ? Coroutine::get_execute_time(cid) : -1;
     }
 

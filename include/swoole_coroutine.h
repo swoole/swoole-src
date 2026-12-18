@@ -89,7 +89,7 @@ class Coroutine {
         return state;
     }
 
-    long get_init_msec() const {
+    int64_t get_init_msec() const {
         return init_msec;
     }
 
@@ -143,7 +143,7 @@ class Coroutine {
         cancel_fn_ = cancel_fn;
     }
 
-    long get_execute_usec() const {
+    int64_t get_execute_usec() const {
         return time<seconds_type>(true) - switch_usec + execute_usec;
     }
 
@@ -232,12 +232,12 @@ class Coroutine {
         return peak_num;
     }
 
-    static long get_elapsed(CoroutineId cid) {
+    static int64_t get_elapsed(CoroutineId cid) {
         Coroutine *co = cid == 0 ? get_current() : get_by_cid(cid);
         return sw_likely(co) ? Timer::get_absolute_msec() - co->get_init_msec() : -1;
     }
 
-    static long get_execute_time(CoroutineId cid) {
+    static int64_t get_execute_time(CoroutineId cid) {
         Coroutine *co = cid == 0 ? get_current() : get_by_cid(cid);
         return sw_likely(co) ? co->get_execute_usec() : -1;
     }
@@ -263,9 +263,9 @@ class Coroutine {
     enum State state = STATE_INIT;
     enum ResumeCode resume_code_ = RC_OK;
     CoroutineId cid;
-    long init_msec = Timer::get_absolute_msec();
-    long switch_usec = time<seconds_type>(true);
-    long execute_usec = 0;
+    int64_t init_msec = Timer::get_absolute_msec();
+    int64_t switch_usec = time<seconds_type>(true);
+    int64_t execute_usec = 0;
     void *task = nullptr;
     CallbackManager *defer_tasks_ = nullptr;
     coroutine::Context ctx;

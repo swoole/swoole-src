@@ -186,11 +186,11 @@ TEST(redis, format_binary_bulk_and_signed_integer) {
     redis::format_nil(&buffer);
     EXPECT_EQ(buffer.to_std_string(), "$-1\r\n");
     buffer.clear();
-    redis::format(&buffer, redis::REPLY_INT, LONG_MIN);
-    EXPECT_EQ(buffer.to_std_string(), ":" + std::to_string(LONG_MIN) + "\r\n");
+    redis::format(&buffer, redis::REPLY_INT, INT64_MIN);
+    EXPECT_EQ(buffer.to_std_string(), ":" + std::to_string(INT64_MIN) + "\r\n");
     buffer.clear();
-    redis::format(&buffer, redis::REPLY_INT, LONG_MAX);
-    EXPECT_EQ(buffer.to_std_string(), ":" + std::to_string(LONG_MAX) + "\r\n");
+    redis::format(&buffer, redis::REPLY_INT, INT64_MAX);
+    EXPECT_EQ(buffer.to_std_string(), ":" + std::to_string(INT64_MAX) + "\r\n");
 }
 
 TEST(redis, parse_binary_empty_and_nil_bulk_strings) {

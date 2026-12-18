@@ -170,7 +170,7 @@ class Iocp {
     static ssize_t writev(swSocketFd fd, const struct iovec *iovec, int count, double timeout = -1);
     static ssize_t read(swSocketFd fd, void *buf, size_t size, double timeout = -1);
     static ssize_t write(swSocketFd fd, const void *buf, size_t size, double timeout = -1);
-    static ssize_t sendfile(swSocketFd out_fd, int in_fd, off_t *offset, size_t size, double timeout = -1);
+    static ssize_t sendfile(swSocketFd out_fd, int in_fd, int64_t *offset, size_t size, double timeout = -1);
     static int shutdown(swSocketFd fd, int how);
     static int close(swSocketFd fd);
     static int poll(struct pollfd *fds, nfds_t nfds, int timeout);

@@ -479,7 +479,7 @@ int ListenPort::readable_callback_length(Reactor *reactor, ListenPort *port, Eve
     return SW_OK;
 }
 
-#define CLIENT_INFO_FMT " from session#%ld on %s:%d"
+#define CLIENT_INFO_FMT " from session#%" PRId64 " on %s:%d"
 #define CLIENT_INFO_ARGS conn->session_id, port->host.c_str(), port->port
 
 /**

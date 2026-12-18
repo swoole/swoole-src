@@ -121,7 +121,7 @@ void IOVector::update_iterator(ssize_t _n) {
     abort();
 }
 
-static bool check_sendfile_parameters(const File *file, off_t begin, size_t length, off_t *end) {
+static bool check_sendfile_parameters(const File *file, int64_t begin, size_t length, int64_t *end) {
     auto filename = file->get_path().c_str();
     if (!file->ready()) {
         swoole_sys_warning("open('%s') failed", filename);
@@ -140,16 +140,19 @@ static bool check_sendfile_parameters(const File *file, off_t begin, size_t leng
     }
 
     if (begin < 0 || begin > file_stat.st_size || length > static_cast<size_t>(file_stat.st_size - begin)) {
-        swoole_error_log(
-            SW_LOG_WARNING, SW_ERROR_INVALID_PARAMS, "length[%zu] or offset[%ld] is invalid", length, (long) begin);
+        swoole_error_log(SW_LOG_WARNING,
+                         SW_ERROR_INVALID_PARAMS,
+                         "length[%zu] or offset[%jd] is invalid",
+                         length,
+                         static_cast<intmax_t>(begin));
         return false;
     }
 
-    *end = length == 0 ? file_stat.st_size : begin + static_cast<off_t>(length);
+    *end = length == 0 ? file_stat.st_size : begin + static_cast<int64_t>(length);
     return true;
 }
 
-static size_t get_sendfile_chunk_size(off_t begin, off_t end) {
+static size_t get_sendfile_chunk_size(int64_t begin, int64_t end) {
     size_t real_length = end - begin;
     return real_length > SW_SENDFILE_CHUNK_SIZE ? SW_SENDFILE_CHUNK_SIZE : real_length;
 }
@@ -233,8 +236,8 @@ bool Socket::wait_for(const std::function<ReturnCode()> &fn, int event, int time
     return false;
 }
 
-int Socket::sendfile_sync(const char *filename, off_t offset, size_t length) {
-    off_t end;
+int Socket::sendfile_sync(const char *filename, int64_t offset, size_t length) {
+    int64_t end;
     File file(filename, O_RDONLY);
 
     if (!check_sendfile_parameters(&file, offset, length, &end)) {
@@ -886,7 +889,11 @@ int Socket::handle_sendfile() {
     // A zero-length request has nothing to send, and FreeBSD's sendfile() would read to the end of the file.
     ssize_t rv = sendn == 0 ? 0 : sendfile(task->get_file(), &task->begin, sendn);
 
-    swoole_trace("rv=%ld|begin=%ld|sendn=%lu|end=%lu", rv, (long) task->begin, sendn, task->end);
+    swoole_trace("rv=%zd|begin=%jd|sendn=%zu|end=%jd",
+                 rv,
+                 static_cast<intmax_t>(task->begin),
+                 sendn,
+                 static_cast<intmax_t>(task->end));
 
     if (rv < 0) {
         switch (catch_write_error(sw_errno())) {
@@ -902,7 +909,8 @@ int Socket::handle_sendfile() {
                 return SW_OK;
             }
             // The rest of the file can't be sent, so close instead of sending later data after a gap.
-            swoole_sys_warning("sendfile(%s, %ld, %zu) failed", task->get_filename(), (long) task->begin, sendn);
+            swoole_sys_warning(
+                "sendfile(%s, %jd, %zu) failed", task->get_filename(), static_cast<intmax_t>(task->begin), sendn);
             sw_set_errno(error);
             close_wait = 1;
             return SW_ERR;
@@ -912,9 +920,9 @@ int Socket::handle_sendfile() {
         // The file ended before the requested range, e.g. it was truncated after the transfer started.
         swoole_error_log(SW_LOG_WARNING,
                          SW_ERROR_SYSTEM_CALL_FAIL,
-                         "sendfile(%s, %ld, %zu) reached the end of the file",
+                         "sendfile(%s, %jd, %zu) reached the end of the file",
                          task->get_filename(),
-                         (long) task->begin,
+                         static_cast<intmax_t>(task->begin),
                          sendn);
         sw_set_errno(EIO);
         close_wait = 1;
@@ -1055,7 +1063,7 @@ static void Socket_sendfile_destructor(BufferChunk *chunk) {
     delete task;
 }
 
-ssize_t Socket::sendfile(const File &fp, off_t *offset, size_t length) {
+ssize_t Socket::sendfile(const File &fp, int64_t *offset, size_t length) {
     if (ssl) {
         return ssl_sendfile(fp, offset, length);
     } else {
@@ -1063,7 +1071,7 @@ ssize_t Socket::sendfile(const File &fp, off_t *offset, size_t length) {
     }
 }
 
-int Socket::sendfile_async(const char *filename, off_t offset, size_t length, bool delete_file) {
+int Socket::sendfile_async(const char *filename, int64_t offset, size_t length, bool delete_file) {
     auto task = std::make_unique<SendfileRequest>(filename, offset, delete_file);
 
     if (!check_sendfile_parameters(&task->file, offset, length, &task->end)) {
@@ -1081,9 +1089,9 @@ int Socket::sendfile_async(const char *filename, off_t offset, size_t length, bo
     return SW_OK;
 }
 
-int Socket::sendfile_async(const std::shared_ptr<File> &file, off_t offset, size_t length) {
+int Socket::sendfile_async(const std::shared_ptr<File> &file, int64_t offset, size_t length) {
     if (!file || !file->ready() || offset < 0 || length == 0 ||
-        length > static_cast<uint64_t>(std::numeric_limits<off_t>::max() - offset)) {
+        length > static_cast<uint64_t>(std::numeric_limits<int64_t>::max() - offset)) {
         errno = EINVAL;
         return SW_ERR;
     }
@@ -1738,7 +1746,7 @@ int Socket::ssl_connect() {
     return SW_ERR;
 }
 
-ssize_t Socket::ssl_sendfile(const File &fp, off_t *_offset, size_t _size) {
+ssize_t Socket::ssl_sendfile(const File &fp, int64_t *_offset, size_t _size) {
     char buf[SW_BUFFER_SIZE_BIG];
     ssize_t readn = _size > sizeof(buf) ? sizeof(buf) : _size;
 

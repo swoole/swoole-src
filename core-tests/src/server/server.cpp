@@ -2763,7 +2763,7 @@ TEST(server, task_ids_are_shared_with_fork_descendants) {
 }
 
 TEST(server, task_id_exhaustion_does_not_wrap) {
-    std::atomic<TaskId> boundary{LONG_MAX - 1};
+    std::atomic<TaskId> boundary{INT64_MAX - 1};
     auto *original = SwooleG.task_id_counter;
     const auto original_error = swoole_get_last_error();
     SwooleG.task_id_counter = &boundary;
@@ -2773,13 +2773,13 @@ TEST(server, task_id_exhaustion_does_not_wrap) {
     };
     EventData task;
     ASSERT_TRUE(Server::task_pack(&task, SW_STRL("last")));
-    EXPECT_EQ(task.info.fd, LONG_MAX - 1);
+    EXPECT_EQ(task.info.fd, INT64_MAX - 1);
     for (int i = 0; i < 2; i++) {
         EXPECT_FALSE(Server::task_pack(&task, SW_STRL("overflow")));
         EXPECT_EQ(task.info.fd, SW_ERR);
         EXPECT_EQ(task.info.len, 0);
         EXPECT_EQ(swoole_get_last_error(), EOVERFLOW);
-        EXPECT_EQ(boundary.load(), LONG_MAX);
+        EXPECT_EQ(boundary.load(), INT64_MAX);
     }
 }
 

@@ -36,8 +36,8 @@ static ssize_t Client_tcp_send_sync(Client *cli, const char *data, size_t length
 static ssize_t Client_tcp_send_async(Client *cli, const char *data, size_t length, int flags);
 static ssize_t Client_udp_send(Client *cli, const char *data, size_t length, int flags);
 
-static int Client_tcp_sendfile_sync(Client *cli, const char *filename, off_t offset, size_t length);
-static int Client_tcp_sendfile_async(Client *cli, const char *filename, off_t offset, size_t length);
+static int Client_tcp_sendfile_sync(Client *cli, const char *filename, int64_t offset, size_t length);
+static int Client_tcp_sendfile_async(Client *cli, const char *filename, int64_t offset, size_t length);
 
 static ssize_t Client_tcp_recv_sync(Client *cli, char *data, size_t len, int flags);
 static ssize_t Client_udp_recv(Client *cli, char *data, size_t len, int flags);
@@ -715,7 +715,7 @@ static ssize_t Client_tcp_send_sync(Client *cli, const char *data, size_t length
     return cli->socket->send_sync(data, length, flags);
 }
 
-static int Client_tcp_sendfile_sync(Client *cli, const char *filename, off_t offset, size_t length) {
+static int Client_tcp_sendfile_sync(Client *cli, const char *filename, int64_t offset, size_t length) {
     if (cli->socket->sendfile_sync(filename, offset, length) < 0) {
         swoole_set_last_error(sw_errno());
         return SW_ERR;
@@ -723,7 +723,7 @@ static int Client_tcp_sendfile_sync(Client *cli, const char *filename, off_t off
     return SW_OK;
 }
 
-static int Client_tcp_sendfile_async(Client *cli, const char *filename, off_t offset, size_t length) {
+static int Client_tcp_sendfile_async(Client *cli, const char *filename, int64_t offset, size_t length) {
     if (cli->socket->sendfile_async(filename, offset, length) < 0) {
         swoole_set_last_error(sw_errno());
         return SW_ERR;

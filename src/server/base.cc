@@ -79,12 +79,14 @@ bool BaseFactory::dispatch(SendData *task) {
     if (Server::is_stream_event(task->info.type)) {
         conn = server_->get_connection(task->info.fd);
         if (conn == nullptr || conn->active == 0) {
-            swoole_warning("dispatch[type=%d] failed, socket#%ld is not active", task->info.type, task->info.fd);
+            swoole_warning(
+                "dispatch[type=%d] failed, socket#%" PRId64 " is not active", task->info.type, task->info.fd);
             return false;
         }
         // server active close, discard data.
         if (conn->is_close_requested()) {
-            swoole_warning("dispatch[type=%d] failed, socket#%ld is closed by server", task->info.type, task->info.fd);
+            swoole_warning(
+                "dispatch[type=%d] failed, socket#%" PRId64 " is closed by server", task->info.type, task->info.fd);
             return false;
         }
         // converted fd to session_id
@@ -108,7 +110,7 @@ bool BaseFactory::dispatch(SendData *task) {
         if (task->info.len > 0) {
             conn->add_recv_queued_bytes<Connection::ReceiveQueueMode::OWNER_REACTOR>(task->info.len);
             swoole_trace_log(SW_TRACE_SERVER,
-                             "session_id=%ld, len=%d, qb=%d",
+                             "session_id=%" PRId64 ", len=%d, qb=%d",
                              conn->session_id,
                              task->info.len,
                              conn->get_recv_queued_bytes());
@@ -127,12 +129,13 @@ bool BaseFactory::dispatch(SendData *task) {
 bool BaseFactory::notify(DataHead *info) {
     const auto conn = server_->get_connection(info->fd);
     if (conn == nullptr || conn->active == 0) {
-        swoole_warning("dispatch[type=%d] failed, socket#%ld is not active", info->type, info->fd);
+        swoole_warning("dispatch[type=%d] failed, socket#%" PRId64 " is not active", info->type, info->fd);
         return false;
     }
     // server active close, discard data.
     if (conn->is_close_requested() && info->type != SW_SERVER_EVENT_CLOSE) {
-        swoole_warning("dispatch[type=%d] failed, session#%ld is closed by server", info->type, conn->session_id);
+        swoole_warning(
+            "dispatch[type=%d] failed, session#%" PRId64 " is closed by server", info->type, conn->session_id);
         return false;
     }
     // converted fd to session_id
@@ -262,14 +265,14 @@ bool BaseFactory::end(SessionId session_id, int flags) {
     if (!session->fd || session->id != session_id) {
         swoole_error_log(SW_LOG_TRACE,
                          SW_ERROR_SESSION_NOT_EXIST,
-                         "failed to close connection, session#%ld does not exist",
+                         "failed to close connection, session#%" PRId64 " does not exist",
                          session_id);
         return false;
     }
 
     if (server_->if_forward_message(session)) {
         swoole_trace_log(SW_TRACE_SERVER,
-                         "session_id=%ld, fd=%d, session->reactor_id=%d",
+                         "session_id=%" PRId64 ", fd=%d, session->reactor_id=%d",
                          session_id,
                          session->fd,
                          session->reactor_id);
@@ -292,7 +295,7 @@ bool BaseFactory::finish(SendData *data) {
     }
     if (server_->if_forward_message(session)) {
         swoole_trace_log(SW_TRACE_SERVER,
-                         "session_id=%ld, fd=%d, session->reactor_id=%d",
+                         "session_id=%" PRId64 ", fd=%d, session->reactor_id=%d",
                          session_id,
                          session->fd,
                          session->reactor_id);

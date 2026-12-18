@@ -1479,7 +1479,7 @@ std::string Socket::ssl_get_peer_cert() {
     }
 }
 
-bool Socket::sendfile(const char *filename, off_t offset, size_t length) {
+bool Socket::sendfile(const char *filename, int64_t offset, size_t length) {
     if (sw_unlikely(!is_available(SW_EVENT_WRITE))) {
         return false;
     }

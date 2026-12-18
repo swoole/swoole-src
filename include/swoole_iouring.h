@@ -118,7 +118,7 @@ class Iouring {
     static ssize_t sendmsg(int fd, const struct msghdr *message, int flags, double timeout = -1);
     static ssize_t sendto(
         int fd, const void *buf, size_t n, int flags, const struct sockaddr *addr, socklen_t len, double timeout = -1);
-    static ssize_t sendfile(int out_fd, int in_fd, off_t *offset, size_t size, double timeout = -1);
+    static ssize_t sendfile(int out_fd, int in_fd, int64_t *offset, size_t size, double timeout = -1);
     static ssize_t recvfrom(int fd, void *_buf, size_t _n, sockaddr *_addr, socklen_t *_socklen, double timeout = -1);
     static ssize_t readv(int fd, const struct iovec *iovec, int count, double timeout = -1);
     static ssize_t writev(int fd, const struct iovec *iovec, int count, double timeout = -1);
@@ -148,7 +148,7 @@ class Iouring {
     static int futex_wakeup(uint32_t *futex);
 #endif
 #ifdef HAVE_IOURING_FTRUNCATE
-    static int ftruncate(int fd, off_t length);
+    static int ftruncate(int fd, int64_t length);
 #endif
 
     static std::unordered_map<std::string, int> list_all_opcode();

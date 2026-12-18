@@ -534,7 +534,7 @@ bool Server::task_pack(EventData *task, const void *data, size_t length) {
     auto &counter = *SwooleG.task_id_counter;
     TaskId current = counter.load(std::memory_order_relaxed);
     while (true) {
-        if (sw_unlikely(current < 0 || current == LONG_MAX)) {
+        if (sw_unlikely(current < 0 || current == INT64_MAX)) {
             task->info = {};
             task->info.fd = SW_ERR;
             swoole_error_log(SW_LOG_WARNING, EOVERFLOW, "task ID range exhausted");
@@ -732,7 +732,7 @@ struct TaskBatchResult {
         if (slot.type != SW_SERVER_EVENT_TASK || !(slot.ext_flags & SW_TASK_WAITALL) ||
             slot.msg_id != task.info.msg_id) {
             swoole_trace_log(SW_TRACE_SERVER,
-                             "discard stale task batch result: task_id=%ld, batch_id=%llu, worker_id=%d",
+                             "discard stale task batch result: task_id=%" PRId64 ", batch_id=%llu, worker_id=%d",
                              ProcessPool::get_task_id(&task),
                              static_cast<unsigned long long>(task.info.msg_id),
                              task.info.reactor_id);
@@ -1098,8 +1098,10 @@ bool Server::finish(const char *data, size_t data_len, int flags, const EventDat
             }
             if (result->info.type != SW_SERVER_EVENT_TASK || (result->info.ext_flags & SW_TASK_WAITALL) ||
                 get_task_id(result) != task_id) {
-                swoole_trace_log(
-                    SW_TRACE_SERVER, "discard stale task result: task_id=%ld, worker_id=%d", task_id, source_worker_id);
+                swoole_trace_log(SW_TRACE_SERVER,
+                                 "discard stale task result: task_id=%" PRId64 ", worker_id=%d",
+                                 task_id,
+                                 source_worker_id);
                 return false;
             }
             return true;

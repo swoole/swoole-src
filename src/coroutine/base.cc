@@ -63,7 +63,7 @@ void Coroutine::deactivate() {
 
 #ifdef SW_CORO_TIME
 void Coroutine::calc_execute_usec(Coroutine *yield_coroutine, Coroutine *resume_coroutine) {
-    long current_usec = time<seconds_type>(true);
+    int64_t current_usec = time<seconds_type>(true);
     if (yield_coroutine) {
         yield_coroutine->execute_usec += current_usec - yield_coroutine->switch_usec;
     }

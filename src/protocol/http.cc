@@ -1415,7 +1415,7 @@ int dispatch_request(Server *serv, const Protocol *proto, Socket *_socket, const
 static void protocol_status_error(Socket *socket, const Connection *conn) {
     swoole_error_log(SW_LOG_WARNING,
                      SW_ERROR_PROTOCOL_ERROR,
-                     "unexpected protocol status of session#%ld<%s:%d>",
+                     "unexpected protocol status of session#%" PRId64 "<%s:%d>",
                      conn->session_id,
                      conn->info.get_addr(),
                      conn->info.get_port());

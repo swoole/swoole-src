@@ -59,7 +59,7 @@ static inline ReturnCode ReactorThread_verify_ssl_state(Reactor *reactor, Listen
         } else {
             if (!port->get_ssl_verify_peer() || _socket->ssl_verify(port->get_ssl_allow_self_signed())) {
                 if (!serv->store_ssl_client_cert(conn, *sw_tg_buffer())) {
-                    swoole_sys_warning("failed to save peer certificate for session#%ld", conn->session_id);
+                    swoole_sys_warning("failed to save peer certificate for session#%" PRId64, conn->session_id);
                     return SW_ERROR;
                 }
                 if (serv->onConnect) {
@@ -209,7 +209,7 @@ bool ReactorThread::track_waiting_close(Reactor *reactor,
         });
         if (sw_unlikely(!waiting_close_timer)) {
             remove_waiting_close(session_id);
-            swoole_warning("failed to monitor worker exit for session#%ld", session_id);
+            swoole_warning("failed to monitor worker exit for session#%" PRId64, session_id);
             return false;
         }
     }
@@ -293,7 +293,7 @@ void ReactorThread::check_waiting_close(Reactor *reactor) {
             // dispatch. All original/repeated notifications share the same callback claim.
             waiting.worker_pid = replacement_pid;
         } else {
-            swoole_trace_log(SW_TRACE_SERVER, "failed to resend CLOSE for session#%ld", session_id);
+            swoole_trace_log(SW_TRACE_SERVER, "failed to resend CLOSE for session#%" PRId64, session_id);
         }
         // Also cover a replacement that exited before this resend was registered.
         waiting_close_check_pending = true;
@@ -540,7 +540,7 @@ int Server::request_close(Reactor *reactor, Connection *conn, ConnectionCloseRea
     if (conn && conn->socket == socket) {
         swoole_error_log(SW_LOG_WARNING,
                          SW_ERROR_SESSION_CLOSING,
-                         "close notification failed for session#%ld; releasing transport",
+                         "close notification failed for session#%" PRId64 "; releasing transport",
                          session_id);
         return close_connection(reactor, socket);
     }
@@ -627,7 +627,7 @@ int ReactorThread::close_connection(Reactor *reactor, SessionId session_id, Conn
     if (!conn) {
         swoole_error_log(SW_LOG_TRACE,
                          SW_ERROR_SESSION_NOT_EXIST,
-                         "force close connection failed, session#%ld does not exist",
+                         "force close connection failed, session#%" PRId64 " does not exist",
                          session_id);
         return SW_OK;
     }
@@ -752,7 +752,7 @@ static int ReactorThread_onPipeWrite(Reactor *reactor, Event *ev) {
             } else if (serv->discard_timeout_request) {
                 swoole_error_log(SW_LOG_WARNING,
                                  SW_ERROR_SESSION_DISCARD_TIMEOUT_DATA,
-                                 "[1] ignore data[%u bytes] received from session#%ld",
+                                 "[1] ignore data[%u bytes] received from session#%" PRId64,
                                  send_data->info.len,
                                  send_data->info.fd);
                 serv->discard_reactor_event(send_data);
@@ -938,7 +938,7 @@ static int ReactorThread_onWrite(Reactor *reactor, Event *ev) {
         if (serv->onBufferEmpty) {
             const auto session_id = conn->session_id;
             if (sw_unlikely(!serv->notify(conn, SW_SERVER_EVENT_BUFFER_EMPTY))) {
-                swoole_trace_log(SW_TRACE_SERVER, "failed to dispatch BufferEmpty for session#%ld", session_id);
+                swoole_trace_log(SW_TRACE_SERVER, "failed to dispatch BufferEmpty for session#%" PRId64, session_id);
             }
             if (conn->session_id != session_id) {
                 return SW_OK;

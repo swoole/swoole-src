@@ -158,6 +158,9 @@ struct Http2HeaderSnapshot {
     }
 };
 
+// Coroutine servers store a native socket handle, while worker servers store a session ID.
+static_assert(sizeof(SessionId) >= sizeof(swSocketFd), "HTTP socket handles must fit in a session ID");
+
 struct Context {
     SessionId fd;
     uchar completed : 1;
@@ -217,7 +220,7 @@ struct Context {
     // The `private_data_2` pointer is used to save callback function
     void *private_data_2;
     bool (*send)(Context *ctx, const char *data, size_t length);
-    bool (*sendfile)(Context *ctx, zend_string *file, off_t offset, size_t length, bool &delete_file);
+    bool (*sendfile)(Context *ctx, zend_string *file, int64_t offset, size_t length, bool &delete_file);
     bool (*close)(Context *ctx);
     bool (*onBeforeRequest)(Context *ctx);
     void (*onAfterResponse)(Context *ctx);
@@ -245,7 +248,7 @@ struct Context {
     HTTP_API bool set_header(zend_string *, const std::string &);
     HTTP_API void end(zend_string *sdata, zval *return_value);
     HTTP_API void write(zend_string *sdata, zval *return_value);
-    HTTP_API bool send_file(zend_string *file, off_t offset, size_t length, bool delete_file);
+    HTTP_API bool send_file(zend_string *file, int64_t offset, size_t length, bool delete_file);
 
     String *get_write_buffer();
 
@@ -398,7 +401,7 @@ class Stream {
                    bool end_stream,
                    const std::shared_ptr<Session> &session,
                    const WriteOperation &operation,
-                   off_t offset = 0,
+                   int64_t offset = 0,
                    size_t length = 0);
     bool send_end_stream_data_frame(const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
     bool send_trailer(const std::shared_ptr<Session> &session, const WriteOperation &operation) const;

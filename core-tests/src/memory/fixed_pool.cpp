@@ -25,6 +25,15 @@
 
 using namespace std;
 
+TEST(fixed_pool, small_slices_preserve_pointer_alignment) {
+    swoole::FixedPool pool(4, 4, false);
+    for (int i = 0; i < 4; ++i) {
+        auto *ptr = pool.alloc(4);
+        ASSERT_NE(ptr, nullptr);
+        EXPECT_EQ(reinterpret_cast<uintptr_t>(ptr) % alignof(void *), 0u);
+    }
+}
+
 TEST(fixed_pool, alloc) {
     auto *pool = new swoole::FixedPool(1024, 256, false);
 

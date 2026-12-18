@@ -854,7 +854,8 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
         ZEND_HASH_FOREACH_END();
     }
     Http2::HeaderSet headers(32 + header_count);
-    char intbuf[2][16];
+    char status[16];
+    char length_buf[MAX_LENGTH_OF_LONG + 1];
 
     assert(ctx->send_header_ == 0);
 
@@ -862,8 +863,8 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
     if (ctx->response.status == 0) {
         ctx->response.status = SW_HTTP_OK;
     }
-    int ret = swoole_itoa(intbuf[0], ctx->response.status);
-    headers.add(ZEND_STRL(":status"), intbuf[0], ret);
+    int ret = swoole_itoa(status, ctx->response.status);
+    headers.add(ZEND_STRL(":status"), status, ret);
 
     uint32_t header_flags = 0x0;
     std::vector<std::string> content_lengths;
@@ -1015,14 +1016,18 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
     }
 #endif
 
+    const auto add_content_length = [&]() {
+        auto *end = length_buf + sizeof(length_buf) - 1;
+        auto *digits = zend_print_ulong_to_buf(end, content_length);
+        headers.add(ZEND_STRL("content-length"), digits, end - digits);
+    };
     if (content_compressed) {
         if (header_flags & HTTP_HEADER_CONTENT_LENGTH) {
             swoole_error_log(SW_LOG_WARNING,
                              SW_ERROR_HTTP_CONFLICT_HEADER,
                              "The client has set 'Accept-Encoding', 'Content-Length' will be ignored");
         }
-        ret = swoole_itoa(intbuf[1], content_length);
-        headers.add(ZEND_STRL("content-length"), intbuf[1], ret);
+        add_content_length();
     } else if (header_flags & HTTP_HEADER_CONTENT_LENGTH) {
         for (const auto &value : content_lengths) {
             headers.add(ZEND_STRL("content-length"), value.c_str(), value.length());
@@ -1031,8 +1036,7 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
         // Synthesize a length only when the caller did not supply one, and never rewrite a
         // zero-length HEAD representation to an explicit zero.
         if (body->length > 0 || ctx->parser.method != HTTP_HEAD) {
-            ret = swoole_itoa(intbuf[1], content_length);
-            headers.add(ZEND_STRL("content-length"), intbuf[1], ret);
+            add_content_length();
         }
     }
 
@@ -1351,7 +1355,7 @@ bool Http2Stream::send_body(const String *body,
                             bool end_stream,
                             const std::shared_ptr<Http2Session> &session,
                             const Http2::WriteOperation &operation,
-                            off_t offset,
+                            int64_t offset,
                             size_t length) {
     if (!http2_server_check_stream(session, this)) {
         return false;
@@ -1804,7 +1808,7 @@ static bool http2_server_send_range_file(HttpContext *ctx,
             return true;
         }
 
-        const auto read_range = [&file, &body](off_t offset, size_t length) -> bool {
+        const auto read_range = [&file, &body](int64_t offset, size_t length) -> bool {
             // This callback can run on an AIO thread, which must not allocate from Zend's request heap.
             body = std::make_shared<String>(length);
             while (body->length < length) {
@@ -1883,7 +1887,7 @@ static bool http2_server_send_range_file(HttpContext *ctx,
     return true;
 }
 
-bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, off_t offset, size_t length) {
+bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, int64_t offset, size_t length) {
     auto iter = http2_sessions.find(ctx->fd);
     if (iter == http2_sessions.end() || iter->second->terminating) {
         return false;
@@ -1943,7 +1947,7 @@ bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, off_t of
     bool error = false;
     bool read_failed = false;
     String chunk(SW_FILE_CHUNK_SIZE);
-    off_t file_offset = offset;
+    int64_t file_offset = offset;
     size_t remaining = length;
 
     while (remaining > 0) {

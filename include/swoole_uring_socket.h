@@ -47,13 +47,13 @@ class UringSocket : public Socket {
     ssize_t ssl_send(const void *_buf, size_t _n);
     ssize_t ssl_readv(network::IOVector *io_vector);
     ssize_t ssl_writev(network::IOVector *io_vector);
-    ssize_t ssl_sendfile(const File &file, off_t *offset, size_t size);
+    ssize_t ssl_sendfile(const File &file, int64_t *offset, size_t size);
 
     ssize_t uring_send(const void *_buf, size_t _n);
     ssize_t uring_recv(void *_buf, size_t _n);
     ssize_t uring_readv(const struct iovec *iovec, int count);
     ssize_t uring_writev(const struct iovec *iovec, int count);
-    ssize_t uring_sendfile(const File &file, off_t *offset, size_t size);
+    ssize_t uring_sendfile(const File &file, int64_t *offset, size_t size);
     network::Socket *uring_accept(double timeout);
 
     void check_return_value(ssize_t retval) {
@@ -98,7 +98,7 @@ class UringSocket : public Socket {
     ssize_t send_once(const void *_buf, size_t _n) override;
     ssize_t recv_all(void *_buf, size_t _n) override;
     ssize_t send_all(const void *_buf, size_t _n) override;
-    bool sendfile(const char *filename, off_t offset, size_t length) override;
+    bool sendfile(const char *filename, int64_t offset, size_t length) override;
     ssize_t readv(network::IOVector *io_vector) override;
     ssize_t readv_all(network::IOVector *io_vector) override;
     ssize_t writev(network::IOVector *io_vector) override;
