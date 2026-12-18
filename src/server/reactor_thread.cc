@@ -44,49 +44,42 @@ static inline ReturnCode ReactorThread_verify_ssl_state(Reactor *reactor, Listen
     auto conn = static_cast<Connection *>(_socket->object);
     conn->ssl_ready = 1;
     conn->recv_delayed = serv->enable_delay_receive;
-    if (!port->get_ssl_client_cert_file().empty()) {
-        if (!_socket->ssl_get_peer_certificate(sw_tg_buffer())) {
-            if (port->get_ssl_verify_peer()) {
-                swoole_error_log(SW_LOG_NOTICE,
-                                 SW_ERROR_SSL_EMPTY_PEER_CERTIFICATE,
-                                 "peer certificate from fd#%d is required",
-                                 _socket->fd);
-                return SW_ERROR;
-            }
-        } else {
-            if (!port->get_ssl_verify_peer() || _socket->ssl_verify(port->get_ssl_allow_self_signed())) {
-                if (!serv->store_ssl_client_cert(conn, *sw_tg_buffer())) {
-                    swoole_sys_warning("failed to save peer certificate for session#%" PRId64, conn->session_id);
-                    return SW_ERROR;
-                }
-                if (serv->onConnect) {
-                    serv->notify(conn, SW_SERVER_EVENT_CONNECT);
-                }
-                goto _delay_receive;
-            } else {
-                return SW_ERROR;
-            }
+
+    const bool capture = !port->get_ssl_client_cert_file().empty();
+    const bool verify = port->get_ssl_verify_peer();
+    bool has_certificate = false;
+    if (capture) {
+        has_certificate = _socket->ssl_get_peer_certificate(sw_tg_buffer());
+    } else if (verify) {
+        // Verification alone needs proof of a peer certificate, but no PEM copy.
+        if (auto *cert = _socket->ssl_get_peer_certificate()) {
+            has_certificate = true;
+            X509_free(cert);
         }
-    } else if (port->get_ssl_verify_peer()) {
-        // SSL_get_verify_result() returns X509_V_OK when the peer did not provide a certificate.
-        X509 *cert = _socket->ssl_get_peer_certificate();
-        if (cert == nullptr) {
+    }
+
+    if (verify) {
+        // SSL_get_verify_result() can report X509_V_OK even when no certificate was sent.
+        if (!has_certificate) {
             swoole_error_log(SW_LOG_NOTICE,
                              SW_ERROR_SSL_EMPTY_PEER_CERTIFICATE,
                              "peer certificate from fd#%d is required",
                              _socket->fd);
             return SW_ERROR;
         }
-        X509_free(cert);
         if (!_socket->ssl_verify(port->get_ssl_allow_self_signed())) {
             return SW_ERROR;
         }
     }
-
-    if (serv->onConnect) {
-        serv->notify(static_cast<Connection *>(_socket->object), SW_SERVER_EVENT_CONNECT);
+    if (capture && has_certificate && !serv->store_ssl_client_cert(conn, *sw_tg_buffer())) {
+        swoole_sys_warning("failed to save peer certificate for session#%" PRId64, conn->session_id);
+        return SW_ERROR;
     }
-_delay_receive:
+
+    // A synchronous onConnect can close the connection or change its receive policy.
+    if (serv->onConnect) {
+        serv->notify(conn, SW_SERVER_EVENT_CONNECT);
+    }
     if (!conn->active || conn->socket != _socket) {
         return SW_WAIT;
     }
