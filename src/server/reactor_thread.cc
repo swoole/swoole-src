@@ -27,7 +27,6 @@ using namespace network;
 
 static int ReactorThread_onPipeWrite(Reactor *reactor, Event *ev);
 static int ReactorThread_onRead(Reactor *reactor, Event *ev);
-static int ReactorThread_onWrite(Reactor *reactor, Event *ev);
 static int ReactorThread_onPacketReceived(Reactor *reactor, Event *event);
 static void ReactorThread_resume_data_receiving(Timer *timer, TimerNode *tnode);
 
@@ -754,7 +753,7 @@ void Server::init_reactor(Reactor *reactor) {
     // UDP Packet
     reactor->set_handler(SW_FD_DGRAM_SERVER, SW_EVENT_READ, ReactorThread_onPacketReceived);
     // Write
-    reactor->set_handler(SW_FD_SESSION, SW_EVENT_WRITE, ReactorThread_onWrite);
+    reactor->set_handler(SW_FD_SESSION, SW_EVENT_WRITE, on_connection_write);
     // Read
     reactor->set_handler(SW_FD_SESSION, SW_EVENT_READ, ReactorThread_onRead);
 }
@@ -848,7 +847,7 @@ static int ReactorThread_onRead(Reactor *reactor, Event *event) {
     return retval;
 }
 
-static int ReactorThread_onWrite(Reactor *reactor, Event *ev) {
+int Server::on_connection_write(Reactor *reactor, Event *ev) {
     int ret;
     auto serv = static_cast<Server *>(reactor->ptr);
     auto socket = ev->socket;
@@ -897,17 +896,8 @@ static int ReactorThread_onWrite(Reactor *reactor, Event *ev) {
     }
 
     if (conn->high_watermark && socket->get_out_buffer_length() <= port->buffer_low_watermark) {
-        // The owner reactor rearms Full even if the application has no Empty callback. Reset before
-        // notification: native callbacks and send-yield wakeups may start a new output cycle here.
-        conn->high_watermark = 0;
-        if (serv->onBufferEmpty) {
-            const auto session_id = conn->session_id;
-            if (sw_unlikely(!serv->notify(conn, SW_SERVER_EVENT_BUFFER_EMPTY))) {
-                swoole_trace_log(SW_TRACE_SERVER, "failed to dispatch BufferEmpty for session#%" PRId64, session_id);
-            }
-            if (conn->session_id != session_id) {
-                return SW_OK;
-            }
+        if (!serv->update_buffer_watermark(conn, SW_SERVER_EVENT_BUFFER_EMPTY)) {
+            return SW_OK;
         }
     }
 

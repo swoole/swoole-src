@@ -498,6 +498,34 @@ TEST_F(ConnectionState, buffer_empty_callback_can_start_a_new_watermark_cycle) {
     EXPECT_FALSE(conn->high_watermark);
 }
 
+TEST_F(ConnectionState, buffer_empty_alone_can_close_the_session_after_overflow) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    const auto id = conn->session_id;
+    conn->socket->direct_send = false;
+    conn->socket->buffer_size = 4;
+    port->buffer_low_watermark = 0;
+    ASSERT_FALSE(server->onBufferFull);
+    server->send_yield = true;
+    size_t empties = 0;
+    server->onBufferEmpty = [&](Server *, DataHead *) {
+        ++empties;
+        EXPECT_FALSE(conn->overflow);
+        EXPECT_FALSE(conn->high_watermark);
+        EXPECT_EQ(Server::close_connection(reactor.get(), conn->socket), SW_OK);
+    };
+    dispatch_notifications(conn);
+
+    ASSERT_EQ(send(conn, "data", 4), SW_OK);
+    EXPECT_FALSE(conn->high_watermark);
+    ASSERT_EQ(send(conn, "more", 4), SW_OK);
+    EXPECT_TRUE(conn->overflow);
+    EXPECT_TRUE(conn->high_watermark);
+    ASSERT_EQ(flush(conn), SW_OK);
+    EXPECT_EQ(empties, 1u);
+    EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+}
+
 TEST_F(ConnectionState, startup_rejects_unreachable_watermarks_before_starting_workers) {
     server->onReceive = [](Server *, RecvData *) { return SW_OK; };
     port->buffer_high_watermark = static_cast<uint32_t>(port->socket_buffer_size) + 1;

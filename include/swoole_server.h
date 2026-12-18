@@ -2379,6 +2379,8 @@ class Server {
     static int queue_sendfile(network::Socket *socket, SendData &event, const std::shared_ptr<File> *file);
     static bool try_direct_send(Connection *conn, const char *&data, uint32_t &length);
     int handle_close_command(Reactor *reactor, Connection *conn, uint16_t flags) const;
+    bool update_buffer_watermark(Connection *conn, ServerEventType event) const;
+    static int on_connection_write(Reactor *reactor, Event *event);
 
     bool claim_connect_callback(SessionId session_id) const;
     struct CloseClaim;

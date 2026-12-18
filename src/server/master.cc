@@ -1930,6 +1930,27 @@ int Server::handle_close_command(Reactor *reactor, Connection *conn, uint16_t fl
     return SW_OK;
 }
 
+// Publish the transition before notifying. A synchronous callback may send again or retire the session.
+// The return value tells the owner whether it can still use the original socket.
+bool Server::update_buffer_watermark(Connection *conn, ServerEventType event) const {
+    const bool full = event == SW_SERVER_EVENT_BUFFER_FULL;
+    conn->high_watermark = full;
+    if (!full && !onBufferEmpty) {
+        // Rearm BufferFull even when there is no BufferEmpty callback.
+        return true;
+    }
+
+    const auto session_id = conn->session_id;
+    const auto *socket = conn->socket;
+    if (sw_unlikely(!notify(conn, event))) {
+        swoole_trace_log(SW_TRACE_SERVER,
+                         "failed to dispatch %s for session#%" PRId64,
+                         full ? "BufferFull" : "BufferEmpty",
+                         session_id);
+    }
+    return conn->active && conn->session_id == session_id && conn->socket == socket;
+}
+
 /**
  * Owning reactor only: PROCESS master reactor, BASE worker reactor, or THREAD event-worker reactor.
  * Worker processes submit commands through the factory/IPC instead of touching sockets here.
@@ -2034,14 +2055,8 @@ int Server::send_to_connection(SendData *event, const std::shared_ptr<File> *fil
         buffer->append_data(data, length, socket->is_stream());
         conn->send_queued_bytes = buffer->length();
 
-        if (onBufferFull && conn->high_watermark == 0 && buffer->length() >= port->buffer_high_watermark) {
-            // BASE/THREAD native callbacks are synchronous and may send again or close this session.
-            // Publish the transition first, so reentrant sends cannot dispatch Full recursively.
-            conn->high_watermark = 1;
-            if (sw_unlikely(!notify(conn, SW_SERVER_EVENT_BUFFER_FULL))) {
-                swoole_trace_log(SW_TRACE_SERVER, "failed to dispatch BufferFull for session#%" PRId64, session_id);
-            }
-            if (!conn->active || conn->session_id != session_id || conn->socket != socket) {
+        if (onBufferFull && !conn->high_watermark && buffer->length() >= port->buffer_high_watermark) {
+            if (!update_buffer_watermark(conn, SW_SERVER_EVENT_BUFFER_FULL)) {
                 return SW_OK;
             }
         }
