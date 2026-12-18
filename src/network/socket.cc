@@ -1636,6 +1636,16 @@ const char *Socket::ssl_get_error_reason(int *reason) {
     return ERR_reason_error_string(error);
 }
 
+// OpenSSL can require a write during a read, or a read during a write.
+static bool ssl_set_wait_direction(Socket *socket, int error) {
+    if (error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE) {
+        return false;
+    }
+    socket->ssl_want_read = error == SSL_ERROR_WANT_READ;
+    socket->ssl_want_write = error == SSL_ERROR_WANT_WRITE;
+    return true;
+}
+
 ReturnCode Socket::ssl_accept() {
     ssl_clear_error();
 
@@ -1661,14 +1671,8 @@ ReturnCode Socket::ssl_accept() {
         return SW_ERROR;
     }
 
-    long err = SSL_get_error(ssl, n);
-    if (err == SSL_ERROR_WANT_READ) {
-        ssl_want_read = 1;
-        ssl_want_write = 0;
-        return SW_WAIT;
-    } else if (err == SSL_ERROR_WANT_WRITE) {
-        ssl_want_read = 0;
-        ssl_want_write = 1;
+    const int err = SSL_get_error(ssl, n);
+    if (ssl_set_wait_direction(this, err)) {
         return SW_WAIT;
     } else if (err == SSL_ERROR_SSL) {
         int reason;
@@ -1688,7 +1692,7 @@ ReturnCode Socket::ssl_accept() {
 #endif
         return SW_ERROR;
     }
-    swoole_warning("SSL_do_handshake() failed. Error: %s[%ld|%d]", strerror(sw_errno()), err, sw_errno());
+    swoole_warning("SSL_do_handshake() failed. Error: %s[%d|%d]", strerror(sw_errno()), err, sw_errno());
     return SW_ERROR;
 }
 
@@ -1708,15 +1712,8 @@ int Socket::ssl_connect() {
         return SW_OK;
     }
 
-    long err = SSL_get_error(ssl, n);
-    if (err == SSL_ERROR_WANT_READ) {
-        ssl_want_read = 1;
-        ssl_want_write = 0;
-        ssl_state = SW_SSL_STATE_WAIT_STREAM;
-        return SW_OK;
-    } else if (err == SSL_ERROR_WANT_WRITE) {
-        ssl_want_read = 0;
-        ssl_want_write = 1;
+    const int err = SSL_get_error(ssl, n);
+    if (ssl_set_wait_direction(this, err)) {
         ssl_state = SW_SSL_STATE_WAIT_STREAM;
         return SW_OK;
     } else if (err == SSL_ERROR_ZERO_RETURN) {
@@ -1735,7 +1732,7 @@ int Socket::ssl_connect() {
     ulong_t err_code = ERR_get_error();
     char error_buf[512];
     ERR_error_string_n(err_code, error_buf, sizeof(error_buf));
-    swoole_notice("ssl_connect(fd=%d) to server[%s:%d] failed. Error: %s[%ld|%d]",
+    swoole_notice("ssl_connect(fd=%d) to server[%s:%d] failed. Error: %s[%d|%d]",
                   fd,
                   info.get_addr(),
                   info.get_port(),
@@ -1830,76 +1827,8 @@ void Socket::ssl_close() {
 }
 
 void Socket::ssl_catch_error() const {
-    int level = SW_LOG_NOTICE;
-    int reason = ERR_GET_REASON(ERR_peek_error());
-
-#if 0
-    /* handshake failures */
-    switch (reason)
-    {
-    case SSL_R_BAD_CHANGE_CIPHER_SPEC: /*  103 */
-    case SSL_R_BLOCK_CIPHER_PAD_IS_WRONG: /*  129 */
-    case SSL_R_DIGEST_CHECK_FAILED: /*  149 */
-    case SSL_R_ERROR_IN_RECEIVED_CIPHER_LIST: /*  151 */
-    case SSL_R_EXCESSIVE_MESSAGE_SIZE: /*  152 */
-    case SSL_R_LENGTH_MISMATCH:/*  159 */
-    case SSL_R_NO_CIPHERS_PASSED:/*  182 */
-    case SSL_R_NO_CIPHERS_SPECIFIED:/*  183 */
-    case SSL_R_NO_COMPRESSION_SPECIFIED: /*  187 */
-    case SSL_R_NO_SHARED_CIPHER:/*  193 */
-    case SSL_R_RECORD_LENGTH_MISMATCH: /*  213 */
-#ifdef SSL_R_PARSE_TLSEXT
-    case SSL_R_PARSE_TLSEXT:/*  227 */
-#endif
-    case SSL_R_UNEXPECTED_MESSAGE:/*  244 */
-    case SSL_R_UNEXPECTED_RECORD:/*  245 */
-    case SSL_R_UNKNOWN_ALERT_TYPE: /*  246 */
-    case SSL_R_UNKNOWN_PROTOCOL:/*  252 */
-    case SSL_R_WRONG_VERSION_NUMBER:/*  267 */
-    case SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC: /*  281 */
-#ifdef SSL_R_RENEGOTIATE_EXT_TOO_LONG
-    case SSL_R_RENEGOTIATE_EXT_TOO_LONG:/*  335 */
-    case SSL_R_RENEGOTIATION_ENCODING_ERR:/*  336 */
-    case SSL_R_RENEGOTIATION_MISMATCH:/*  337 */
-#endif
-#ifdef SSL_R_UNSAFE_LEGACY_RENEGOTIATION_DISABLED
-    case SSL_R_UNSAFE_LEGACY_RENEGOTIATION_DISABLED: /*  338 */
-#endif
-#ifdef SSL_R_SCSV_RECEIVED_WHEN_RENEGOTIATING
-    case SSL_R_SCSV_RECEIVED_WHEN_RENEGOTIATING:/*  345 */
-#endif
-#ifdef SSL_R_INAPPROPRIATE_FALLBACK
-    case SSL_R_INAPPROPRIATE_FALLBACK: /*  373 */
-#endif
-    case 1000:/* SSL_R_SSLV3_ALERT_CLOSE_NOTIFY */
-    case SSL_R_SSLV3_ALERT_UNEXPECTED_MESSAGE:/* 1010 */
-    case SSL_R_SSLV3_ALERT_BAD_RECORD_MAC:/* 1020 */
-    case SSL_R_TLSV1_ALERT_DECRYPTION_FAILED:/* 1021 */
-    case SSL_R_TLSV1_ALERT_RECORD_OVERFLOW:/* 1022 */
-    case SSL_R_SSLV3_ALERT_DECOMPRESSION_FAILURE:/* 1030 */
-    case SSL_R_SSLV3_ALERT_HANDSHAKE_FAILURE:/* 1040 */
-    case SSL_R_SSLV3_ALERT_NO_CERTIFICATE:/* 1041 */
-    case SSL_R_SSLV3_ALERT_BAD_CERTIFICATE:/* 1042 */
-    case SSL_R_SSLV3_ALERT_UNSUPPORTED_CERTIFICATE: /* 1043 */
-    case SSL_R_SSLV3_ALERT_CERTIFICATE_REVOKED:/* 1044 */
-    case SSL_R_SSLV3_ALERT_CERTIFICATE_EXPIRED:/* 1045 */
-    case SSL_R_SSLV3_ALERT_CERTIFICATE_UNKNOWN:/* 1046 */
-    case SSL_R_SSLV3_ALERT_ILLEGAL_PARAMETER:/* 1047 */
-    case SSL_R_TLSV1_ALERT_UNKNOWN_CA:/* 1048 */
-    case SSL_R_TLSV1_ALERT_ACCESS_DENIED:/* 1049 */
-    case SSL_R_TLSV1_ALERT_DECODE_ERROR:/* 1050 */
-    case SSL_R_TLSV1_ALERT_DECRYPT_ERROR:/* 1051 */
-    case SSL_R_TLSV1_ALERT_EXPORT_RESTRICTION:/* 1060 */
-    case SSL_R_TLSV1_ALERT_PROTOCOL_VERSION:/* 1070 */
-    case SSL_R_TLSV1_ALERT_INSUFFICIENT_SECURITY:/* 1071 */
-    case SSL_R_TLSV1_ALERT_INTERNAL_ERROR:/* 1080 */
-    case SSL_R_TLSV1_ALERT_USER_CANCELLED:/* 1090 */
-    case SSL_R_TLSV1_ALERT_NO_RENEGOTIATION: /* 1100 */
-        level = SW_LOG_WARNING;
-        break;
-#endif
-
-    swoole_error_log(level,
+    const int reason = ERR_GET_REASON(ERR_peek_error());
+    swoole_error_log(SW_LOG_NOTICE,
                      SW_ERROR_SSL_BAD_PROTOCOL,
                      "SSL connection#%d[%s:%d] protocol error[%d]",
                      fd,
@@ -1908,34 +1837,32 @@ void Socket::ssl_catch_error() const {
                      reason);
 }
 
+static bool ssl_handle_io_error(Socket *socket, int error) {
+    if (ssl_set_wait_direction(socket, error)) {
+        sw_set_errno(EAGAIN);
+        return true;
+    }
+    if (error == SSL_ERROR_SSL) {
+        socket->ssl_catch_error();
+        sw_set_errno(SW_ERROR_SSL_BAD_CLIENT);
+        return true;
+    }
+    return false;
+}
+
 ssize_t Socket::ssl_recv(void *_buf, size_t _n) {
     ssl_clear_error();
 
-    int n = SSL_read(ssl, _buf, _n);
-    if (n < 0) {
-        int _errno = SSL_get_error(ssl, n);
-        switch (_errno) {
-        case SSL_ERROR_WANT_READ:
-            ssl_want_read = 1;
-            sw_set_errno(EAGAIN);
-            return SW_ERR;
-
-        case SSL_ERROR_WANT_WRITE:
-            ssl_want_write = 1;
-            sw_set_errno(EAGAIN);
-            return SW_ERR;
-
-        case SSL_ERROR_SYSCALL:
-            return sw_errno() == 0 ? 0 : SW_ERR;
-
-        case SSL_ERROR_SSL:
-            ssl_catch_error();
-            sw_set_errno(SW_ERROR_SSL_BAD_CLIENT);
-            return SW_ERR;
-
-        default:
-            break;
-        }
+    const int n = SSL_read(ssl, _buf, _n);
+    if (n >= 0) {
+        return n;
+    }
+    const int error = SSL_get_error(ssl, n);
+    if (ssl_handle_io_error(this, error)) {
+        return SW_ERR;
+    }
+    if (error == SSL_ERROR_SYSCALL) {
+        return sw_errno() == 0 ? 0 : SW_ERR;
     }
     return n;
 }
@@ -1949,36 +1876,14 @@ ssize_t Socket::ssl_send(const void *_buf, size_t _n) {
     }
 #endif
 
-    int n = SSL_write(ssl, _buf, _n);
-    if (n <= 0 && _n > 0) {
-        int _errno = SSL_get_error(ssl, n);
-        switch (_errno) {
-        case SSL_ERROR_WANT_READ:
-            ssl_want_read = 1;
-            sw_set_errno(EAGAIN);
-            return SW_ERR;
-
-        case SSL_ERROR_WANT_WRITE:
-            ssl_want_write = 1;
-            sw_set_errno(EAGAIN);
-            return SW_ERR;
-
-        case SSL_ERROR_ZERO_RETURN:
-        case SSL_ERROR_SYSCALL:
-            sw_set_errno(SW_ERROR_SSL_RESET);
-            return SW_ERR;
-
-        case SSL_ERROR_SSL:
-            ssl_catch_error();
-            sw_set_errno(SW_ERROR_SSL_BAD_CLIENT);
-            return SW_ERR;
-
-        default:
-            sw_set_errno(SW_ERROR_SSL_RESET);
-            return SW_ERR;
-        }
+    const int n = SSL_write(ssl, _buf, _n);
+    if (n > 0 || _n == 0) {
+        return n;
     }
-    return n;
+    if (!ssl_handle_io_error(this, SSL_get_error(ssl, n))) {
+        sw_set_errno(SW_ERROR_SSL_RESET);
+    }
+    return SW_ERR;
 }
 
 ssize_t Socket::ssl_readv(IOVector *io_vector) {

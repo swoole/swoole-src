@@ -536,6 +536,34 @@ TEST(socket, fail) {
     sock->free();
 }
 
+TEST(socket, ssl_io_waits_for_the_handshake_direction) {
+    std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> context(SSL_CTX_new(TLS_method()), SSL_CTX_free);
+    ASSERT_NE(context, nullptr);
+    for (bool reading : {true, false}) {
+        SCOPED_TRACE(reading);
+        std::unique_ptr<SSL, decltype(&SSL_free)> ssl(SSL_new(context.get()), SSL_free);
+        ASSERT_NE(ssl, nullptr);
+        BIO *transport = nullptr;
+        BIO *peer = nullptr;
+        // One byte stalls the ClientHello. With enough space the client waits for the server reply.
+        ASSERT_EQ(BIO_new_bio_pair(&transport, reading ? 1 : 65536, &peer, 0), 1);
+        std::unique_ptr<BIO, decltype(&BIO_free)> peer_guard(peer, BIO_free);
+        SSL_set_bio(ssl.get(), transport, transport);
+        SSL_set_connect_state(ssl.get());
+
+        network::Socket socket{};
+        socket.ssl = ssl.get();
+        socket.ssl_want_read = reading;
+        socket.ssl_want_write = !reading;
+        char byte = 'x';
+        const auto n = reading ? socket.ssl_recv(&byte, 1) : socket.ssl_send(&byte, 1);
+        EXPECT_EQ(n, SW_ERR);
+        EXPECT_EQ(sw_errno(), EAGAIN);
+        EXPECT_EQ(socket.ssl_want_read, !reading);
+        EXPECT_EQ(socket.ssl_want_write, reading);
+    }
+}
+
 TEST(socket, ssl_fail) {
     sysv_signal(SIGPIPE, SIG_IGN);
     network::Client client(SW_SOCK_TCP, false);
