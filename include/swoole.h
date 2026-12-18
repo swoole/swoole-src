@@ -669,6 +669,7 @@ namespace swoole {
 typedef long SessionId;
 typedef long TaskId;
 typedef int64_t TimerId;
+typedef int64_t CoroutineId;
 typedef uint8_t ReactorId;
 typedef uint32_t WorkerId;
 typedef swEventType EventType;

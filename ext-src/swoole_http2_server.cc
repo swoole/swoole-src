@@ -27,6 +27,7 @@
 
 using swoole::Connection;
 using swoole::Coroutine;
+using swoole::CoroutineId;
 using swoole::File;
 using swoole::RecvData;
 using swoole::Server;
@@ -83,10 +84,10 @@ class Http2::WriteOperation {
 // Only blocked, already encoded header sends are registered. RST_STREAM must not remove one from its send
 // queue: the HPACK encoder has advanced, so later blocks still depend on this block reaching the peer first.
 // This registry is local to the HTTP/2 module and reactor thread; unrelated coroutines allocate nothing.
-static SW_THREAD_LOCAL std::unordered_map<long, size_t> http2_header_send_waiters;
+static SW_THREAD_LOCAL std::unordered_map<CoroutineId, size_t> http2_header_send_waiters;
 
 class Http2HeaderSendWaiter {
-    long cid_;
+    CoroutineId cid_;
 
   public:
     explicit Http2HeaderSendWaiter(bool pending) : cid_(pending ? Coroutine::get_current_cid() : 0) {
@@ -224,7 +225,7 @@ class Http2WriteLock {
 
   public:
     bool lock(SocketImpl *socket, const std::shared_ptr<Http2Session> &session, double deadline = 0) {
-        long cid = Coroutine::get_current_cid();
+        CoroutineId cid = Coroutine::get_current_cid();
         session_ = session;
         socket_ = socket;
         const double timeout = session->write_timeout;
@@ -1312,7 +1313,7 @@ static bool http2_server_wait_for_window(const std::shared_ptr<Http2Session> &se
             swoole_set_last_error(SW_ERROR_OUTPUT_SEND_YIELD);
             return false;
         }
-        const long cid = Coroutine::get_current_cid();
+        const CoroutineId cid = Coroutine::get_current_cid();
         auto channel = std::make_shared<swoole::coroutine::Channel>(1);
         session->flow_control_waiters.emplace(cid, Http2Session::FlowControlWaiter{stream->id, channel});
         ON_SCOPE_EXIT {

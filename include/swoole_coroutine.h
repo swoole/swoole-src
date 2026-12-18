@@ -49,7 +49,7 @@ class Coroutine {
     constexpr static int STACK_ALIGNED_SIZE = (4 * 1024);
     constexpr static int MIN_STACK_SIZE = (64 * 1024);
     constexpr static int MAX_STACK_SIZE = (16 * 1024 * 1024);
-    constexpr static long MAX_NUM_LIMIT = LONG_MAX;
+    constexpr static int64_t MAX_NUM_LIMIT = INT64_MAX;
 
     enum State {
         STATE_INIT = 0,
@@ -93,7 +93,7 @@ class Coroutine {
         return init_msec;
     }
 
-    long get_cid() const {
+    CoroutineId get_cid() const {
         return cid;
     }
 
@@ -101,7 +101,7 @@ class Coroutine {
         return origin;
     }
 
-    long get_origin_cid() const {
+    CoroutineId get_origin_cid() const {
         return sw_likely(origin) ? origin->get_cid() : -1;
     }
 
@@ -151,14 +151,14 @@ class Coroutine {
         return ctx;
     }
 
-    static SW_THREAD_LOCAL std::unordered_map<long, Coroutine *> coroutines;
+    static SW_THREAD_LOCAL std::unordered_map<CoroutineId, Coroutine *> coroutines;
 
     static void set_on_yield(SwapCallback func);
     static void set_on_resume(SwapCallback func);
     static void set_on_close(SwapCallback func);
     static void bailout(const BailoutCallback &func);
 
-    static long create(const CoroutineFunc &fn, void *args = nullptr) {
+    static CoroutineId create(const CoroutineFunc &fn, void *args = nullptr) {
 #ifdef SW_USE_THREAD_CONTEXT
         try {
             return (new Coroutine(fn, args))->run();
@@ -190,16 +190,16 @@ class Coroutine {
         return sw_likely(current) ? current->get_task() : nullptr;
     }
 
-    static long get_current_cid() {
+    static CoroutineId get_current_cid() {
         return sw_likely(current) ? current->get_cid() : -1;
     }
 
-    static Coroutine *get_by_cid(long cid) {
+    static Coroutine *get_by_cid(CoroutineId cid) {
         auto i = coroutines.find(cid);
         return sw_likely(i != coroutines.end()) ? i->second : nullptr;
     }
 
-    static void *get_task_by_cid(long cid) {
+    static void *get_task_by_cid(CoroutineId cid) {
         Coroutine *co = get_by_cid(cid);
         return sw_likely(co) ? co->get_task() : nullptr;
     }
@@ -212,15 +212,15 @@ class Coroutine {
         stack_size = SW_MEM_ALIGNED_SIZE_EX(SW_MAX(MIN_STACK_SIZE, SW_MIN(size, MAX_STACK_SIZE)), STACK_ALIGNED_SIZE);
     }
 
-    static void set_socket_bound_cid(long cid) {
+    static void set_socket_bound_cid(CoroutineId cid) {
         socket_bound_cid = cid;
     }
 
-    static long get_last_cid() {
+    static CoroutineId get_last_cid() {
         return last_cid;
     }
 
-    static long get_socket_bound_cid() {
+    static CoroutineId get_socket_bound_cid() {
         return socket_bound_cid;
     }
 
@@ -232,12 +232,12 @@ class Coroutine {
         return peak_num;
     }
 
-    static long get_elapsed(long cid) {
+    static long get_elapsed(CoroutineId cid) {
         Coroutine *co = cid == 0 ? get_current() : get_by_cid(cid);
         return sw_likely(co) ? Timer::get_absolute_msec() - co->get_init_msec() : -1;
     }
 
-    static long get_execute_time(long cid) {
+    static long get_execute_time(CoroutineId cid) {
         Coroutine *co = cid == 0 ? get_current() : get_by_cid(cid);
         return sw_likely(co) ? co->get_execute_usec() : -1;
     }
@@ -246,12 +246,12 @@ class Coroutine {
     static void calc_execute_usec(Coroutine *yield_coroutine, Coroutine *resume_coroutine);
 #endif
     static void print_list();
-    static void print_socket_bound_error(int sock_fd, const char *event_str, long bound_cid);
+    static void print_socket_bound_error(int sock_fd, const char *event_str, CoroutineId bound_cid);
 
   protected:
     static SW_THREAD_LOCAL Coroutine *current;
-    static SW_THREAD_LOCAL long last_cid;
-    static SW_THREAD_LOCAL long socket_bound_cid;
+    static SW_THREAD_LOCAL CoroutineId last_cid;
+    static SW_THREAD_LOCAL CoroutineId socket_bound_cid;
     static SW_THREAD_LOCAL uint64_t peak_num;
     static SW_THREAD_LOCAL size_t stack_size;
     static SW_THREAD_LOCAL SwapCallback on_yield;      /* before yield */
@@ -262,7 +262,7 @@ class Coroutine {
 
     enum State state = STATE_INIT;
     enum ResumeCode resume_code_ = RC_OK;
-    long cid;
+    CoroutineId cid;
     long init_msec = Timer::get_absolute_msec();
     long switch_usec = time<seconds_type>(true);
     long execute_usec = 0;
@@ -277,7 +277,7 @@ class Coroutine {
     CancelFunc *cancel_fn_ = nullptr;
 
     Coroutine(const CoroutineFunc &fn, void *private_data);
-    long run();
+    CoroutineId run();
     void check_end();
     void close();
 };
@@ -317,5 +317,5 @@ void swoole_coroutine_defer(const swoole::Callback &cb, void *data, swoole::Clea
  */
 swoole::Coroutine *swoole_coroutine_iterator_each();
 void swoole_coroutine_iterator_reset();
-swoole::Coroutine *swoole_coroutine_get(long cid);
+swoole::Coroutine *swoole_coroutine_get(swoole::CoroutineId cid);
 size_t swoole_coroutine_count();

@@ -48,9 +48,9 @@ extern "C" {
 /**
  * basic API
  */
-long swoole_coroutine_create(void (*routine)(void *), void *arg);
+int64_t swoole_coroutine_create(void (*routine)(void *), void *arg);
 uint8_t swoole_coroutine_is_in(void);
-long swoole_coroutine_get_id(void);
+int64_t swoole_coroutine_get_id(void);
 void swoole_coroutine_sleep(int sec);
 void swoole_coroutine_usleep(int usec);
 

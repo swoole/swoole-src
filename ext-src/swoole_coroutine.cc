@@ -50,6 +50,7 @@ END_EXTERN_C()
 
 using std::unordered_map;
 using swoole::Coroutine;
+using swoole::CoroutineId;
 using swoole::PHPContext;
 using swoole::PHPCoroutine;
 using swoole::Timer;
@@ -75,7 +76,7 @@ SW_THREAD_LOCAL std::atomic_bool PHPCoroutine::interrupt_thread_running{false};
 
 extern void php_swoole_load_library();
 
-static SW_THREAD_LOCAL unordered_map<long, Coroutine *> user_yield_coros;
+static SW_THREAD_LOCAL unordered_map<CoroutineId, Coroutine *> user_yield_coros;
 static SW_THREAD_LOCAL int default_error_reporting = E_ALL;
 static zend_function swoole_coroutine_internal_function;
 
@@ -284,7 +285,7 @@ SW_EXTERN_C_END
 static void coro_interrupt_resume(void *data) {
     auto *co = static_cast<Coroutine *>(data);
     if (co && !co->is_end()) {
-        swoole_trace_log(SW_TRACE_COROUTINE, "interrupt_callback cid=%ld ", co->get_cid());
+        swoole_trace_log(SW_TRACE_COROUTINE, "interrupt_callback cid=%" PRId64, co->get_cid());
         co->resume();
     }
 }
@@ -684,7 +685,8 @@ void PHPCoroutine::on_yield(void *arg) {
         (*ctx->on_yield)(ctx);
     }
 
-    swoole_trace_log(SW_TRACE_COROUTINE, "from cid=%ld to cid=%ld", ctx->co->get_cid(), ctx->co->get_origin_cid());
+    swoole_trace_log(
+        SW_TRACE_COROUTINE, "from cid=%" PRId64 " to cid=%" PRId64, ctx->co->get_cid(), ctx->co->get_origin_cid());
 }
 
 void PHPCoroutine::on_resume(void *arg) {
@@ -700,7 +702,8 @@ void PHPCoroutine::on_resume(void *arg) {
         (*ctx->on_resume)(ctx);
     }
 
-    swoole_trace_log(SW_TRACE_COROUTINE, "from cid=%ld to cid=%ld", Coroutine::get_current_cid(), ctx->co->get_cid());
+    swoole_trace_log(
+        SW_TRACE_COROUTINE, "from cid=%" PRId64 " to cid=%" PRId64, Coroutine::get_current_cid(), ctx->co->get_cid());
 }
 
 void PHPCoroutine::on_close(void *arg) {
@@ -714,8 +717,8 @@ void PHPCoroutine::on_close(void *arg) {
 void PHPCoroutine::destroy_context(PHPContext *ctx) {
 #ifdef SW_LOG_TRACE_OPEN
     // MUST be assigned here, the task memory may have been released
-    long cid = ctx->co->get_cid();
-    long origin_cid = ctx->co->get_origin_cid();
+    CoroutineId cid = ctx->co->get_cid();
+    CoroutineId origin_cid = ctx->co->get_origin_cid();
 #endif
 
     if (swoole_isset_hook(SW_GLOBAL_HOOK_ON_CORO_STOP)) {
@@ -764,7 +767,8 @@ void PHPCoroutine::destroy_context(PHPContext *ctx) {
     }
 
     swoole_trace_log(SW_TRACE_COROUTINE,
-                     "coro close cid=%ld and resume to %ld, %zu remained. usage size: %zu. malloc size: %zu",
+                     "coro close cid=%" PRId64 " and resume to %" PRId64
+                     ", %zu remained. usage size: %zu. malloc size: %zu",
                      cid,
                      origin_cid,
                      (uintmax_t) Coroutine::count() - 1,
@@ -797,7 +801,7 @@ void PHPCoroutine::main_func(void *_args) {
 
     zend_first_try {
         swoole_trace_log(SW_TRACE_COROUTINE,
-                         "Create coro id: %ld, origin cid: %ld, coro total count: %zu, heap size: %zu",
+                         "Create coro id: %" PRId64 ", origin cid: %" PRId64 ", coro total count: %zu, heap size: %zu",
                          ctx->co->get_cid(),
                          ctx->co->get_origin_cid(),
                          (uintmax_t) Coroutine::count(),
@@ -853,7 +857,7 @@ void PHPCoroutine::main_func(void *_args) {
     }
 }
 
-long PHPCoroutine::create(zend_fcall_info_cache *fci_cache, uint32_t argc, zval *argv, zval *callable) {
+CoroutineId PHPCoroutine::create(zend_fcall_info_cache *fci_cache, uint32_t argc, zval *argv, zval *callable) {
     // Unlike zend_call_function(), creating a coroutine installs a fresh exception-free VM stack.
     // Reject it before saving/resetting the caller's state, or it could hide a pending UnwindExit.
     if (UNEXPECTED(EG(exception) && zend_is_unwind_exit(EG(exception)))) {
@@ -1066,7 +1070,7 @@ void php_swoole_coroutine_minit(int module_number) {
         swoole_coroutine_context, "Swoole\\Coroutine\\Context", "Co\\Context", nullptr, spl_ce_ArrayObject);
 
     zend::add_constant("SWOOLE_DEFAULT_MAX_CORO_NUM", SW_DEFAULT_MAX_CORO_NUM);
-    zend::add_constant("SWOOLE_CORO_MAX_NUM_LIMIT", Coroutine::MAX_NUM_LIMIT);
+    zend::add_constant("SWOOLE_CORO_MAX_NUM_LIMIT", ZEND_LONG_MAX);
     zend::add_constant("SWOOLE_CORO_INIT", Coroutine::STATE_INIT);
     zend::add_constant("SWOOLE_CORO_WAITING", Coroutine::STATE_WAITING);
     zend::add_constant("SWOOLE_CORO_RUNNING", Coroutine::STATE_RUNNING);
@@ -1158,7 +1162,7 @@ PHP_FUNCTION(swoole_coroutine_create) {
         }
     }
 
-    long cid = PHPCoroutine::create(&fci_cache, fci.param_count, fci.params, &fci.function_name);
+    CoroutineId cid = PHPCoroutine::create(&fci_cache, fci.param_count, fci.params, &fci.function_name);
     if (sw_likely(cid > 0)) {
         RETURN_LONG(cid);
     } else {
@@ -1250,7 +1254,7 @@ PHP_METHOD(swoole_coroutine, getPcid) {
     Z_PARAM_LONG(cid)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    zend_long ret = PHPCoroutine::get_pcid(cid);
+    CoroutineId ret = PHPCoroutine::get_pcid(cid);
     if (ret == 0) {
         RETURN_FALSE;
     }
@@ -1399,7 +1403,7 @@ static PHP_METHOD(swoole_coroutine, join) {
 
     zval *zcid;
     ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(cid_array), zcid) {
-        long cid = zval_get_long(zcid);
+        CoroutineId cid = zval_get_long(zcid);
         if (co->get_cid() == cid) {
             php_swoole_error_ex(E_WARNING, SW_ERROR_WRONG_OPERATION, "can not join self");
             clean_join_callbacks();
@@ -1436,7 +1440,7 @@ static PHP_METHOD(swoole_coroutine, join) {
 }
 
 bool php_swoole_coroutine_throw_exception(
-    long cid, bool throw_exception, zend_class_entry *ce, zval *reason, bool wake) {
+    CoroutineId cid, bool throw_exception, zend_class_entry *ce, zval *reason, bool wake) {
     if (throw_exception) {
         if (!ce) {
             ce = swoole_coroutine_canceled_exception_ce;
@@ -1549,7 +1553,7 @@ static PHP_METHOD(swoole_coroutine, setTimeLimit) {
     PHPContext *ctx = static_cast<PHPContext *>(co->get_task());
     TimerNode *timer = nullptr;
     if (timeout != 0) {
-        long cid = co->get_cid();
+        CoroutineId cid = co->get_cid();
         timer = swoole_timer_add(timeout, false, [cid](Timer *, TimerNode *) {
             PHPContext *ctx = PHPCoroutine::get_context_by_cid(cid);
             if (ctx) {
@@ -1636,7 +1640,7 @@ void sw_php_print_backtrace_impl(int skip_last, int options, int limit, bool inc
     zval_ptr_dtor(&backtrace);
 }
 
-void sw_php_print_backtrace(zend_long cid, zend_long options, zend_long limit, zval *return_value) {
+void sw_php_print_backtrace(CoroutineId cid, zend_long options, zend_long limit, zval *return_value) {
     if (!cid || cid == PHPCoroutine::get_cid()) {
         sw_php_print_backtrace_impl(1, options, limit);
     } else {

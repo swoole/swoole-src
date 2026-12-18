@@ -1837,7 +1837,7 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
     }
 
     swoole_trace_log(SW_TRACE_HTTP_CLIENT,
-                     "to [%s:%u%s] by fd#%d in cid#%ld with [%zu] bytes: <<EOF\n%.*s\nEOF",
+                     "to [%s:%u%s] by fd#%d in cid#%" PRId64 " with [%zu] bytes: <<EOF\n%.*s\nEOF",
                      host.c_str(),
                      port,
                      path.c_str(),

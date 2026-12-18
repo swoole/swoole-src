@@ -21,9 +21,9 @@
 namespace swoole {
 
 SW_THREAD_LOCAL Coroutine *Coroutine::current = nullptr;
-SW_THREAD_LOCAL long Coroutine::last_cid = 0;
-SW_THREAD_LOCAL long Coroutine::socket_bound_cid = 0;
-SW_THREAD_LOCAL std::unordered_map<long, Coroutine *> Coroutine::coroutines;
+SW_THREAD_LOCAL CoroutineId Coroutine::last_cid = 0;
+SW_THREAD_LOCAL CoroutineId Coroutine::socket_bound_cid = 0;
+SW_THREAD_LOCAL std::unordered_map<CoroutineId, Coroutine *> Coroutine::coroutines;
 SW_THREAD_LOCAL uint64_t Coroutine::peak_num = 0;
 SW_THREAD_LOCAL bool Coroutine::activated = false;
 
@@ -94,8 +94,8 @@ void Coroutine::check_end() {
     }
 }
 
-long Coroutine::run() {
-    const long _cid = cid;
+CoroutineId Coroutine::run() {
+    const CoroutineId _cid = cid;
     set_origin(current);
     current = this;
     CALC_EXECUTE_USEC(origin, nullptr);
@@ -215,8 +215,10 @@ void Coroutine::close() {
         on_close(task);
     }
 #if !defined(SW_USE_THREAD_CONTEXT) && defined(SW_CONTEXT_DETECT_STACK_USAGE)
-    swoole_trace_log(
-        SW_TRACE_CONTEXT, "coroutine#%ld stack memory use less than %ld bytes", get_cid(), ctx.get_stack_usage());
+    swoole_trace_log(SW_TRACE_CONTEXT,
+                     "coroutine#%" PRId64 " stack memory use less than %zd bytes",
+                     get_cid(),
+                     ctx.get_stack_usage());
 #endif
     current = origin;
     coroutines.erase(cid);
@@ -280,15 +282,15 @@ void Coroutine::print_list() {
             abort();
             return;
         }
-        sw_printf("Coroutine\t%ld\t%s\n", coroutine.first, state);
+        sw_printf("Coroutine\t%" PRId64 "\t%s\n", coroutine.first, state);
     }
 }
 
-void Coroutine::print_socket_bound_error(int sock_fd, const char *event_str, long bound_cid) {
+void Coroutine::print_socket_bound_error(int sock_fd, const char *event_str, CoroutineId bound_cid) {
     socket_bound_cid = bound_cid;
     swoole_fatal_error(SW_ERROR_CO_HAS_BEEN_BOUND,
-                       "Socket#%d has already been bound to another coroutine#%ld, "
-                       "%s of the same socket in coroutine#%ld at the same time is not allowed",
+                       "Socket#%d has already been bound to another coroutine#%" PRId64 ", "
+                       "%s of the same socket in coroutine#%" PRId64 " at the same time is not allowed",
                        sock_fd,
                        socket_bound_cid,
                        event_str,
@@ -338,7 +340,7 @@ bool run(const CoroutineFunc &fn, void *arg) {
         return false;
     }
     Coroutine::activate();
-    long cid = Coroutine::create(fn, arg);
+    CoroutineId cid = Coroutine::create(fn, arg);
     swoole_event_wait();
     Coroutine::deactivate();
     return cid > 0;
@@ -350,7 +352,7 @@ uint8_t swoole_coroutine_is_in() {
     return !!swoole::Coroutine::get_current();
 }
 
-long swoole_coroutine_create(void (*routine)(void *), void *arg) {
+swoole::CoroutineId swoole_coroutine_create(void (*routine)(void *), void *arg) {
     if (sw_likely(swoole_event_is_available())) {
         return swoole::Coroutine::create(routine, arg);
     } else {
@@ -358,24 +360,19 @@ long swoole_coroutine_create(void (*routine)(void *), void *arg) {
             return -1;
         }
         swoole::Coroutine::activate();
-        long cid = swoole::Coroutine::create(routine, arg);
+        swoole::CoroutineId cid = swoole::Coroutine::create(routine, arg);
         swoole_event_wait();
         swoole::Coroutine::deactivate();
         return cid;
     }
 }
 
-long swoole_coroutine_get_id() {
+swoole::CoroutineId swoole_coroutine_get_id() {
     return swoole::Coroutine::get_current_cid();
 }
 
-swoole::Coroutine *swoole_coroutine_get(long cid) {
-    auto i = swoole::Coroutine::coroutines.find(cid);
-    if (i == swoole::Coroutine::coroutines.end()) {
-        return nullptr;
-    } else {
-        return i->second;
-    }
+swoole::Coroutine *swoole_coroutine_get(swoole::CoroutineId cid) {
+    return swoole::Coroutine::get_by_cid(cid);
 }
 
 size_t swoole_coroutine_count() {
@@ -389,7 +386,7 @@ void swoole_coroutine_defer(const swoole::Callback &cb, void *data, swoole::Clea
 /**
  * for gdb
  */
-static std::unordered_map<long, swoole::Coroutine *>::iterator gdb_iterator_;
+static decltype(swoole::Coroutine::coroutines)::iterator gdb_iterator_;
 
 void swoole_coroutine_iterator_reset() {
     gdb_iterator_ = swoole::Coroutine::coroutines.begin();

@@ -385,7 +385,7 @@ class Stream {
     bool header_end_stream = false;
     uint64_t content_length = UINT64_MAX;  // UINT64_MAX when the request declares none.
     // CID of the opted-in Request coroutine, recorded when it yields to its worker.
-    long request_cid = 0;
+    CoroutineId request_cid = 0;
 
     Stream(const Session *client, uint32_t _id);
     ~Stream();
@@ -436,8 +436,8 @@ class Session : public std::enable_shared_from_this<Session> {
     bool is_coro;
     // The coroutine server's write lock, or the async server's header turn
     std::unique_ptr<coroutine::Channel> write_lock;
-    long write_owner = 0;
-    long reader_cid = 0;
+    CoroutineId write_owner = 0;
+    CoroutineId reader_cid = 0;
     // Capture configuration before a writer temporarily replaces the shared socket's timeout.
     double write_timeout = 0;
     std::string queued_frames;
@@ -448,7 +448,7 @@ class Session : public std::enable_shared_from_this<Session> {
         uint32_t stream_id;
         std::shared_ptr<coroutine::Channel> channel;
     };
-    std::unordered_map<long, FlowControlWaiter> flow_control_waiters;
+    std::unordered_map<CoroutineId, FlowControlWaiter> flow_control_waiters;
 
     http::Context *default_ctx = nullptr;
     void *private_data = nullptr;

@@ -650,7 +650,7 @@ static void fatal_error(int code, const char *format, ...) {
 
     if (code == SW_ERROR_CO_HAS_BEEN_BOUND) {
         fprintf(stderr,
-                "\n [Coroutine-%ld] Stack trace:"
+                "\n [Coroutine-%" PRId64 "] Stack trace:"
                 "\n -------------------------------------------------------------------"
                 "\n",
                 Coroutine::get_socket_bound_cid());

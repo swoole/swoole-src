@@ -337,7 +337,7 @@ class Socket {
         return nullptr;
     }
 
-    long get_bound_cid(const EventType event = SW_EVENT_RDWR) const {
+    CoroutineId get_bound_cid(const EventType event = SW_EVENT_RDWR) const {
         Coroutine *co = get_bound_co(event);
         return co ? co->get_cid() : 0;
     }

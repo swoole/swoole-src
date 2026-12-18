@@ -1582,7 +1582,7 @@ static void test_concurrent_close_barrier(bool destructor_callback) {
             winner_returned = true;
         });
         Coroutine::get_current()->yield();
-        long loser_cid = 0;
+        swoole::CoroutineId loser_cid = 0;
         for (int i = 0; i < 2; ++i) {
             const auto cid = Coroutine::create([&](void *) {
                 EXPECT_FALSE(socket->close());
@@ -1706,7 +1706,7 @@ static void test_non_coroutine_close_preserves_hook_wait(bool destructor_callbac
     bool release_allowed = false;
     bool owner_returned = false;
     int releases = 0;
-    long owner_cid = -1;
+    swoole::CoroutineId owner_cid = -1;
     coroutine::run([&](void *) {
         owner_cid = Coroutine::create([&](void *) {
             auto release = [&](Socket *) {
@@ -1883,7 +1883,7 @@ static void check_socket_dns_cancellation(swoole::EventType event,
         std::promise<void> release;
         std::promise<void> resolved;
         std::shared_future<void> resume = release.get_future().share();
-        long cid = -1;
+        swoole::CoroutineId cid = -1;
         int returned = 0;
         int finished = 0;
         bool canceled = false;

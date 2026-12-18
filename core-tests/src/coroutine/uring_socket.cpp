@@ -66,7 +66,7 @@ static void test_pending_io_waiters(bool cancel_read) {
             read_returned = true;
         });
         ASSERT_TRUE(reader.has_bound());
-        long first_waiter = 0;
+        swoole::CoroutineId first_waiter = 0;
         for (int i = 0; i < 2; ++i) {
             const auto cid = Coroutine::create([&](void *) {
                 EXPECT_TRUE(reader.wait_for_pending_io());

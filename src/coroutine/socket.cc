@@ -33,7 +33,7 @@ namespace coroutine {
 
 struct Socket::CloseState {
     struct Waiter {
-        long cid;
+        CoroutineId cid;
         // Suppress a deferred notification if the caller has already left the wait.
         bool waiting = true;
         // Used by close waiters only: the owner's attempt has finished, successfully or otherwise.
@@ -47,7 +47,7 @@ struct Socket::CloseState {
     // Release callbacks can also suspend, but their waits belong to the callback itself.
     bool owner_waiting_for_io = false;
     bool socket_destroyed = false;
-    long owner_cid = -1;
+    CoroutineId owner_cid = -1;
     // I/O waiters may resume after the last read/write unbinds. Close waiters must additionally
     // wait for SSL cleanup, the release callback and the descriptor release performed by the owner.
     std::vector<std::shared_ptr<Waiter>> io_waiters;
@@ -268,7 +268,7 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
         return false;
     }
     swoole_trace_log(SW_TRACE_SOCKET,
-                     "socket#%d blongs to cid#%ld is waiting for %s event",
+                     "socket#%d belongs to cid#%" PRId64 " is waiting for %s event",
                      sock_fd,
                      co->get_cid(),
                      get_wait_event_name(this, event));
@@ -307,7 +307,7 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
         }
     }
     swoole_trace_log(SW_TRACE_SOCKET,
-                     "socket#%d blongs to cid#%ld trigger %s event",
+                     "socket#%d belongs to cid#%" PRId64 " trigger %s event",
                      sock_fd,
                      co->get_cid(),
                      get_trigger_event_name(this, added_event));

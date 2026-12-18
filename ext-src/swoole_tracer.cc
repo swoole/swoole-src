@@ -29,6 +29,7 @@
 #include <array>
 
 using swoole::Coroutine;
+using swoole::CoroutineId;
 using swoole::PHPContext;
 using swoole::PHPCoroutine;
 
@@ -43,7 +44,7 @@ struct Prof {
     std::string fname;
     std::string file_pos;
     long began_at;
-    long cid;
+    CoroutineId cid;
 };
 
 struct ProfContext {
@@ -76,7 +77,7 @@ static SW_THREAD_LOCAL struct {
     size_t loop;
     zend_long threshold;
     bool profiling;
-    std::unordered_map<long, ProfContext> co_prof;
+    std::unordered_map<CoroutineId, ProfContext> co_prof;
     ProfContext main_co_prof;
     std::string prof_root_path;
     zval prof_events;
@@ -205,11 +206,11 @@ static long tracer_get_pid() {
     return swoole_thread_get_native_id();
 }
 
-static long tracer_get_tid() {
+static CoroutineId tracer_get_tid() {
     return swoole_coroutine_get_id();
 }
 
-static ProfContext &tracer_get_ctx(long tid) {
+static ProfContext &tracer_get_ctx(CoroutineId tid) {
     if (tid == TracerG.pid) {
         return TracerG.main_co_prof;
     } else {
@@ -541,7 +542,8 @@ static void blocking_detection_end(zend_execute_data *execute_data) {
             scope = ZSTR_VAL(execute_data->func->common.scope->name);
         }
 
-        sw_printf(" >>> [Detected blocking I/O in Coroutine#%ld, internal function `%s%s%s()` blocked for %s us]\n%s",
+        sw_printf(" >>> [Detected blocking I/O in Coroutine#%" PRId64
+                  ", internal function `%s%s%s()` blocked for %s us]\n%s",
                   PHPCoroutine::get_cid(),
                   scope ? scope : "",
                   scope ? "::" : "",
