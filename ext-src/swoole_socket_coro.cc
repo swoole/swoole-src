@@ -1958,11 +1958,14 @@ static PHP_METHOD(swoole_socket_coro, getOption) {
         if (level != SOL_SOCKET) {
             goto default_case;
         }
-        double timeout = sock->socket->get_timeout(optname == SO_RCVTIMEO ? SW_TIMEOUT_READ : SW_TIMEOUT_WRITE);
+
+        const double timeout = sock->socket->get_timeout(optname == SO_RCVTIMEO ? SW_TIMEOUT_READ : SW_TIMEOUT_WRITE);
+        const zend_long sec = static_cast<zend_long>(timeout);
+        const zend_long usec = static_cast<zend_long>((timeout - sec) * 1000000);
+
         array_init(return_value);
-        int sec = (int) timeout;
-        add_assoc_long(return_value, "sec", (int) timeout);
-        add_assoc_long(return_value, "usec", (timeout - (double) sec) * 1000000);
+        add_assoc_long(return_value, "sec", sec);
+        add_assoc_long(return_value, "usec", usec);
         break;
     }
 #ifdef TCP_INFO
@@ -2013,7 +2016,6 @@ static PHP_METHOD(swoole_socket_coro, setOption) {
     zval *optval;
     struct linger lv;
     int ov, optlen, retval;
-    struct timeval tv;
     zend_long level, optname;
     char *opt_ptr;
     HashTable *opt_ht;
@@ -2133,12 +2135,11 @@ static PHP_METHOD(swoole_socket_coro, setOption) {
             RETURN_FALSE;
         }
 
-        zend_long valsec = zval_get_long(sec);
-        zend_long valusec = zval_get_long(usec);
-
-        tv.tv_sec = valsec;
-        tv.tv_usec = valusec;
-        sock->socket->set_timeout(&tv,
+        // Convert directly to double because timeval fields are 32-bit on Windows and can truncate zend_long values.
+        const zend_long valsec = zval_get_long(sec);
+        const zend_long valusec = zval_get_long(usec);
+        const double timeout = valsec + valusec / 1000.0 / 1000.0;
+        sock->socket->set_timeout(timeout,
                                   optname == SO_RCVTIMEO ? SW_TIMEOUT_READ : SW_TIMEOUT_CONNECT | SW_TIMEOUT_WRITE);
         RETURN_TRUE;
         break;

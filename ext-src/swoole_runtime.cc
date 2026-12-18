@@ -148,7 +148,7 @@ struct NetStream {
     std::shared_ptr<SocketImpl> socket;
 
     NetStream() {
-        stream.timeout.tv_sec = FG(default_socket_timeout);
+        stream.timeout.tv_sec = static_cast<decltype(stream.timeout.tv_sec)>(FG(default_socket_timeout));
         set_blocking(true);
     }
 
@@ -2350,8 +2350,8 @@ static PHP_FUNCTION(swoole_time_nanosleep) {
         System::sleep(_time);
     } else {
         struct timespec php_req, php_rem;
-        php_req.tv_sec = (time_t) tv_sec;
-        php_req.tv_nsec = (long) tv_nsec;
+        php_req.tv_sec = static_cast<time_t>(tv_sec);
+        php_req.tv_nsec = static_cast<long>(tv_nsec);
 
 #ifdef _WIN32
         // Windows: use Sleep for millisecond resolution
