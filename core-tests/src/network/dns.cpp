@@ -277,6 +277,36 @@ TEST(dns, ipv6_server_lookup) {
 }
 
 #if defined(SW_USE_CARES) && ARES_VERSION >= 0x010b00
+TEST(dns, cares_cancel_releases_sockets_before_next_lookup) {
+    const auto original = SwooleG.dns_server;
+    ON_SCOPE_EXIT {
+        SwooleG.dns_server = original;
+    };
+
+    test::coroutine::run([](void *) {
+        // A bound but silent resolver keeps the query pending without relying on an external DNS server.
+        Socket server(SW_SOCK_UDP);
+        ASSERT_TRUE(server.bind("127.0.0.1", 0));
+        ASSERT_TRUE(server.getsockname());
+        swoole_set_dns_server("127.0.0.1:" + std::to_string(server.get_port()));
+        const auto before = sw_reactor()->get_event_num();
+        const auto cid = Coroutine::create([](void *) {
+            auto result = swoole::coroutine::dns_lookup_impl_with_cares("pending.test.", AF_INET, 1);
+            EXPECT_TRUE(result.empty());
+            EXPECT_EQ(swoole_get_last_error(), SW_ERROR_CO_CANCELED);
+        });
+        auto *lookup = Coroutine::get_by_cid(cid);
+        ASSERT_NE(lookup, nullptr);
+        EXPECT_GT(sw_reactor()->get_event_num(), before);
+        ASSERT_TRUE(lookup->cancel());
+        EXPECT_EQ(sw_reactor()->get_event_num(), before);
+
+        auto result = swoole::coroutine::dns_lookup_impl_with_cares("127.0.0.1", AF_INET, 1);
+        EXPECT_EQ(result, (std::vector<std::string>{"127.0.0.1"}));
+        EXPECT_EQ(sw_reactor()->get_event_num(), before);
+    });
+}
+
 TEST(dns, cares_delivers_success_after_retry) {
     const auto original_server = swoole_get_dns_server();
     const auto original_tries = SwooleG.dns_tries;
