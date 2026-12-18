@@ -30,21 +30,23 @@ final class Listener
         }
     }
 
-    public function stop(): void
+    public function stop(): WeakReference
     {
+        $server = WeakReference::create($this->server);
         $this->server->shutdown();
-        echo "shutdown returned\n";
+        return $server;
     }
 }
 
-Swoole\Coroutine\run(function () {
+Swoole\Coroutine\run(function () use (&$server) {
     $listener = new Listener();
     Swoole\Coroutine::create([$listener, 'run']);
-    $listener->stop();
+    $server = $listener->stop();
 });
+// Cancelling accept() can resume start() before or after shutdown() returns.
+Assert::null($server->get());
 echo "DONE\n";
 ?>
 --EXPECT--
-shutdown returned
 clearing property
 DONE
