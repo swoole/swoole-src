@@ -476,6 +476,7 @@ struct ProcessPool {
     static int on_pipe_error(Reactor *reactor, Event *event);
     struct WorkerPacket;
     ReturnCode recv_worker_packet(const Worker *worker, swProtocolType protocol, WorkerPacket &packet);
+    void finish_stream_response(swProtocolType protocol) const;
     static int run_with_task_protocol(ProcessPool *pool, Worker *worker);
     static int run_with_stream_protocol(ProcessPool *pool, Worker *worker);
     static int run_with_message_protocol(ProcessPool *pool, Worker *worker);

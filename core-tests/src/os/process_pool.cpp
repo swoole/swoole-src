@@ -987,6 +987,43 @@ TEST(process_pool, listen) {
     t1.join();
 }
 
+TEST(process_pool, listen_stream_response_is_scoped_to_one_client) {
+    ProcessPool pool{};
+    auto port = swoole::test::get_random_port();
+    ASSERT_EQ(pool.create(1, 0, SW_IPC_SOCKET), SW_OK);
+    ASSERT_EQ(pool.listen("127.0.0.1", port, 128), SW_OK);
+    pool.set_protocol(SW_PROTOCOL_STREAM);
+    pool.onMessage = [](ProcessPool *pool, RecvData *msg) {
+        if (msg->data[0] == 'a') {
+            EXPECT_EQ(pool->response(SW_STRL("one")), SW_OK);
+            EXPECT_EQ(pool->response(SW_STRL("two")), SW_OK);
+        } else {
+            pool->running = false;
+        }
+    };
+
+    network::SyncClient first(SW_SOCK_TCP);
+    network::SyncClient second(SW_SOCK_TCP);
+    ASSERT_TRUE(first.connect("127.0.0.1", port, 1));
+    ASSERT_TRUE(second.connect("127.0.0.1", port, 1));
+    ASSERT_EQ(first.send(SW_STRL("\0\0\0\1a")), 5);
+    ASSERT_EQ(second.send(SW_STRL("\0\0\0\1b")), 5);
+
+    auto *worker = pool.get_worker(0);
+    worker->init();
+    pool.running = true;
+    pool.main_loop(&pool, worker);
+
+    char frame[10];
+    ASSERT_EQ(first.recv(frame, sizeof(frame), MSG_WAITALL), sizeof(frame));
+    EXPECT_MEMEQ(frame, "\0\0\0\6onetwo", sizeof(frame));
+    EXPECT_EQ(first.recv(frame, 1), 0);
+    EXPECT_EQ(second.recv(frame, 1), 0);
+    EXPECT_EQ(pool.stream_info_->last_connection, nullptr);
+    EXPECT_EQ(pool.response(SW_STRL("late")), SW_ERR);
+    pool.destroy();
+}
+
 TEST(process_pool, listen_rejects_truncated_stream_packet) {
     ProcessPool pool{};
     auto port = swoole::test::get_random_port();

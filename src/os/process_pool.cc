@@ -673,6 +673,29 @@ ReturnCode ProcessPool::recv_worker_packet(const Worker *worker, swProtocolType 
     return SW_READY;
 }
 
+void ProcessPool::finish_stream_response(swProtocolType protocol) const {
+    if (!use_socket || !stream_info_->last_connection) {
+        return;
+    }
+
+    auto *conn = stream_info_->last_connection;
+    if (protocol == SW_PROTOCOL_TASK) {
+        // A complete task frame always gets an end marker, even when task validation failed.
+        const int end = 0;
+        conn->send_sync(&end, sizeof(end));
+    } else {
+        auto *response = stream_info_->response_buffer;
+        if (response && response->length > 0) {
+            const uint32_t length = htonl(response->length);
+            conn->send_sync(&length, sizeof(length));
+            conn->send_sync(response->str, response->length);
+            response->clear();
+        }
+    }
+    conn->free();
+    stream_info_->last_connection = nullptr;
+}
+
 int ProcessPool::run_with_task_protocol(ProcessPool *pool, Worker *worker) {
     struct {
         long mtype;
@@ -702,12 +725,7 @@ int ProcessPool::run_with_task_protocol(ProcessPool *pool, Worker *worker) {
                                worker->id,
                                pool->get_task_id(&out.buf));
             }
-            if (pool->use_socket && pool->stream_info_->last_connection) {
-                int end = 0;
-                pool->stream_info_->last_connection->send_sync(&end, sizeof(end));
-                pool->stream_info_->last_connection->free();
-                pool->stream_info_->last_connection = nullptr;
-            }
+            pool->finish_stream_response(SW_PROTOCOL_TASK);
         }
         worker_end_callback();
     }
@@ -825,18 +843,7 @@ int ProcessPool::run_with_stream_protocol(ProcessPool *pool, Worker *worker) {
             msg.data = static_cast<const char *>(packet.data);
             msg.info.len = packet.length;
             pool->onMessage(pool, &msg);
-
-            if (pool->use_socket && pool->stream_info_->last_connection) {
-                String *resp_buf = pool->stream_info_->response_buffer;
-                if (resp_buf && resp_buf->length > 0) {
-                    int _l = htonl(resp_buf->length);
-                    pool->stream_info_->last_connection->send_sync(&_l, sizeof(_l));
-                    pool->stream_info_->last_connection->send_sync(resp_buf->str, resp_buf->length);
-                    resp_buf->clear();
-                }
-                pool->stream_info_->last_connection->free();
-                pool->stream_info_->last_connection = nullptr;
-            }
+            pool->finish_stream_response(SW_PROTOCOL_STREAM);
         }
         worker_end_callback();
     }
