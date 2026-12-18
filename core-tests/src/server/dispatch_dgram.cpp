@@ -97,6 +97,32 @@ TEST_F(DatagramDispatch, custom_dispatch_receives_no_connection_and_keeps_contro
     EXPECT_EQ(state.calls, 5);
 }
 
+TEST_F(DatagramDispatch, custom_fallback_is_local_to_each_event_on_a_mixed_server) {
+    size_t calls = 0;
+    server->private_data_3 = &calls;
+    server->dispatch_func = [](Server *serv, Connection *, SendData *) -> int {
+        ++*static_cast<size_t *>(serv->private_data_3);
+        return Server::DISPATCH_RESULT_USERFUNC_FALLBACK;
+    };
+    SendData stream{};
+    stream.info.type = SW_SERVER_EVENT_RECV_DATA;
+    server->dispatch_mode = Server::DISPATCH_UIDMOD;
+    EXPECT_EQ(server->schedule_worker(route_key, &data), 3);
+    EXPECT_EQ(server->schedule_worker(route_key, &stream), 1);
+
+    // SWOOLE_DISPATCH_USERFUNC falls back to an idle worker for streams.
+    constexpr uint8_t userfunc = 6;
+    for (uint32_t i = 0; i < server->worker_num; ++i) {
+        server->workers[i].set_status_to_busy();
+    }
+    server->workers[1].set_status_to_idle();
+    server->dispatch_mode = userfunc;
+    EXPECT_EQ(server->schedule_worker(route_key, &data), 3);
+    EXPECT_EQ(server->schedule_worker(route_key, &stream), 1);
+    EXPECT_EQ(server->dispatch_mode, userfunc);
+    EXPECT_EQ(calls, 4u);
+}
+
 TEST_F(DatagramDispatch, stream_and_routing_only_calls_keep_connection_policy) {
     SendData stream{};
     stream.info.type = SW_SERVER_EVENT_RECV_DATA;

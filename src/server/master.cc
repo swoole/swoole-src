@@ -1769,77 +1769,80 @@ uint32_t Server::get_ipmod_key(const Address &peer, uint32_t fallback) {
     return fallback;
 }
 
+int Server::call_dispatch_func(Connection *conn, SendData *data) {
+    const int result = dispatch_func(this, conn, data);
+    if (sw_unlikely(result == DISPATCH_RESULT_DISCARD_PACKET || result == DISPATCH_RESULT_CLOSE_CONNECTION)) {
+        // Only incoming packets can be consumed. Lifecycle notifications and routing-only
+        // calls still need a worker, especially CLOSE while the reactor awaits acknowledgement.
+        if (!data || (data->info.type != SW_SERVER_EVENT_RECV_DATA && !is_dgram_event(data->info.type))) {
+            return DISPATCH_RESULT_USERFUNC_FALLBACK;
+        }
+    }
+    return result;
+}
+
+// A datagram key must never index the connection table. Apply the fallback to this packet
+// only so a mixed server retains its configured policy for subsequent stream events.
+uint8_t Server::get_datagram_dispatch_mode() const {
+    switch (dispatch_mode) {
+    case DISPATCH_ROUND:
+    case DISPATCH_IDLE_WORKER:
+    case DISPATCH_IPMOD:
+        return dispatch_mode;
+    default:
+        return DISPATCH_FDMOD;
+    }
+}
+
 int Server::schedule_worker(int fd, SendData *data) {
-    uint32_t key = 0;
-    // A datagram's fd is an opaque routing key, never an index into the connection table.
     const bool is_dgram = data && is_dgram_event(data->info.type);
-
-    // A custom dispatcher can override any built-in dispatch_mode.
-    // FALLBACK continues with the configured built-in policy without changing dispatch_mode.
     if (dispatch_func) {
-        int id = dispatch_func(this, is_dgram ? nullptr : get_connection(fd), data);
-        if (sw_unlikely(id == DISPATCH_RESULT_DISCARD_PACKET || id == DISPATCH_RESULT_CLOSE_CONNECTION)) {
-            // These results consume incoming data, not lifecycle or buffer notifications.
-            // Routing-only calls (data == nullptr) must also resolve to a real worker.
-            // Fall back without invoking the callback again, especially for CLOSE: its
-            // delivery and worker-exit tracking are required to finish retiring the session.
-            if (!data || (data->info.type != SW_SERVER_EVENT_RECV_DATA && !is_dgram_event(data->info.type))) {
-                id = DISPATCH_RESULT_USERFUNC_FALLBACK;
-            }
-        }
-        if (id != DISPATCH_RESULT_USERFUNC_FALLBACK) {
-            return id;
+        const int result = call_dispatch_func(is_dgram ? nullptr : get_connection(fd), data);
+        if (result != DISPATCH_RESULT_USERFUNC_FALLBACK) {
+            return result;
         }
     }
 
-    // polling mode
-    if (dispatch_mode == DISPATCH_ROUND) {
+    uint32_t key = static_cast<uint32_t>(fd);
+    switch (is_dgram ? get_datagram_dispatch_mode() : dispatch_mode) {
+    case DISPATCH_ROUND:
         key = sw_atomic_fetch_add(&worker_round_id, 1);
-    }
-    // Using the FD touch access to hash
-    else if (dispatch_mode == DISPATCH_FDMOD) {
-        key = fd;
-    } else if (dispatch_mode == DISPATCH_IPMOD) {
+        break;
+    case DISPATCH_FDMOD:
+        break;
+    case DISPATCH_IPMOD:
         if (is_dgram) {
             const auto *packet = reinterpret_cast<const DgramPacket *>(data->data);
-            key = get_ipmod_key(packet->socket_addr, fd);
-        } else {
-            const auto *conn = get_connection(fd);
-            if (sw_unlikely(conn == nullptr)) {
-                return fd % worker_num;
-            }
-            key = get_ipmod_key(conn->info, fd);
+            key = get_ipmod_key(packet->socket_addr, key);
+        } else if (const auto *conn = get_connection(fd)) {
+            key = get_ipmod_key(conn->info, key);
         }
-    } else if (is_dgram && dispatch_mode != DISPATCH_IDLE_WORKER) {
-        // Only ROUND, FDMOD, IPMOD and IDLE_WORKER apply to datagrams. Fall back per
-        // packet, preserving the configured policy for TCP on mixed-protocol servers.
-        key = fd;
-    } else if (dispatch_mode == DISPATCH_UIDMOD) {
-        Connection *conn = get_connection(fd);
-        if (conn == nullptr || conn->uid == 0) {
-            key = fd;
-        } else {
+        break;
+    case DISPATCH_UIDMOD: {
+        const auto *conn = get_connection(fd);
+        if (conn && conn->uid) {
             key = conn->uid;
         }
-    } else if (dispatch_mode == DISPATCH_CO_CONN_LB) {
-        Connection *conn = get_connection(fd);
-        if (conn == nullptr) {
-            return fd % worker_num;
+        break;
+    }
+    case DISPATCH_CO_CONN_LB: {
+        auto *conn = get_connection(fd);
+        if (!conn) {
+            break;
         }
         if (conn->worker_id < 0) {
             conn->worker_id = get_least_loaded_worker_id(&Worker::coroutine_num);
         }
         return conn->worker_id;
-    } else if (dispatch_mode == DISPATCH_CO_REQ_LB) {
-        return get_least_loaded_worker_id(&Worker::coroutine_num);
-    } else if (dispatch_mode == DISPATCH_CONCURRENT_LB) {
-        return get_least_loaded_worker_id(&Worker::concurrency);
     }
-    // deliver tasks to idle worker processes
-    else {
+    case DISPATCH_CO_REQ_LB:
+        return get_least_loaded_worker_id(&Worker::coroutine_num);
+    case DISPATCH_CONCURRENT_LB:
+        return get_least_loaded_worker_id(&Worker::concurrency);
+    case DISPATCH_IDLE_WORKER:
+    default:
         return get_idle_worker_id();
     }
-
     return key % worker_num;
 }
 
