@@ -1827,13 +1827,13 @@ int Server::schedule_worker(int fd, SendData *data) {
             return fd % worker_num;
         }
         if (conn->worker_id < 0) {
-            conn->worker_id = get_lowest_load_worker_id();
+            conn->worker_id = get_least_loaded_worker_id(&Worker::coroutine_num);
         }
         return conn->worker_id;
     } else if (dispatch_mode == DISPATCH_CO_REQ_LB) {
-        return get_lowest_load_worker_id();
+        return get_least_loaded_worker_id(&Worker::coroutine_num);
     } else if (dispatch_mode == DISPATCH_CONCURRENT_LB) {
-        return get_lowest_concurrent_worker_id();
+        return get_least_loaded_worker_id(&Worker::concurrency);
     }
     // deliver tasks to idle worker processes
     else {

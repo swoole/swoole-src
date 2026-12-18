@@ -2431,28 +2431,18 @@ class Server {
     bool init_network_interface_addr_map();
     uint16_t get_local_addr_index(network::Address *addr);
 
-    int get_lowest_load_worker_id() const {
-        uint32_t lowest_load_worker_id = 0;
-        size_t min_coroutine = workers[0].coroutine_num;
+    template <typename Counter>
+    int get_least_loaded_worker_id(Counter Worker::*counter) const {
+        uint32_t selected = 0;
+        auto minimum = workers[0].*counter;
         for (uint32_t i = 1; i < worker_num; i++) {
-            if (workers[i].coroutine_num < min_coroutine) {
-                min_coroutine = workers[i].coroutine_num;
-                lowest_load_worker_id = i;
+            const auto load = workers[i].*counter;
+            if (load < minimum) {
+                minimum = load;
+                selected = i;
             }
         }
-        return lowest_load_worker_id;
-    }
-
-    int get_lowest_concurrent_worker_id() const {
-        uint32_t lowest_concurrent_worker_id = 0;
-        size_t min_concurrency = workers[0].concurrency;
-        for (uint32_t i = 1; i < worker_num; i++) {
-            if (workers[i].concurrency < min_concurrency) {
-                min_concurrency = workers[i].concurrency;
-                lowest_concurrent_worker_id = i;
-            }
-        }
-        return lowest_concurrent_worker_id;
+        return selected;
     }
 
     int get_idle_worker_id() {
