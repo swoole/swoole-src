@@ -534,6 +534,26 @@ TEST_F(TaskResult, full_queue_discards_large_results_without_leaking_files) {
     EXPECT_TRUE(received.empty());
 }
 
+TEST_F(TaskResult, forwarding_queue_accepts_its_exact_limit_and_reuses_space_after_drain) {
+    auto *peer = listen_as_owner();
+    ASSERT_NE(peer, nullptr);
+    for (TaskId id : {1000, 2000}) {
+        const auto count = fill_queue();
+        auto message = large_result(id);
+        // fill_queue stops as soon as the first unsent result registers WRITE.
+        network::Socket::default_buffer_size = result(count).size() + message.size();
+        server->finish_task(&message);
+        EXPECT_EQ(access(files.back().c_str(), F_OK), 0);
+        auto overflow = large_result(id + 1);
+        server->finish_task(&overflow);
+        EXPECT_EQ(access(files.back().c_str(), F_OK), -1);
+
+        const auto ids = drain(peer);
+        ASSERT_EQ(ids.size(), count + 1);
+        EXPECT_EQ(ids.back(), id);
+    }
+}
+
 TEST_F(TaskResult, unreachable_owner_discards_large_result_without_global_fallback) {
     auto message = large_result(1);
     server->finish_task(&message);

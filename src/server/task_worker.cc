@@ -79,6 +79,14 @@ struct Server::TaskResultChannel {
         }
     }
 
+    bool handle_backpressure(int error) {
+        if (error == ENOBUFS) {
+            schedule_retry();
+            return true;
+        }
+        return error == EAGAIN || error == EWOULDBLOCK;
+    }
+
     static void discard(const EventData *result) {
         if ((result->info.ext_flags & SW_TASK_TMPFILE) && result->info.len == sizeof(PacketTask)) {
             PacketTask packet{};
@@ -99,6 +107,11 @@ struct Server::TaskResultChannel {
         if (queued_bytes == 0) {
             cancel_timer(retry_timer);
         }
+    }
+
+    void discard_forwarder(ForwarderMap::iterator iter) {
+        discard_queue(*iter->second);
+        forwarders.erase(iter);
     }
 
     struct ResultDatagram {
@@ -215,15 +228,11 @@ struct Server::TaskResultChannel {
         while (!forwarder.messages.empty()) {
             const auto &message = forwarder.messages.front();
             if (forwarder.socket->send(message.data(), message.size(), 0) != static_cast<ssize_t>(message.size())) {
-                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
-                    if (errno == ENOBUFS) {
-                        schedule_retry();
-                    }
+                if (handle_backpressure(errno)) {
                     return;
                 }
                 swoole_sys_warning("forward task result to worker[%u] failed", pid);
-                discard_queue(forwarder);
-                forwarders.erase(iter);
+                discard_forwarder(iter);
                 return;
             }
             queued_bytes -= message.size();
@@ -267,8 +276,7 @@ struct Server::TaskResultChannel {
             }
             // The timer owns the executing node; the forwarder must not delete it.
             iter->second->expiry_timer = nullptr;
-            discard_queue(*iter->second);
-            forwarders.erase(iter);
+            discard_forwarder(iter);
         });
         if (!forwarder->expiry_timer) {
             swoole_warning("failed to schedule task result socket expiration");
@@ -278,41 +286,42 @@ struct Server::TaskResultChannel {
         return forwarders.emplace(pid, std::move(forwarder)).first;
     }
 
-    void forward(EventData *result) {
+    void enqueue(ForwarderMap::iterator iter, const EventData *result) {
+        const size_t length = result->size();
+        const size_t limit = Socket::default_buffer_size;
+        if (length > limit || queued_bytes > limit - length) {
+            swoole_error_log(SW_LOG_WARNING, SW_ERROR_SERVER_PIPE_BUFFER_FULL, "task result forwarding buffer is full");
+            discard(result);
+            return;
+        }
+        auto &forwarder = *iter->second;
+        forwarder.messages.emplace_back(reinterpret_cast<const char *>(result), length);
+        queued_bytes += length;
+        if (forwarder.socket->removed && sw_reactor()->add(forwarder.socket, SW_EVENT_WRITE) < 0) {
+            discard_forwarder(iter);
+        }
+    }
+
+    void forward(const EventData *result) {
         auto iter = prepare_forwarder(result);
         if (iter == forwarders.end()) {
             return;
         }
-        auto &forwarder = *iter->second;
+        // Bypass the queue only when no earlier reply is waiting for this worker.
+        const auto &forwarder = *iter->second;
         if (forwarder.messages.empty()) {
             const auto n = forwarder.socket->send(result, result->size(), 0);
             if (n == static_cast<ssize_t>(result->size())) {
                 return;
             }
-            if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != ENOBUFS)) {
+            if (n >= 0 || !handle_backpressure(errno)) {
                 swoole_sys_warning("forward task result to worker[%u] failed", iter->first);
                 discard(result);
                 forwarders.erase(iter);
                 return;
             }
-            if (errno == ENOBUFS) {
-                schedule_retry();
-            }
         }
-        // Only backpressured sends copy the caller's message into an owned queue.
-        // Preserve FIFO when this destination already has unsent replies.
-        const size_t limit = Socket::default_buffer_size;
-        if (result->size() > limit || queued_bytes > limit - result->size()) {
-            swoole_error_log(SW_LOG_WARNING, SW_ERROR_SERVER_PIPE_BUFFER_FULL, "task result forwarding buffer is full");
-            discard(result);
-            return;
-        }
-        forwarder.messages.emplace_back(reinterpret_cast<const char *>(result), result->size());
-        queued_bytes += result->size();
-        if (forwarder.socket->removed && sw_reactor()->add(forwarder.socket, SW_EVENT_WRITE) < 0) {
-            discard_queue(forwarder);
-            forwarders.erase(iter);
-        }
+        enqueue(iter, result);
     }
 };
 
