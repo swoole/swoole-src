@@ -3,6 +3,10 @@
 #include "swoole_signal.h"
 #include "swoole_reactor.h"
 
+#ifdef HAVE_SIGNALFD
+#include <sys/resource.h>
+#endif
+
 #ifndef _WIN32
 namespace {
 volatile sig_atomic_t received_handler;
@@ -296,6 +300,47 @@ TEST(os_signal, guard_restores_signalfd_registration) {
 
 TEST(os_signal, guard_recreates_cleared_signalfd) {
     ASSERT_EQ(run_signal_guard_test([] { check_signalfd_restoration(true); }), 0);
+}
+
+TEST(os_signal, guard_recreate_failure_restores_origin_action) {
+    ASSERT_EQ(run_signal_guard_test([] {
+                  SwooleG.enable_signalfd = true;
+                  struct sigaction orig_act {};
+                  orig_act.sa_handler = original_handler;
+                  sigemptyset(&orig_act.sa_mask);
+                  ASSERT_EQ(sigaction(SIGUSR1, &orig_act, nullptr), 0);
+
+                  ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
+                  swoole_signal_set(SIGUSR1, signalfd_handler);
+                  swoole_signal_set(SIGUSR2, signalfd_handler);
+                  swoole_event_free();
+
+                  struct rlimit orig_limit {};
+                  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &orig_limit), 0);
+                  {
+                      swoole::SignalGuard guard({SIGUSR1, SIGUSR2}, temporary_handler);
+                      swoole_signal_clear();
+                      struct rlimit zero_limit = orig_limit;
+                      zero_limit.rlim_cur = 0;
+                      ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &zero_limit), 0);
+                  }
+                  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &orig_limit), 0);
+
+                  EXPECT_FALSE(swoole_signal_isset(SIGUSR1));
+                  EXPECT_FALSE(swoole_signal_isset(SIGUSR2));
+                  EXPECT_EQ(SwooleG.signal_fd, -1);
+                  sigset_t mask;
+                  ASSERT_EQ(pthread_sigmask(SIG_BLOCK, nullptr, &mask), 0);
+                  EXPECT_EQ(sigismember(&mask, SIGUSR1), 0);
+                  EXPECT_EQ(sigismember(&mask, SIGUSR2), 0);
+                  struct sigaction after_act {};
+                  ASSERT_EQ(sigaction(SIGUSR1, nullptr, &after_act), 0);
+                  EXPECT_EQ(after_act.sa_handler, original_handler);
+                  received_handler = 0;
+                  ASSERT_EQ(raise(SIGUSR1), 0);
+                  EXPECT_EQ(received_handler, 1);
+              }),
+              0);
 }
 
 TEST(os_signal, fork_child_clear_preserves_parent_signalfd) {

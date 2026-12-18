@@ -1,6 +1,10 @@
 #include "test_coroutine.h"
 #include "swoole_process_pool.h"
 
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
+
 using namespace swoole;
 using namespace swoole::test;
 using swoole::coroutine::System;
@@ -143,3 +147,72 @@ TEST(os_wait, waitpid_safe) {
         ASSERT_EQ(WEXITSTATUS(status), 0);
     });
 }
+
+#if defined(HAVE_SIGNALFD) && !SW_USE_IOURING && defined(__linux__) && defined(SYS_tgkill) && defined(SYS_gettid)
+TEST(os_wait, waitpid_with_unblocked_threads) {
+    ASSERT_EQ(test::spawn_exec_and_wait([]() {
+                  alarm(10);
+                  SwooleG.enable_signalfd = true;
+                  int stop_pipe[2];
+                  if (pipe(stop_pipe) != 0) {
+                      _exit(1);
+                  }
+                  std::atomic<bool> ready{false};
+                  std::thread thread([&] {
+                      sigset_t empty;
+                      sigemptyset(&empty);
+                      pthread_sigmask(SIG_SETMASK, &empty, nullptr);
+                      ready.store(true, std::memory_order_release);
+                      char byte;
+                      while (read(stop_pipe[0], &byte, 1) < 0 && errno == EINTR) {
+                      }
+                  });
+                  while (!ready.load(std::memory_order_acquire)) {
+                      usleep(1000);
+                  }
+
+                  bool ok = true;
+                  test::coroutine::run([&](void *) {
+                      for (int i = 0; i < 5; i++) {
+                          int release_pipe[2];
+                          if (pipe(release_pipe) != 0) {
+                              ok = false;
+                              break;
+                          }
+                          pid_t pid = fork();
+                          if (pid < 0) {
+                              close(release_pipe[0]);
+                              close(release_pipe[1]);
+                              ok = false;
+                              break;
+                          }
+                          if (pid == 0) {
+                              close(stop_pipe[0]);
+                              close(stop_pipe[1]);
+                              close(release_pipe[1]);
+                              char byte;
+                              while (read(release_pipe[0], &byte, 1) < 0 && errno == EINTR) {
+                              }
+                              close(release_pipe[0]);
+                              _exit(0);
+                          }
+                          close(release_pipe[0]);
+                          int release_fd = release_pipe[1];
+                          swoole_event_defer([release_fd](void *) { close(release_fd); }, nullptr);
+                          int status = -1;
+                          pid_t waited = System::waitpid(pid, &status, 0, 1.0);
+                          if (waited != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+                              ok = false;
+                              break;
+                          }
+                      }
+                  });
+
+                  close(stop_pipe[1]);
+                  thread.join();
+                  close(stop_pipe[0]);
+                  _exit(ok ? 0 : 1);
+              }),
+              0);
+}
+#endif

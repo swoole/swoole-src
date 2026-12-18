@@ -20,6 +20,13 @@
 
 #ifdef HAVE_SIGNALFD
 #include <sys/signalfd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#if defined(SYS_tgkill) && defined(SYS_gettid)
+#include <atomic>
+#define SW_USE_SIGNALFD_FORWARD 1
+#endif
+#endif
 #endif
 
 #include <csignal>
@@ -43,8 +50,10 @@ using swoole::network::Socket;
 
 #ifdef HAVE_SIGNALFD
 static SignalHandler swoole_signalfd_set(int signo, SignalHandler handler);
-static bool swoole_signalfd_create();
+static void swoole_signalfd_unset(int signo);
+static bool swoole_signalfd_create(const sigset_t *mask);
 static bool swoole_signalfd_setup(Reactor *reactor);
+static void swoole_signalfd_close();
 static int swoole_signalfd_event_callback(Reactor *reactor, Event *event);
 static void swoole_signalfd_clear();
 #endif
@@ -59,7 +68,14 @@ static void signal_handler_simple(int signo);
 #ifdef HAVE_SIGNALFD
 static sigset_t signalfd_mask;
 static int signal_fd = -1;
-static pid_t signalfd_create_pid;
+#ifdef SW_USE_SIGNALFD_FORWARD
+static_assert(ATOMIC_INT_LOCK_FREE == 2 && sizeof(pid_t) <= sizeof(int),
+              "signalfd forwarding requires lock-free atomic pid_t");
+static std::atomic<pid_t> signalfd_create_pid{0};
+static std::atomic<pid_t> signalfd_owner_tid{0};
+#else
+static pid_t signalfd_create_pid = 0;
+#endif
 static Socket *signal_socket = nullptr;
 static inline bool swoole_signalfd_is_available() {
     return signal_fd != -1;
@@ -75,6 +91,66 @@ static bool swoole_signalfd_update() {
     }
     return true;
 }
+
+#ifdef SW_USE_SIGNALFD_FORWARD
+static bool swoole_signal_is_synchronous_fault(int signo) {
+    switch (signo) {
+    case SIGSEGV:
+    case SIGBUS:
+    case SIGFPE:
+    case SIGILL:
+#ifdef SIGTRAP
+    case SIGTRAP:
+#endif
+#ifdef SIGSYS
+    case SIGSYS:
+#endif
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Forward process-directed signals caught by unblocked foreign threads back to the signalfd owner thread.
+static void signalfd_forward_handler(int signo) {
+    const int saved_errno = errno;
+    const pid_t pid = getpid();
+    const pid_t tid = static_cast<pid_t>(syscall(SYS_gettid));
+    const pid_t target_tid = signalfd_owner_tid.load(std::memory_order_acquire);
+    if (target_tid > 0 && target_tid != tid && signalfd_create_pid.load(std::memory_order_acquire) == pid) {
+        syscall(SYS_tgkill, pid, target_tid, signo);
+    }
+    errno = saved_errno;
+}
+
+static bool swoole_signalfd_set_action(int signo, SignalHandler handler, const struct sigaction &origin_action) {
+    if (swoole_signal_is_synchronous_fault(signo)) {
+        return true;
+    }
+
+    struct sigaction act {};
+    if (handler == SIG_IGN) {
+        if (signo == SIGCHLD) {
+            // Explicit kernel SIG_IGN on SIGCHLD auto-reaps children and discards exit status.
+            if (!(origin_action.sa_flags & SA_SIGINFO) && origin_action.sa_handler == SIG_IGN) {
+                act = origin_action;
+            } else {
+                act.sa_handler = SIG_DFL;
+                sigemptyset(&act.sa_mask);
+            }
+        } else {
+            act.sa_handler = SIG_IGN;
+            sigemptyset(&act.sa_mask);
+        }
+    } else {
+        act.sa_handler = signalfd_forward_handler;
+        sigfillset(&act.sa_mask);
+        act.sa_flags = SA_RESTART;
+    }
+
+    return sigaction(signo, &act, nullptr) == 0;
+}
+#endif
 #endif
 static Signal signals[SW_SIGNO_MAX];
 static bool triggered_signals[SW_SIGNO_MAX];
@@ -177,6 +253,10 @@ SignalHandler swoole_signal_set(int signo, SignalHandler handler, bool safety) {
         return nullptr;
     }
 #ifdef HAVE_SIGNALFD
+    if (handler == nullptr && swoole_signalfd_is_available() && sigismember(&signalfd_mask, signo) == 1) {
+        swoole_signalfd_unset(signo);
+        return nullptr;
+    }
     if (SwooleG.enable_signalfd && swoole_event_is_available()) {
         return swoole_signalfd_set(signo, handler);
     }
@@ -284,12 +364,21 @@ uint32_t swoole_signal_get_listener_num() {
 
 void swoole_signal_clear() {
 #ifdef HAVE_SIGNALFD
-    if (SwooleG.enable_signalfd && swoole_signalfd_is_available()) {
+    if (swoole_signalfd_is_available()) {
         // handlers installed through sigaction while no reactor was available are not part of the signalfd
         SW_LOOP_N(SW_SIGNO_MAX) {
-            if (signals[i].activated && !sigismember(&signalfd_mask, i)) {
-                swoole_sigaction_set(signals[i].signo, reinterpret_cast<SignalHandler>(-1), true, false);
+            if (!signals[i].activated) {
+                continue;
             }
+            if (!sigismember(&signalfd_mask, i)) {
+                swoole_sigaction_set(signals[i].signo, reinterpret_cast<SignalHandler>(-1), true, false);
+                continue;
+            }
+#ifdef SW_USE_SIGNALFD_FORWARD
+            if (!swoole_signal_is_synchronous_fault(i)) {
+                sigaction(i, &origin_actions[i], nullptr);
+            }
+#endif
         }
         swoole_signalfd_clear();
         return;
@@ -394,13 +483,8 @@ SignalGuard::~SignalGuard() {
 #ifdef HAVE_SIGNALFD
     bool restore_signalfd = false;
     bool update_signalfd = false;
-#endif
     for (auto it = saved_signals.rbegin(); it != saved_signals.rend(); ++it) {
         const auto &saved = *it;
-        signals[saved.signo] = saved.signal;
-        origin_actions[saved.signo] = saved.origin_action;
-        sigaction(saved.signo, &saved.action, nullptr);
-#ifdef HAVE_SIGNALFD
         update_signalfd |= saved.signalfd != (sigismember(&signalfd_mask, saved.signo) == 1);
         if (saved.signalfd) {
             sigaddset(&signalfd_mask, saved.signo);
@@ -408,20 +492,52 @@ SignalGuard::~SignalGuard() {
         } else {
             sigdelset(&signalfd_mask, saved.signo);
         }
+    }
+    // Clearing signals inside the scope may close the descriptor. Restore it before restoring actions
+    // so a restored forwarding handler already sees the owner pid/tid.
+    bool signalfd_ready = true;
+    if (restore_signalfd) {
+        bool created = false;
+        if (!swoole_signalfd_is_available()) {
+            created = swoole_signalfd_create(&signalfd_mask);
+            signalfd_ready = created;
+        } else if (update_signalfd) {
+            signalfd_ready = swoole_signalfd_update();
+        }
+        if (signalfd_ready && sw_reactor() && !swoole_signalfd_setup(sw_reactor())) {
+            if (created) {
+                swoole_signalfd_close();
+            }
+            signalfd_ready = false;
+        }
+    } else if (update_signalfd) {
+        swoole_signalfd_update();
+    }
 #endif
+    for (auto it = saved_signals.rbegin(); it != saved_signals.rend(); ++it) {
+        const auto &saved = *it;
+#ifdef HAVE_SIGNALFD
+        if (!signalfd_ready) {
+            sigdelset(&signalfd_mask, saved.signo);
+            if (saved.signalfd) {
+                sw_memset_zero(&signals[saved.signo], sizeof(Signal));
+                origin_actions[saved.signo] = saved.origin_action;
+                sigaction(saved.signo, &saved.origin_action, nullptr);
+                sigaddset(&unblock, saved.signo);
+                continue;
+            }
+        }
+#endif
+        signals[saved.signo] = saved.signal;
+        origin_actions[saved.signo] = saved.origin_action;
+        sigaction(saved.signo, &saved.action, nullptr);
         if (!saved.blocked) {
             sigaddset(&unblock, saved.signo);
         }
     }
 #ifdef HAVE_SIGNALFD
-    // Clearing signals inside the scope may close the descriptor. Restore it even before a new reactor exists.
-    if (restore_signalfd && !swoole_signalfd_is_available()) {
-        swoole_signalfd_create();
-    } else if (update_signalfd) {
+    if (!signalfd_ready && swoole_signalfd_is_available()) {
         swoole_signalfd_update();
-    }
-    if (restore_signalfd && sw_reactor()) {
-        swoole_signalfd_setup(sw_reactor());
     }
 #endif
     pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr);
@@ -434,6 +550,25 @@ void swoole_signalfd_init() {
     sw_memset_zero(signals, sizeof(signals));
 }
 
+static void swoole_signalfd_unset(int signo) {
+#ifdef SW_USE_SIGNALFD_FORWARD
+    if (signals[signo].activated && !swoole_signal_is_synchronous_fault(signo)) {
+        sigaction(signo, &origin_actions[signo], nullptr);
+    }
+#endif
+    sw_memset_zero(&signals[signo], sizeof(Signal));
+    sigdelset(&signalfd_mask, signo);
+    swoole_signalfd_update();
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, signo);
+    int ret = pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr);
+    if (ret != 0) {
+        errno = ret;
+        swoole_sys_warning("pthread_sigmask(SIG_UNBLOCK) failed");
+    }
+}
+
 /**
  * set new signal handler and return origin signal handler
  */
@@ -441,21 +576,69 @@ static SignalHandler swoole_signalfd_set(int signo, SignalHandler handler) {
     SignalHandler origin_handler = nullptr;
 
     if (handler == nullptr && signals[signo].activated) {
-        sigdelset(&signalfd_mask, signo);
+        // signalfd members were already handled by swoole_signalfd_unset() in swoole_signal_set().
         sw_memset_zero(&signals[signo], sizeof(Signal));
-    } else {
-        sigaddset(&signalfd_mask, signo);
-        origin_handler = signals[signo].handler;
-        signals[signo].handler = handler;
-        signals[signo].signo = signo;
-        signals[signo].activated = true;
+        sigaction(signo, &origin_actions[signo], nullptr);
+        return origin_handler;
     }
 
-    if (swoole_signalfd_is_available()) {
-        sigprocmask(SIG_SETMASK, &signalfd_mask, nullptr);
-        swoole_signalfd_update();
+    if (!signals[signo].activated && sigaction(signo, nullptr, &origin_actions[signo]) < 0) {
+        return nullptr;
     }
-    swoole_signalfd_setup(sw_reactor());
+
+    sigset_t next_mask = signalfd_mask;
+    sigaddset(&next_mask, signo);
+
+    bool created = false;
+    if (!swoole_signalfd_is_available()) {
+        if (!swoole_signalfd_create(&next_mask)) {
+            return nullptr;
+        }
+        created = true;
+    }
+    if (!swoole_signalfd_setup(sw_reactor())) {
+        if (created) {
+            swoole_signalfd_close();
+        }
+        return nullptr;
+    }
+
+    sigset_t block_set, prev_mask;
+    sigemptyset(&block_set);
+    sigaddset(&block_set, signo);
+    int mask_ret = pthread_sigmask(SIG_BLOCK, &block_set, &prev_mask);
+    if (mask_ret != 0) {
+        errno = mask_ret;
+        swoole_sys_warning("pthread_sigmask(SIG_BLOCK) failed");
+        if (created) {
+            swoole_signalfd_close();
+        }
+        return nullptr;
+    }
+
+    if (!created && signalfd(signal_fd, &next_mask, SFD_NONBLOCK | SFD_CLOEXEC) < 0) {
+        swoole_sys_warning("signalfd() failed");
+        pthread_sigmask(SIG_SETMASK, &prev_mask, nullptr);
+        return nullptr;
+    }
+
+#ifdef SW_USE_SIGNALFD_FORWARD
+    if (!swoole_signalfd_set_action(signo, handler, origin_actions[signo])) {
+        if (created) {
+            swoole_signalfd_close();
+        } else {
+            signalfd(signal_fd, &signalfd_mask, SFD_NONBLOCK | SFD_CLOEXEC);
+        }
+        pthread_sigmask(SIG_SETMASK, &prev_mask, nullptr);
+        return nullptr;
+    }
+#endif
+
+    signalfd_mask = next_mask;
+    origin_handler = signals[signo].handler;
+    signals[signo].handler = handler;
+    signals[signo].signo = signo;
+    signals[signo].activated = true;
 
     return origin_handler;
 }
@@ -477,32 +660,40 @@ static void swoole_signalfd_close() {
     close(signal_fd);
     signal_socket = nullptr;
     signal_fd = -1;
+    SwooleG.signal_fd = -1;
+#ifdef SW_USE_SIGNALFD_FORWARD
+    signalfd_owner_tid.store(0, std::memory_order_release);
+    signalfd_create_pid.store(0, std::memory_order_release);
+#else
+    signalfd_create_pid = 0;
+#endif
 }
 
-static bool swoole_signalfd_create() {
+static bool swoole_signalfd_create(const sigset_t *mask) {
     if (swoole_signalfd_is_available()) {
         return false;
     }
 
-    signal_fd = signalfd(-1, &signalfd_mask, SFD_NONBLOCK | SFD_CLOEXEC);
-    if (signal_fd < 0) {
+    int fd = signalfd(-1, mask, SFD_NONBLOCK | SFD_CLOEXEC);
+    if (fd < 0) {
         swoole_sys_warning("signalfd() failed");
         return false;
     }
+    signal_fd = fd;
     signal_socket = swoole::make_socket(signal_fd, SW_FD_SIGNAL);
-    if (sigprocmask(SIG_BLOCK, &signalfd_mask, nullptr) == -1) {
-        swoole_sys_warning("sigprocmask() failed");
-        swoole_signalfd_close();
-        return false;
-    }
+#ifdef SW_USE_SIGNALFD_FORWARD
+    signalfd_create_pid.store(getpid(), std::memory_order_release);
+    signalfd_owner_tid.store(static_cast<pid_t>(syscall(SYS_gettid)), std::memory_order_release);
+#else
     signalfd_create_pid = getpid();
+#endif
     SwooleG.signal_fd = signal_fd;
 
     return true;
 }
 
 bool swoole_signalfd_setup(Reactor *reactor) {
-    if (!swoole_signalfd_is_available() && !swoole_signalfd_create()) {
+    if (!swoole_signalfd_is_available()) {
         return false;
     }
     if (!reactor->isset_handler(SW_FD_SIGNAL, SW_EVENT_READ)) {
@@ -516,7 +707,7 @@ bool swoole_signalfd_setup(Reactor *reactor) {
         });
         reactor->add_destroy_callback([reactor](void *) {
             // child process removes signal socket, parent process will not be able to trigger signal
-            if (signal_socket && signalfd_create_pid == getpid()) {
+            if (signal_socket && signalfd_create_pid == getpid() && signal_socket->events && !signal_socket->removed) {
                 reactor->del(signal_socket);
             }
         });
@@ -532,8 +723,10 @@ static void swoole_signalfd_clear() {
         return;
     }
 
-    if (sigprocmask(SIG_UNBLOCK, &signalfd_mask, nullptr) < 0) {
-        swoole_sys_warning("sigprocmask(SIG_UNBLOCK) failed");
+    int ret = pthread_sigmask(SIG_UNBLOCK, &signalfd_mask, nullptr);
+    if (ret != 0) {
+        errno = ret;
+        swoole_sys_warning("pthread_sigmask(SIG_UNBLOCK) failed");
     }
     sw_memset_zero(signals, sizeof(signals));
     sw_memset_zero(&signalfd_mask, sizeof(signalfd_mask));
@@ -545,6 +738,9 @@ static int swoole_signalfd_event_callback(Reactor *reactor, Event *event) {
     signalfd_siginfo siginfo;
     ssize_t n = read(event->fd, &siginfo, sizeof(siginfo));
     if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            return SW_OK;
+        }
         swoole_sys_warning("read from signalfd failed");
         return SW_OK;
     }
