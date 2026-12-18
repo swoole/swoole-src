@@ -235,6 +235,8 @@ class Table {
     }
 
   private:
+    class LockedRow;
+
     TableRow *hash(const char *key, size_t keylen) const {
         uint64_t hashv = hash_func(key, keylen);
         uint64_t index = hashv & mask;

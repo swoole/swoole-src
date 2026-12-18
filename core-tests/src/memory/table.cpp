@@ -381,6 +381,32 @@ TEST(table, conditional_deletes_and_snapshots) {
     ASSERT_EQ(ptr->delete_count, 3);
 }
 
+TEST(table, failed_mutations_preserve_rows_and_counters) {
+    table_t table(128);
+    auto ptr = table.ptr();
+    ptr->set_hash_func([](const char *, size_t) -> uint64_t { return 1; });
+    ASSERT_TRUE(ptr->add("a", 1, {}));
+    ASSERT_TRUE(ptr->add("b", 1, {table_int(ptr, "id", 2)}));
+
+    const TableValues mismatch = {table_int(ptr, "id", 3)};
+    EXPECT_FALSE(ptr->cmpset("b", 1, mismatch, mismatch));
+    EXPECT_FALSE(ptr->cmpdel("b", 1, mismatch));
+    EXPECT_FALSE(ptr->del("c", 1));
+    std::string data = "untouched";
+    EXPECT_FALSE(ptr->getdel("", 0, nullptr, &data));
+    EXPECT_EQ(data, "untouched");
+    EXPECT_FALSE(ptr->getdel("c", 1, nullptr, &data));
+    EXPECT_TRUE(data.empty());
+    EXPECT_EQ(ptr->update_count, 0);
+    EXPECT_EQ(ptr->delete_count, 0);
+    EXPECT_EQ(table.count(), 2);
+
+    ASSERT_TRUE(ptr->del("a", 1));
+    ASSERT_TRUE(ptr->getdel("b", 1, nullptr, &data));
+    EXPECT_EQ(table_snapshot(ptr, data).id, 2);
+    EXPECT_EQ(ptr->delete_count, 2);
+}
+
 TEST(table, conditional_collision_chain) {
     table_t table(128);
     auto ptr = table.ptr();
