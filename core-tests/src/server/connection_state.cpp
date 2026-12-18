@@ -1337,6 +1337,53 @@ TEST_F(ConnectionState, base_factory_accounts_receive_data_before_synchronous_co
     EXPECT_EQ(server->get_dispatch_count(), 1u);
 }
 
+TEST_F(ConnectionState, worker_delivers_unaccounted_packets_without_changing_stream_queue) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->recv_queued_bytes = 17;
+    auto &bus = server->message_bus;
+    bus.set_buffer_size(SW_IPC_BUFFER_SIZE);
+    bus.alloc_buffer();
+
+    std::vector<std::string> received;
+    server->onReceive = [&](Server *, RecvData *data) {
+        received.emplace_back(data->data, data->info.len);
+        return SW_OK;
+    };
+    server->onPacket = [&](Server *, RecvData *data) {
+        received.emplace_back(data->data, data->info.len);
+        return SW_ERR;
+    };
+
+    SendData event{};
+    event.info.fd = conn->session_id;
+    event.info.type = SW_SERVER_EVENT_RECV_DATA;
+    bus.pass(&event);
+    server->worker_accept_event(&bus.get_buffer()->info);
+
+    // A datagram routing key can equal a live session ID.
+    event.info.type = SW_SERVER_EVENT_RECV_DGRAM;
+    event.data = "udp";
+    event.info.len = 3;
+    bus.pass(&event);
+    server->worker_accept_event(&bus.get_buffer()->info);
+
+    // A stale session is still delivered under this explicit server policy.
+    server->disable_notify = true;
+    server->discard_timeout_request = false;
+    event.info.fd = conn->session_id + 1;
+    event.info.type = SW_SERVER_EVENT_RECV_DATA;
+    event.data = "late";
+    event.info.len = 4;
+    bus.pass(&event);
+    server->worker_accept_event(&bus.get_buffer()->info);
+
+    EXPECT_EQ(received, (std::vector<std::string>{"", "udp", "late"}));
+    EXPECT_EQ(conn->get_recv_queued_bytes(), 17u);
+    EXPECT_EQ(server->get_request_count(), 2);
+    EXPECT_EQ(worker.request_count, 2u);
+}
+
 TEST_F(ConnectionState, base_factory_rejection_leaves_receive_queue_unchanged) {
     auto *conn = connect();
     ASSERT_NE(conn, nullptr);

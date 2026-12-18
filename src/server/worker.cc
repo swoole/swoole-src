@@ -95,48 +95,45 @@ static sw_inline bool Worker_discard_data(const Server *serv,
     return true;
 }
 
-typedef std::function<int(Server *, RecvData *)> TaskCallback;
-
-static sw_inline void Worker_do_task(Server *serv, Worker *worker, const DataHead *info, const TaskCallback &callback) {
-    RecvData recv_data;
-    auto packet = serv->get_worker_message_bus()->get_packet();
-    recv_data.info = *info;
-    recv_data.info.len = packet.length;
-    recv_data.data = packet.data;
-
-    if (callback(serv, &recv_data) == SW_OK) {
-        worker->add_request_count();
-        serv->increment_request_count();
-    }
-}
-
 void Server::worker_accept_event(DataHead *info) {
     Worker *worker = sw_worker();
     worker->set_status_to_busy();
 
+    auto dispatch_packet = [this, worker, info](const PacketPtr &packet, const auto &callback) {
+        RecvData data{*info, packet.data};
+        data.info.len = packet.length;
+        if (callback(this, &data) == SW_OK) {
+            worker->add_request_count();
+            increment_request_count();
+        }
+    };
+
     switch (info->type) {
     case SW_SERVER_EVENT_RECV_DATA: {
-        Connection *conn = get_connection_verify(info->fd);
+        auto *conn = get_connection_verify(info->fd);
+        // A pointer-backed header carries the descriptor size. Use the same payload for
+        // queue accounting and delivery, and defer lookup when there are no bytes to account for.
+        const bool queued = conn && info->len > 0;
+        const auto packet = queued ? get_worker_message_bus()->get_packet() : PacketPtr{};
         auto status = Connection::ReceiveEventStatus::STALE;
         if (conn) {
-            const auto length = info->len > 0 ? get_worker_message_bus()->get_packet().length : 0;
             // PROCESS updates shared metadata across processes; BASE/THREAD run on the slot's owner reactor.
-            status = is_process_mode() ? conn->prepare_receive_event(info->fd, length, info->time)
-                                       : conn->prepare_receive_event_on_reactor(info->fd, length, info->time);
-            if (length > 0 && status == Connection::ReceiveEventStatus::READY) {
+            status = is_process_mode() ? conn->prepare_receive_event(info->fd, packet.length, info->time)
+                                       : conn->prepare_receive_event_on_reactor(info->fd, packet.length, info->time);
+            if (packet.length > 0 && status == Connection::ReceiveEventStatus::READY) {
                 swoole_trace_log(SW_TRACE_SERVER,
                                  "[Worker] session_id=%" PRId64 ", len=%u",
                                  info->fd,
-                                 static_cast<uint32_t>(length));
+                                 static_cast<uint32_t>(packet.length));
             }
         }
         if (!Worker_discard_data(this, status, info)) {
-            Worker_do_task(this, worker, info, onReceive);
+            dispatch_packet(queued ? packet : get_worker_message_bus()->get_packet(), onReceive);
         }
         break;
     }
     case SW_SERVER_EVENT_RECV_DGRAM: {
-        Worker_do_task(this, worker, info, onPacket);
+        dispatch_packet(get_worker_message_bus()->get_packet(), onPacket);
         break;
     }
     case SW_SERVER_EVENT_CLOSE: {
