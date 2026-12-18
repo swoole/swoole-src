@@ -104,50 +104,53 @@ struct Server::TaskResultChannel {
         }
     }
 
+    struct ResultDatagram {
+        EventData result;
+        // Read one extra byte to distinguish an oversized datagram from a full result.
+        char overflow;
+
+        bool is_valid(size_t length) const {
+            return length >= sizeof(DataHead) && length <= sizeof(result) &&
+                   result.info.type == SW_SERVER_EVENT_FINISH && result.info.len <= sizeof(result.data) &&
+                   result.size() == length &&
+                   result.info.task_source_pid == static_cast<uint32_t>(swoole_get_worker_pid());
+        }
+    };
+
+    static int on_read(Reactor *reactor, Event *event) {
+        auto *serv = static_cast<Server *>(reactor->ptr);
+        for (uint32_t i = 0; i < SW_WORKER_MAX_RECV_CHUNK_COUNT; i++) {
+            ResultDatagram packet;
+            const auto n = event->socket->recv(&packet, sizeof(packet.result) + sizeof(packet.overflow), 0);
+            if (n < 0) {
+                if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    swoole_sys_warning("read forwarded task result failed");
+                }
+                break;
+            }
+            if (packet.is_valid(n)) {
+                serv->finish_task(&packet.result);
+            }
+        }
+        return SW_OK;
+    }
+
+    static int on_forwarder_event(Reactor *reactor, Event *event) {
+        auto *serv = static_cast<Server *>(reactor->ptr);
+        auto &channel = *serv->task_result_channel_;
+        // Only forwarders subscribe to WRITE, but ERROR can also arrive on the receiver.
+        if (event->socket != channel.receiver) {
+            const auto pid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(event->socket->object));
+            channel.flush(pid);
+        }
+        return SW_OK;
+    }
+
     explicit TaskResultChannel(Server *serv) : server(serv) {
         auto *reactor = sw_reactor();
-        reactor->set_handler(SW_FD_TASK_RESULT, SW_EVENT_READ, [](Reactor *reactor, Event *event) -> int {
-            auto *serv = static_cast<Server *>(reactor->ptr);
-            for (uint32_t i = 0; i < SW_WORKER_MAX_RECV_CHUNK_COUNT; i++) {
-                // One extra byte detects an oversized/truncated datagram.
-                char buffer[sizeof(EventData) + 1];
-                const auto n = event->socket->recv(buffer, sizeof(buffer), 0);
-                if (n < 0) {
-                    if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                        swoole_sys_warning("read forwarded task result failed");
-                    }
-                    break;
-                }
-                if (static_cast<size_t>(n) < sizeof(DataHead) || static_cast<size_t>(n) > sizeof(EventData)) {
-                    continue;
-                }
-                EventData result;
-                memcpy(&result, buffer, n);
-                if (result.info.type != SW_SERVER_EVENT_FINISH || result.info.len > sizeof(result.data) ||
-                    result.size() != static_cast<size_t>(n) ||
-                    result.info.task_source_pid != static_cast<uint32_t>(swoole_get_worker_pid())) {
-                    continue;
-                }
-                serv->finish_task(&result);
-            }
-            return SW_OK;
-        });
-        reactor->set_handler(SW_FD_TASK_RESULT, SW_EVENT_WRITE, [](Reactor *reactor, Event *event) -> int {
-            auto *serv = static_cast<Server *>(reactor->ptr);
-            auto &channel = *serv->task_result_channel_;
-            auto pid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(event->socket->object));
-            channel.flush(pid);
-            return SW_OK;
-        });
-        reactor->set_handler(SW_FD_TASK_RESULT, SW_EVENT_ERROR, [](Reactor *reactor, Event *event) -> int {
-            auto *serv = static_cast<Server *>(reactor->ptr);
-            auto &channel = *serv->task_result_channel_;
-            if (event->socket != channel.receiver) {
-                auto pid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(event->socket->object));
-                channel.flush(pid);
-            }
-            return SW_OK;
-        });
+        reactor->set_handler(SW_FD_TASK_RESULT, SW_EVENT_READ, on_read);
+        reactor->set_handler(SW_FD_TASK_RESULT, SW_EVENT_WRITE, on_forwarder_event);
+        reactor->set_handler(SW_FD_TASK_RESULT, SW_EVENT_ERROR, on_forwarder_event);
         reactor->set_exit_condition(Reactor::EXIT_CONDITION_SERVER_TASK, [this](Reactor *, size_t &event_num) {
             // An idle reply receiver is internal. Coroutine waits and per-task
             // callbacks keep the reactor alive even without a timer or other socket.

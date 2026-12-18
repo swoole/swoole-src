@@ -320,6 +320,28 @@ TEST_F(TaskResult, receiver_validates_datagrams_before_delivering_results) {
     trigger(channel_socket(SW_EVENT_READ), SW_EVENT_READ);
 }
 
+TEST_F(TaskResult, receiver_accepts_empty_and_full_payloads_but_rejects_a_truncated_full_packet) {
+    ASSERT_TRUE(server->prepare_task_result_channel());
+    trigger(channel_socket(SW_EVENT_READ), SW_EVENT_ERROR);
+    auto message = result(1, SW_TASK_CALLBACK, getpid());
+    message.info.len = 0;
+    send_to_receiver(&message, message.size());
+    ASSERT_EQ(received.size(), 1u);
+    EXPECT_EQ(received.front().info.len, 0u);
+
+    message.info.fd = 2;
+    message.info.len = sizeof(message.data);
+    memset(message.data, 'x', message.info.len);
+    // The prefix is a valid full result. Only the extra byte disqualifies this packet.
+    std::vector<char> oversized(message.size() + 1);
+    memcpy(oversized.data(), &message, message.size());
+    send_to_receiver(oversized.data(), oversized.size());
+    ASSERT_EQ(received.size(), 1u);
+    send_to_receiver(&message, message.size());
+    ASSERT_EQ(received.size(), 2u);
+    EXPECT_MEMEQ(&received.back(), &message, message.size());
+}
+
 TEST_F(TaskResult, pending_contexts_block_exit_until_completion_or_failed_dispatch) {
     // Use real task IPC for the count, without starting any worker processes.
     server->destroy_task_result_directory();
