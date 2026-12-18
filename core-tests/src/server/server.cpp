@@ -1807,7 +1807,18 @@ TEST(server, reload_from_manager_callbacks) {
             test::counter_incr(26);
         }
     };
+    serv.onBeforeReload = [](Server *serv) {
+        // A rejected full reload must not widen the pending task-only snapshot.
+        auto *pool = serv->get_event_worker_pool();
+        if (pool->reload_init || !pool->reload_task || serv->reload(false)) {
+            test::counter_incr(26);
+        }
+        test::counter_incr(24);
+    };
     serv.onAfterReload = [](Server *serv) {
+        if (serv->get_event_worker_pool()->reload_task || test::counter_get(24) != test::counter_get(25) + 1) {
+            test::counter_incr(26);
+        }
         if (test::counter_incr(25) == 1) {
             while (serv->running && test::counter_get(1) < 2) {
                 usleep(1000);
@@ -1824,6 +1835,7 @@ TEST(server, reload_from_manager_callbacks) {
     ASSERT_EQ(serv.start(), SW_OK);
     EXPECT_EQ(test::counter_get(31), 0);
     EXPECT_EQ(test::counter_get(26), 0);
+    EXPECT_EQ(test::counter_get(24), 2);
     EXPECT_EQ(test::counter_get(25), 2);
     EXPECT_EQ(test::counter_get(0), 2);
     EXPECT_EQ(test::counter_get(1), 3);

@@ -483,6 +483,41 @@ bool ProcessPool::reload() {
     return true;
 }
 
+void ProcessPool::snapshot_reload_workers(std::initializer_list<const ProcessPool *> pools) {
+    for (const auto *pool : pools) {
+        reload_task->add_workers(pool->workers, pool->worker_num);
+    }
+    if (max_wait_time) {
+        reload_task->add_timeout_killer(max_wait_time);
+    }
+}
+
+void ProcessPool::remove_reloading_worker(pid_t pid) {
+    if (reload_task) {
+        reload_task->remove(pid);
+    }
+}
+
+void ProcessPool::cancel_reload() {
+    delete reload_task;
+    reload_task = nullptr;
+}
+
+bool ProcessPool::advance_reload() {
+    // A callback may request reload after this iteration took its PID snapshot.
+    // Do not complete the new, still empty task before the next iteration.
+    if (!reload_task || reload_init) {
+        return false;
+    }
+    if (!reload_task->is_completed()) {
+        reload_task->kill_one();
+        return false;
+    }
+    // The completion callback may immediately request another reload.
+    cancel_reload();
+    return true;
+}
+
 void ProcessPool::stop(Worker *worker) {
     worker->shutdown();
 
@@ -993,9 +1028,7 @@ int ProcessPool::wait() {
                 spawn(exit_worker);
                 detached_workers.insert(worker_stop_msg.pid);
                 map_->erase(worker_stop_msg.pid);
-                if (reload_task) {
-                    reload_task->remove(worker_stop_msg.pid);
-                }
+                remove_reloading_worker(worker_stop_msg.pid);
             }
         }
 
@@ -1019,10 +1052,7 @@ int ProcessPool::wait() {
         if (running) {
             if (reload_init) {
                 reload_init = false;
-                reload_task->add_workers(workers, worker_num);
-                if (max_wait_time) {
-                    reload_task->add_timeout_killer(max_wait_time);
-                }
+                snapshot_reload_workers({this});
             }
 
             if (exit_status.get_pid() > 0) {
@@ -1058,24 +1088,12 @@ int ProcessPool::wait() {
                     }
                     map_->erase(exit_status.get_pid());
                 }
-                if (reload_task) {
-                    reload_task->remove(exit_status.get_pid());
-                }
+                remove_reloading_worker(exit_status.get_pid());
             }
         }
 
-        // Reload may be requested by a signal or callback after the initialization phase.
-        // Do not finish an empty task before its worker snapshot has been populated.
-        if (reload_task && !reload_init) {
-            if (reload_task->is_completed()) {
-                delete reload_task;
-                reload_task = nullptr;
-                if (onAfterReload) {
-                    onAfterReload(this);
-                }
-            } else {
-                reload_task->kill_one();
-            }
+        if (advance_reload() && onAfterReload) {
+            onAfterReload(this);
         }
     }
 
@@ -1084,8 +1102,7 @@ int ProcessPool::wait() {
     Worker *worker;
     running = false;
 
-    delete reload_task;
-    reload_task = nullptr;
+    cancel_reload();
 
     if (onShutdown) {
         onShutdown(this);

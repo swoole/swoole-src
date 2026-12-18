@@ -29,6 +29,7 @@
 #endif
 
 #include <csignal>
+#include <initializer_list>
 #include <unordered_map>
 #include <unordered_set>
 #include <queue>
@@ -470,6 +471,13 @@ struct ProcessPool {
     bool is_worker_running(Worker *worker) const;
 
   private:
+    friend struct Manager;
+
+    void snapshot_reload_workers(std::initializer_list<const ProcessPool *> pools);
+    void remove_reloading_worker(pid_t pid);
+    bool advance_reload();
+    void cancel_reload();
+
     static int recv_packet(Reactor *reactor, Event *event);
     static int recv_message(Reactor *reactor, Event *event);
     void dispatch_message();
