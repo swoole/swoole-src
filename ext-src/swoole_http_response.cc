@@ -307,7 +307,7 @@ static void http_response_set_date_header(String *response) {
 }
 
 static void http_response_add_custom_header(String *http_buffer, const char *key, size_t l_key, zval *value) {
-    if (ZVAL_IS_NULL(value)) {
+    if (Z_ISNULL_P(value)) {
         return;
     }
 
@@ -413,7 +413,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
         // Normalize once and emit the same bytes that were scanned, so a Stringable header cannot
         // report one value to the scanner and another to the client.
         auto add_vary_header = [&](zend_string *key, zval *value) {
-            if (ZVAL_IS_NULL(value)) {
+            if (Z_ISNULL_P(value)) {
                 return;
             }
             zend::String str_value(value);
@@ -619,7 +619,7 @@ bool HttpContext::send_trailer() {
         zval *zvalue;
 
         SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(ztrailer), key, keylen, type, zvalue) {
-            if (UNEXPECTED(!key || ZVAL_IS_NULL(zvalue))) {
+            if (UNEXPECTED(!key || Z_ISNULL_P(zvalue))) {
                 continue;
             }
 
@@ -1817,7 +1817,7 @@ static PHP_METHOD(swoole_http_response, recv) {
 
     double timeout = 0;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
+    ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
@@ -1832,7 +1832,7 @@ static PHP_METHOD(swoole_http_response, recv) {
         ctx->close(ctx);
         return;
     }
-    if (sw_unlikely(ZVAL_IS_NULL(return_value))) {
+    if (sw_unlikely(Z_ISNULL_P(return_value))) {
         // Protocol error: fail the connection so no later frame is processed. close() clears the last error.
         const int error = swoole_get_last_error();
         ctx->continue_frame_buffer.reset();

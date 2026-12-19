@@ -21,6 +21,16 @@
 #ifdef SW_USE_CURL
 #include "swoole_util.h"
 
+// Keep the legacy PHP macros used by the bundled curl sources local to the curl bridge.
+#if PHP_VERSION_ID >= 80600
+#ifndef XtOffsetOf
+#define XtOffsetOf(type, member) offsetof(type, member)
+#endif
+#ifndef INI_STR
+#define INI_STR(name) zend_ini_string_literal(name)
+#endif
+#endif
+
 SW_EXTERN_C_BEGIN
 #include <curl/curl.h>
 #include <curl/multi.h>

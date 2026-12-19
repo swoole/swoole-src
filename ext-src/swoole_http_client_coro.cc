@@ -1042,16 +1042,16 @@ bool Client::apply_setting(zval *zset, const bool check_all) try {
             max_retries = (uint8_t) SW_MIN(v, UINT8_MAX);
         }
         if (swoole::get_setting(vht, "defer", ztmp)) {
-            defer = zval_is_true(ztmp);
+            defer = zend_is_true(ztmp);
         }
         if (swoole::get_setting(vht, "keep_alive", ztmp)) {
-            keep_alive = zval_is_true(ztmp);
+            keep_alive = zend_is_true(ztmp);
         }
         if (swoole::get_setting(vht, "http_compression", ztmp)) {
-            http_compression = zval_is_true(ztmp);
+            http_compression = zend_is_true(ztmp);
         }
         if (swoole::get_setting(vht, "body_decompression", ztmp)) {
-            body_decompression = zval_is_true(ztmp);
+            body_decompression = zend_is_true(ztmp);
         }
         if (swoole::get_setting(vht, "write_func", ztmp)) {
             auto cb = sw_callable_create_for_setting(ztmp);
@@ -1062,7 +1062,7 @@ bool Client::apply_setting(zval *zset, const bool check_all) try {
             write_func = cb;
         }
         if (swoole::get_setting(vht, "collect_stats", ztmp)) {
-            collect_stats = zval_is_true(ztmp);
+            collect_stats = zend_is_true(ztmp);
         }
         WebSocket::apply_setting(websocket_settings, vht, false);
         if (UNEXPECTED(EG(exception))) {
@@ -1316,7 +1316,7 @@ void Client::prepare_multipart_body(MultipartBody &body) {
     body.files = files;
     zval *fields = zend::object_get(zobject, known_strings.RequestBody);
     ZVAL_DEREF(fields);
-    if (!ZVAL_IS_NULL(fields)) {
+    if (!Z_ISNULL_P(fields)) {
         body.fields = fields;
     }
     if (ZVAL_IS_ARRAY(fields)) {
@@ -1327,7 +1327,7 @@ void Client::prepare_multipart_body(MultipartBody &body) {
         zend_string *key;
         zval *value;
         ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL(body.fields.value), key, value) {
-            if (!key || ZVAL_IS_NULL(value)) {
+            if (!key || Z_ISNULL_P(value)) {
                 continue;
             }
             zend::String str(value);
@@ -1514,7 +1514,7 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
 
     if (ZVAL_IS_ARRAY(zheaders)) {
         SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zheaders), key, keylen, keytype, zvalue) {
-            if (UNEXPECTED(HASH_KEY_IS_STRING != keytype || ZVAL_IS_NULL(zvalue))) {
+            if (UNEXPECTED(HASH_KEY_IS_STRING != keytype || Z_ISNULL_P(zvalue))) {
                 continue;
             }
             if (SW_STRCASEEQ(key, keylen, "Host")) {
@@ -1625,7 +1625,7 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
         // calculate length before encode array
         if (zbody && ZVAL_IS_ARRAY(zbody)) {
             SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zbody), key, keylen, keytype, zvalue)
-            if (UNEXPECTED(HASH_KEY_IS_STRING != keytype || ZVAL_IS_NULL(zvalue))) {
+            if (UNEXPECTED(HASH_KEY_IS_STRING != keytype || Z_ISNULL_P(zvalue))) {
                 continue;
             }
             zend::String str_value(zvalue);
@@ -1681,7 +1681,7 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
         // ============ form-data body ============
         if (zbody && ZVAL_IS_ARRAY(zbody)) {
             SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zbody), key, keylen, keytype, zvalue) {
-                if (UNEXPECTED(HASH_KEY_IS_STRING != keytype || ZVAL_IS_NULL(zvalue))) {
+                if (UNEXPECTED(HASH_KEY_IS_STRING != keytype || Z_ISNULL_P(zvalue))) {
                     continue;
                 }
                 zend::String str_value(zvalue);
@@ -2162,7 +2162,7 @@ void Client::recv_websocket_frame(zval *return_value, double timeout) {
         }
         return;
     }
-    if (sw_unlikely(ZVAL_IS_NULL(return_value))) {
+    if (sw_unlikely(Z_ISNULL_P(return_value))) {
         // Protocol error: fail the connection so no later frame is processed. close() clears the last error.
         const int error = swoole_get_last_error();
         continue_frame_buffer.reset();
@@ -2436,7 +2436,7 @@ static PHP_METHOD(swoole_http_client_coro, __construct) {
     zend_long port = 0;
     zend_bool ssl = false;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 3)
+    ZEND_PARSE_PARAMETERS_START(1, 3)
     Z_PARAM_STRING(host, host_len)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(port)

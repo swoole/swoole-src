@@ -593,7 +593,7 @@ static ssize_t http2_server_build_trailer(const HttpContext *ctx, String *buffer
         zval *zvalue;
 
         ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(ztrailer), key, zvalue) {
-            if (UNEXPECTED(!key || ZVAL_IS_NULL(zvalue))) {
+            if (UNEXPECTED(!key || Z_ISNULL_P(zvalue))) {
                 continue;
             }
             if (swoole_http_has_crlf(ZSTR_VAL(key), ZSTR_LEN(key))) {
@@ -890,7 +890,7 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
         auto add_header =
             [ctx, &content_type, &content_lengths, &vary_accept_encoding, &vary_contains_encoding](
                 Http2::HeaderSet &headers, const char *key, size_t l_key, zval *value, uint32_t &header_flags) {
-                if (ZVAL_IS_NULL(value)) {
+                if (Z_ISNULL_P(value)) {
                     return;
                 }
                 zend::String str_value(value);
@@ -946,7 +946,7 @@ static ssize_t http2_server_build_header(HttpContext *ctx, String *buffer, const
 
         SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zheader), key, keylen, type, zvalue) {
             ZVAL_DEREF(zvalue);
-            if (UNEXPECTED(!key || ZVAL_IS_NULL(zvalue))) {
+            if (UNEXPECTED(!key || Z_ISNULL_P(zvalue))) {
                 continue;
             }
             if (swoole_http_has_crlf(key, keylen)) {
@@ -1475,7 +1475,7 @@ static bool http2_server_snapshot_fields(zval *source, zval *result, bool multip
     zval *value;
     ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(source), key, value) {
         ZVAL_DEREF(value);
-        if (!key || ZVAL_IS_NULL(value)) {
+        if (!key || Z_ISNULL_P(value)) {
             continue;
         }
         zend::Variable converted;
@@ -1485,7 +1485,7 @@ static bool http2_server_snapshot_fields(zval *source, zval *result, bool multip
             zval *entry;
             ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(entries.ptr()), entry) {
                 ZVAL_DEREF(entry);
-                if (ZVAL_IS_NULL(entry)) {
+                if (Z_ISNULL_P(entry)) {
                     continue;
                 }
                 zend_string *text = zval_try_get_string(entry);

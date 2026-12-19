@@ -223,8 +223,8 @@ class HttpServer {
         swoole_http2_server_session_free(ctx->fd);
 
         ctx->detached = 1;
-        zval_dtor(&ctx->request.zobject);
-        zval_dtor(&ctx->response.zobject);
+        zval_ptr_dtor_nogc(&ctx->request.zobject);
+        zval_ptr_dtor_nogc(&ctx->response.zobject);
     }
 };
 };  // namespace coroutine
@@ -377,7 +377,7 @@ static PHP_METHOD(swoole_http_server_coro, __construct) {
     zend_bool ssl = false;
     zend_bool reuse_port = false;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 4)
+    ZEND_PARSE_PARAMETERS_START(1, 4)
     Z_PARAM_STRING(host, l_host)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(port)
@@ -500,20 +500,20 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
     zval *ztmp;
     // parse cookie header
     if (swoole::get_setting(vht, "http_parse_cookie", ztmp)) {
-        hs->parse_cookie = zval_is_true(ztmp);
+        hs->parse_cookie = zend_is_true(ztmp);
     }
     // parse x-www-form-urlencoded form data
     if (swoole::get_setting(vht, "http_parse_post", ztmp)) {
-        hs->parse_post = zval_is_true(ztmp);
+        hs->parse_post = zend_is_true(ztmp);
     }
     // parse multipart/form-data file uploads
     if (swoole::get_setting(vht, "http_parse_files", ztmp)) {
-        hs->parse_files = zval_is_true(ztmp);
+        hs->parse_files = zend_is_true(ztmp);
     }
 #ifdef SW_HAVE_COMPRESSION
     // http content compression
     if (swoole::get_setting(vht, "http_compression", ztmp)) {
-        hs->compression = zval_is_true(ztmp);
+        hs->compression = zend_is_true(ztmp);
     }
     if (swoole::get_setting(vht, "http_compression_level", ztmp) ||
         swoole::get_setting(vht, "compression_level", ztmp) || swoole::get_setting(vht, "http_gzip_level", ztmp)) {
@@ -607,7 +607,7 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
             zval zsocket;
             php_swoole_init_socket_object(&zsocket, conn);
             const auto cid = PHPCoroutine::create(&fci_cache, 1, &zsocket, nullptr);
-            zval_dtor(&zsocket);
+            zval_ptr_dtor_nogc(&zsocket);
             if (cid < 0) {
                 goto _wait_1s;
             }
@@ -681,7 +681,7 @@ static bool http2_server_send_queued(Http2Session *session) {
 static PHP_METHOD(swoole_http_server_coro, flushHttp2Queue) {
     zval *zconn;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 1)
+    ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_OBJECT(zconn)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_NULL());
 
@@ -692,7 +692,7 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
     HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
     zval *zconn;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 1)
+    ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_OBJECT(zconn)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_NULL());
 
@@ -864,8 +864,8 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
             ctx->response.status = SW_HTTP_NOT_FOUND;
         }
 
-        zval_dtor(&args[0]);
-        zval_dtor(&args[1]);
+        zval_ptr_dtor_nogc(&args[0]);
+        zval_ptr_dtor_nogc(&args[1]);
         ctx = nullptr;
 
         if (!hs->running || !keep_alive || php_swoole_socket_is_closed(zconn)) {
@@ -881,8 +881,8 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
     }
 
     if (ctx) {
-        zval_dtor(&ctx->request.zobject);
-        zval_dtor(&ctx->response.zobject);
+        zval_ptr_dtor_nogc(&ctx->request.zobject);
+        zval_ptr_dtor_nogc(&ctx->response.zobject);
     }
     zend::array_unset(&hs->zclients, co->get_cid());
 }

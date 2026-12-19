@@ -354,6 +354,7 @@ PHPContext *PHPCoroutine::create_context(const Args *args) {
     record_last_msec(ctx);
 
     ctx->fci_cache = *args->fci_cache;
+    ctx->fci = {};
     ctx->fci.size = sizeof(ctx->fci);
     ctx->fci.object = nullptr;
     ctx->fci.param_count = args->argc;
@@ -415,7 +416,7 @@ void PHPCoroutine::activate() {
     default_error_reporting = ini_entry && ini_entry->value ? atoi(ZSTR_VAL(ini_entry->value)) : E_ALL;
 
     zval *enable_library = zend_get_constant_str(ZEND_STRL("SWOOLE_LIBRARY"));
-    if (enable_library == nullptr || !zval_is_true(enable_library)) {
+    if (enable_library == nullptr || !zend_is_true(enable_library)) {
         php_swoole_load_library();
     }
 
@@ -1024,8 +1025,12 @@ static zend_class_entry *swoole_coroutine_autoload(zend_string *name, zend_strin
         return swoole_hook_zend_autoload(name, lc_name);
     }
 
+#if PHP_VERSION_ID >= 80600
+    zend_hash_del(&EG(autoload_current_classnames), lc_name);
+#else
     ZEND_ASSERT(EG(in_autoload) != nullptr);
     zend_hash_del(EG(in_autoload), lc_name);
+#endif
 
     if (UNEXPECTED(SWOOLE_G(in_autoload) == nullptr)) {
         ALLOC_HASHTABLE(SWOOLE_G(in_autoload));

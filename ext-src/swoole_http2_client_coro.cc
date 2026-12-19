@@ -1664,7 +1664,7 @@ static PHP_METHOD(swoole_http2_client_coro, __construct) {
     zend_long port = 80;
     zend_bool ssl = false;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 3)
+    ZEND_PARSE_PARAMETERS_START(1, 3)
     Z_PARAM_STRING(host, host_len)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(port)
@@ -1898,7 +1898,7 @@ ssize_t Client::build_header(zval *zrequest, SocketImpl *socket, String *&buffer
         zval *zvalue;
 
         ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(zheaders), key, zvalue) {
-            if (UNEXPECTED(!key || *ZSTR_VAL(key) == ':' || ZVAL_IS_NULL(zvalue))) {
+            if (UNEXPECTED(!key || *ZSTR_VAL(key) == ':' || Z_ISNULL_P(zvalue))) {
                 continue;
             }
             zend::String str_value(zvalue);
@@ -1930,7 +1930,7 @@ ssize_t Client::build_header(zval *zrequest, SocketImpl *socket, String *&buffer
         String *header_buffer = sw_tg_buffer();
 
         ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(zcookies), key, zvalue) {
-            if (UNEXPECTED(!key || ZVAL_IS_NULL(zvalue))) {
+            if (UNEXPECTED(!key || Z_ISNULL_P(zvalue))) {
                 continue;
             }
             zend::String str_value(zvalue);
@@ -2161,7 +2161,7 @@ uint32_t Client::send_request(zval *zrequest) {
     zval *zdata = zend::object_get(zrequest, known_strings.Data);
     zval *zpipeline = zend::object_get(zrequest, known_strings.Pipeline);
     zval *zuse_pipeline_read = zend::object_get(zrequest, known_strings.UsePipelineRead);
-    bool is_data_empty = Z_TYPE_P(zdata) == IS_STRING ? Z_STRLEN_P(zdata) == 0 : !zval_is_true(zdata);
+    bool is_data_empty = Z_TYPE_P(zdata) == IS_STRING ? Z_STRLEN_P(zdata) == 0 : !zend_is_true(zdata);
 
     smart_str formstr_s = {};
     ON_SCOPE_EXIT {
@@ -2181,10 +2181,10 @@ uint32_t Client::send_request(zval *zrequest) {
     }
 
     uint8_t flags = 0;
-    if (zval_is_true(zpipeline)) {
+    if (zend_is_true(zpipeline)) {
         flags |= SW_HTTP2_STREAM_PIPELINE_REQUEST;
     }
-    if (zval_is_true(zuse_pipeline_read)) {
+    if (zend_is_true(zuse_pipeline_read)) {
         flags |= SW_HTTP2_STREAM_USE_PIPELINE_READ;
     }
 

@@ -16,7 +16,7 @@ function run_curl_hook_comparison(callable $test): void
             if (($probe instanceof Swoole\Curl\Handler) !== ($mode === SWOOLE_HOOK_CURL)) {
                 throw new RuntimeException('The requested curl implementation was not enabled');
             }
-            curl_close($probe);
+            unset($probe);
             $test($mode);
         });
     }

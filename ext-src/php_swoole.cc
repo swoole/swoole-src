@@ -432,17 +432,17 @@ void php_swoole_set_global_option(HashTable *vht) try {
     zval *ztmp;
 
 #ifdef SW_DEBUG
-    if (swoole::get_setting(vht, "debug_mode", ztmp) && zval_is_true(ztmp)) {
+    if (swoole::get_setting(vht, "debug_mode", ztmp) && zend_is_true(ztmp)) {
         swoole_set_log_level(0);
     }
 #endif
     // [EventLoop]
     // ======================================================================
     if (swoole::get_setting(vht, "enable_signalfd", ztmp)) {
-        SwooleG.enable_signalfd = zval_is_true(ztmp);
+        SwooleG.enable_signalfd = zend_is_true(ztmp);
     }
     if (swoole::get_setting(vht, "enable_kqueue", ztmp)) {
-        SwooleG.enable_kqueue = zval_is_true(ztmp);
+        SwooleG.enable_kqueue = zend_is_true(ztmp);
     }
     // [Logger]
     // ======================================================================
@@ -459,13 +459,13 @@ void php_swoole_set_global_option(HashTable *vht) try {
         sw_logger()->set_date_format(zend::setting::get_string(ztmp).val());
     }
     if (swoole::get_setting(vht, "log_date_with_microseconds", ztmp)) {
-        sw_logger()->set_date_with_microseconds(zval_is_true(ztmp));
+        sw_logger()->set_date_with_microseconds(zend_is_true(ztmp));
     }
     if (swoole::get_setting(vht, "log_rotation", ztmp)) {
         sw_logger()->set_rotation(zend::setting::get_long(ztmp));
     }
     if (swoole::get_setting(vht, "display_errors", ztmp)) {
-        SWOOLE_G(display_errors) = zval_is_true(ztmp);
+        SWOOLE_G(display_errors) = zend_is_true(ztmp);
     }
     if (swoole::get_setting(vht, "print_backtrace_on_error", ztmp)) {
 #if !defined(HAVE_BOOST_STACKTRACE) && !defined(HAVE_EXECINFO)
@@ -473,7 +473,7 @@ void php_swoole_set_global_option(HashTable *vht) try {
             "The `print_backtrace_on_error` option requires `boost stacktrace` or `execinfo.h` to be installed");
         return;
 #else
-        SwooleG.print_backtrace_on_error = zval_is_true(ztmp);
+        SwooleG.print_backtrace_on_error = zend_is_true(ztmp);
 #endif
     }
     // [DNS]
@@ -482,7 +482,7 @@ void php_swoole_set_global_option(HashTable *vht) try {
         swoole_set_dns_server(zend::setting::get_string(ztmp).to_std_string());
     }
     if (swoole::get_setting(vht, "dns_edns", ztmp)) {
-        SwooleG.dns_edns = zval_is_true(ztmp) ? swoole::DnsEdns::Enabled : swoole::DnsEdns::Disabled;
+        SwooleG.dns_edns = zend_is_true(ztmp) ? swoole::DnsEdns::Enabled : swoole::DnsEdns::Disabled;
     }
     // [Socket]
     // ======================================================================
@@ -2142,10 +2142,10 @@ static PHP_FUNCTION(swoole_implicit_fn) {
         if (zargs) {
             if (Z_TYPE_P(zargs) == IS_ARRAY) {
                 zval *ztmp = zend::array_get(zargs, ZEND_STRL("sleep"));
-                if (!ztmp || ZVAL_IS_NULL(ztmp)) {
+                if (!ztmp || Z_ISNULL_P(ztmp)) {
                     ztmp = zend::array_get(zargs, ZEND_STRL("time"));
                 }
-                if (ztmp && !ZVAL_IS_NULL(ztmp)) {
+                if (ztmp && !Z_ISNULL_P(ztmp)) {
                     sleep_time = zval_get_double(ztmp);
                 }
             } else {

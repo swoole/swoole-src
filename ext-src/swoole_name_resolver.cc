@@ -241,7 +241,7 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
         } else {
             zend::object_call(&resolver->object, known_strings.Lookup, &retval, &zname);
         }
-        zval_dtor(&zname);
+        zval_ptr_dtor_nogc(&zname);
         if (EG(exception)) {
             zval_ptr_dtor(&retval);
             ctx->final_ = true;
