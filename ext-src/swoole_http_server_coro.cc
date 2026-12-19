@@ -78,7 +78,7 @@ class HttpServer {
 
     char *upload_tmp_dir;
 #ifdef SW_HAVE_COMPRESSION
-    uint8_t compression_level;
+    int compression_level;
     uint32_t compression_min_length;
     std::shared_ptr<std::unordered_set<std::string>> compression_types = nullptr;
 #endif
@@ -517,13 +517,7 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
     }
     if (swoole::get_setting(vht, "http_compression_level", ztmp) ||
         swoole::get_setting(vht, "compression_level", ztmp) || swoole::get_setting(vht, "http_gzip_level", ztmp)) {
-        zend_long level = zend::setting::get_long(ztmp);
-        if (level > UINT8_MAX) {
-            level = UINT8_MAX;
-        } else if (level < 0) {
-            level = 0;
-        }
-        hs->compression_level = level;
+        hs->compression_level = php_swoole_http_normalize_compression_level(zend::setting::get_long(ztmp));
     }
     if (swoole::get_setting(vht, "http_compression_min_length", ztmp) ||
         swoole::get_setting(vht, "compression_min_length", ztmp)) {

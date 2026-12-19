@@ -2378,6 +2378,7 @@
             <file role="test" name="tests/swoole_http_server/compression.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_content_type_release.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_deflate.phpt" />
+            <file role="test" name="tests/swoole_http_server/compression_level_unsigned.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_min_length.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_negotiation.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_types.phpt" />
@@ -2394,6 +2395,7 @@
             <file role="test" name="tests/swoole_http_server/cookies.phpt" />
             <file role="test" name="tests/swoole_http_server/cookies_parse.phpt" />
             <file role="test" name="tests/swoole_http_server/create_request.phpt" />
+            <file role="test" name="tests/swoole_http_server/create_request_compression_level.phpt" />
             <file role="test" name="tests/swoole_http_server/create_request_consumed_data.phpt" />
             <file role="test" name="tests/swoole_http_server/create_request_large_upgrade.phpt" />
             <file role="test" name="tests/swoole_http_server/create_request_metadata.phpt" />
@@ -2570,6 +2572,7 @@
             <file role="test" name="tests/swoole_http_server_coro/chunked_pipeline_request.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/close_socket.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compress_continue_frames.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_level_unsigned.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compression_min_length.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compression_negotiation.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compression_types.phpt" />

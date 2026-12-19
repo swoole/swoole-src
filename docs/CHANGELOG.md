@@ -1,5 +1,11 @@
 # Swoole Changelog
 
+## 6.3.3 (unreleased)
+
+### Bug fixes
+
+- Prevent HTTP compression levels from wrapping to negative values or changing during compression. Levels above each codec's maximum still use its maximum, and gzip and deflate still map level 0 to 1 (#6551).
+
 ## 6.3.1 (unreleased)
 
 ### Bug fixes

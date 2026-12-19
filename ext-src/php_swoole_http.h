@@ -193,7 +193,7 @@ struct Context {
     String *write_buffer;
 
 #ifdef SW_HAVE_COMPRESSION
-    int8_t compression_level;
+    int compression_level;
     int8_t compression_method;
     uint32_t compression_min_length;
     std::shared_ptr<std::unordered_set<std::string>> compression_types;
@@ -287,6 +287,8 @@ struct Context {
     }
 
 #ifdef SW_HAVE_COMPRESSION
+    // Resolve the negotiated codec's level without modifying the configured value.
+    int get_compression_level() const;
     void set_compression_method(const char *accept_encoding, size_t length);
     const char *get_content_encoding() const;
     bool compress(const char *data, size_t length);
@@ -514,6 +516,11 @@ void php_brotli_free(void *opaque, void *address);
 #endif
 
 #ifdef SW_HAVE_COMPRESSION
+// Bound the PHP integer before conversion. Codec-specific limits apply only after negotiation.
+static sw_inline int php_swoole_http_normalize_compression_level(zend_long level) {
+    return level < 0 ? 0 : (level > INT_MAX ? INT_MAX : static_cast<int>(level));
+}
+
 // @ownership BORROW  Scan an already validated Vary header for accept-encoding or '*'.
 bool swoole_http_response_vary_contains_encoding(const char *value, size_t length);
 #endif
