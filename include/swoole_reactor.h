@@ -17,12 +17,12 @@
 
 #pragma once
 
+#include "swoole_hash_map_impl.h"
 #include "swoole_socket.h"
 
 #include <array>
 #include <list>
 #include <memory>
-#include <unordered_map>
 #include <utility>
 
 namespace swoole {
@@ -266,7 +266,7 @@ class Reactor {
     // An empty function denotes an unregistered slot.
     std::array<std::function<void(Reactor *)>, PRIORITY_IOURING_SUBMIT + 1> end_callbacks;
     std::array<std::function<bool(Reactor *, size_t &)>, EXIT_CONDITION_USER_AFTER_DEFAULT + 1> exit_conditions;
-    std::unordered_map<swSocketFd, network::Socket *> sockets_;
+    HashMapImpl<swSocketFd, network::Socket *> sockets_;
     void discard_defer_tasks();
 
   public:
@@ -381,7 +381,7 @@ class Reactor {
         return sockets_.size();
     }
 
-    const std::unordered_map<swSocketFd, network::Socket *> &get_sockets() {
+    const auto &get_sockets() const {
         return sockets_;
     }
 
@@ -462,7 +462,7 @@ class Reactor {
     }
 
     bool _exists(const network::Socket *_socket) {
-        return sockets_.find(_socket->fd) != sockets_.end();
+        return exists(_socket->fd);
     }
 
     void _del(network::Socket *_socket) {

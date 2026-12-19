@@ -38,6 +38,11 @@
 #define SW_MALLOC_TRIM_INTERVAL 60
 #define SW_MALLOC_TRIM_PAD 0
 
+// Use the same backend for the core and extension. Set to 0 for std::unordered_map.
+#ifndef SW_USE_FLAT_HASH_MAP
+#define SW_USE_FLAT_HASH_MAP 1
+#endif
+
 #define SW_MAX_SOCKETS_DEFAULT 1024
 
 #define SW_SOCKET_BUFFER_SIZE 8388608

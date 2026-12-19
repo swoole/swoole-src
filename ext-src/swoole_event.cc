@@ -17,6 +17,7 @@
  */
 
 #include "php_swoole_cxx.h"
+#include "swoole_hash_map_impl.h"
 
 #include <limits>
 #include <memory>
@@ -41,7 +42,7 @@ using swoole::network::Socket;
 using zend::known_strings;
 
 // Every thread has its own reactor, so the descriptors registered with it are per thread as well.
-static SW_THREAD_LOCAL std::unordered_map<swSocketFd, Socket *> event_socket_map;
+static SW_THREAD_LOCAL swoole::HashMapImpl<swSocketFd, Socket *> event_socket_map;
 
 zend_class_entry *swoole_event_ce;
 static zend_object_handlers swoole_event_handlers;
@@ -156,7 +157,7 @@ static void event_release_socket(Socket *socket, bool defer_object_free) {
 static void event_release_reactor_resources(void *data) {
     // Event::exit() may leave descriptors registered. Detach them all before running user destructors.
     decltype(event_socket_map) sockets;
-    sockets.swap(event_socket_map);
+    std::swap(sockets, event_socket_map);
     for (const auto &entry : sockets) {
         event_release_socket(entry.second, false);
     }

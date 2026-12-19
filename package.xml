@@ -909,6 +909,7 @@
             <file role="src" name="include/swoole_file_hook.h" />
             <file role="src" name="include/swoole_flat_hash_map.h" />
             <file role="src" name="include/swoole_hash.h" />
+            <file role="src" name="include/swoole_hash_map_impl.h" />
             <file role="src" name="include/swoole_http.h" />
             <file role="src" name="include/swoole_http2.h" />
             <file role="src" name="include/swoole_iocp.h" />
@@ -1881,6 +1882,7 @@
             <file role="test" name="tests/swoole_event/native_tcp.phpt" />
             <file role="test" name="tests/swoole_event/native_udp.phpt" />
             <file role="test" name="tests/swoole_event/poll_invalid_fd.phpt" />
+            <file role="test" name="tests/swoole_event/registry_growth.phpt" />
             <file role="test" name="tests/swoole_event/rshutdown.phpt" />
             <file role="test" name="tests/swoole_event/set.phpt" />
             <file role="test" name="tests/swoole_event/set_backend_failure_keeps_callbacks.phpt" />
