@@ -19,10 +19,6 @@
 
 #include "swoole_coroutine.h"
 
-#include <iostream>
-#include <string>
-#include <algorithm>
-#include <deque>
 #include <memory>
 #include <utility>
 
@@ -71,11 +67,11 @@ class ChannelBase {
     bool wait_pop(bool empty, double timeout = -1);
 
     size_t consumer_num() const {
-        return consumer_queue.size();
+        return consumer_queue.count;
     }
 
     size_t producer_num() const {
-        return producer_queue.size();
+        return producer_queue.count;
     }
 
     int get_error() const {
@@ -89,36 +85,21 @@ class ChannelBase {
     size_t capacity = 1;
     bool closed = false;
     int error_ = 0;
-    std::deque<Coroutine *> producer_queue;
-    std::deque<Coroutine *> consumer_queue;
 
+  private:
+    struct Waiter;
+    struct WaitQueue {
+        Waiter *head = nullptr;
+        Waiter *tail = nullptr;
+        size_t count = 0;
+    };
+
+    WaitQueue producer_queue;
+    WaitQueue consumer_queue;
+
+    bool wait(Opcode type, Coroutine *co, double timeout);
     static void timer_callback(Timer *timer, TimerNode *tnode);
     static void log_discarded(const char *type, size_t count);
-
-    void yield(Opcode type);
-
-    void consumer_remove(Coroutine *co) {
-        consumer_queue.erase(std::remove(consumer_queue.begin(), consumer_queue.end(), co), consumer_queue.end());
-    }
-
-    void producer_remove(Coroutine *co) {
-        producer_queue.erase(std::remove(producer_queue.begin(), producer_queue.end(), co), producer_queue.end());
-    }
-
-    Coroutine *pop_coroutine(Opcode type) {
-        Coroutine *co;
-        if (type == PRODUCER) {
-            co = producer_queue.front();
-            producer_queue.pop_front();
-            swoole_trace_log(SW_TRACE_CHANNEL, "resume producer cid=%" PRId64, co->get_cid());
-        } else  // if (type == CONSUMER)
-        {
-            co = consumer_queue.front();
-            consumer_queue.pop_front();
-            swoole_trace_log(SW_TRACE_CHANNEL, "resume consumer cid=%" PRId64, co->get_cid());
-        }
-        return co;
-    }
 };
 
 template <typename T>

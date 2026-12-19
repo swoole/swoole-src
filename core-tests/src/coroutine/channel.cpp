@@ -34,6 +34,31 @@ TEST(coroutine_channel, failed_suspension_removes_waiter_timer_and_cancel_callba
     });
 }
 
+TEST(coroutine_channel, close_detaches_waiter_before_reentrant_cancel) {
+    coroutine::run([](void *) {
+        Channel chan;
+        std::vector<swoole::CoroutineId> ids;
+        std::vector<int> resumed;
+        for (int i = 0; i < 4; ++i) {
+            ids.push_back(Coroutine::create([&, i](void *) {
+                EXPECT_EQ(chan.pop(60), nullptr);
+                EXPECT_EQ(chan.get_error(), i == 2 ? Channel::ERROR_CANCELED : Channel::ERROR_CLOSED);
+                resumed.push_back(i);
+                EXPECT_EQ(chan.consumer_num(), 4 - resumed.size());
+                if (i == 0) {
+                    auto *other = Coroutine::get_by_cid(ids[2]);
+                    ASSERT_NE(other, nullptr);
+                    EXPECT_TRUE(other->cancel());
+                }
+            }));
+        }
+        ASSERT_EQ(chan.consumer_num(), 4u);
+        ASSERT_TRUE(chan.close());
+        EXPECT_EQ(resumed, (std::vector<int>{0, 2, 1, 3}));
+        EXPECT_EQ(chan.consumer_num(), 0u);
+    });
+}
+
 TEST(coroutine_channel, direct_push_pop_data_boundaries) {
     for (auto capacity : {1, 2, 3, 4, 8, 16, 17}) {
         ChannelImpl<int> chan(capacity);

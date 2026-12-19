@@ -1271,6 +1271,7 @@
             <file role="test" name="tests/swoole_channel_coro/push_timeout4.phpt" />
             <file role="test" name="tests/swoole_channel_coro/random_bytes_order.phpt" />
             <file role="test" name="tests/swoole_channel_coro/type.phpt" />
+            <file role="test" name="tests/swoole_channel_coro/waiter_removal.phpt" />
             <file role="test" name="tests/swoole_client/hooked_property.phpt" />
             <file role="test" name="tests/swoole_client/length_func_close.phpt" />
             <file role="test" name="tests/swoole_client/length_func_fragmented.phpt" />
