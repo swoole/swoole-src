@@ -26,6 +26,7 @@ go(function () {
     });
     // 2
     $i2 = Co::list();
+    $i2->asort();
     var_dump($i2->current());
     $i2->next();
     var_dump($i2->current());
@@ -35,8 +36,8 @@ go(function () {
 --EXPECT--
 int(1)
 NULL
-int(2)
 int(1)
+int(2)
 int(1)
 NULL
 int(2)
