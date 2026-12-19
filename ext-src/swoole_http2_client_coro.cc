@@ -18,6 +18,7 @@
 #include "php_swoole_http.h"
 
 #include "swoole_coroutine_channel.h"
+#include "swoole_hash_map_impl.h"
 #include "swoole_string.h"
 #include "swoole_protocol.h"
 #include "swoole_socket.h"
@@ -250,7 +251,7 @@ class Client {
     uint32_t remote_window_size = 0;
     uint32_t local_window_size = 0;
 
-    std::unordered_map<uint32_t, Stream *> streams;
+    HashMapImpl<uint32_t, Stream *> streams;
     std::queue<zend_string *> send_queue;
     // The HEADERS frame being sent, which send() may still be writing while its coroutine waits.
     String header_frame;
