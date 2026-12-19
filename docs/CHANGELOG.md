@@ -14,6 +14,10 @@
 
 - Set `Swoole\Coroutine::set(['dns_edns' => false])` to send plain DNS queries to resolvers that mishandle EDNS (#6577). Set it to `true` to request EDNS explicitly. Omitting the option preserves the c-ares default. This setting applies to new c-ares queries from `gethostbyname()` and `dnsLookup()` and leaves the built-in resolver and DNS cache unchanged.
 
+### HTTP compression
+
+- Preserve the configured `http_compression_level` during encoding negotiation. Levels above the selected codec's maximum now use its default. Gzip and deflate still use level 1 for a configured level of 0 (#6551).
+
 ## 6.3.1 (unreleased)
 
 ### Bug fixes
