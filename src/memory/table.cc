@@ -71,7 +71,7 @@ Table *Table::make(uint32_t rows_size, float conflict_proportion) {
         return nullptr;
     }
     auto mutex = std::make_unique<Mutex>(true);
-    auto column_map = std::make_unique<std::unordered_map<std::string, TableColumn *>>();
+    auto column_map = std::make_unique<ColumnMap>();
     auto column_list = std::make_unique<std::vector<TableColumn *>>();
     table->mutex = mutex.release();
     table->iterator = nullptr;
@@ -87,6 +87,14 @@ Table *Table::make(uint32_t rows_size, float conflict_proportion) {
 #endif
 
     return table.release();
+}
+
+size_t Table::ColumnHash::operator()(String::Part key) const noexcept {
+    return swoole_hash_austin(key.data, key.length);
+}
+
+bool Table::ColumnEqual::operator()(String::Part lhs, String::Part rhs) const noexcept {
+    return lhs.length == rhs.length && (lhs.length == 0 || memcmp(lhs.data, rhs.data, lhs.length) == 0);
 }
 
 bool Table::add_column(const std::string &_name, enum TableColumn::Type _type, size_t _size) {
@@ -113,7 +121,8 @@ bool Table::add_column(const std::string &_name, enum TableColumn::Type _type, s
         return false;
     }
     col->index = item_size;
-    const auto inserted = column_map->emplace(_name, col.get());
+    // Only the column owns the immutable name. The caller's buffer may be temporary.
+    const auto inserted = column_map->emplace(col->name, col.get());
     ON_SCOPE_EXIT {
         if (col) {
             column_map->erase(inserted.first);
@@ -127,12 +136,12 @@ bool Table::add_column(const std::string &_name, enum TableColumn::Type _type, s
 }
 
 TableColumn *Table::get_column(const std::string &key) const {
-    auto i = column_map->find(key);
-    if (i == column_map->end()) {
-        return nullptr;
-    } else {
-        return i->second;
-    }
+    return get_column(key.data(), key.size());
+}
+
+TableColumn *Table::get_column(const char *key, size_t keylen) const {
+    auto i = column_map->find({key, keylen});
+    return i == column_map->end() ? nullptr : i->second;
 }
 
 bool Table::exists(const char *key, size_t keylen) const {
@@ -295,10 +304,10 @@ void Table::destroy() {
            insert_count);
 #endif
 
-    for (const auto &column : *column_map) {
-        delete column.second;
-    }
     delete column_map;
+    for (auto *column : *column_list) {
+        delete column;
+    }
     delete column_list;
     delete iterator;
     delete pool;
@@ -729,10 +738,7 @@ bool Table::del(const char *key, size_t keylen) {
     return is_valid_key_length(keylen) && LockedRow(*this, key, keylen).erase();
 }
 
-TableColumn::TableColumn(const std::string &_name, Type _type, size_t _size) {
-    index = 0;
-    name = _name;
-    type = _type;
+TableColumn::TableColumn(const std::string &_name, Type _type, size_t _size) : type(_type), name(_name), index(0) {
     switch (_type) {
     case TYPE_INT:
         size = sizeof(long);

@@ -16,13 +16,13 @@
 
 #pragma once
 
+#include "swoole_hash_map_impl.h"
 #include "swoole_memory.h"
 #include "swoole_lock.h"
+#include "swoole_string.h"
 
 #include <csignal>
-
 #include <vector>
-#include <unordered_map>
 
 // #define SW_TABLE_DEBUG   0
 #define SW_TABLE_FORCE_UNLOCK_TIME 2000  // milliseconds
@@ -116,7 +116,7 @@ struct TableColumn {
 
     Type type;
     uint32_t size;
-    std::string name;
+    const std::string name;
     size_t index;
 
     TableColumn(const std::string &_name, Type _type, size_t _size);
@@ -125,7 +125,15 @@ struct TableColumn {
 };
 
 class Table {
-    std::unordered_map<std::string, TableColumn *> *column_map;
+    struct ColumnHash {
+        size_t operator()(String::Part key) const noexcept;
+    };
+    struct ColumnEqual {
+        bool operator()(String::Part lhs, String::Part rhs) const noexcept;
+    };
+    using ColumnMap = HashMapImpl<String::Part, TableColumn *, ColumnHash, ColumnEqual>;
+
+    ColumnMap *column_map;
     Mutex *mutex;
     size_t size;
     size_t mask;
@@ -167,6 +175,7 @@ class Table {
     bool create();
     bool add_column(const std::string &name, enum TableColumn::Type type, size_t size);
     TableColumn *get_column(const std::string &key) const;
+    TableColumn *get_column(const char *key, size_t keylen) const;
     TableRow *set(const char *key, size_t keylen, TableRow **rowlock, int *out_flags);
     bool set(const char *key, size_t keylen, const TableValues &values, bool *out_of_space = nullptr);
     TableRow *get(const char *key, size_t keylen, TableRow **rowlock) const;

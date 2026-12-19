@@ -198,6 +198,30 @@ TEST(table, create) {
     ASSERT_TRUE(table.set("golang", {"golang " TEST_JPG_MD5SUM TEST_JPG_MD5SUM, 3, 4.888}));
 }
 
+TEST(table, column_index_uses_stable_names_and_exact_lengths) {
+    auto *table = Table::make(64, 0.2);
+    ASSERT_NE(table, nullptr);
+    ON_SCOPE_EXIT {
+        table->destroy();
+    };
+    const std::string prefix(48, 'x');
+    for (int i = 0; i < 128; ++i) {
+        ASSERT_TRUE(table->add_column(prefix + std::to_string(i), TableColumn::TYPE_INT, 0));
+    }
+    ASSERT_TRUE(table->add_column("id", TableColumn::TYPE_INT, 0));
+    ASSERT_TRUE(table->create());
+    for (int i = 0; i < 128; ++i) {
+        const auto key = prefix + std::to_string(i);
+        const auto buffer = key + "-suffix";
+        auto *column = table->get_column(buffer.data(), key.size());
+        ASSERT_NE(column, nullptr);
+        EXPECT_EQ(column->name, key);
+        EXPECT_EQ(column, table->get_column(key));
+        EXPECT_EQ(table->get_column(buffer), nullptr);
+    }
+    EXPECT_EQ(table->get_column("id2", 2), table->get_column("id"));
+}
+
 TEST(table, conditional_writes) {
     table_t table(128);
     auto ptr = table.ptr();
