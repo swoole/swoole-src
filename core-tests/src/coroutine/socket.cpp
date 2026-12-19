@@ -2171,6 +2171,45 @@ TEST(coroutine_socket, ssl_verify) {
     coroutine::run([](void *arg) { test_ssl_verify(); });
 }
 
+TEST(coroutine_socket, tls_upgrade_verifies_the_host_the_plain_connection_asked_for) {
+    const int port = __LINE__ + TEST_PORT;
+    // The server may still be writing its handshake when the client refuses the certificate.
+    signal(SIGPIPE, SIG_IGN);
+    auto svr = [port](void *arg) {
+        Socket sock(SW_SOCK_TCP);
+        ASSERT_TRUE(sock.bind("127.0.0.1", port));
+        ASSERT_TRUE(sock.enable_ssl_encrypt());
+        sock.set_ssl_cert_file(swoole::test::get_ssl_dir() + "/server.crt");
+        sock.set_ssl_key_file(swoole::test::get_ssl_dir() + "/server.key");
+        ASSERT_TRUE(sock.listen(128));
+        for (int i = 0; i < 2; i++) {
+            Socket *conn = sock.accept();
+            ASSERT_NE(conn, nullptr);
+            conn->ssl_handshake();
+            conn->close();
+            delete conn;
+        }
+    };
+    // The certificate is issued to 127.0.0.1; "localhost" reaches the same server under another name.
+    auto upgrade = [port](const char *host) {
+        Socket sock(SW_SOCK_TCP);
+        EXPECT_TRUE(sock.connect(host, port));
+        // STARTTLS style: the TLS context does not exist while connecting.
+        EXPECT_TRUE(sock.enable_ssl_encrypt());
+        sock.set_ssl_cafile(swoole::test::get_ssl_dir() + "/ca.crt");
+        sock.set_ssl_verify_peer(true);
+        sock.set_ssl_verify_host(true);
+        const bool ok = sock.ssl_handshake();
+        sock.close();
+        return ok;
+    };
+    auto cli = [&upgrade](void *arg) {
+        EXPECT_FALSE(upgrade("localhost"));
+        EXPECT_TRUE(upgrade("127.0.0.1"));
+    };
+    coroutine::run({svr, cli});
+}
+
 TEST(coroutine_socket, shutdown) {
     coroutine::run([](void *arg) {
         Socket sock(SW_SOCK_TCP);
