@@ -527,6 +527,14 @@ static sw_inline bool is_retryable_status(unsigned status) {
     return status == SW_HTTP_BAD_GATEWAY || status == SW_HTTP_SERVICE_UNAVAILABLE;
 }
 
+static bool authority_has_port(const char *host, size_t len) {
+    if (len > 0 && host[0] == '[') {
+        const auto *closing = static_cast<const char *>(memchr(host, ']', len));
+        return closing != nullptr && static_cast<size_t>(closing - host) + 1 < len && closing[1] == ':';
+    }
+    return memchr(host, ':', len) != nullptr;
+}
+
 static int http_parser_on_header_field(llhttp_t *parser, const char *at, size_t length) {
     auto *http = static_cast<Client *>(parser->data);
     http->tmp_header_field_name = at;
@@ -1465,27 +1473,28 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
     }
 
     // ============ path & proxy ============
+    const bool use_http_proxy = socket->http_proxy && !socket->ssl_is_enable();
+    const char *host_str = str_host.get() ? str_host.val() : host.c_str();
+    const size_t host_len = str_host.get() ? str_host.len() : host.length();
+    const bool bracket_host = !str_host.get() && NetSocket::is_inet6(socket_type) && Address::verify_ip(AF_INET6, host);
+    const bool host_include_port = !str_host.get() && (!ssl ? port != 80 : port != 443);
+    const bool proxy_include_port = use_http_proxy && (!str_host.get() || !authority_has_port(host_str, host_len));
+    char port_buf[16];
+    const size_t port_len =
+        (host_include_port || proxy_include_port) ? sw_snprintf(SW_STRS(port_buf), ":%u", (unsigned) port) : 0;
+
     bool require_proxy_authentication = false;
-    if (socket->http_proxy && !socket->ssl_is_enable()) {
-        const static char *pre = "http://";
-        char *_host = (char *) host.c_str();
-        size_t _host_len = host.length();
-        if (str_host.get()) {
-            _host = str_host.val();
-            _host_len = str_host.len();
-        }
-        size_t proxy_uri_len = path.length() + _host_len + strlen(pre) + 10;
-        char *proxy_uri = (char *) emalloc(proxy_uri_len);
-        if (nullptr == memchr(_host, ':', _host_len)) {
-            proxy_uri_len = sw_snprintf(proxy_uri, proxy_uri_len, "%s%s:%u%s", pre, _host, port, path.c_str());
-        } else {
-            proxy_uri_len = sw_snprintf(proxy_uri, proxy_uri_len, "%s%s%s", pre, _host, path.c_str());
-        }
-        buffer->append({{proxy_uri, proxy_uri_len}, " HTTP/1.1\r\n"});
+    if (use_http_proxy) {
+        buffer->append({"http://",
+                        bracket_host ? "[" : "",
+                        {host_str, host_len},
+                        bracket_host ? "]" : "",
+                        {port_buf, proxy_include_port ? port_len : 0},
+                        path,
+                        " HTTP/1.1\r\n"});
         if (!socket->http_proxy->password.empty()) {
             require_proxy_authentication = true;
         }
-        efree(proxy_uri);
     } else {
         buffer->append({path, " HTTP/1.1\r\n"});
     }
@@ -1497,19 +1506,15 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
 
     // As much as possible to ensure that Host is the first header.
     // See: http://tools.ietf.org/html/rfc7230#section-5.4
-    if (str_host.get()) {
-        add_headers(buffer, ZEND_STRL("Host"), str_host.val(), str_host.len());
+    if (bracket_host || host_include_port) {
+        buffer->append({"Host: ",
+                        bracket_host ? "[" : "",
+                        {host_str, host_len},
+                        bracket_host ? "]" : "",
+                        {port_buf, host_include_port ? port_len : 0},
+                        SW_CRLF});
     } else {
-        // See: https://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.23
-        const std::string *_host;
-        std::string real_host;
-        if (!ssl ? port != 80 : port != 443) {
-            real_host = std_string::format("%s:%u", host.c_str(), port);
-            _host = &real_host;
-        } else {
-            _host = &host;
-        }
-        add_headers(buffer, ZEND_STRL("Host"), _host->c_str(), _host->length());
+        add_headers(buffer, ZEND_STRL("Host"), host_str, host_len);
     }
 
     if (ZVAL_IS_ARRAY(zheaders)) {

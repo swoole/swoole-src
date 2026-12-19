@@ -1915,11 +1915,17 @@ ssize_t Client::build_header(zval *zrequest, SocketImpl *socket, String *&buffer
         if (NetSocket::is_local(socket_type)) {
             // A Unix socket path is not a valid HTTP authority.
             headers.add(authority_index, ZEND_STRL(":authority"), ZEND_STRL("localhost"));
-        } else if (port != (open_ssl ? 443 : 80)) {
-            auto authority = std_string::format("%s:%d", host.c_str(), port);
-            headers.add(authority_index, ZEND_STRL(":authority"), authority.c_str(), authority.length());
         } else {
-            headers.add(authority_index, ZEND_STRL(":authority"), host.c_str(), host.length());
+            const bool include_port = port != (open_ssl ? 443 : 80);
+            const bool bracket_host = NetSocket::is_inet6(socket_type) && Address::verify_ip(AF_INET6, host);
+            if (include_port || bracket_host) {
+                auto authority = include_port
+                                     ? std_string::format(bracket_host ? "[%s]:%d" : "%s:%d", host.c_str(), port)
+                                     : "[" + host + "]";
+                headers.add(authority_index, ZEND_STRL(":authority"), authority.c_str(), authority.length());
+            } else {
+                headers.add(authority_index, ZEND_STRL(":authority"), host.c_str(), host.length());
+            }
         }
     }
     // http cookies
