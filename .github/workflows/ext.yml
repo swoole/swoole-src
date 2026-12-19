@@ -39,7 +39,7 @@ jobs:
           export CMAKE_BUILD_PARALLEL_LEVEL=1 PHP_COMPILER_JOBS=1 CARGO_BUILD_JOBS=1
           export MAKEFLAGS=-j1 MFLAGS=-j1 SWOOLE_BUILD_JOBS=1
           PHPT=1 REPORT_EXIT_STATUS=1 php -n tests/run-tests -q -j"$SWOOLE_TEST_JOBS" -n \
-            -d "extension=$PWD/modules/swoole.so" \
+            -d extension=curl -d "extension=$PWD/modules/swoole.so" \
             tests/swoole_coroutine/list_constructor_ownership.phpt \
             tests/swoole_timer/list_constructor_ownership.phpt
       - name: build2
