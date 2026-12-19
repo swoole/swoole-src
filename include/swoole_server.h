@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "swoole_hash_map_impl.h"
 #include "swoole_string.h"
 #include "swoole_socket.h"
 #include "swoole_timer.h"
@@ -1031,7 +1032,7 @@ class Server {
 
     struct MultiTask {
         uint16_t count;
-        std::unordered_map<TaskId, uint16_t> map;
+        HashMapImpl<TaskId, uint16_t> map;
 
         std::function<TaskId(uint16_t index, EventData *buf)> pack;
         std::function<void(uint16_t index, EventData *result)> unpack;

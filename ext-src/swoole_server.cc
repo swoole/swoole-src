@@ -1396,11 +1396,7 @@ static int php_swoole_server_onTask(Server *serv, EventData *req) {
 }
 
 static void php_swoole_server_complete_task_callback(Server *serv, ServerProperty *property, TaskId task_id) {
-    // Erase and settle before releasing the callable: captured PHP objects can reenter through destructors.
-    auto iterator = property->task_callbacks.find(task_id);
-    if (iterator != property->task_callbacks.end()) {
-        auto *callback = iterator->second;
-        property->task_callbacks.erase(iterator);
+    if (auto *callback = property->take_task_callback(task_id)) {
         serv->complete_task();
         sw_callable_free(callback);
     }
@@ -3720,11 +3716,7 @@ static PHP_METHOD(swoole_server, task) {
         RETURN_LONG(task_id);
     } else {
         if (buf.info.ext_flags & SW_TASK_CALLBACK) {
-            auto i = server_object->property->task_callbacks.find(task_id);
-            if (i != server_object->property->task_callbacks.end()) {
-                sw_callable_free(i->second);
-                server_object->property->task_callbacks.erase(i);
-            }
+            sw_callable_free(server_object->property->take_task_callback(task_id));
         }
         RETURN_FALSE;
     }
