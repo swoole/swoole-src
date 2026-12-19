@@ -607,15 +607,16 @@ static zend_observer_fcall_handlers tracer_observer(zend_execute_data *execute_d
 }
 
 PHP_FUNCTION(swoole_tracer_leak_detect) {
-    if (!SWOOLE_G(leak_detection)) {
-        return;
-    }
-
     zend_long threshold = 64;
+
     ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(threshold)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (!SWOOLE_G(leak_detection)) {
+        return;
+    }
 
     std::unordered_map<std::string, AllocStat> stats;
     unhook_emalloc();
@@ -657,19 +658,19 @@ PHP_FUNCTION(swoole_tracer_leak_detect) {
 }
 
 PHP_FUNCTION(swoole_tracer_prof_begin) {
+    zval *options = NULL; /* optional array arg: for future use */
+
+    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
+    Z_PARAM_OPTIONAL
+    Z_PARAM_ARRAY_OR_NULL(options)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     if (!SWOOLE_G(profile) || TracerG.profiling) {
         RETURN_FALSE;
     }
 
     array_init(&TracerG.prof_events);
     TracerG.profiling = true;
-
-    zval *options = NULL; /* optional array arg: for future use */
-
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
-    Z_PARAM_OPTIONAL
-    Z_PARAM_ARRAY(options)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     if (options) {
         zval *pzval = zend_hash_str_find(Z_ARRVAL_P(options), ZEND_STRL("root_path"));
@@ -689,14 +690,15 @@ PHP_FUNCTION(swoole_tracer_prof_begin) {
 }
 
 PHP_FUNCTION(swoole_tracer_prof_end) {
-    if (!SWOOLE_G(profile) || !TracerG.profiling) {
-        RETURN_FALSE;
-    }
-
     zend_string *file;
+
     ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 1)
     Z_PARAM_STR(file)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (!SWOOLE_G(profile) || !TracerG.profiling) {
+        RETURN_FALSE;
+    }
 
     zval json;
     array_init(&json);

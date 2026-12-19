@@ -2155,7 +2155,6 @@ static PHP_METHOD(swoole_socket_coro, setOption) {
 }
 
 static PHP_METHOD(swoole_socket_coro, cancel) {
-    swoole_get_socket_coro(sock, ZEND_THIS);
     zend_long event = SW_EVENT_READ;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -2163,17 +2162,18 @@ static PHP_METHOD(swoole_socket_coro, cancel) {
     Z_PARAM_LONG(event)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    swoole_get_socket_coro(sock, ZEND_THIS);
     RETURN_BOOL(sock->socket->cancel(event == SW_EVENT_READ ? SW_EVENT_READ : SW_EVENT_WRITE));
 }
 
 static PHP_METHOD(swoole_socket_coro, setProtocol) {
-    swoole_get_socket_coro(sock, ZEND_THIS);
     zval *zset;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_ARRAY(zset)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    swoole_get_socket_coro(sock, ZEND_THIS);
     RETURN_BOOL(php_swoole_socket_set_protocol(sock->socket, zset));
 }
 

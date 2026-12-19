@@ -1696,13 +1696,13 @@ static PHP_METHOD(swoole_http2_client_coro, __construct) {
 }
 
 static PHP_METHOD(swoole_http2_client_coro, set) {
-    Client *h2c = http2_client_coro_get_client(ZEND_THIS);
     zval *zset;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_ARRAY(zset)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *h2c = http2_client_coro_get_client(ZEND_THIS);
     if (!h2c->apply_setting(zset) || EG(exception)) {
         php_swoole_throw_setting_exception("failed to apply HTTP/2 client settings");
         RETURN_THROWS();
@@ -2354,17 +2354,17 @@ bool Client::send_goaway_frame(zend_long error_code, const char *debug_data, siz
 }
 
 static PHP_METHOD(swoole_http2_client_coro, send) {
-    Client *h2c = http2_client_coro_get_client(ZEND_THIS);
-
-    if (!h2c->is_available()) {
-        RETURN_FALSE;
-    }
-
     zval *zrequest;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_OBJECT_OF_CLASS(zrequest, swoole_http2_request_ce)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Client *h2c = http2_client_coro_get_client(ZEND_THIS);
+
+    if (!h2c->is_available()) {
+        RETURN_FALSE;
+    }
 
     SW_CLIENT_PRESERVE_SOCKET(&h2c->zsocket);
 
@@ -2377,7 +2377,6 @@ static PHP_METHOD(swoole_http2_client_coro, send) {
 }
 
 static void http2_client_coro_recv(INTERNAL_FUNCTION_PARAMETERS, bool pipeline_read) {
-    Client *h2c = http2_client_coro_get_client(ZEND_THIS);
     double timeout = 0;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -2385,6 +2384,7 @@ static void http2_client_coro_recv(INTERNAL_FUNCTION_PARAMETERS, bool pipeline_r
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *h2c = http2_client_coro_get_client(ZEND_THIS);
     if (h2c->pop_pending_response(return_value)) {
         return;
     }
@@ -2445,7 +2445,6 @@ static sw_inline void http2_client_settings_to_array(const Http2::Settings *sett
 }
 
 static PHP_METHOD(swoole_http2_client_coro, stats) {
-    Client *h2c = http2_client_coro_get_client(ZEND_THIS);
     zval _zarray, *zarray = &_zarray;
     String key = {};
 
@@ -2454,6 +2453,7 @@ static PHP_METHOD(swoole_http2_client_coro, stats) {
     Z_PARAM_STRING(key.str, key.length);
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *h2c = http2_client_coro_get_client(ZEND_THIS);
     if (key.length > 0) {
         if (SW_STREQ(key.str, key.length, "current_stream_id")) {
             RETURN_LONG(h2c->stream_id);
@@ -2502,12 +2502,6 @@ static PHP_METHOD(swoole_http2_client_coro, isStreamExist) {
 }
 
 static PHP_METHOD(swoole_http2_client_coro, write) {
-    Client *h2c = http2_client_coro_get_client(ZEND_THIS);
-
-    if (!h2c->is_available()) {
-        RETURN_FALSE;
-    }
-
     zend_long stream_id;
     zval *data;
     zend_bool end = false;
@@ -2518,6 +2512,12 @@ static PHP_METHOD(swoole_http2_client_coro, write) {
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(end);
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Client *h2c = http2_client_coro_get_client(ZEND_THIS);
+
+    if (!h2c->is_available()) {
+        RETURN_FALSE;
+    }
 
     if (stream_id < 0) {
         RETURN_FALSE;
@@ -2553,20 +2553,20 @@ static PHP_METHOD(swoole_http2_client_coro, ping) {
  * +---------------------------------------------------------------+
  */
 static PHP_METHOD(swoole_http2_client_coro, goaway) {
-    Client *h2c = http2_client_coro_get_client(ZEND_THIS);
     zend_long error_code = SW_HTTP2_ERROR_NO_ERROR;
     char *debug_data = nullptr;
     size_t debug_data_len = 0;
-
-    if (!h2c->is_available()) {
-        RETURN_FALSE;
-    }
 
     ZEND_PARSE_PARAMETERS_START(0, 2)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(error_code);
     Z_PARAM_STRING(debug_data, debug_data_len);
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Client *h2c = http2_client_coro_get_client(ZEND_THIS);
+    if (!h2c->is_available()) {
+        RETURN_FALSE;
+    }
 
     SW_CLIENT_PRESERVE_SOCKET(&h2c->zsocket);
     RETURN_BOOL(h2c->send_goaway_frame(error_code, debug_data, debug_data_len));

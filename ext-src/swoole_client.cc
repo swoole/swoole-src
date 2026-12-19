@@ -1520,6 +1520,12 @@ static PHP_METHOD(swoole_client, getPeerCert) {
 }
 
 static PHP_METHOD(swoole_client, verifyPeerCert) {
+    zend_bool allow_self_signed = false;
+
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "|b", &allow_self_signed) == FAILURE) {
+        RETURN_FALSE;
+    }
+
     Client *cli = php_swoole_client_get_cli_safe(ZEND_THIS);
     if (!cli) {
         RETURN_FALSE;
@@ -1528,22 +1534,20 @@ static PHP_METHOD(swoole_client, verifyPeerCert) {
         php_swoole_fatal_error(E_WARNING, "SSL is not ready");
         RETURN_FALSE;
     }
-    zend_bool allow_self_signed = false;
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "|b", &allow_self_signed) == FAILURE) {
-        RETURN_FALSE;
-    }
+
     SW_CHECK_RETURN(cli->ssl_verify(allow_self_signed));
 }
 
 static PHP_METHOD(swoole_client, shutdown) {
-    Client *cli = php_swoole_client_get_cli_safe(ZEND_THIS);
-    if (!cli) {
-        RETURN_FALSE;
-    }
     zend_long how;
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(how)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Client *cli = php_swoole_client_get_cli_safe(ZEND_THIS);
+    if (!cli) {
+        RETURN_FALSE;
+    }
 
     if (UNEXPECTED(how != SHUT_RD && how != SHUT_WR && how != SHUT_RDWR)) {
         swoole_set_last_error(EINVAL);
