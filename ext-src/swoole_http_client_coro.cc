@@ -1576,12 +1576,9 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
 
     // ============ cookies ============
     if (ZVAL_IS_ARRAY(zcookies)) {
-        buffer->append(ZEND_STRL("Cookie: "));
-        int n_cookie = zend::array_count(zcookies);
-        int i = 0;
+        bool has_cookie = false;
 
         SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zcookies), key, keylen, keytype, zvalue) {
-            i++;
             if (HASH_KEY_IS_STRING != keytype) {
                 continue;
             }
@@ -1597,13 +1594,16 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
             size_t encoded_value_len;
             zend::MemoryPtr<char> encoded_value(
                 php_swoole_url_encode(str_value.val(), str_value.len(), &encoded_value_len));
-            buffer->append({{key, keylen},
+            buffer->append({has_cookie ? "; " : "Cookie: ",
+                            {key, keylen},
                             "=",
-                            {encoded_value.get(), encoded_value ? encoded_value_len : 0},
-                            i < n_cookie ? "; " : ""});
+                            {encoded_value.get(), encoded_value ? encoded_value_len : 0}});
+            has_cookie = true;
         }
         SW_HASHTABLE_FOREACH_END();
-        buffer->append(ZEND_STRL("\r\n"));
+        if (has_cookie) {
+            buffer->append(ZEND_STRL("\r\n"));
+        }
     }
 
     // ============ multipart/form-data ============
