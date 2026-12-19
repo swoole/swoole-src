@@ -381,6 +381,13 @@ TEST(timer, millisecond_conversions_and_overloads) {
     auto *seconds = swoole_timer_add(3000000.125, true, callback);
     ASSERT_NE(seconds, nullptr);
     EXPECT_EQ(seconds->interval, 3000000125LL);
+    // A socket deadline can have a fractional millisecond left after a partial read.
+    auto *fractional = swoole_timer_add(0.49975, true, callback);
+    ASSERT_NE(fractional, nullptr);
+    EXPECT_EQ(fractional->interval, 500);
+    auto *exact = swoole_timer_add(0.500, true, callback);
+    ASSERT_NE(exact, nullptr);
+    EXPECT_EQ(exact->interval, 500);
     EXPECT_EQ(swoole_timer_add(SW_TIMER_MAX_SEC, false, callback), nullptr);
     EXPECT_EQ(swoole_timer_add(NAN, false, callback), nullptr);
     auto *once = swoole_timer_get(swoole_timer_after(ms, callback));

@@ -36,7 +36,13 @@ TimerNode *swoole_timer_add(double timeout, bool persistent, const TimerCallback
     if (sw_unlikely(timeout < SW_TIMER_MIN_SEC)) {
         timeout = SW_TIMER_MIN_SEC;
     }
-    return swoole_timer_add(sec2msec(timeout), persistent, callback, private_data);
+    // A partial socket read can leave a fractional millisecond on the deadline.
+    // Rounding down here would let the I/O timer expire before the timeout controller.
+    auto ms = sec2msec(timeout);
+    if (ms < SW_TIMER_MAX_MS && swoole::msec2sec(ms) < timeout) {
+        ++ms;
+    }
+    return swoole_timer_add(ms, persistent, callback, private_data);
 }
 
 Timer *swoole_timer_create(bool manually_trigger) {
