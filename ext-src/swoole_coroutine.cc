@@ -302,6 +302,7 @@ static void coro_interrupt_function(zend_execute_data *execute_data) {
 PHPContext *PHPCoroutine::create_context(const Args *args) {
     auto *ctx = static_cast<PHPContext *>(emalloc(sizeof(PHPContext)));
     ctx->output_ptr = nullptr;
+    ctx->autoload_depth = 0;
     ctx->serialize_lock = 0;
     ctx->serialize = {};
     ctx->unserialize = {};
@@ -1048,8 +1049,11 @@ static zend_class_entry *swoole_coroutine_autoload(zend_string *name, zend_strin
     std::queue<AutoloadContext *> queue_object;
     queue.queue = &queue_object;
 
+    PHPContext *ctx = PHPCoroutine::get_context();
     zend_hash_add_ptr(SWOOLE_G(in_autoload), lc_name, &queue);
+    ++ctx->autoload_depth;
     zend_class_entry *ce = swoole_hook_zend_autoload(name, lc_name);
+    --ctx->autoload_depth;
     zend_hash_del(SWOOLE_G(in_autoload), lc_name);
 
     AutoloadContext *pending_context = nullptr;
