@@ -20,6 +20,9 @@
 #include "php_swoole_process.h"
 #endif
 #include "php_swoole_thread.h"
+#ifdef SW_HAVE_COMPRESSION
+#include "php_swoole_http.h"
+#endif
 #ifndef _WIN32
 #include "swoole_iouring.h"
 #endif
@@ -1048,6 +1051,23 @@ PHP_MINIT_FUNCTION(swoole) {
 #ifdef SW_USE_IOURING
      zend::add_constant("SWOOLE_IOURING_DEFAULT", SW_IOURING_DEFAULT);
      zend::add_constant("SWOOLE_IOURING_SQPOLL", SW_IOURING_SQPOLL);
+#endif
+
+    /**
+     * HTTP compression methods
+     */
+#ifdef SW_HAVE_COMPRESSION
+    zend::add_constant("SWOOLE_HTTP_COMPRESS_NONE", HTTP_COMPRESS_NONE);
+#ifdef SW_HAVE_ZLIB
+    zend::add_constant("SWOOLE_HTTP_COMPRESS_GZIP", HTTP_COMPRESS_GZIP);
+    zend::add_constant("SWOOLE_HTTP_COMPRESS_DEFLATE", HTTP_COMPRESS_DEFLATE);
+#endif
+#ifdef SW_HAVE_BROTLI
+    zend::add_constant("SWOOLE_HTTP_COMPRESS_BR", HTTP_COMPRESS_BR);
+#endif
+#ifdef SW_HAVE_ZSTD
+    zend::add_constant("SWOOLE_HTTP_COMPRESS_ZSTD", HTTP_COMPRESS_ZSTD);
+#endif
 #endif
 
     // clang-format on

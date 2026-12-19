@@ -277,6 +277,44 @@ int negotiate(ContextGuard &g, const char *accept) {
 }
 }  // namespace
 
+TEST(HttpContextCompression, SupportedPreferenceMatchesBuild) {
+    EXPECT_TRUE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_NONE));
+    EXPECT_FALSE(php_swoole_http_compression_method_is_supported(-1));
+    EXPECT_FALSE(php_swoole_http_compression_method_is_supported(ZEND_LONG_MAX));
+#ifdef SW_HAVE_ZLIB
+    EXPECT_TRUE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_GZIP));
+    EXPECT_TRUE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_DEFLATE));
+#else
+    EXPECT_FALSE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_GZIP));
+    EXPECT_FALSE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_DEFLATE));
+#endif
+#ifdef SW_HAVE_BROTLI
+    EXPECT_TRUE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_BR));
+#else
+    EXPECT_FALSE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_BR));
+#endif
+#ifdef SW_HAVE_ZSTD
+    EXPECT_TRUE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_ZSTD));
+#else
+    EXPECT_FALSE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_ZSTD));
+#endif
+}
+
+TEST(HttpContextCompression, RepeatedFieldsRetainEarlierWeightsAndExclusions) {
+    ContextGuard g;
+    g.ctx->compression_preferred = HTTP_COMPRESS_DEFLATE;
+    EXPECT_EQ(negotiate(g, "gzip"), HTTP_COMPRESS_GZIP);
+    g.ctx->set_compression_method(ZEND_STRL("deflate;q=0.1"), true);
+    EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_GZIP);
+    EXPECT_EQ(negotiate(g, "deflate;q=0"), HTTP_COMPRESS_NONE);
+    g.ctx->set_compression_method(ZEND_STRL("gzip, *;q=0.2"), true);
+    EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_GZIP);
+    EXPECT_EQ(negotiate(g, "identity"), HTTP_COMPRESS_NONE);
+    g.ctx->set_compression_method(ZEND_STRL("deflate"), true);
+    EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_NONE);
+    EXPECT_EQ(negotiate(g, "gzip, deflate"), HTTP_COMPRESS_DEFLATE);
+}
+
 TEST(HttpContextCompression, ConfiguredLevelIsNotNarrowed) {
     EXPECT_EQ(php_swoole_http_normalize_compression_level(ZEND_LONG_MIN), 0);
     EXPECT_EQ(php_swoole_http_normalize_compression_level(0), 0);

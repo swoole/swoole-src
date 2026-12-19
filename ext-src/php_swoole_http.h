@@ -194,6 +194,16 @@ struct Context {
 #ifdef SW_HAVE_COMPRESSION
     int compression_level;
     int8_t compression_method;
+    swHttpCompressMethod compression_preferred = HTTP_COMPRESS_NONE;
+    // Store qvalues (0..1000, -1 for unspecified) per request, never across HTTP/2 streams.
+    struct {
+        int16_t wildcard = 0;
+        int16_t identity = 0;
+        int16_t br = -1;
+        int16_t gzip = -1;
+        int16_t deflate = -1;
+        int16_t zstd = -1;
+    } encoding_quality;
     uint32_t compression_min_length;
     std::shared_ptr<std::unordered_set<std::string>> compression_types;
     std::shared_ptr<String> zlib_buffer;
@@ -288,7 +298,8 @@ struct Context {
 #ifdef SW_HAVE_COMPRESSION
     // Resolve the negotiated codec's level without modifying the configured value.
     int get_compression_level() const;
-    void set_compression_method(const char *accept_encoding, size_t length);
+    // Append field lines from the same request, or start a fresh negotiation for a standalone value.
+    void set_compression_method(const char *accept_encoding, size_t length, bool append = false);
     const char *get_content_encoding() const;
     bool compress(const char *data, size_t length);
 #endif
@@ -522,6 +533,26 @@ static sw_inline int php_swoole_http_normalize_compression_level(zend_long level
 
 // @ownership BORROW  Scan an already validated Vary header for accept-encoding or '*'.
 bool swoole_http_response_vary_contains_encoding(const char *value, size_t length);
+
+// Accept automatic negotiation and only the codecs compiled into this extension.
+static sw_inline bool php_swoole_http_compression_method_is_supported(zend_long method) {
+    switch (method) {
+    case HTTP_COMPRESS_NONE:
+#ifdef SW_HAVE_ZLIB
+    case HTTP_COMPRESS_GZIP:
+    case HTTP_COMPRESS_DEFLATE:
+#endif
+#ifdef SW_HAVE_BROTLI
+    case HTTP_COMPRESS_BR:
+#endif
+#ifdef SW_HAVE_ZSTD
+    case HTTP_COMPRESS_ZSTD:
+#endif
+        return true;
+    default:
+        return false;
+    }
+}
 #endif
 
 static sw_inline nghttp2_mem *php_nghttp2_mem() {

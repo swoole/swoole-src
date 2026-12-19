@@ -1147,6 +1147,7 @@
             <file role="test" name="tests/include/functions.php" />
             <file role="test" name="tests/include/http_compression_fixture.inc" />
             <file role="test" name="tests/include/http_compression_negotiation.inc" />
+            <file role="test" name="tests/include/http_compression_preferred.inc" />
             <file role="test" name="tests/include/http_vary_fixture.inc" />
             <file role="test" name="tests/include/lib/composer.json" />
             <file role="test" name="tests/include/lib/composer.lock" />
@@ -2081,6 +2082,7 @@
             <file role="test" name="tests/swoole_http2_server/cancel_request_on_stream_reset.phpt" />
             <file role="test" name="tests/swoole_http2_server/cancel_request_on_stream_reset_uncaught.phpt" />
             <file role="test" name="tests/swoole_http2_server/compression.phpt" />
+            <file role="test" name="tests/swoole_http2_server/compression_preferred.phpt" />
             <file role="test" name="tests/swoole_http2_server/compression_types.phpt" />
             <file role="test" name="tests/swoole_http2_server/content_length.phpt" />
             <file role="test" name="tests/swoole_http2_server/data_frame_send_limit.phpt" />
@@ -2374,11 +2376,14 @@
             <file role="test" name="tests/swoole_http_server/client_compress.phpt" />
             <file role="test" name="tests/swoole_http_server/co_switching.phpt" />
             <file role="test" name="tests/swoole_http_server/compression.phpt" />
+            <file role="test" name="tests/swoole_http_server/compression_constants.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_content_type_release.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_deflate.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_level_unsigned.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_min_length.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_negotiation.phpt" />
+            <file role="test" name="tests/swoole_http_server/compression_preferred.phpt" />
+            <file role="test" name="tests/swoole_http_server/compression_preferred_settings.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_types.phpt" />
             <file role="test" name="tests/swoole_http_server/content_length_package_max_length.phpt" />
             <file role="test" name="tests/swoole_http_server/cookieAlias.phpt" />
@@ -2574,6 +2579,9 @@
             <file role="test" name="tests/swoole_http_server_coro/compression_level_unsigned.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compression_min_length.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compression_negotiation.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_preferred.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_preferred_http2.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_preferred_settings.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compression_types.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/construct_twice.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/continue_frames.phpt" />
