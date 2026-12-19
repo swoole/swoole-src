@@ -1432,7 +1432,8 @@ static int php_swoole_server_onFinish(Server *serv, EventData *req) {
             swoole_error_log(SW_LOG_WARNING, SW_ERROR_TASK_TIMEOUT, "task[%" PRId64 "] has expired", task_id);
             return SW_OK;
         }
-        TaskCo *task_co = task_co_iterator->second;
+        auto *entry = task_co_iterator->second;
+        auto *task_co = entry->task;
         // Server->taskwait
         if (task_co->list == nullptr) {
             ZVAL_COPY_VALUE(task_co->result, zresult.ptr());
@@ -1440,18 +1441,8 @@ static int php_swoole_server_onFinish(Server *serv, EventData *req) {
             task_co->co->resume();
             return SW_OK;
         }
-        // Server->taskCo
-        int task_index = -1;
-        SW_LOOP_N(task_co->count) {
-            if (task_co->list[i] == task_id) {
-                task_index = i;
-                break;
-            }
-        }
-        if (task_index < 0) {
-            php_swoole_fatal_error(E_WARNING, "task[%" PRId64 "] is invalid", task_id);
-            return SW_OK;
-        }
+        // Entries stay in input order, including slots for tasks that failed to dispatch.
+        const auto task_index = entry - task_co->list;
         (void) add_index_zval(task_co->result, task_index, zresult.ptr());
         zresult.reset();
         server_object->property->task_coroutine_map.erase(task_co_iterator);
@@ -3458,7 +3449,8 @@ static PHP_METHOD(swoole_server, taskwait) {
             RETURN_FALSE;
         }
 
-        server_object->property->task_coroutine_map[task_id] = &task_co;
+        TaskCo::Entry entry{&task_co, task_id};
+        server_object->property->task_coroutine_map[task_id] = &entry;
         auto retval = task_co.co->yield_ex(timeout);
         if (server_object->property->task_coroutine_map.erase(task_id) > 0) {
             serv->complete_task();
@@ -3553,11 +3545,11 @@ static bool php_swoole_server_task_wait_sync(Server *serv, zval *tasks, zval *re
 }
 
 // Coroutine worker path, shared by taskCo() and taskWaitMulti(). All map entries
-// must disappear before this stack-owned TaskCo and its id list go out of scope.
+// must disappear before this stack-owned TaskCo and its entries go out of scope.
 static bool php_swoole_server_task_wait_coroutine(
     Server *serv, ServerObject *server_object, zval *tasks, zval *return_value, double timeout) {
     const uint32_t n_task = zend::array_count(tasks);
-    auto *list = static_cast<TaskId *>(ecalloc(n_task, sizeof(TaskId)));
+    auto *list = static_cast<TaskCo::Entry *>(ecalloc(n_task, sizeof(TaskCo::Entry)));
     if (list == nullptr) {
         return false;
     }
@@ -3583,12 +3575,14 @@ static bool php_swoole_server_task_wait_coroutine(
             if (!serv->task(&buf, &dst_worker_id)) {
                 task_id = -1;
                 add_index_bool(return_value, i, false);
-            } else {
-                server_object->property->task_coroutine_map[task_id] = &task_co;
-                dispatched_task_num++;
             }
         }
-        list[i++] = task_id;
+        auto &entry = list[i++];
+        entry = {&task_co, task_id};
+        if (task_id >= 0) {
+            server_object->property->task_coroutine_map[task_id] = &entry;
+            dispatched_task_num++;
+        }
     }
     SW_HASHTABLE_FOREACH_END();
 
@@ -3603,7 +3597,7 @@ static bool php_swoole_server_task_wait_coroutine(
             swoole_set_last_error(SW_ERROR_TASK_TIMEOUT);
         }
         for (uint32_t j = 0; j < n_task; j++) {
-            if (list[j] >= 0 && server_object->property->task_coroutine_map.erase(list[j]) > 0) {
+            if (list[j].id >= 0 && server_object->property->task_coroutine_map.erase(list[j].id) > 0) {
                 serv->complete_task();
             }
         }
