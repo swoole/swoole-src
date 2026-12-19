@@ -30,6 +30,7 @@
 
 BEGIN_EXTERN_C()
 #include "zend_builtin_functions.h"
+#include "zend_interfaces.h"
 #include "ext/standard/basic_functions.h"
 #include "ext/spl/spl_array.h"
 
@@ -1282,12 +1283,18 @@ static PHP_METHOD(swoole_coroutine, getContext) {
         php_swoole_fatal_error(E_WARNING, "The context of coroutine has been destroyed");
         RETURN_NULL();
     }
-    if (UNEXPECTED(!ctx->context)) {
-        object_init_ex(return_value, swoole_coroutine_context_ce);
-        ctx->context = Z_OBJ_P(return_value);
+    if (EXPECTED(ctx->context)) {
+        RETURN_OBJ_COPY(ctx->context);
     }
+
+    object_init_ex(return_value, swoole_coroutine_context_ce);
+    ctx->context = Z_OBJ_P(return_value);
     GC_ADDREF(ctx->context);
-    RETURN_OBJ(ctx->context);
+
+    // Initialize once so subsequent lookups preserve the caller's setFlags() choice.
+    zval flags;
+    ZVAL_LONG(&flags, SPL_ARRAY_ARRAY_AS_PROPS);
+    zend_call_method_with_1_params(ctx->context, swoole_coroutine_context_ce, nullptr, "setflags", nullptr, &flags);
 }
 
 static PHP_METHOD(swoole_coroutine, getElapsed) {
