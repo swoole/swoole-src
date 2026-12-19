@@ -382,9 +382,9 @@ static PHP_METHOD(swoole_process, wait) {
 }
 
 static PHP_METHOD(swoole_process, useQueue) {
-    long msgkey = 0;
-    long mode = SW_MSGQUEUE_BALANCE;
-    long capacity = -1;
+    zend_long msgkey = 0;
+    zend_long mode = SW_MSGQUEUE_BALANCE;
+    zend_long capacity = -1;
 
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "|lll", &msgkey, &mode, &capacity) == FAILURE) {
         RETURN_FALSE;
@@ -617,8 +617,8 @@ static PHP_METHOD(swoole_process, alarm) {
     struct itimerval timer_set = {};
 
     if (usec > 0) {
-        long _sec = usec / 1000000;
-        long _usec = usec - (_sec * 1000000);
+        auto _sec = usec / 1000000;
+        auto _usec = usec - (_sec * 1000000);
 
         timer_set.it_interval.tv_sec = _sec;
         timer_set.it_interval.tv_usec = _usec;
@@ -1063,7 +1063,7 @@ static PHP_METHOD(swoole_process, getAffinity) {
 #endif
 
 static PHP_METHOD(swoole_process, exit) {
-    long ret_code = 0;
+    zend_long ret_code = 0;
 
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "|l", &ret_code) == FAILURE) {
         RETURN_FALSE;
@@ -1089,7 +1089,7 @@ static PHP_METHOD(swoole_process, exit) {
 }
 
 static PHP_METHOD(swoole_process, close) {
-    long which = 0;
+    zend_long which = 0;
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "|l", &which) == FAILURE) {
         RETURN_FALSE;
     }
