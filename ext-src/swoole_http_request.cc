@@ -1266,13 +1266,7 @@ static PHP_METHOD(swoole_http_request, create) {
             else if (SW_STRCASEEQ(key, keylen, "enable_compression")) {
                 ctx->enable_compression = zend_is_true(zvalue);
             } else if (SW_STRCASEEQ(key, keylen, "compression_level")) {
-                zend_long level = zval_get_long(zvalue);
-                if (level > INT8_MAX) {
-                    level = INT8_MAX;
-                } else if (level < 0) {
-                    level = 0;
-                }
-                ctx->compression_level = level;
+                ctx->compression_level = php_swoole_http_normalize_compression_level(zval_get_long(zvalue));
             }
 #endif
 #ifdef SW_HAVE_ZLIB

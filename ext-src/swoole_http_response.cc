@@ -687,7 +687,10 @@ int HttpContext::get_compression_level() const {
 #ifdef SW_HAVE_ZLIB
     case HTTP_COMPRESS_GZIP:
     case HTTP_COMPRESS_DEFLATE:
-        if (compression_level == Z_NO_COMPRESSION || compression_level > Z_BEST_COMPRESSION) {
+        if (compression_level == Z_NO_COMPRESSION) {
+            return Z_BEST_SPEED;
+        }
+        if (compression_level > Z_BEST_COMPRESSION) {
             return Z_DEFAULT_COMPRESSION;
         }
         break;
@@ -776,7 +779,7 @@ bool HttpContext::compress(const char *data, size_t length) {
         return false;
     }
 #ifdef SW_HAVE_ZLIB
-    size_t memory_size = ((size_t)((double) length * (double) 1.015)) + 10 + 8 + 4 + 1;
+    size_t memory_size = ((size_t) ((double) length * (double) 1.015)) + 10 + 8 + 4 + 1;
     zlib_buffer = std::make_shared<String>(memory_size);
 
     z_stream zstream = {};

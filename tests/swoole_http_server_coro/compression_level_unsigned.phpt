@@ -1,5 +1,5 @@
 --TEST--
-swoole_http_server_coro: high compression levels use the zlib default without signed overflow
+swoole_http_server_coro: preserve gzip level zero and avoid signed overflow
 --SKIPIF--
 <?php
 require __DIR__ . '/../include/skipif.inc';
@@ -20,7 +20,7 @@ Assert::setThrowException(true);
 Coroutine\run(function () {
     $body = str_repeat("compression level boundary regression\n", 128);
     foreach (['http_compression_level', 'compression_level', 'http_gzip_level'] as $option) {
-        foreach ([127, 128, 255, 256, PHP_INT_MAX] as $level) {
+        foreach ([0, 12, 127, 128, 255, 256, PHP_INT_MAX] as $level) {
             $server = new Server('127.0.0.1', 0);
             $server->set(['http_compression' => true, $option => $level]);
             $server->handle('/', fn ($request, $response) => $response->end($body));
@@ -35,9 +35,9 @@ Coroutine\run(function () {
                     Assert::same($client->headers['content-encoding'], $encoding);
                     if ($encoding === 'gzip') {
                         Assert::same(gzdecode($client->body), $body);
-                        Assert::same(ord($client->body[8]), 0);
+                        Assert::same(ord($client->body[8]), $level === 0 ? 4 : 0);
                     } else {
-                        Assert::same($client->body, gzcompress($body, -1));
+                        Assert::same($client->body, gzcompress($body, $level === 0 ? 1 : -1));
                     }
                 }
             } finally {

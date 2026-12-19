@@ -40,7 +40,7 @@ Coroutine\run(function () {
     $client->set(['timeout' => 3, 'keep_alive' => false, 'body_decompression' => false]);
     try {
         foreach ([PHP_INT_MIN, -256, -1, 0, 1, 6, 9, 12, 127, 128, 255, 256, PHP_INT_MAX] as $level) {
-            $effectiveLevel = $level <= 0 || $level > 9 ? -1 : $level;
+            $effectiveLevel = $level > 9 ? -1 : max(1, $level);
             foreach (['gzip', 'deflate'] as $encoding) {
                 $client->setHeaders([
                     'Accept-Encoding' => $encoding,
