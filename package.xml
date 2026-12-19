@@ -242,6 +242,7 @@
             <file role="src" name="core-tests/src/_lib/ssl.cpp" />
             <file role="src" name="core-tests/src/core/base.cpp" />
             <file role="src" name="core-tests/src/core/channel.cpp" />
+            <file role="src" name="core-tests/src/core/flat_hash_map.cpp" />
             <file role="src" name="core-tests/src/core/fork.cpp" />
             <file role="src" name="core-tests/src/core/hash.cpp" />
             <file role="src" name="core-tests/src/core/log.cpp" />
@@ -906,6 +907,7 @@
             <file role="src" name="include/swoole_error.h" />
             <file role="src" name="include/swoole_file.h" />
             <file role="src" name="include/swoole_file_hook.h" />
+            <file role="src" name="include/swoole_flat_hash_map.h" />
             <file role="src" name="include/swoole_hash.h" />
             <file role="src" name="include/swoole_http.h" />
             <file role="src" name="include/swoole_http2.h" />
