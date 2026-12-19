@@ -16,11 +16,12 @@
 
 #pragma once
 
+#include "swoole_hash_map_impl.h"
 #include "swoole_string.h"
 #include "swoole_socket.h"
 #include "swoole_protocol.h"
 
-#include <unordered_map>
+#include <memory>
 
 namespace swoole {
 /**
@@ -92,7 +93,7 @@ class MessageBus {
      * The entry is created by the first chunk(is_begin()) and erased by pop() after
      * the packet has been processed.
      */
-    std::unordered_map<uint64_t, std::shared_ptr<String>> packet_pool_;
+    HashMapImpl<uint64_t, std::shared_ptr<String>> packet_pool_;
     /**
      * Socket object per pipe fd, see init_pipe_socket()/get_pipe_socket().
      */

@@ -97,6 +97,44 @@ TEST(message_bus, chunk_budget_preserves_partial_packet) {
     }
 }
 
+TEST(message_bus, interleaved_chunks_survive_packet_pool_growth) {
+    constexpr uint64_t count = 257;
+    for (bool buffered : {false, true}) {
+        SCOPED_TRACE(buffered);
+        UnixSocket pipe(false, SOCK_DGRAM);
+        ASSERT_TRUE(pipe.ready());
+        MessageBus bus;
+        bus.alloc_buffer();
+        auto *reader = pipe.get_socket(false);
+        auto *writer = pipe.get_socket(true);
+        EventData chunk{};
+        chunk.info.len = 2 * sizeof(uint64_t);
+        auto send_chunk = [&](uint64_t id, uint8_t flag) {
+            chunk.info.msg_id = id << 32;
+            chunk.info.flags = SW_EVENT_DATA_CHUNK | flag;
+            memcpy(chunk.data, &id, sizeof(id));
+            constexpr size_t size = sizeof(DataHead) + sizeof(id);
+            ASSERT_EQ(writer->write(&chunk, size), size);
+        };
+        auto read = [&]() { return buffered ? bus.read_with_buffer(reader) : bus.read(reader); };
+        for (uint64_t id = 1; id <= count; ++id) {
+            send_chunk(id, SW_EVENT_DATA_BEGIN);
+            ASSERT_EQ(read(), SW_OK);
+        }
+        ASSERT_EQ(bus.count(), count);
+        for (uint64_t id = count; id > 0; --id) {
+            send_chunk(id, SW_EVENT_DATA_END);
+            ASSERT_GT(read(), 0);
+            auto packet = bus.get_packet();
+            const uint64_t expected[] = {id, id};
+            ASSERT_EQ(packet.length, sizeof(expected));
+            EXPECT_EQ(memcmp(packet.data, expected, sizeof(expected)), 0);
+            bus.pop();
+            ASSERT_EQ(bus.count(), id - 1);
+        }
+    }
+}
+
 TEST(message_bus, missing_begin_consumes_only_the_invalid_datagram) {
     for (bool buffered : {false, true}) {
         SCOPED_TRACE(buffered);
