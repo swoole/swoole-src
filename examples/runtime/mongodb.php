@@ -1,4 +1,6 @@
 <?php
+// Requires swoole.so built with --enable-swoole-mongodb and the Swoole-maintained
+// mongodb extension (the stock PECL mongodb binary does not expose the runtime ABI).
 use function Swoole\Coroutine\run;
 
 Swoole\Runtime::setHookFlags(SWOOLE_HOOK_ALL | SWOOLE_HOOK_MONGODB);

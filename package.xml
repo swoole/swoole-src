@@ -322,6 +322,7 @@
             <file role="src" name="core-tests/src/server/static_handler.cpp" />
             <file role="src" name="core-tests/src/server/task_result.cpp" />
             <file role="doc" name="docs/API.md" />
+            <file role="doc" name="docs/MONGODB.md" />
             <file role="doc" name="docs/CHANGELOG.md" />
             <file role="doc" name="docs/CODE-STYLE.md" />
             <file role="src" name="docs/CPPLINT.cfg" />
@@ -718,6 +719,8 @@
             <file role="src" name="ext-src/php_swoole_odbc.h" />
             <file role="src" name="ext-src/php_swoole_oracle.h" />
             <file role="src" name="ext-src/php_swoole_pgsql.h" />
+            <file role="src" name="ext-src/php_swoole_mongodb.h" />
+            <file role="src" name="ext-src/php_mongodb_runtime.h" />
             <file role="src" name="ext-src/php_swoole_private.h" />
             <file role="src" name="ext-src/php_swoole_process.h" />
             <file role="src" name="ext-src/php_swoole_sendfile.h" />
@@ -834,6 +837,7 @@
             <file role="src" name="ext-src/swoole_http_server.cc" />
             <file role="src" name="ext-src/swoole_http_server_coro.cc" />
             <file role="src" name="ext-src/swoole_lock.cc" />
+            <file role="src" name="ext-src/swoole_mongodb.cc" />
             <file role="src" name="ext-src/swoole_name_resolver.cc" />
             <file role="src" name="ext-src/swoole_odbc.cc" />
             <file role="src" name="ext-src/swoole_oracle.cc" />
@@ -2662,6 +2666,20 @@
             <file role="test" name="tests/swoole_lock/lock_timeout.phpt" />
             <file role="test" name="tests/swoole_lock/mutex.phpt" />
             <file role="test" name="tests/swoole_lock/spinlock_timeout.phpt" />
+            <file role="test" name="tests/swoole_mongodb/cancel.phpt" />
+            <file role="test" name="tests/swoole_mongodb/concurrent.phpt" />
+            <file role="test" name="tests/swoole_mongodb/cursor.phpt" />
+            <file role="test" name="tests/swoole_mongodb/FakeMongoServer.inc" />
+            <file role="test" name="tests/swoole_mongodb/MongoDBUtil.inc" />
+            <file role="test" name="tests/swoole_mongodb/native_cancel_isolation.phpt" />
+            <file role="test" name="tests/swoole_mongodb/native_dns_work.phpt" />
+            <file role="test" name="tests/swoole_mongodb/native_fork_cleanup.phpt" />
+            <file role="test" name="tests/swoole_mongodb/native_independent_clients.phpt" />
+            <file role="test" name="tests/swoole_mongodb/native_poll_cancel.phpt" />
+            <file role="test" name="tests/swoole_mongodb/native_shared_client_lock.phpt" />
+            <file role="test" name="tests/swoole_mongodb/native_skipif.inc" />
+            <file role="test" name="tests/swoole_mongodb/persistent_client.phpt" />
+            <file role="test" name="tests/swoole_mongodb/server_skipif.inc" />
             <file role="test" name="tests/swoole_pdo_firebird/base.phpt" />
             <file role="test" name="tests/swoole_pdo_firebird/pdo_connect.phpt" />
             <file role="test" name="tests/swoole_pdo_firebird/pdo_firebird.inc" />

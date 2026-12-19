@@ -106,6 +106,11 @@ PHP_ARG_ENABLE([swoole-curl],
   [AS_HELP_STRING([--enable-swoole-curl],
     [Enable cURL support])], [no], [no])
 
+PHP_ARG_ENABLE([swoole-mongodb],
+  [whether to enable Swoole MongoDB runtime support],
+  [AS_HELP_STRING([--enable-swoole-mongodb],
+    [Enable MongoDB coroutine runtime support])], [no], [no])
+
 PHP_ARG_ENABLE([swoole-pgsql],
   [whether to enable postgresql build flags],
   [AS_HELP_STRING([--enable-swoole-pgsql],
@@ -505,6 +510,10 @@ if test "$PHP_SWOOLE" != "no"; then
         PHP_EVAL_LIBLINE($CURL_LIBS, SWOOLE_SHARED_LIBADD)
         PHP_EVAL_INCLINE($CURL_CFLAGS)
         AC_DEFINE(SW_USE_CURL, 1, [do we enable cURL native client])
+    fi
+
+    if test "$PHP_SWOOLE_MONGODB" = "yes"; then
+        AC_DEFINE(SW_USE_MONGODB, 1, [do we enable MongoDB coroutine runtime support])
     fi
 
     if test "$PHP_SWOOLE_CORO_TIME" = "yes"; then

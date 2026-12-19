@@ -67,6 +67,12 @@ class ChannelBase {
 
     bool close();
 
+    // Drop waiter queues inherited across fork without touching the parent process coroutine pointers.
+    void abandon_waiters() {
+        producer_queue.clear();
+        consumer_queue.clear();
+    }
+
     bool wait_push(bool full, double timeout = -1);
     bool wait_pop(bool empty, double timeout = -1);
 

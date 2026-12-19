@@ -158,6 +158,7 @@ class PHPCoroutine {
     static void deadlock_check();
     static bool enable_hook(uint32_t flags);
     static bool disable_hook();
+    static bool is_hook_enabled(uint32_t flag);
     static void disable_unsafe_function();
     static void enable_unsafe_function();
     static void interrupt_thread_stop();
