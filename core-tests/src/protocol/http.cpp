@@ -148,6 +148,31 @@ TEST(http_proxy, pack_rejects_header_injection) {
     }
 }
 
+TEST(http_proxy, pack_brackets_ipv6_hosts) {
+    std::unique_ptr<HttpProxy> proxy(HttpProxy::create("127.0.0.1", 8080, "", ""));
+    swoole::String buffer(SW_BUFFER_SIZE_STD);
+    proxy->target_port = 443;
+
+    proxy->target_host = "::1";
+    size_t n = proxy->pack(&buffer, "::1");
+    ASSERT_GT(n, 0u);
+    ASSERT_EQ(std::string(buffer.str, n).find("CONNECT [::1]:443 HTTP/1.1\r\nHost: [::1]:443\r\n"), 0u);
+
+    n = proxy->pack(&buffer, "example.test");
+    ASSERT_GT(n, 0u);
+    ASSERT_EQ(std::string(buffer.str, n).find("CONNECT [::1]:443 HTTP/1.1\r\nHost: example.test:443\r\n"), 0u);
+
+    proxy->target_host = "example.test";
+    n = proxy->pack(&buffer, "::1");
+    ASSERT_GT(n, 0u);
+    ASSERT_EQ(std::string(buffer.str, n).find("CONNECT example.test:443 HTTP/1.1\r\nHost: [::1]:443\r\n"), 0u);
+
+    proxy->target_host = "[::1]";
+    n = proxy->pack(&buffer, "[::1]");
+    ASSERT_GT(n, 0u);
+    ASSERT_EQ(std::string(buffer.str, n).find("CONNECT [::1]:443 HTTP/1.1\r\nHost: [::1]:443\r\n"), 0u);
+}
+
 TEST(http_proxy, pack_keeps_long_credentials_and_never_truncates) {
     const std::string user(300, 'u');
     const std::string pwd(400, 'p');
