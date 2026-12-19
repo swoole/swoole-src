@@ -159,7 +159,7 @@ class Socket {
     bool bind(const std::string &address, int port = 0);
     bool bind(const sockaddr *sa, socklen_t len);
     bool listen(int backlog = 0);
-    virtual bool sendfile(const char *filename, off_t offset, size_t length);
+    virtual bool sendfile(const char *filename, int64_t offset, size_t length);
     virtual ssize_t sendto(const std::string &host, int port, const void *_buf, size_t _n);
     ssize_t recvfrom(void *_buf, size_t _n);
     virtual ssize_t recvfrom(void *_buf, size_t _n, sockaddr *_addr, socklen_t *_socklen);
@@ -337,7 +337,7 @@ class Socket {
         return nullptr;
     }
 
-    long get_bound_cid(const EventType event = SW_EVENT_RDWR) const {
+    CoroutineId get_bound_cid(const EventType event = SW_EVENT_RDWR) const {
         Coroutine *co = get_bound_co(event);
         return co ? co->get_cid() : 0;
     }
@@ -462,6 +462,37 @@ class Socket {
     void notify_io_waiters();
 
   protected:
+    // A binding reserves only the requested directions. A non-blocking poll can run without a coroutine.
+    class IoBinding {
+        Socket *owner;
+        EventType events;
+
+      public:
+        IoBinding(Socket *socket, EventType mask, Coroutine *co = nullptr) : owner(socket), events(mask) {
+            if (events == SW_EVENT_NULL) {
+                return;
+            }
+            if (!co) {
+                co = Coroutine::get_current_safe();
+            }
+            if (events & SW_EVENT_READ) {
+                owner->read_co = co;
+            }
+            if (events & SW_EVENT_WRITE) {
+                owner->write_co = co;
+            }
+        }
+
+        ~IoBinding() {
+            if (events != SW_EVENT_NULL) {
+                owner->clear_bound_co(events);
+            }
+        }
+
+        IoBinding(const IoBinding &) = delete;
+        IoBinding &operator=(const IoBinding &) = delete;
+    };
+
     // Used by readiness waits, DNS cleanup and completion-backend I/O guards. Notification is deferred
     // so clearing a binding cannot immediately free the native operation's enclosing PHP/C++ frame.
     void clear_bound_co(EventType events) {
@@ -546,6 +577,17 @@ class Socket {
         } else if (errCode == 0) {
             set_err(sw_errno());
         }
+    }
+
+    // io_uring and IOCP report completion errors through errno. Cancellation and timeout
+    // take precedence over a temporary close-wait error recorded while waking the operation.
+    ssize_t check_completion_result(ssize_t result) {
+        if (result >= 0) {
+            set_err(0);
+        } else if (errno == ECANCELED || errno == ETIMEDOUT || errCode == 0) {
+            set_err(errno);
+        }
+        return result;
     }
 
     void init_options() {

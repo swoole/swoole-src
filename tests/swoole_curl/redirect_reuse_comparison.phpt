@@ -44,7 +44,7 @@ run_curl_hook_comparison(function () {
             || curl_getinfo($ch, CURLINFO_EFFECTIVE_URL) !== $url . '/start') {
             throw new RuntimeException('Disabling redirects did not restore the initial URL');
         }
-        curl_close($ch);
+        unset($ch);
     } finally {
         $server->shutdown();
     }

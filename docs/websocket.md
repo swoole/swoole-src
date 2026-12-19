@@ -21,6 +21,19 @@ code. Frames must follow the HTTP upgrade response on the wire.
 received the upgrade response or a guarantee that a subsequent send will succeed.
 Always check the send result.
 
+## Receiving frames
+
+The WebSocket server, coroutine HTTP server and coroutine HTTP client close the
+connection on reserved opcodes, unsupported RSV bits or invalid fragment order.
+Coroutine `recv()` returns `false` and sets `swoole_last_error()` to
+`SWOOLE_ERROR_PROTOCOL_ERROR`. No later frames on that connection are delivered.
+
+RSV1 is valid only on the first frame of a text or binary message after
+`permessage-deflate` has been negotiated. Enabling `websocket_compression` alone
+does not establish negotiation. Continuation and control frames must keep RSV1
+clear. See [RFC 6455 §5.2](https://www.rfc-editor.org/rfc/rfc6455#section-5.2)
+and [RFC 7692 §6.1](https://www.rfc-editor.org/rfc/rfc7692#section-6.1).
+
 ## Closing after application work completes
 
 When the peer must finish processing messages before a connection closes, agree

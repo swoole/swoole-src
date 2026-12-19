@@ -850,7 +850,7 @@ int swoole_coroutine_fdatasync(int fd) {
 #endif
 }
 
-int swoole_coroutine_ftruncate(int fd, off_t length) {
+int swoole_coroutine_ftruncate(int fd, int64_t length) {
     if (sw_unlikely(is_no_coro())) {
         return sw_ftruncate(fd, length);
     }
@@ -864,13 +864,13 @@ int swoole_coroutine_ftruncate(int fd, off_t length) {
 #endif
 }
 
-off_t swoole_coroutine_lseek(int fd, off_t offset, int whence) {
+int64_t swoole_coroutine_lseek(int fd, int64_t offset, int whence) {
     if (sw_unlikely(is_no_coro())) {
-        return lseek(fd, offset, whence);
+        return sw_lseek(fd, offset, whence);
     }
 
-    off_t ret = -1;
-    async([&]() { ret = lseek(fd, offset, whence); });
+    int64_t ret = -1;
+    async([&]() { ret = sw_lseek(fd, offset, whence); });
     return ret;
 }
 

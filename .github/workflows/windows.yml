@@ -2,6 +2,9 @@ name: Windows tests
 on:
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
   windows-tests:
     name: Unit Test on Windows
@@ -40,7 +43,7 @@ jobs:
         with:
           php-version: '8.4'
           coverage: none
-          extensions: curl,openssl,pdo,sockets
+          extensions: curl,ffi,openssl,pdo,sockets
         env:
           phpts: ts
 
@@ -81,6 +84,7 @@ jobs:
             C:\tools\php\ext\php_swoole.dll
             C:\tools\php\ext\php_sockets.dll
             C:\tools\php\ext\php_curl.dll
+            C:\tools\php\ext\php_ffi.dll
             C:\tools\php\ext\php_openssl.dll
 
       - name: Keep compilers inside PHPT workers serial
@@ -141,6 +145,7 @@ jobs:
             'tests\swoole_windows\iocp_descriptor_reuse.phpt',
             'tests\swoole_windows\iocp_file.phpt',
             'tests\swoole_windows\iocp_proxy_poll_cancel.phpt',
+            'tests\swoole_windows\iocp_proxy_poll_wait.phpt',
             'tests\swoole_windows\iocp_shutdown.phpt',
             'tests\swoole_windows\iocp_socket.phpt',
             'tests\swoole_windows\local_ip.phpt',
@@ -269,6 +274,7 @@ jobs:
         timeout-minutes: 2
         shell: cmd
         run: |
+          php --ri ffi || exit /b 1
           set PHPT=1
           set TEST_PHP_EXECUTABLE=php
           set SKIP_ONLINE_TESTS=1

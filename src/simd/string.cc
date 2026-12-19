@@ -82,13 +82,7 @@ const char *string_find(const char *data, size_t length, const char *needle, siz
             _mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(data + offset + needle_length - 1)), last);
         const auto mask = static_cast<unsigned>(_mm_movemask_epi8(_mm_and_si128(heads, tails)));
         if (mask != 0) {
-            // Stop vector filtering once candidates become dense. Falling back
-            // for the whole remainder avoids another helper call per block.
-            if ((mask & (mask - 1)) != 0) {
-                return find_scalar(data + offset, length - offset, needle, needle_length);
-            }
-            const char *match = find_candidates(data + offset, needle, needle_length, mask);
-            if (match) {
+            if (const char *match = find_candidates(data + offset, needle, needle_length, mask)) {
                 return match;
             }
         }
@@ -102,9 +96,6 @@ const char *string_find(const char *data, size_t length, const char *needle, siz
             vceqq_u8(vld1q_u8(reinterpret_cast<const uint8_t *>(data + offset + needle_length - 1)), last);
         const auto mask = vreinterpretq_u64_u8(vandq_u8(heads, tails));
         if (vgetq_lane_u64(mask, 0) || vgetq_lane_u64(mask, 1)) {
-            if (vgetq_lane_u64(mask, 0) == UINT64_MAX || vgetq_lane_u64(mask, 1) == UINT64_MAX) {
-                return find_scalar(data + offset, length - offset, needle, needle_length);
-            }
             // Scan a matching block in byte order on either endian variant.
             if (const char *match = find_scalar(data + offset, 16 + needle_length - 1, needle, needle_length)) {
                 return match;

@@ -1,6 +1,11 @@
 #include "test_coroutine.h"
 
 #include <array>
+#include <chrono>
+
+#ifdef SW_USE_IOURING
+#include "swoole_uring_socket.h"
+#endif
 
 #ifdef SW_USE_IOCP_SOCKET
 using PollTestSocket = swoole::coroutine::IocpSocket;
@@ -13,17 +18,62 @@ using swoole::coroutine::Channel;
 using swoole::test::coroutine;
 
 namespace {
-std::pair<std::shared_ptr<PollTestSocket>, std::shared_ptr<PollTestSocket>> poll_socket_pair() {
-    auto listener = std::make_shared<PollTestSocket>(SW_SOCK_TCP);
+template <class T = PollTestSocket>
+std::pair<std::shared_ptr<T>, std::shared_ptr<T>> poll_socket_pair() {
+    auto listener = std::make_shared<T>(SW_SOCK_TCP);
     EXPECT_TRUE(listener->bind("127.0.0.1", 0));
     EXPECT_TRUE(listener->listen());
     EXPECT_TRUE(listener->getsockname());
     auto accepted = std::make_shared<Channel>(1);
     Coroutine::create([listener, accepted](void *) { accepted->push(listener->accept(1)); });
-    auto client = std::make_shared<PollTestSocket>(SW_SOCK_TCP);
+    auto client = std::make_shared<T>(SW_SOCK_TCP);
     EXPECT_TRUE(client->connect("127.0.0.1", listener->get_port()));
-    auto peer = std::shared_ptr<PollTestSocket>(static_cast<PollTestSocket *>(accepted->pop(2)));
+    auto peer = std::shared_ptr<T>(static_cast<T *>(accepted->pop(2)));
     return {client, peer};
+}
+
+template <class T>
+void check_poll_timeout() {
+    coroutine::run([](void *) {
+        auto pair = poll_socket_pair<T>();
+        ASSERT_NE(pair.second, nullptr);
+        auto client = pair.first;
+        client->set_timeout(0.2, SW_TIMEOUT_READ);
+        client->set_timeout(0.001, SW_TIMEOUT_WRITE);
+
+        // The peer cannot send until poll yields. A zero-time probe would miss the byte.
+        Coroutine::create([peer = pair.second](void *) {
+            swoole::coroutine::System::sleep(0.01);
+            EXPECT_EQ(peer->send("x", 1), 1);
+        });
+        ASSERT_TRUE(client->poll(SW_EVENT_READ));
+        char byte;
+        ASSERT_EQ(client->recv(&byte, 1), 1);
+        EXPECT_EQ(byte, 'x');
+
+        using Clock = std::chrono::steady_clock;
+        client->set_timeout(0.04, SW_TIMEOUT_READ);
+        auto start = Clock::now();
+        EXPECT_FALSE(client->poll(SW_EVENT_READ, 0));
+        EXPECT_EQ(client->errCode, ETIMEDOUT);
+        EXPECT_GE(Clock::now() - start, std::chrono::milliseconds(30));
+
+        // Even a sub-millisecond timeout must suspend rather than probe.
+        for (double timeout : {0.0005, -0.001, 0.0}) {
+            auto done = std::make_shared<Channel>(1);
+            const auto cid = Coroutine::create([client, done, timeout](void *) {
+                EXPECT_FALSE(client->poll(SW_EVENT_READ, timeout));
+                EXPECT_EQ(client->errCode, timeout > 0 ? ETIMEDOUT : ECANCELED);
+                done->push(client.get());
+            });
+            EXPECT_EQ(client->get_bound_cid(SW_EVENT_READ), cid);
+            if (timeout <= 0) {
+                EXPECT_TRUE(client->cancel(SW_EVENT_READ));
+            }
+            ASSERT_EQ(done->pop(1), client.get());
+            EXPECT_FALSE(client->has_bound());
+        }
+    });
 }
 
 enum class InterruptPoll { COROUTINE_CANCEL, SOCKET_CANCEL, SOCKET_CLOSE };
@@ -68,6 +118,16 @@ void check_poll_interrupt(InterruptPoll operation) {
     });
 }
 }  // namespace
+
+TEST(socket_poll, timeout) {
+    check_poll_timeout<PollTestSocket>();
+}
+
+#ifdef SW_USE_IOURING
+TEST(uring_socket, poll_timeout) {
+    check_poll_timeout<swoole::coroutine::UringSocket>();
+}
+#endif
 
 TEST(socket_poll, coroutine_cancel) {
     check_poll_interrupt(InterruptPoll::COROUTINE_CANCEL);

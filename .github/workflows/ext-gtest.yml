@@ -3,6 +3,9 @@ name: ext-src gtest
 on:
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
   ubuntu:
     runs-on: ubuntu-24.04
@@ -11,6 +14,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Use every logical CPU the runner offers (never hard-code the job count).
       - name: Detect build concurrency

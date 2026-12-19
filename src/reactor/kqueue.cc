@@ -51,12 +51,6 @@ class ReactorKqueue : public ReactorImpl {
         return true;
     }
 
-    void del_once_socket(Socket *socket) {
-        if ((socket->events & SW_EVENT_ONCE) && !socket->removed) {
-            del(socket);
-        }
-    }
-
   public:
     ReactorKqueue(Reactor *reactor, int max_events);
     ~ReactorKqueue() override;
@@ -305,7 +299,6 @@ int ReactorKqueue::wait() {
                                            event.fd);
                         swoole_print_backtrace_on_error();
                     }
-                    del_once_socket(event.socket);
                 }
                 break;
             }

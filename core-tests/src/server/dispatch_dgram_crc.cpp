@@ -10,6 +10,7 @@ class DatagramKeyFactory : public BaseFactory {
   public:
     std::vector<uint32_t> keys;
     std::vector<std::string> packets;
+    bool reject = false;
 
     explicit DatagramKeyFactory(Server *server) : BaseFactory(server) {}
 
@@ -19,7 +20,7 @@ class DatagramKeyFactory : public BaseFactory {
         EXPECT_EQ(data->info.type, SW_SERVER_EVENT_RECV_DGRAM);
         EXPECT_EQ(data->info.len, sizeof(*packet) + packet->length);
         packets.emplace_back(packet->data, packet->length);
-        return true;
+        return !reject;
     }
 };
 
@@ -63,7 +64,7 @@ class DatagramReceiveTest : public testing::TestWithParam<swSocketType> {
         }
     }
 
-    void send_and_receive(const std::vector<std::string> &packets) {
+    void send_and_receive(const std::vector<std::string> &packets, int expected = SW_OK) {
         for (const auto &packet : packets) {
             ASSERT_EQ(peer->send(packet.data(), packet.length(), 0), static_cast<ssize_t>(packet.length()));
         }
@@ -72,7 +73,7 @@ class DatagramReceiveTest : public testing::TestWithParam<swSocketType> {
         errno = EIO;
         auto receive = reactor.get_handler(SW_FD_DGRAM_SERVER, SW_EVENT_READ);
         ASSERT_NE(receive, nullptr);
-        ASSERT_EQ(receive(&reactor, &event), SW_OK);
+        ASSERT_EQ(receive(&reactor, &event), expected);
     }
 
     Server server{Server::MODE_PROCESS};
@@ -89,6 +90,16 @@ class DatagramReceiveTest : public testing::TestWithParam<swSocketType> {
 class DatagramIpReceiveTest : public DatagramReceiveTest {};
 #endif
 }  // namespace
+
+TEST_P(DatagramReceiveTest, dispatch_failure_leaves_later_datagrams_for_the_next_read) {
+    factory.reject = true;
+    send_and_receive({"first", "second"}, SW_ERR);
+    ASSERT_EQ(factory.packets, std::vector<std::string>{"first"});
+
+    factory.reject = false;
+    send_and_receive({});
+    EXPECT_EQ(factory.packets, (std::vector<std::string>{"first", "second"}));
+}
 
 TEST_P(DatagramReceiveTest, empty_packets_are_dispatched_and_do_not_stop_draining) {
     EXPECT_FALSE(server.enable_empty_packet);

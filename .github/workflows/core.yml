@@ -2,9 +2,12 @@ name: Core Tests
 
 on:
   workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        description: 'Codecov upload token for the coverage step'
 
-env:
-  CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+permissions:
+  contents: read
 
 jobs:
   ubuntu:
@@ -39,6 +42,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2

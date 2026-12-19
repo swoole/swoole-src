@@ -38,7 +38,11 @@ std::shared_ptr<String> file_get_contents(const std::string &filename);
 bool file_put_contents(const std::string &filename, const char *content, size_t length);
 bool file_exists(const std::string &filename);
 
+#ifdef _WIN32
+typedef struct _stat64 FileStatus;
+#else
 typedef struct stat FileStatus;
+#endif
 
 class File {
     int fd_ = -1;
@@ -104,11 +108,11 @@ class File {
 #endif
     }
 
-    ssize_t pwrite(const void *_buf, size_t _n, off_t _offset) const {
+    ssize_t pwrite(const void *_buf, size_t _n, int64_t _offset) const {
         return ::sw_pwrite(fd_, _buf, _n, _offset);
     }
 
-    ssize_t pread(void *_buf, const size_t _n, off_t _offset) const {
+    ssize_t pread(void *_buf, const size_t _n, int64_t _offset) const {
         return ::sw_pread(fd_, _buf, _n, _offset);
     }
 
@@ -133,28 +137,20 @@ class File {
 #endif
     }
 
-    bool truncate(off_t length) const {
+    bool truncate(int64_t length) const {
 #ifdef _WIN32
-        return _chsize(fd_, length) == 0;
+        return _chsize_s(fd_, length) == 0;
 #else
         return ::ftruncate(fd_, length) == 0;
 #endif
     }
 
-    off_t set_offset(off_t offset) const {
-#ifdef _WIN32
-        return _lseeki64(fd_, offset, SEEK_SET);
-#else
-        return lseek(fd_, offset, SEEK_SET);
-#endif
+    int64_t set_offset(int64_t offset) const {
+        return ::sw_lseek(fd_, offset, SEEK_SET);
     }
 
-    off_t get_offset() const {
-#ifdef _WIN32
-        return _lseeki64(fd_, 0, SEEK_CUR);
-#else
-        return lseek(fd_, 0, SEEK_CUR);
-#endif
+    int64_t get_offset() const {
+        return ::sw_lseek(fd_, 0, SEEK_CUR);
     }
 
     bool lock(int operation) const {
@@ -213,11 +209,11 @@ class AsyncFile {
     }
 
     bool sync() const;
-    bool truncate(off_t length) const;
+    bool truncate(int64_t length) const;
     bool stat(FileStatus *statbuf) const;
 
-    off_t get_offset() const;
-    off_t set_offset(off_t offset) const;
+    int64_t get_offset() const;
+    int64_t set_offset(int64_t offset) const;
 
     bool ready() const {
         return fd != -1;

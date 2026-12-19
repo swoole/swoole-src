@@ -38,6 +38,11 @@
 #define SW_MALLOC_TRIM_INTERVAL 60
 #define SW_MALLOC_TRIM_PAD 0
 
+// Use the same backend for the core and extension. Set to 0 for std::unordered_map.
+#ifndef SW_USE_FLAT_HASH_MAP
+#define SW_USE_FLAT_HASH_MAP 1
+#endif
+
 #define SW_MAX_SOCKETS_DEFAULT 1024
 
 #define SW_SOCKET_BUFFER_SIZE 8388608
@@ -115,7 +120,12 @@
 
 #define SW_INPUT_BUFFER_SIZE (2 * 1024 * 1024)
 #define SW_BUFFER_MIN_SIZE 65536
+#define SW_RECV_BUFFER_POP_MIN_SIZE 32768
 #define SW_SEND_BUFFER_SIZE 65536
+// Merge stream writes up to half this size into chunks of at most this many bytes. Set to 0 to disable.
+#ifndef SW_SEND_BUFFER_MAX_RESERVE
+#define SW_SEND_BUFFER_MAX_RESERVE 8192
+#endif
 
 #define SW_BACKLOG 512
 
@@ -190,7 +200,7 @@
 #define SW_HTTP_UPLOAD_FILE "Swoole-Upload-File"
 #define SW_HTTP_CHUNK_EOF "0\r\n\r\n"
 #define SW_HTTP_DEFAULT_CONTENT_TYPE "text/html"
-#define SW_HTTP_MAX_APPEND_DATA 16384
+#define SW_HTTP_MAX_APPEND_DATA 32768
 #define SW_HTTP_COOKIE_MAX_SIZE 4096
 
 #define SW_HTTP_100_CONTINUE_PACKET "HTTP/1.1 100 Continue\r\n\r\n"

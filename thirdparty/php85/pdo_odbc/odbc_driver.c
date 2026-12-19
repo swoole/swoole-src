@@ -24,6 +24,11 @@
 #include "ext/pdo/php_pdo_driver.h"
 /* this file actually lives in main/ */
 #include "php_odbc_utils.h"
+#if PHP_VERSION_ID >= 80600
+#define sw_odbc_quoted_length php_odbc_connstr_get_quoted_length
+#else
+#define sw_odbc_quoted_length php_odbc_connstr_estimate_quote_length
+#endif
 #include "php_pdo_odbc.h"
 //#include "php_pdo_odbc_int.h"
 #include "zend_exceptions.h"
@@ -549,7 +554,7 @@ static int pdo_odbc_handle_factory(pdo_dbh_t *dbh, zval *driver_options) /* {{{ 
 			if (use_uid_arg) {
 				should_quote_uid = !php_odbc_connstr_is_quoted(dbh->username) && php_odbc_connstr_should_quote(dbh->username);
 				if (should_quote_uid) {
-					size_t estimated_length = php_odbc_connstr_estimate_quote_length(dbh->username);
+					size_t estimated_length = sw_odbc_quoted_length(dbh->username);
 					uid = emalloc(estimated_length);
 					php_odbc_connstr_quote(uid, dbh->username, estimated_length);
 				} else {
@@ -566,7 +571,7 @@ static int pdo_odbc_handle_factory(pdo_dbh_t *dbh, zval *driver_options) /* {{{ 
 			if (use_pwd_arg) {
 				should_quote_pwd = !php_odbc_connstr_is_quoted(dbh->password) && php_odbc_connstr_should_quote(dbh->password);
 				if (should_quote_pwd) {
-					size_t estimated_length = php_odbc_connstr_estimate_quote_length(dbh->password);
+					size_t estimated_length = sw_odbc_quoted_length(dbh->password);
 					pwd = emalloc(estimated_length);
 					php_odbc_connstr_quote(pwd, dbh->password, estimated_length);
 				} else {

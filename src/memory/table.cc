@@ -19,7 +19,9 @@
 #include "swoole_util.h"
 
 #include <limits>
+#include <mutex>
 #include <thread>
+#include <utility>
 
 namespace swoole {
 
@@ -308,37 +310,6 @@ void Table::destroy() {
     sw_mem_pool()->free(this);
 }
 
-namespace {
-class TableProcessIdCache {
-    static pid_t pid_;
-
-    static void refresh() {
-        pid_ = getpid();
-    }
-
-  public:
-    TableProcessIdCache() {
-        refresh();
-#ifndef _WIN32
-        // This also covers raw fork()/pcntl_fork(), not only Swoole's fork wrapper. The child
-        // has one surviving thread; the parent's read-only cache is unchanged, so no atomic is needed.
-        if (pthread_atfork(nullptr, nullptr, refresh) != 0) {
-            // Never retain a parent's PID if the child refresh hook could not be registered.
-            pid_ = 0;
-        }
-#endif
-    }
-
-    pid_t get() const {
-        return sw_unlikely(pid_ == 0) ? getpid() : pid_;
-    }
-};
-
-pid_t TableProcessIdCache::pid_ = 0;
-// Initialize once when the library is loaded, avoiding a function-local static guard on every row lock.
-const TableProcessIdCache table_process_id;
-}  // namespace
-
 static bool holder_is_foreign(pid_t pid) {
 #ifdef _WIN32
     return false;
@@ -353,7 +324,7 @@ static bool holder_is_foreign(pid_t pid) {
 
 void TableRow::lock() {
     sw_atomic_t *lock = &lock_;
-    const uint32_t pid = static_cast<uint32_t>(table_process_id.get());
+    const uint32_t pid = static_cast<uint32_t>(swoole_get_pid());
     uint32_t i, n;
     long t = 0;
 
@@ -411,41 +382,43 @@ void TableRow::lock() {
 }
 
 void Table::forward() const {
-    iterator->lock();
-    for (; iterator->absolute_index < size; iterator->absolute_index++) {
-        TableRow *row = get_by_index(iterator->absolute_index);
+    std::lock_guard<TableIterator> iterator_lock(*iterator);
+    // Only the first bucket can have a pending offset, even if it was emptied between calls.
+    uint32_t index = std::exchange(iterator->collision_index, 0);
+    for (; iterator->absolute_index < size; iterator->absolute_index++, index = 0) {
+        TableRow *root = get_by_index(iterator->absolute_index);
+        if (root == nullptr) {
+            continue;
+        }
+        std::lock_guard<TableRow> row_lock(*root);
+        if (!root->active) {
+            continue;
+        }
+        TableRow *row = root;
+        if (index > 0) {
+            // Deleting the last returned row shifts its successor into the same position.
+            for (uint32_t i = 1; row && i < index; i++) {
+                row = row->next;
+            }
+            const TableRow *last = iterator->current_;
+            if (row && sw_mem_equal(row->key, row->key_len, last->key, last->key_len)) {
+                row = row->next;
+            } else {
+                index--;
+            }
+        }
         if (row == nullptr) {
             continue;
         }
-        row->lock();
-        if (row->next == nullptr) {
-            iterator->absolute_index++;
-            memcpy(iterator->current_, row, iterator->row_memory_size_);
-            row->unlock();
-            iterator->unlock();
-            return;
+        memcpy(iterator->current_, row, iterator->row_memory_size_);
+        if (row->next) {
+            iterator->collision_index = index + 1;
         } else {
-            uint32_t i = 0;
-            TableRow *tmp_row = row;
-            for (;; i++) {
-                if (tmp_row == nullptr) {
-                    iterator->collision_index = 0;
-                    break;
-                }
-                if (i == iterator->collision_index) {
-                    iterator->collision_index++;
-                    memcpy(iterator->current_, tmp_row, iterator->row_memory_size_);
-                    row->unlock();
-                    iterator->unlock();
-                    return;
-                }
-                tmp_row = tmp_row->next;
-            }
+            iterator->absolute_index++;
         }
-        row->unlock();
+        return;
     }
     sw_memset_zero(iterator->current_, sizeof(TableRow));
-    iterator->unlock();
 }
 
 TableRow *Table::find_row(
@@ -545,6 +518,22 @@ TableRow *Table::get(const char *key, size_t keylen, TableRow **rowlock) const {
     return find_row(root, key, keylen, &previous);
 }
 
+TableRow *Table::append_conflict_row(TableRow *previous, const char *key, size_t keylen, uint32_t conflict_level) {
+    lock();
+    auto *row = static_cast<TableRow *>(pool->alloc(0));
+    unlock();
+    if (row == nullptr) {
+        return nullptr;
+    }
+    init_row(row, key, keylen);
+    previous->next = row;
+    conflict_count++;
+    if (conflict_level > conflict_max_level) {
+        conflict_max_level = conflict_level;
+    }
+    return row;
+}
+
 TableRow *Table::set(const char *key, size_t keylen, TableRow **rowlock, int *out_flags) {
     // The caller owns the returned bucket lock and must pass a non-null rowlock to release it.
     if (sw_unlikely(rowlock == nullptr)) {
@@ -569,16 +558,10 @@ TableRow *Table::set(const char *key, size_t keylen, TableRow **rowlock, int *ou
 
     if (row == nullptr) {
         if (root->active) {
-            conflict_count++;
-            if (conflict_level > conflict_max_level) {
-                conflict_max_level = conflict_level;
-            }
-            row = alloc_row();
+            row = append_conflict_row(previous, key, keylen, conflict_level);
             if (row == nullptr) {
                 return nullptr;
             }
-            init_row(row, key, keylen);
-            previous->next = row;
             if (conflict_level > 1) {
                 flags |= SW_TABLE_FLAG_CONFLICT;
             }
@@ -642,30 +625,22 @@ bool Table::add(const char *key, size_t keylen, const TableValues &values, bool 
     }
 
     TableRow *root = hash(key, keylen);
-    root->lock();
+    std::lock_guard<TableRow> row_lock(*root);
 
     TableRow *previous = nullptr;
     uint32_t conflict_level = 0;
     if (find_row(root, key, keylen, &previous, &conflict_level) != nullptr) {
-        root->unlock();
         return false;
     }
 
     TableRow *row = root;
     if (root->active) {
-        row = alloc_row();
+        row = append_conflict_row(previous, key, keylen, conflict_level);
         if (row == nullptr) {
             if (out_of_space) {
                 *out_of_space = true;
             }
-            root->unlock();
             return false;
-        }
-        init_row(row, key, keylen);
-        previous->next = row;
-        conflict_count++;
-        if (conflict_level > conflict_max_level) {
-            conflict_max_level = conflict_level;
         }
     } else {
         init_row(row, key, keylen);
@@ -674,67 +649,66 @@ bool Table::add(const char *key, size_t keylen, const TableValues &values, bool 
     clear_row(row);
     apply_values(row, values);
     sw_atomic_long_fetch_add(&(insert_count), 1);
-    root->unlock();
     return true;
 }
 
-bool Table::update(const char *key, size_t keylen, const TableValues &values) {
-    if (!is_valid_key_length(keylen)) {
-        return false;
-    }
-
-    TableRow *root = hash(key, keylen);
-    root->lock();
+// The root owns the entire collision chain. Keep it locked from lookup through
+// the comparison and mutation, even when the matching row is a conflict slice.
+class Table::LockedRow {
+    Table &table;
+    TableRow *const root;
+    std::lock_guard<TableRow> lock;
     TableRow *previous = nullptr;
-    TableRow *row = find_row(root, key, keylen, &previous);
-    if (row == nullptr) {
-        root->unlock();
-        return false;
+    TableRow *const row;
+
+    bool matches(const TableValues *expected) const {
+        return row && (!expected || match_values(row, *expected));
     }
 
-    apply_values(row, values);
-    sw_atomic_long_fetch_add(&(update_count), 1);
-    root->unlock();
-    return true;
+  public:
+    LockedRow(Table &table, const char *key, size_t keylen)
+        : table(table), root(table.hash(key, keylen)), lock(*root), row(table.find_row(root, key, keylen, &previous)) {}
+
+    bool update(const TableValues &values, const TableValues *expected = nullptr) {
+        if (!matches(expected)) {
+            return false;
+        }
+        apply_values(row, values);
+        sw_atomic_long_fetch_add(&table.update_count, 1);
+        return true;
+    }
+
+    bool erase(const TableValues *expected = nullptr) {
+        if (!matches(expected)) {
+            return false;
+        }
+        table.delete_row(root, row, previous);
+        return true;
+    }
+
+    bool copy_and_erase(const TableColumn *column, std::string &data) {
+        if (!row) {
+            return false;
+        }
+        if (!data.empty()) {
+            const char *source = row->data + (column == nullptr ? 0 : column->index);
+            memcpy(&data[0], source, data.size());
+        }
+        table.delete_row(root, row, previous);
+        return true;
+    }
+};
+
+bool Table::update(const char *key, size_t keylen, const TableValues &values) {
+    return is_valid_key_length(keylen) && LockedRow(*this, key, keylen).update(values);
 }
 
 bool Table::cmpset(const char *key, size_t keylen, const TableValues &expected, const TableValues &values) {
-    if (!is_valid_key_length(keylen)) {
-        return false;
-    }
-
-    TableRow *root = hash(key, keylen);
-    root->lock();
-    TableRow *previous = nullptr;
-    TableRow *row = find_row(root, key, keylen, &previous);
-    if (row == nullptr || !match_values(row, expected)) {
-        root->unlock();
-        return false;
-    }
-
-    apply_values(row, values);
-    sw_atomic_long_fetch_add(&(update_count), 1);
-    root->unlock();
-    return true;
+    return is_valid_key_length(keylen) && LockedRow(*this, key, keylen).update(values, &expected);
 }
 
 bool Table::cmpdel(const char *key, size_t keylen, const TableValues &expected) {
-    if (!is_valid_key_length(keylen)) {
-        return false;
-    }
-
-    TableRow *root = hash(key, keylen);
-    root->lock();
-    TableRow *previous = nullptr;
-    TableRow *row = find_row(root, key, keylen, &previous);
-    if (row == nullptr || !match_values(row, expected)) {
-        root->unlock();
-        return false;
-    }
-
-    delete_row(root, row, previous);
-    root->unlock();
-    return true;
+    return is_valid_key_length(keylen) && LockedRow(*this, key, keylen).erase(&expected);
 }
 
 bool Table::getdel(const char *key, size_t keylen, const TableColumn *column, std::string *data) {
@@ -742,45 +716,17 @@ bool Table::getdel(const char *key, size_t keylen, const TableColumn *column, st
         return false;
     }
 
-    const size_t snapshot_size = column == nullptr ? item_size : column->size;
-    data->resize(snapshot_size);
-
-    TableRow *root = hash(key, keylen);
-    root->lock();
-    TableRow *previous = nullptr;
-    TableRow *row = find_row(root, key, keylen, &previous);
-    if (row == nullptr) {
-        root->unlock();
+    // Allocate the snapshot before locking and clear a missed lookup after unlocking.
+    data->resize(column == nullptr ? item_size : column->size);
+    if (!LockedRow(*this, key, keylen).copy_and_erase(column, *data)) {
         data->clear();
         return false;
     }
-
-    if (snapshot_size != 0) {
-        const char *source = row->data + (column == nullptr ? 0 : column->index);
-        memcpy(&(*data)[0], source, snapshot_size);
-    }
-    delete_row(root, row, previous);
-    root->unlock();
     return true;
 }
 
 bool Table::del(const char *key, size_t keylen) {
-    if (!is_valid_key_length(keylen)) {
-        return false;
-    }
-
-    TableRow *root = hash(key, keylen);
-    root->lock();
-    TableRow *previous = nullptr;
-    TableRow *row = find_row(root, key, keylen, &previous);
-    if (row == nullptr) {
-        root->unlock();
-        return false;
-    }
-
-    delete_row(root, row, previous);
-    root->unlock();
-    return true;
+    return is_valid_key_length(keylen) && LockedRow(*this, key, keylen).erase();
 }
 
 TableColumn::TableColumn(const std::string &_name, Type _type, size_t _size) {

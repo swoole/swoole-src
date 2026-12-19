@@ -28,6 +28,7 @@
 #include "swoole_curl_interface.h"
 #endif
 
+#include <type_traits>
 #include <unordered_map>
 
 BEGIN_EXTERN_C()
@@ -223,11 +224,11 @@ static constexpr zend_function_entry swoole_runtime_methods[] = {
 static php_stream_wrapper ori_php_plain_files_wrapper;
 static php_stream_ops ori_php_stream_stdio_ops;
 
+// PHP 8.6 converts internal arginfo to zend_arg_info when registering a function.
+using HookArgInfo = std::remove_pointer<decltype(zend_internal_function::arg_info)>::type;
+
 struct PhpFunc;
-static void hook_func(const char *name,
-                      size_t l_name,
-                      zif_handler handler = nullptr,
-                      zend_internal_arg_info *arg_info = nullptr);
+static void hook_func(const char *name, size_t l_name, zif_handler handler = nullptr, HookArgInfo *arg_info = nullptr);
 static void unhook_func(const char *name, size_t l_name);
 static void init_php_func_cache(PhpFunc *rf, zend_string *fn_str);
 
@@ -249,7 +250,7 @@ static bool class_exists(const char *name) {
     return !!ce;
 }
 
-static zend_internal_arg_info *get_arginfo(const char *name, size_t l_name) {
+static HookArgInfo *get_arginfo(const char *name, size_t l_name) {
     auto *zf = zend::get_function(name, l_name);
     if (zf == nullptr) {
         return nullptr;
@@ -257,12 +258,13 @@ static zend_internal_arg_info *get_arginfo(const char *name, size_t l_name) {
     return zf->internal_function.arg_info;
 }
 
-static zend_internal_arg_info *copy_arginfo(const zend_internal_function *function, zend_internal_arg_info *_arg_info) {
+static HookArgInfo *copy_arginfo(const zend_internal_function *function, HookArgInfo *_arg_info) {
     uint32_t num_args = function->num_args + 1 + ((function->fn_flags & ZEND_ACC_VARIADIC) ? 1 : 0);
-    zend_internal_arg_info *arg_info = _arg_info - 1;
+    HookArgInfo *arg_info = _arg_info - 1;
 
-    auto new_arg_info = static_cast<zend_internal_arg_info *>(pemalloc(sizeof(zend_internal_arg_info) * num_args, 1));
-    memcpy(new_arg_info, arg_info, sizeof(zend_internal_arg_info) * num_args);
+    auto new_arg_info = static_cast<HookArgInfo *>(pemalloc(sizeof(HookArgInfo) * num_args, 1));
+    // The registered function owns the names and defaults for the lifetime of the hook.
+    memcpy(new_arg_info, arg_info, sizeof(HookArgInfo) * num_args);
 
     for (uint32_t i = 0; i < num_args; i++) {
         if (ZEND_TYPE_HAS_LIST(arg_info[i].type)) {
@@ -292,8 +294,8 @@ static zend_internal_arg_info *copy_arginfo(const zend_internal_function *functi
     return new_arg_info + 1;
 }
 
-static void free_arg_info(const zend_internal_function *function, zend_internal_arg_info *arg_info_copy) {
-    zend_internal_arg_info *arg_info = arg_info_copy - 1;
+static void free_arg_info(const zend_internal_function *function, HookArgInfo *arg_info_copy) {
+    HookArgInfo *arg_info = arg_info_copy - 1;
     uint32_t num_args = function->num_args + 1;
     if (function->fn_flags & ZEND_ACC_VARIADIC) {
         num_args++;
@@ -317,7 +319,7 @@ static int runtime_hook_flags = 0;
 static zend_array *hook_function_table = nullptr;
 static std::unordered_map<std::string, zend_class_entry *> child_class_entries;
 static zend::ConcurrencyHashMap<std::string, zif_handler> ori_func_handlers(nullptr);
-static zend::ConcurrencyHashMap<std::string, zend_internal_arg_info *> ori_func_arg_infos(nullptr);
+static zend::ConcurrencyHashMap<std::string, HookArgInfo *> ori_func_arg_infos(nullptr);
 
 SW_EXTERN_C_BEGIN
 #include "thirdparty/php/streams/plain_wrapper.c"
@@ -541,9 +543,9 @@ void php_swoole_runtime_minit(int module_number) {
 
 struct PhpFunc {
     zend_function *function;
-    zend_internal_arg_info *ori_arg_info;
+    HookArgInfo *ori_arg_info;
     zif_handler ori_handler;
-    zend_internal_arg_info *arg_info_copy;
+    HookArgInfo *arg_info_copy;
     uint32_t ori_fn_flags;
     zend::Callable *fci_cache;
     zval name;
@@ -551,30 +553,6 @@ struct PhpFunc {
 
 void php_swoole_runtime_rinit() {
     if (!sw_is_main_thread()) {
-#if PHP_VERSION_ID < 80300
-        // After creating a thread, the main thread will not modify the runtime hook,
-        // so this `hook_function_table` is read-only and safe for multi-threaded reading
-        zend_string *key = NULL;
-        void *ptr;
-        ZEND_HASH_REVERSE_FOREACH_STR_KEY_PTR(hook_function_table, key, ptr) {
-            PhpFunc *rf = (PhpFunc *) ptr;
-            // The PHP 8.3 and later removed `function_copy_ctor`. The `zend_internal_function` pointer in
-            // `EG(function_table)` and `CG(function_table)` are in shared memory across all threads, so updating the
-            // handler and arginfo once in the main thread takes effect for every thread. In PHP 8.2 and earlier, each
-            // thread called `function_copy_ctor` to copy the `zend_internal_function` memory. As a result,
-            // `EG(function_table)` and `CG(function_table)` were thread-local, and must set the `handler` and
-            // `arginfo` again in the thread `RINIT` function.
-            if (rf->function && rf->function->internal_function.handler != rf->ori_handler) {
-                auto zf = zend::get_function(key);
-                auto ifn = &rf->function->internal_function;
-                zf->internal_function.handler = ifn->handler;
-                if (ifn->arg_info != rf->ori_arg_info && ifn->arg_info) {
-                    zf->internal_function.arg_info = copy_arginfo(ifn, ifn->arg_info);
-                }
-            }
-        }
-        ZEND_HASH_FOREACH_END();
-#endif
         return;
     }
 
@@ -627,7 +605,7 @@ void php_swoole_runtime_rshutdown() {
             sw_callable_free(rf->fci_cache);
         }
         if (Z_TYPE(rf->name) == IS_STRING) {
-            zval_dtor(&rf->name);
+            zval_ptr_dtor_nogc(&rf->name);
         }
         if (rf->arg_info_copy) {
             free_arg_info(&rf->function->internal_function, rf->arg_info_copy);
@@ -789,11 +767,7 @@ static ssize_t socket_read(php_stream *stream, char *buf, size_t count) {
         return sock->get_socket()->recv_sync(buf, count, 0);
     }
 
-    if (abstract->can_wait_for_read()
-#if PHP_VERSION_ID >= 80300
-        && !stream->has_buffered_data
-#endif
-    ) {
+    if (abstract->can_wait_for_read() && !stream->has_buffered_data) {
         nr_bytes = sock->recv(buf, count);
     } else {
         nr_bytes = sock->recv_once(buf, count);
@@ -999,7 +973,7 @@ static inline int socket_accept(php_stream *stream, SocketImpl *sock, php_stream
 
     if ((nullptr != PHP_STREAM_CONTEXT(stream)) &&
         (tmpzval = php_stream_context_get_option(PHP_STREAM_CONTEXT(stream), "socket", "tcp_nodelay")) != nullptr &&
-        zval_is_true(tmpzval)) {
+        zend_is_true(tmpzval)) {
         tcp_nodelay = 1;
     }
 
@@ -1193,7 +1167,7 @@ static bool php_openssl_capture_peer_certs(php_stream *stream, SocketImpl *sslso
     ZVAL_STRINGL(&argv[0], peer_cert.c_str(), peer_cert.length());
     auto retval = zend::function::call("openssl_x509_read", 1, argv);
     php_stream_context_set_option(PHP_STREAM_CONTEXT(stream), "ssl", "peer_certificate", &retval.value);
-    zval_dtor(&argv[0]);
+    zval_ptr_dtor_nogc(&argv[0]);
 
     if (nullptr !=
             (val = php_stream_context_get_option(PHP_STREAM_CONTEXT(stream), "ssl", "capture_peer_cert_chain")) &&
@@ -1209,7 +1183,7 @@ static bool php_openssl_capture_peer_certs(php_stream *stream, SocketImpl *sslso
                 auto _retval = zend::function::call("openssl_x509_read", 1, _argv);
                 zval_add_ref(&_retval.value);
                 add_next_index_zval(&arr, &_retval.value);
-                zval_dtor(&_argv[0]);
+                zval_ptr_dtor_nogc(&_argv[0]);
             }
         } else {
             ZVAL_NULL(&arr);
@@ -1337,21 +1311,21 @@ static inline int socket_xport_api(php_stream *stream, SocketImpl *sock, php_str
 
 #ifdef IPV6_V6ONLY
             if ((tmpzval = php_stream_context_get_option(ctx, "socket", "ipv6_v6only")) != nullptr &&
-                zval_is_true(tmpzval)) {
+                zend_is_true(tmpzval)) {
                 sock->get_socket()->set_option(IPPROTO_IPV6, IPV6_V6ONLY, 1);
             }
 #endif
 
 #ifdef SO_REUSEPORT
             if ((tmpzval = php_stream_context_get_option(ctx, "socket", "so_reuseport")) != nullptr &&
-                zval_is_true(tmpzval)) {
+                zend_is_true(tmpzval)) {
                 sock->get_socket()->set_reuse_port();
             }
 #endif
 
 #ifdef SO_BROADCAST
             if ((tmpzval = php_stream_context_get_option(ctx, "socket", "so_broadcast")) != nullptr &&
-                zval_is_true(tmpzval)) {
+                zend_is_true(tmpzval)) {
                 sock->set_option(SOL_SOCKET, SO_BROADCAST, 1);
             }
 #endif
@@ -1545,7 +1519,7 @@ static bool socket_ssl_set_options(SocketImpl *sock, php_stream_context *context
     zval zalias;
     array_init(&zalias);
     ON_SCOPE_EXIT {
-        zval_dtor(&zalias);
+        zval_ptr_dtor_nogc(&zalias);
     };
 
     auto get_option = [options](const char *name) -> zval * {
@@ -1778,6 +1752,15 @@ void PHPCoroutine::enable_unsafe_function() {
 #endif
 }
 
+static bool register_socket_transport(const char *protocol) {
+#if PHP_VERSION_ID >= 80600
+    php_stream_xport_register(protocol, socket_create);
+    return true;
+#else
+    return php_stream_xport_register(protocol, socket_create) == SUCCESS;
+#endif
+}
+
 static void hook_stream_throw_exception(const char *type) {
     zend_throw_exception_ex(
         swoole_exception_ce, SW_ERROR_PHP_FATAL_ERROR, "failed to register `%s` stream transport factory", type);
@@ -1788,7 +1771,7 @@ static void hook_stream_factory(uint32_t *flags_ptr) {
 
     if (flags & PHPCoroutine::HOOK_TCP) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_TCP)) {
-            if (php_stream_xport_register("tcp", socket_create) != SUCCESS) {
+            if (!register_socket_transport("tcp")) {
                 flags ^= PHPCoroutine::HOOK_TCP;
                 hook_stream_throw_exception("tcp");
             }
@@ -1800,7 +1783,7 @@ static void hook_stream_factory(uint32_t *flags_ptr) {
     }
     if (flags & PHPCoroutine::HOOK_UDP) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_UDP)) {
-            if (php_stream_xport_register("udp", socket_create) != SUCCESS) {
+            if (!register_socket_transport("udp")) {
                 flags ^= PHPCoroutine::HOOK_UDP;
                 hook_stream_throw_exception("udp");
             }
@@ -1813,7 +1796,7 @@ static void hook_stream_factory(uint32_t *flags_ptr) {
 #ifndef _WIN32
     if (flags & PHPCoroutine::HOOK_UNIX) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_UNIX)) {
-            if (php_stream_xport_register("unix", socket_create) != SUCCESS) {
+            if (!register_socket_transport("unix")) {
                 flags ^= PHPCoroutine::HOOK_UNIX;
                 hook_stream_throw_exception("unix");
             }
@@ -1825,7 +1808,7 @@ static void hook_stream_factory(uint32_t *flags_ptr) {
     }
     if (flags & PHPCoroutine::HOOK_UDG) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_UDG)) {
-            if (php_stream_xport_register("udg", socket_create) != SUCCESS) {
+            if (!register_socket_transport("udg")) {
                 flags ^= PHPCoroutine::HOOK_UDG;
                 hook_stream_throw_exception("udg");
             }
@@ -1838,7 +1821,7 @@ static void hook_stream_factory(uint32_t *flags_ptr) {
 #endif
     if (flags & PHPCoroutine::HOOK_SSL) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_SSL)) {
-            if (php_stream_xport_register("ssl", socket_create) != SUCCESS) {
+            if (!register_socket_transport("ssl")) {
                 flags ^= PHPCoroutine::HOOK_SSL;
                 hook_stream_throw_exception("ssl");
             }
@@ -1854,7 +1837,7 @@ static void hook_stream_factory(uint32_t *flags_ptr) {
     }
     if (flags & PHPCoroutine::HOOK_TLS) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_TLS)) {
-            if (php_stream_xport_register("tls", socket_create) != SUCCESS) {
+            if (!register_socket_transport("tls")) {
                 flags ^= PHPCoroutine::HOOK_TLS;
                 hook_stream_throw_exception("tls");
             }
@@ -2608,7 +2591,7 @@ static PHP_FUNCTION(swoole_stream_select) {
     RETURN_LONG(retval);
 }
 
-static void hook_func(const char *name, size_t l_name, zif_handler handler, zend_internal_arg_info *arg_info) {
+static void hook_func(const char *name, size_t l_name, zif_handler handler, HookArgInfo *arg_info) {
     auto *rf = static_cast<PhpFunc *>(zend_hash_str_find_ptr(hook_function_table, name, l_name));
     bool use_php_func = false;
     /**
@@ -2846,15 +2829,8 @@ static PHP_FUNCTION(swoole_user_func_handler) {
         return;
     }
 
-    zend_fcall_info fci;
-    fci.size = sizeof(fci);
-    fci.object = nullptr;
-    fci.retval = return_value;
-    fci.param_count = ZEND_NUM_ARGS();
-    fci.params = ZEND_CALL_ARG(execute_data, 1);
-    fci.named_params = nullptr;
-    ZVAL_UNDEF(&fci.function_name);
-    zend_call_function(&fci, rf->fci_cache->ptr());
+    sw_zend_call_function_ex(
+        nullptr, rf->fci_cache->ptr(), ZEND_NUM_ARGS(), ZEND_CALL_ARG(execute_data, 1), return_value);
 }
 
 static void init_php_func_cache(PhpFunc *rf, zend_string *fn_str) {

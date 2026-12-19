@@ -33,7 +33,7 @@ namespace coroutine {
 
 struct Socket::CloseState {
     struct Waiter {
-        long cid;
+        CoroutineId cid;
         // Suppress a deferred notification if the caller has already left the wait.
         bool waiting = true;
         // Used by close waiters only: the owner's attempt has finished, successfully or otherwise.
@@ -47,7 +47,7 @@ struct Socket::CloseState {
     // Release callbacks can also suspend, but their waits belong to the callback itself.
     bool owner_waiting_for_io = false;
     bool socket_destroyed = false;
-    long owner_cid = -1;
+    CoroutineId owner_cid = -1;
     // I/O waiters may resume after the last read/write unbinds. Close waiters must additionally
     // wait for SSL cleanup, the release callback and the descriptor release performed by the owner.
     std::vector<std::shared_ptr<Waiter>> io_waiters;
@@ -240,14 +240,9 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
     }
 
     if (socket->has_kernel_nobufs()) {
-        if (sw_likely(event == SW_EVENT_READ)) {
-            read_co = co;
+        {
+            IoBinding binding(this, event == SW_EVENT_READ ? SW_EVENT_READ : SW_EVENT_WRITE, co);
             System::sleep(0.01);
-            clear_bound_co(SW_EVENT_READ);
-        } else {
-            write_co = co;
-            System::sleep(0.01);
-            clear_bound_co(SW_EVENT_WRITE);
         }
         return !is_closed();
     }
@@ -268,29 +263,25 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
         return false;
     }
     swoole_trace_log(SW_TRACE_SOCKET,
-                     "socket#%d blongs to cid#%ld is waiting for %s event",
+                     "socket#%d belongs to cid#%" PRId64 " is waiting for %s event",
                      sock_fd,
                      co->get_cid(),
                      get_wait_event_name(this, event));
 
     Coroutine::CancelFunc cancel_fn = [this, event](Coroutine *co) { return cancel(event); };
 
-    if (sw_likely(event == SW_EVENT_READ)) {
-        read_co = co;
-        read_co->yield(&cancel_fn);
-        clear_bound_co(SW_EVENT_READ);
-    } else if (event == SW_EVENT_WRITE) {
-        if (sw_unlikely(!zero_copy && _n > 0 && *_buf != get_write_buffer()->str)) {
-            write_buffer->clear();
-            write_buffer->append(static_cast<const char *>(*_buf), _n);
-            *_buf = write_buffer->str;
-        }
-        write_co = co;
-        write_co->yield(&cancel_fn);
-        clear_bound_co(SW_EVENT_WRITE);
-    } else {
+    if (sw_unlikely(event != SW_EVENT_READ && event != SW_EVENT_WRITE)) {
         assert(0);
         return false;
+    }
+    if (event == SW_EVENT_WRITE && sw_unlikely(!zero_copy && _n > 0 && *_buf != get_write_buffer()->str)) {
+        write_buffer->clear();
+        write_buffer->append(static_cast<const char *>(*_buf), _n);
+        *_buf = write_buffer->str;
+    }
+    {
+        IoBinding binding(this, event, co);
+        co->yield(&cancel_fn);
     }
     (event == SW_EVENT_READ ? read_want_event : write_want_event) = SW_EVENT_NULL;
     // The other coroutine may wait for the same event when we use SSL, keep it registered for that one.
@@ -307,7 +298,7 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
         }
     }
     swoole_trace_log(SW_TRACE_SOCKET,
-                     "socket#%d blongs to cid#%ld trigger %s event",
+                     "socket#%d belongs to cid#%" PRId64 " trigger %s event",
                      sock_fd,
                      co->get_cid(),
                      get_trigger_event_name(this, added_event));
@@ -731,12 +722,11 @@ bool Socket::connect(const std::string &_host, int _port, int flags) {
                 ssl_host_name = connect_host;
             }
         });
-        /* locked like wait_event */
-        read_co = write_co = Coroutine::get_current_safe();
+        // Restore the resolver state before unbinding can notify close waiters.
+        IoBinding binding(this, SW_EVENT_RDWR);
         resolve_state_ = ResolveState::WAITING;
         ON_SCOPE_EXIT {
             resolve_state_ = ResolveState::IDLE;
-            clear_bound_co(SW_EVENT_RDWR);
         };
         std::string addr = swoole_name_resolver_lookup(connect_host, ctx);
         // A custom resolver may return an address after cancellation. Never start a connection with it.
@@ -1479,7 +1469,7 @@ std::string Socket::ssl_get_peer_cert() {
     }
 }
 
-bool Socket::sendfile(const char *filename, off_t offset, size_t length) {
+bool Socket::sendfile(const char *filename, int64_t offset, size_t length) {
     if (sw_unlikely(!is_available(SW_EVENT_WRITE))) {
         return false;
     }
@@ -1676,7 +1666,8 @@ _get_length:
 }
 
 ssize_t Socket::recv_packet_with_eof_protocol() {
-    ssize_t retval, eof = -1;
+    size_t scan_offset = 0;
+    ssize_t retval;
     char *buf = nullptr;
     size_t l_buf = 0;
 
@@ -1699,12 +1690,8 @@ ssize_t Socket::recv_packet_with_eof_protocol() {
 
         read_buffer->length += retval;
 
-        if (read_buffer->length < protocol.package_eof_len) {
-            continue;
-        }
-
     _find_eof:
-        eof = protocol.find_eof_end(read_buffer->str, read_buffer->length);
+        const auto eof = detail::find_eof_incremental(protocol, *read_buffer, scan_offset);
         if (eof >= 0) {
             return (read_buffer->offset = eof);
         }

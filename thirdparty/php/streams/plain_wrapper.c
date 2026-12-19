@@ -48,6 +48,30 @@
 
 #include "swoole_file_hook.h"
 
+#if PHP_VERSION_ID >= 80600
+#define sw_stream_warn(path, flags, code, ...) php_stream_wrapper_warn(wrapper, context, flags, code, __VA_ARGS__)
+#define sw_stream_rename_warn(from, to, code, ...) php_stream_wrapper_warn(wrapper, context, options, code, __VA_ARGS__)
+#ifdef PHP_WIN32
+#include "win32/winutil.h"
+static void sw_win32_stream_warn(php_stream_wrapper *wrapper,
+                                 php_stream_context *context,
+                                 int options,
+                                 zend_enum_StreamErrorCode code,
+                                 DWORD error) {
+    char *msg = php_win32_error_to_msg(error);
+    php_stream_wrapper_error(wrapper, context, NULL, options, E_WARNING, true, code, "%s (code: %lu)", msg, error);
+    php_win32_error_msg_free(msg);
+}
+#define sw_win32_warn(from, to, code, error) sw_win32_stream_warn(wrapper, context, options, PHP_STREAM_EC(code), error)
+#endif
+#else
+#define sw_stream_warn(path, flags, code, ...) php_error_docref1(NULL, path, E_WARNING, __VA_ARGS__)
+#define sw_stream_rename_warn(from, to, code, ...) php_error_docref2(NULL, from, to, E_WARNING, __VA_ARGS__)
+#ifdef PHP_WIN32
+#define sw_win32_warn(from, to, code, error) php_win32_docref2_from_error(error, from, to)
+#endif
+#endif
+
 #define sw_php_stream_fopen_from_fd_rel(fd, mode, persistent_id, zero_position)                                         \
     _sw_php_stream_fopen_from_fd((fd), (mode), (persistent_id), (zero_position) STREAMS_REL_CC)
 
@@ -1051,7 +1075,7 @@ static php_stream *php_plain_files_dir_opener(php_stream_wrapper *wrapper,
 
 #ifdef PHP_WIN32
     if (!dir) {
-        php_win32_docref2_from_error(GetLastError(), path, path);
+        sw_win32_warn(path, path, OpenFailed, GetLastError());
     }
 
     if (dir && dir->finished) {
@@ -1080,7 +1104,12 @@ static php_stream *_sw_php_stream_fopen(const char *filename,
     char *persistent_id = NULL;
 
     if (FAILURE == sw_php_stream_parse_fopen_modes(mode, &open_flags)) {
+#if PHP_VERSION_ID >= 80600
+        php_stream_wrapper_log_warn(
+            &php_plain_files_wrapper, NULL, options, InvalidMode, "`%s' is not a valid mode for fopen", mode);
+#else
         php_stream_wrapper_log_error(&php_plain_files_wrapper, options, "`%s' is not a valid mode for fopen", mode);
+#endif
         return NULL;
     }
 
@@ -1249,7 +1278,7 @@ static int php_plain_files_unlink(php_stream_wrapper *wrapper,
     ret = unlink(url);
     if (ret == -1) {
         if (options & REPORT_ERRORS) {
-            php_error_docref1(NULL, url, E_WARNING, "%s", strerror(errno));
+            sw_stream_warn(url, options, UnlinkFailed, "%s", strerror(errno));
         }
         return 0;
     }
@@ -1270,11 +1299,11 @@ static int php_plain_files_rename(
 
 #ifdef PHP_WIN32
     if (!php_win32_check_trailing_space(url_from, (int) strlen(url_from))) {
-        php_win32_docref2_from_error(ERROR_INVALID_NAME, url_from, url_to);
+        sw_win32_warn(url_from, url_to, InvalidPath, ERROR_INVALID_NAME);
         return 0;
     }
     if (!php_win32_check_trailing_space(url_to, (int) strlen(url_to))) {
-        php_win32_docref2_from_error(ERROR_INVALID_NAME, url_from, url_to);
+        sw_win32_warn(url_from, url_to, InvalidPath, ERROR_INVALID_NAME);
         return 0;
     }
 #endif
@@ -1315,7 +1344,7 @@ static int php_plain_files_rename(
                      * access to the file in the meantime.
                      */
                     if (chown(url_to, sb.st_uid, sb.st_gid)) {
-                        php_error_docref2(NULL, url_from, url_to, E_WARNING, "%s", strerror(errno));
+                        sw_stream_rename_warn(url_from, url_to, ChownFailed, "%s", strerror(errno));
                         if (errno != EPERM) {
                             success = 0;
                         }
@@ -1323,7 +1352,7 @@ static int php_plain_files_rename(
 
                     if (success) {
                         if (chmod(url_to, sb.st_mode)) {
-                            php_error_docref2(NULL, url_from, url_to, E_WARNING, "%s", strerror(errno));
+                            sw_stream_rename_warn(url_from, url_to, ChmodFailed, "%s", strerror(errno));
                             if (errno != EPERM) {
                                 success = 0;
                             }
@@ -1334,10 +1363,10 @@ static int php_plain_files_rename(
                         unlink(url_from);
                     }
                 } else {
-                    php_error_docref2(NULL, url_from, url_to, E_WARNING, "%s", strerror(errno));
+                    sw_stream_rename_warn(url_from, url_to, RenameFailed, "%s", strerror(errno));
                 }
             } else {
-                php_error_docref2(NULL, url_from, url_to, E_WARNING, "%s", strerror(errno));
+                sw_stream_rename_warn(url_from, url_to, RenameFailed, "%s", strerror(errno));
             }
 #if !defined(ZTS) && !defined(TSRM_WIN32)
             umask(oldmask);
@@ -1348,9 +1377,9 @@ static int php_plain_files_rename(
 #endif
 
 #ifdef PHP_WIN32
-        php_win32_docref2_from_error(GetLastError(), url_from, url_to);
+        sw_win32_warn(url_from, url_to, RenameFailed, GetLastError());
 #else
-        php_error_docref2(NULL, url_from, url_to, E_WARNING, "%s", strerror(errno));
+        sw_stream_rename_warn(url_from, url_to, RenameFailed, "%s", strerror(errno));
 #endif
         return 0;
     }
@@ -1466,13 +1495,13 @@ static int php_plain_files_rmdir(php_stream_wrapper *wrapper,
 
 #ifdef PHP_WIN32
     if (!php_win32_check_trailing_space(url, (int) strlen(url))) {
-        php_error_docref1(NULL, url, E_WARNING, "%s", strerror(ENOENT));
+        sw_stream_warn(url, options, NotFound, "%s", strerror(ENOENT));
         return 0;
     }
 #endif
 
     if (rmdir(url) < 0) {
-        php_error_docref1(NULL, url, E_WARNING, "%s", strerror(errno));
+        sw_stream_warn(url, options, RmdirFailed, "%s", strerror(errno));
         return 0;
     }
 
@@ -1494,7 +1523,7 @@ static int php_plain_files_metadata(
 
 #ifdef PHP_WIN32
     if (!php_win32_check_trailing_space(url, strlen(url))) {
-        php_error_docref1(NULL, url, E_WARNING, "%s", strerror(ENOENT));
+        sw_stream_warn(url, REPORT_ERRORS, NotFound, "%s", strerror(ENOENT));
         return 0;
     }
 #endif
@@ -1513,7 +1542,8 @@ static int php_plain_files_metadata(
         if (access(url, F_OK) != 0) {
             int file = open(url, O_CREAT | O_WRONLY | O_TRUNC, 0666);
             if (file == -1) {
-                php_error_docref1(NULL, url, E_WARNING, "Unable to create file %s because %s", url, strerror(errno));
+                sw_stream_warn(
+                    url, REPORT_ERRORS, PermissionDenied, "Unable to create file %s because %s", url, strerror(errno));
                 return 0;
             }
             close(file);
@@ -1526,7 +1556,7 @@ static int php_plain_files_metadata(
     case PHP_STREAM_META_OWNER:
         if (option == PHP_STREAM_META_OWNER_NAME) {
             if (php_get_uid_by_name((char *) value, &uid) != SUCCESS) {
-                php_error_docref1(NULL, url, E_WARNING, "Unable to find uid for %s", (char *) value);
+                sw_stream_warn(url, REPORT_ERRORS, MetaFailed, "Unable to find uid for %s", (char *) value);
                 return 0;
             }
         } else {
@@ -1538,7 +1568,7 @@ static int php_plain_files_metadata(
     case PHP_STREAM_META_GROUP_NAME:
         if (option == PHP_STREAM_META_GROUP_NAME) {
             if (php_get_gid_by_name((char *) value, &gid) != SUCCESS) {
-                php_error_docref1(NULL, url, E_WARNING, "Unable to find gid for %s", (char *) value);
+                sw_stream_warn(url, REPORT_ERRORS, MetaFailed, "Unable to find gid for %s", (char *) value);
                 return 0;
             }
         } else {
@@ -1556,7 +1586,7 @@ static int php_plain_files_metadata(
         return 0;
     }
     if (ret == -1) {
-        php_error_docref1(NULL, url, E_WARNING, "Operation failed: %s", strerror(errno));
+        sw_stream_warn(url, REPORT_ERRORS, MetaFailed, "Operation failed: %s", strerror(errno));
         return 0;
     }
     php_clear_stat_cache(0, NULL, 0);

@@ -547,7 +547,7 @@ CURLcode Multi::exec(Handle *handle) {
 
         if (!selector.timer_callback && selector.active_sockets.empty() && wait_event()) {
             co = check_bound_co();
-            CURL_IOCP_DEBUG("exec yield cid=%ld running=%d sockets=%zu timer=%p",
+            CURL_IOCP_DEBUG("exec yield cid=%" PRId64 " running=%d sockets=%zu timer=%p",
                             co ? co->get_cid() : -1,
                             running_handles_,
                             sockets.size(),

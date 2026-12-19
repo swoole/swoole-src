@@ -34,11 +34,9 @@ BEGIN_EXTERN_C()
 #define pgsqlCopyToArray_internal swoole_pgsql_copy_to_array
 #define pgsqlCopyToFile_internal swoole_pgsql_copy_to_file
 
-#if PHP_VERSION_ID < 80300
-#include "thirdparty/php82/pdo_pgsql/php_pdo_pgsql_int.h"
-#elif PHP_VERSION_ID >= 80300 && PHP_VERSION_ID < 80400
+#if PHP_VERSION_ID < 80400
 #include "thirdparty/php83/pdo_pgsql/php_pdo_pgsql_int.h"
-#elif PHP_VERSION_ID >= 80400 && PHP_VERSION_ID < 80500
+#elif PHP_VERSION_ID < 80500
 #include "thirdparty/php84/pdo_pgsql/php_pdo_pgsql_int.h"
 #else
 #include "thirdparty/php85/pdo_pgsql/php_pdo_pgsql_int.h"

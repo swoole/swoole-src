@@ -63,7 +63,7 @@ define co_list
     while $running
         set $co = swoole_coroutine_iterator_each()
         if $co
-            printf "coroutine %ld ", $co->cid
+            printf "coroutine %lld ", $co->cid
             if $co->state == 0
                 printlnc $GREEN "SW_CORO_INIT"
             end
@@ -88,16 +88,16 @@ define co_bt
     end
     ____sw_executor_globals
     if $argc > 0
-        set $cid = (int) $arg0
+        set $cid = (long long) $arg0
     else
         if 'swoole::Coroutine::current'
-            set $cid = (int) 'swoole::Coroutine::current'->cid
+            set $cid = 'swoole::Coroutine::current'->cid
         else
             set $cid = -1
         end
     end
 
-    printf "coroutine cid: [%d]\n", $cid
+    printf "coroutine cid: [%lld]\n", $cid
     if $argc > 0
         __co_bt $cid
     else
@@ -110,7 +110,7 @@ document co_bt
 end
 
 define __co_bt
-    set $cid = (int)$arg0
+    set $cid = (long long) $arg0
     set $co = swoole_coroutine_get($cid)
     if $co
         set $task = ('swoole::PHPContext' *) $co->get_task()
@@ -118,7 +118,7 @@ define __co_bt
             sw_dump_bt $task->execute_data
         end
     else
-        printf "coroutines %d not found\n", $cid
+        printf "coroutines %lld not found\n", $cid
     end
 end
 

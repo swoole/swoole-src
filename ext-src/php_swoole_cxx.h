@@ -28,6 +28,7 @@
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 
 namespace swoole {
@@ -45,7 +46,7 @@ static inline bool get_setting(const HashTable *settings, const char *key, zval 
     }
     zval *resolved = value;
     ZVAL_DEREF(resolved);
-    return !ZVAL_IS_NULL(resolved);
+    return !Z_ISNULL_P(resolved);
 }
 
 }  // namespace swoole
@@ -1077,7 +1078,7 @@ static inline zval *object_call(const zval *obj, zend_string *name, zval *retval
 // @ownership BORROW  `val` must point at zend_string::val of a live zend_string; returns the
 // owning string without touching its refcount.
 static inline zend_string *fetch_zend_string_by_val(void *val) {
-    return (zend_string *) ((char *) val - XtOffsetOf(zend_string, val));
+    return (zend_string *) ((char *) val - offsetof(zend_string, val));
 }
 
 // @ownership ADOPT  `addr` must come from a zend_string buffer with room for length + 1 bytes.
@@ -1926,7 +1927,7 @@ static inline zend::Callable *sw_callable_create_for_setting(zval *zfn) {
 // @ownership OWNED  NULL/null input returns NULL silently when allow_null, otherwise throws
 // "<fname> must be of type callable, null given". A non-callable value always throws.
 static inline zend::Callable *sw_callable_create_ex(zval *zfn, const char *fname, bool allow_null = true) {
-    if (zfn == nullptr || ZVAL_IS_NULL(zfn)) {
+    if (zfn == nullptr || Z_ISNULL_P(zfn)) {
         if (!allow_null) {
             zend_throw_exception_ex(
                 swoole_exception_ce, SW_ERROR_INVALID_PARAMS, "%s must be of type callable, null given", fname);

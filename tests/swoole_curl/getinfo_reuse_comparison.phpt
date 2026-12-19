@@ -108,7 +108,7 @@ run_curl_hook_comparison(function ($mode) {
             || curl_getinfo($ch, CURLINFO_PRIMARY_PORT) !== $server->port) {
             throw new RuntimeException('Connection statistics affected the configured port');
         }
-        curl_close($ch);
+        unset($ch);
     } finally {
         $server->shutdown();
     }

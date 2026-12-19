@@ -16,11 +16,12 @@
 
 #pragma once
 
+#include "swoole_hash_map_impl.h"
 #include "swoole_string.h"
 #include "swoole_socket.h"
 #include "swoole_protocol.h"
 
-#include <unordered_map>
+#include <memory>
 
 namespace swoole {
 /**
@@ -92,7 +93,7 @@ class MessageBus {
      * The entry is created by the first chunk(is_begin()) and erased by pop() after
      * the packet has been processed.
      */
-    std::unordered_map<uint64_t, std::shared_ptr<String>> packet_pool_;
+    HashMapImpl<uint64_t, std::shared_ptr<String>> packet_pool_;
     /**
      * Socket object per pipe fd, see init_pipe_socket()/get_pipe_socket().
      */
@@ -130,13 +131,11 @@ class MessageBus {
      *         (abnormal pipeline data), the caller must discard the data.
      */
     String *get_packet_buffer();
-    /**
-     * Handle one received chunk of the current packet.
-     * @param recv_chunk_count number of the chunks received in the current event loop round
-     * @return SW_READY: the last chunk has been received, SW_CONTINUE: keep reading,
-     *         SW_WAIT: the consecutive chunk limit is reached, return to the event loop
-     */
-    ReturnCode prepare_packet(uint16_t &recv_chunk_count, String *packet_buffer);
+    enum class ReadMode { PEEK_HEADER, BUFFERED };
+
+    template <ReadMode mode>
+    ssize_t read_packet(network::Socket *sock);
+    ssize_t read_peeked_chunk(network::Socket *sock, String *packet_buffer);
 
   public:
     /**

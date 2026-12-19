@@ -1,5 +1,19 @@
 # Swoole Changelog
 
+## 6.4.0 (unreleased)
+
+### PHP compatibility
+
+- Add support for PHP 8.6 and raise the minimum PHP version to 8.3. Applications on PHP 8.2 can continue to use Swoole 6.3.
+
+### Coroutine context
+
+- `Swoole\Coroutine::getContext()` now creates contexts with `ArrayObject::ARRAY_AS_PROPS` (#6581). Property and array access share keys, so assigning `$ctx->foo` also updates `$ctx['foo']`. These entries now participate in iteration and counting, and stored objects may be destroyed in a different order. Call `$ctx->setFlags(0)` before use to restore the previous flags for that coroutine.
+
+### Coroutine DNS
+
+- Set `Swoole\Coroutine::set(['dns_edns' => false])` to send plain DNS queries to resolvers that mishandle EDNS (#6577). Set it to `true` to request EDNS explicitly. Omitting the option preserves the c-ares default. This setting applies to new c-ares queries from `gethostbyname()` and `dnsLookup()` and leaves the built-in resolver and DNS cache unchanged.
+
 ## 6.3.1 (unreleased)
 
 ### Bug fixes

@@ -16,6 +16,9 @@
 
 #include "swoole_file.h"
 #include "swoole_coroutine_api.h"
+#ifdef _WIN32
+#include "swoole_coroutine.h"
+#endif
 
 namespace swoole {
 AsyncFile::AsyncFile(const std::string &path, int flags, int mode) {
@@ -58,19 +61,27 @@ bool AsyncFile::sync() const {
     return swoole_coroutine_fsync(fd) == 0;
 }
 
-bool AsyncFile::truncate(off_t length) const {
+bool AsyncFile::truncate(int64_t length) const {
     return swoole_coroutine_ftruncate(fd, length) == 0;
 }
 
 bool AsyncFile::stat(FileStatus *statbuf) const {
+#ifdef _WIN32
+    if (!swoole_coroutine_is_in()) {
+        return sw_fstat(fd, statbuf) == 0;
+    }
+    int result = -1;
+    return coroutine::async([&]() { result = sw_fstat(fd, statbuf); }) && result == 0;
+#else
     return swoole_coroutine_fstat(fd, statbuf) == 0;
+#endif
 }
 
-off_t AsyncFile::get_offset() const {
+int64_t AsyncFile::get_offset() const {
     return swoole_coroutine_lseek(fd, 0, SEEK_CUR);
 }
 
-off_t AsyncFile::set_offset(off_t offset) const {
+int64_t AsyncFile::set_offset(int64_t offset) const {
     return swoole_coroutine_lseek(fd, offset, SEEK_SET);
 }
 }  // namespace swoole

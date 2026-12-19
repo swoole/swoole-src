@@ -27,17 +27,27 @@ HttpHeaderError scalar_error(const char *data, size_t length) {
 }
 }  // namespace
 
-TEST(simd, missing_cpu_capabilities_select_scalar_fallback) {
+TEST(simd, websocket_mask_dispatch_at_vector_boundaries) {
     using swoole::simd::detail::MaskBackend;
+    using swoole::simd::detail::websocket_mask_min_128;
+    using swoole::simd::detail::websocket_mask_min_256;
     using swoole::simd::detail::websocket_select_mask_backend;
-    for (const size_t length : {size_t(0), size_t(127), size_t(128), size_t(255), size_t(256), size_t(65536)}) {
+    for (const size_t length : {size_t(0),
+                                websocket_mask_min_128 - 1,
+                                websocket_mask_min_128,
+                                websocket_mask_min_128 + 1,
+                                websocket_mask_min_256 - 1,
+                                websocket_mask_min_256,
+                                websocket_mask_min_256 + 1,
+                                size_t(65536)}) {
+        SCOPED_TRACE(length);
+        const auto baseline = length < websocket_mask_min_128 ? MaskBackend::Scalar : MaskBackend::Vector128;
         EXPECT_EQ(websocket_select_mask_backend(length, {false, false}), MaskBackend::Scalar);
+        EXPECT_EQ(websocket_select_mask_backend(length, {true, false}), baseline);
+        EXPECT_EQ(websocket_select_mask_backend(length, {true, true}),
+                  length < websocket_mask_min_256 ? baseline : MaskBackend::Vector256);
     }
-    EXPECT_EQ(websocket_select_mask_backend(127, {true, true}), MaskBackend::Scalar);
-    EXPECT_EQ(websocket_select_mask_backend(128, {true, false}), MaskBackend::Vector128);
-    EXPECT_EQ(websocket_select_mask_backend(256, {true, false}), MaskBackend::Vector128);
-    EXPECT_EQ(websocket_select_mask_backend(256, {true, true}), MaskBackend::Vector256);
-    EXPECT_EQ(websocket_select_mask_backend(128, {false, true}), MaskBackend::Scalar);
+    EXPECT_EQ(websocket_select_mask_backend(websocket_mask_min_128, {false, true}), MaskBackend::Scalar);
 }
 
 TEST(simd, request_target_scan_preserves_first_delimiter_and_binary_bytes) {
@@ -79,6 +89,27 @@ TEST(simd, scans_match_scalar_for_binary_and_dense_input) {
     }
 }
 
+TEST(simd, header_end_preserves_first_match_across_dense_scan_handoff) {
+    for (size_t length : {63, 64, 65, 96}) {
+        // A gap of seven bytes before the fourth LF triggers the vector scan, eight resets the count.
+        for (size_t gap : {1, 7, 8}) {
+            std::string prefix = "xxx\nx\nx\n";
+            prefix.append(gap - 1, 'x');
+            prefix += "\r\n";
+            // Overlap the fourth LF, then cover every vector alignment and truncated tail.
+            for (size_t pos = prefix.size() - 2; pos <= length; pos++) {
+                std::string data = prefix;
+                data.resize(pos, 'x');
+                data += "\r\n\r\n\r\n";
+                data.resize(length, 'x');
+                ASSERT_EQ(swoole::simd::http_find_header_end(data.data(), length),
+                          swoole::simd::detail::http_find_header_end_scalar(data.data(), length))
+                    << "length=" << length << ", gap=" << gap << ", pos=" << pos;
+            }
+        }
+    }
+}
+
 TEST(simd, header_error_preserves_first_invalid_byte) {
     for (size_t length = 1; length <= 80; length++) {
         for (size_t nul = 0; nul < length; nul++) {
@@ -117,6 +148,20 @@ TEST(simd, substring_search_preserves_binary_and_first_match_semantics) {
         data.replace(offset, 4, "\r\n\r\n");
         data.replace(offset + 4, 4, "\r\n\r\n");
         EXPECT_EQ(swoole::simd::string_find(data.data(), data.size(), "\r\n\r\n", 4), data.data() + offset);
+    }
+}
+
+TEST(simd, substring_search_continues_after_dense_false_candidates) {
+    // Every position in the first block matches both ends of "aba".
+    std::string data(96, 'x');
+    data.replace(0, 18, 18, 'a');
+    EXPECT_EQ(swoole::simd::string_find(data.data(), data.size(), "aba", 3), nullptr);
+
+    for (size_t offset : {8, 15, 16, 31, 32, 89}) {
+        auto input = data;
+        input.replace(offset, 5, "ababa");
+        EXPECT_EQ(swoole::simd::string_find(input.data(), input.size(), "aba", 3), input.data() + offset);
+        EXPECT_EQ(swoole_strnpos(input.data(), input.size(), "aba", 3), static_cast<ssize_t>(offset));
     }
 }
 

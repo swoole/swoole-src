@@ -28,6 +28,7 @@ namespace swoole {
 namespace websocket {
 void apply_setting(WebSocketSettings &settings, zend_array *vht, bool in_server);
 void recv_frame(const WebSocketFrameSettings &settings,
+                bool compression_negotiated,
                 std::unique_ptr<String> &frame_buffer,
                 SocketImpl *sock,
                 zval *return_value,
@@ -41,6 +42,7 @@ ssize_t send_frame(const WebSocketFrameSettings &settings,
 void construct_frame(zval *zframe, zend_long opcode, zval *zpayload, uint8_t flags);
 
 #ifdef SW_HAVE_ZLIB
+bool has_permessage_deflate(const char *value, size_t length);
 bool message_compress(String *buffer, const char *data, size_t length, int level);
 bool message_uncompress(String *buffer, const char *in, size_t in_len, size_t max_length = 0);
 #endif

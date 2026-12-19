@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.10)
 project(libswoole)
 
 enable_language(ASM)
-set(SWOOLE_VERSION 6.3.2-dev)
+set(SWOOLE_VERSION 6.4.0-dev)
 
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -161,6 +161,19 @@ else ()
     set(PHP_CONFIG "php-config")
 endif()
 
+execute_process(COMMAND ${PHP_CONFIG} --vernum OUTPUT_VARIABLE PHP_VERSION_ID
+                OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE PHP_CONFIG_RESULT)
+if (NOT PHP_CONFIG_RESULT EQUAL 0 OR NOT PHP_VERSION_ID MATCHES "^80[3-6][0-9][0-9]$")
+    message(FATAL_ERROR "Swoole 6.4 requires PHP 8.3 through 8.6 (check ${PHP_CONFIG})")
+endif()
+if (PHP_VERSION_ID LESS 80400)
+    set(PHP_PDO_DIR thirdparty/php83)
+elseif (PHP_VERSION_ID LESS 80500)
+    set(PHP_PDO_DIR thirdparty/php84)
+else()
+    set(PHP_PDO_DIR thirdparty/php85)
+endif()
+
 execute_process(COMMAND ${PHP_CONFIG} --includes OUTPUT_VARIABLE PHP_INCLUDES OUTPUT_STRIP_TRAILING_WHITESPACE  RESULT_VARIABLE PHP_CONFIG_RESULT)
 if (NOT PHP_CONFIG_RESULT EQUAL 0)
     message(FATAL_ERROR "Failed to execute php-config: ${PHP_CONFIG_RESULT}")
@@ -227,17 +240,12 @@ set(ext_src_list  ${ext_cxx_files}
         thirdparty/php/sockets/sockaddr_conv.cc
         thirdparty/php/standard/proc_open.cc
         thirdparty/php/standard/var_decoder.cc
-        thirdparty/php84/pdo_odbc/odbc_driver.c
-        thirdparty/php84/pdo_odbc/odbc_stmt.c
-        thirdparty/php84/pdo_pgsql/pgsql_driver.c
-        thirdparty/php84/pdo_pgsql/pgsql_statement.c
-        thirdparty/php84/pdo_pgsql/pgsql_sql_parser.c
+        ${PHP_PDO_DIR}/pdo_odbc/odbc_driver.c
+        ${PHP_PDO_DIR}/pdo_odbc/odbc_stmt.c
+        ${PHP_PDO_DIR}/pdo_pgsql/pgsql_driver.c
+        ${PHP_PDO_DIR}/pdo_pgsql/pgsql_statement.c
         thirdparty/pdo_sqlite/sqlite_driver.c
         thirdparty/pdo_sqlite/sqlite_statement.c
-        thirdparty/pdo_sqlite/sqlite_sql_parser.c
-        thirdparty/php84/pdo_firebird/firebird_driver.c
-        thirdparty/php84/pdo_firebird/firebird_statement.c
-        thirdparty/php84/pdo_firebird/pdo_firebird_utils.cpp
         thirdparty/php/ssh2/ssh2.cc
         thirdparty/php/ssh2/ssh2_fopen_wrappers.cc
         thirdparty/php/ssh2/ssh2_sftp.cc
@@ -251,6 +259,20 @@ set(ext_src_list  ${ext_cxx_files}
         thirdparty/nghttp2/nghttp2_hd_huffman.c
         thirdparty/nghttp2/nghttp2_hd_huffman_data.c
     )
+if (PHP_VERSION_ID GREATER_EQUAL 80400)
+    list(APPEND ext_src_list
+        ${PHP_PDO_DIR}/pdo_pgsql/pgsql_sql_parser.c
+        thirdparty/pdo_sqlite/sqlite_sql_parser.c)
+endif()
+if (PHP_VERSION_ID GREATER_EQUAL 80500)
+    set(PHP_FIREBIRD_DIR thirdparty/php85/pdo_firebird)
+else()
+    set(PHP_FIREBIRD_DIR thirdparty/php84/pdo_firebird)
+endif()
+list(APPEND ext_src_list
+    ${PHP_FIREBIRD_DIR}/firebird_driver.c
+    ${PHP_FIREBIRD_DIR}/firebird_statement.c
+    ${PHP_FIREBIRD_DIR}/pdo_firebird_utils.cpp)
 add_library(ext-swoole SHARED ${ext_src_list})
 set_target_properties(ext-swoole PROPERTIES PREFIX "")
 set_target_properties(ext-swoole PROPERTIES OUTPUT_NAME "swoole")
