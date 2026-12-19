@@ -1,5 +1,11 @@
 # Swoole Changelog
 
+## 6.4.0 (unreleased)
+
+### Coroutine DNS
+
+- Set `Swoole\Coroutine::set(['dns_edns' => false])` to send plain DNS queries to resolvers that mishandle EDNS (#6577). Set it to `true` to request EDNS explicitly. Omitting the option preserves the c-ares default. This setting applies to new c-ares queries from `gethostbyname()` and `dnsLookup()` and leaves the built-in resolver and DNS cache unchanged.
+
 ## 6.3.1 (unreleased)
 
 ### Bug fixes

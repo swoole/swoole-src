@@ -14,7 +14,7 @@
   +----------------------------------------------------------------------+
  */
 
-/* $Id: c06bb36c1b2ef67124f1b1d5dfd1d573165540a5 */
+/* $Id: b8558ee4d76295903f069751cd7f63ef03224b78 */
 
 #ifndef SWOOLE_LIBRARY_H
 #define SWOOLE_LIBRARY_H
@@ -288,6 +288,9 @@ static const char* swoole_library_source_core_constant =
     "    public const OPTION_DISPLAY_ERRORS = 'display_errors';\n"
     "\n"
     "    public const OPTION_DNS_SERVER = 'dns_server';\n"
+    "\n"
+    "    /** Override the c-ares EDNS default for new DNS queries (Swoole 6.4+). */\n"
+    "    public const OPTION_DNS_EDNS = 'dns_edns';\n"
     "\n"
     "    /**\n"
     "     * Socket DNS timeout in seconds.\n"
@@ -9783,6 +9786,7 @@ static const char* swoole_library_source_core_server_helper =
     "        Constant::OPTION_LOG_ROTATION                 => true,\n"
     "        Constant::OPTION_DISPLAY_ERRORS               => true,\n"
     "        Constant::OPTION_DNS_SERVER                   => true,\n"
+    "        Constant::OPTION_DNS_EDNS                     => true,\n"
     "        Constant::OPTION_SOCKET_DNS_TIMEOUT           => true,\n"
     "        Constant::OPTION_SOCKET_CONNECT_TIMEOUT       => true,\n"
     "        Constant::OPTION_SOCKET_WRITE_TIMEOUT         => true,\n"

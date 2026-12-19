@@ -481,6 +481,9 @@ void php_swoole_set_global_option(HashTable *vht) try {
     if (swoole::get_setting(vht, "dns_server", ztmp)) {
         swoole_set_dns_server(zend::setting::get_string(ztmp).to_std_string());
     }
+    if (swoole::get_setting(vht, "dns_edns", ztmp)) {
+        SwooleG.dns_edns = zval_is_true(ztmp) ? swoole::DnsEdns::Enabled : swoole::DnsEdns::Disabled;
+    }
     // [Socket]
     // ======================================================================
     auto timeout_format = [](zval *v) -> double {

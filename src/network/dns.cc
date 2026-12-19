@@ -774,8 +774,15 @@ std::vector<std::string> CaresQuery::resolve(const char *domain, int family, dou
         const int events = (readable ? SW_EVENT_READ : 0) | (writable ? SW_EVENT_WRITE : 0);
         static_cast<CaresQuery *>(arg)->update_socket(fd, events);
     };
-    const int flags = ARES_OPT_TIMEOUTMS | ARES_OPT_TRIES | ARES_OPT_SOCK_STATE_CB | ARES_OPT_LOOKUPS;
-    const int status = ares_init_options(&channel, &options, flags);
+    int optmask = ARES_OPT_TIMEOUTMS | ARES_OPT_TRIES | ARES_OPT_SOCK_STATE_CB | ARES_OPT_LOOKUPS;
+#ifdef ARES_FLAG_EDNS
+    // Passing ARES_OPT_FLAGS overrides the c-ares default, which changed in 1.22.
+    if (SwooleG.dns_edns != DnsEdns::Default) {
+        optmask |= ARES_OPT_FLAGS;
+        options.flags = SwooleG.dns_edns == DnsEdns::Enabled ? ARES_FLAG_EDNS : 0;
+    }
+#endif
+    const int status = ares_init_options(&channel, &options, optmask);
     if (status != ARES_SUCCESS) {
         swoole_warning("ares_init_options() failed, Error: %s[%d]", ares_strerror(status), status);
         return {};

@@ -797,6 +797,8 @@ struct ThreadGlobal {
     std::list<NameResolver> name_resolvers;
 };
 
+enum class DnsEdns : uint8_t { Default, Disabled, Enabled };
+
 struct DnsServer {
     std::string host;
     int port;
@@ -853,6 +855,7 @@ struct Global {
     DnsServer dns_server;
     double dns_cache_refresh_time;
     int dns_tries;
+    DnsEdns dns_edns;
     std::string dns_resolvconf_path;
     std::string dns_hosts_path;
     //-----------------------[AIO]----------------------------
