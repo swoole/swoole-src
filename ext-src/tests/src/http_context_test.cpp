@@ -277,6 +277,20 @@ int negotiate(ContextGuard &g, const char *accept) {
 }
 }  // namespace
 
+TEST(HttpContextCompression, RepeatedFieldsRetainEarlierWeightsAndExclusions) {
+    ContextGuard g;
+    EXPECT_EQ(negotiate(g, "gzip"), HTTP_COMPRESS_GZIP);
+    g.ctx->set_compression_method(ZEND_STRL("deflate;q=0.1"), true);
+    EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_GZIP);
+    EXPECT_EQ(negotiate(g, "gzip;q=0, br;q=0, zstd;q=0"), HTTP_COMPRESS_NONE);
+    g.ctx->set_compression_method(ZEND_STRL("*;q=1"), true);
+    EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_DEFLATE);
+    EXPECT_EQ(negotiate(g, "identity"), HTTP_COMPRESS_NONE);
+    g.ctx->set_compression_method(ZEND_STRL("deflate"), true);
+    EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_NONE);
+    EXPECT_EQ(negotiate(g, "deflate, gzip"), HTTP_COMPRESS_GZIP);
+}
+
 TEST(HttpContextCompression, ConfiguredLevelIsNotNarrowed) {
     EXPECT_EQ(php_swoole_http_normalize_compression_level(ZEND_LONG_MIN), 0);
     EXPECT_EQ(php_swoole_http_normalize_compression_level(0), 0);

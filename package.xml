@@ -2082,6 +2082,7 @@
             <file role="test" name="tests/swoole_http2_server/cancel_request_on_stream_reset.phpt" />
             <file role="test" name="tests/swoole_http2_server/cancel_request_on_stream_reset_uncaught.phpt" />
             <file role="test" name="tests/swoole_http2_server/compression.phpt" />
+            <file role="test" name="tests/swoole_http2_server/compression_repeated_headers.phpt" />
             <file role="test" name="tests/swoole_http2_server/compression_types.phpt" />
             <file role="test" name="tests/swoole_http2_server/content_length.phpt" />
             <file role="test" name="tests/swoole_http2_server/data_frame_send_limit.phpt" />

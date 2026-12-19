@@ -5,6 +5,7 @@
 ### Bug fixes
 
 - Prevent HTTP compression levels from wrapping to negative values or changing during compression. Levels above each codec's maximum still use its maximum, and gzip and deflate still map level 0 to 1 (#6551).
+- Combine repeated HTTP/1.1 and HTTP/2 `Accept-Encoding` fields so later fields preserve earlier quality values and explicit exclusions (#6461).
 
 ## 6.3.1 (unreleased)
 

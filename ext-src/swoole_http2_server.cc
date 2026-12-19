@@ -2349,7 +2349,7 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
         }
 #ifdef SW_HAVE_COMPRESSION
         else if (ctx->enable_compression && SW_STREQ((char *) nv.name, nv.namelen, "accept-encoding")) {
-            ctx->set_compression_method((char *) nv.value, nv.valuelen);
+            ctx->set_compression_method((char *) nv.value, nv.valuelen, /* append */ true);
         }
 #endif
         swoole_http_request_add_header(zheader,

@@ -637,7 +637,7 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
     }
 #ifdef SW_HAVE_COMPRESSION
     else if (key == known_strings.AcceptEncoding && ctx->enable_compression) {
-        ctx->set_compression_method(at, length);
+        ctx->set_compression_method(at, length, /* append */ true);
     }
 #endif
 _add_header:
@@ -1090,25 +1090,27 @@ static int http_compression_quality(const char *value, size_t length) {
     return quality;
 }
 
-void HttpContext::set_compression_method(const char *accept_encoding, size_t length) {
+void HttpContext::set_compression_method(const char *accept_encoding, size_t length, bool append) {
+    // RFC 9110 section 5.2: repeated Accept-Encoding lines form one comma-separated list.
+    if (!append) {
+        encoding_quality = {};
+    }
     struct Coding {
         const char *name;
         int method;
-        int quality;
+        int16_t &quality;
     } codings[] = {
 #ifdef SW_HAVE_BROTLI
-        {"br", HTTP_COMPRESS_BR, -1},
+        {"br", HTTP_COMPRESS_BR, encoding_quality.br},
 #endif
 #ifdef SW_HAVE_ZLIB
-        {"gzip", HTTP_COMPRESS_GZIP, -1},
-        {"deflate", HTTP_COMPRESS_DEFLATE, -1},
+        {"gzip", HTTP_COMPRESS_GZIP, encoding_quality.gzip},
+        {"deflate", HTTP_COMPRESS_DEFLATE, encoding_quality.deflate},
 #endif
 #ifdef SW_HAVE_ZSTD
-        {"zstd", HTTP_COMPRESS_ZSTD, -1},
+        {"zstd", HTTP_COMPRESS_ZSTD, encoding_quality.zstd},
 #endif
     };
-    int wildcard = 0;
-    int identity = 0;
     const char *end = accept_encoding + length;
     for (const char *item = accept_encoding; item < end;) {
         const char *comma = static_cast<const char *>(memchr(item, ',', end - item));
@@ -1135,9 +1137,9 @@ void HttpContext::set_compression_method(const char *accept_encoding, size_t len
                           : 0;
         }
         if (SW_STRCASEEQ(item, name_end - item, "*")) {
-            wildcard = quality;
+            encoding_quality.wildcard = quality;
         } else if (SW_STRCASEEQ(item, name_end - item, "identity")) {
-            identity = quality;
+            encoding_quality.identity = quality;
         } else {
             for (auto &coding : codings) {
                 if (swoole_strcaseeq(item, name_end - item, coding.name, strlen(coding.name))) {
@@ -1150,11 +1152,11 @@ void HttpContext::set_compression_method(const char *accept_encoding, size_t len
     }
 
     // Explicit exclusions override '*'. Preserve the existing server preference for equal weights.
-    int best_quality = identity;
+    int best_quality = encoding_quality.identity;
     accept_compression = 0;
     compression_method = HTTP_COMPRESS_NONE;
     for (const auto &coding : codings) {
-        const int quality = coding.quality >= 0 ? coding.quality : wildcard;
+        const int quality = coding.quality >= 0 ? coding.quality : encoding_quality.wildcard;
         if (quality > best_quality) {
             best_quality = quality;
             accept_compression = 1;
