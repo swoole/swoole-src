@@ -923,7 +923,12 @@ bool ServerObject::on_before_start() {
         serv->reload_async = true;
     }
 
+    if (serv->task_worker_num > 0) {
+        property->task_callbacks.reserve(SW_CORE_MAP_INIT_SIZE);
+        property->task_coroutine_map.reserve(SW_CORE_MAP_INIT_SIZE);
+    }
     if (serv->send_yield) {
+        property->send_coroutine_map.reserve(SW_CORE_MAP_INIT_SIZE);
         if (serv->onClose == nullptr && serv->is_support_unsafe_events()) {
             serv->onClose = php_swoole_server_onClose;
         }

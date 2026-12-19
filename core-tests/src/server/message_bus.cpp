@@ -98,7 +98,7 @@ TEST(message_bus, chunk_budget_preserves_partial_packet) {
 }
 
 TEST(message_bus, interleaved_chunks_survive_packet_pool_growth) {
-    constexpr uint64_t count = 257;
+    constexpr uint64_t count = 2049;
     for (bool buffered : {false, true}) {
         SCOPED_TRACE(buffered);
         UnixSocket pipe(false, SOCK_DGRAM);

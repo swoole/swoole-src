@@ -44,6 +44,7 @@ void MessageBus::alloc_buffer() {
     if (buffer_ != nullptr) {
         return;
     }
+    packet_pool_.reserve(SW_CORE_MAP_INIT_SIZE);
     // The buffer is only used internally, it does not depend on the allocator set by set_allocator().
     // The allocator is used for the strings in packet_pool_, which may be moved to PHP.
     buffer_ = reinterpret_cast<PipeBuffer *>(new char[buffer_size_]);

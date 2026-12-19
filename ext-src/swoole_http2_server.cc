@@ -44,7 +44,8 @@ using HttpContext = swoole::http::Context;
 using Http2Stream = Http2::Stream;
 using Http2Session = Http2::Session;
 
-static SW_THREAD_LOCAL swoole::HashMapImpl<SessionId, std::shared_ptr<Http2Session>> http2_sessions;
+static SW_THREAD_LOCAL swoole::HashMapImpl<SessionId, std::shared_ptr<Http2Session>> http2_sessions{
+    SW_CORE_MAP_INIT_SIZE};
 
 static bool http2_server_respond(HttpContext *ctx, const String *body, const Http2::WriteOperation &operation);
 static bool http2_server_send_range_file(HttpContext *ctx,

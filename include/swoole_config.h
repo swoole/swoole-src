@@ -43,6 +43,11 @@
 #define SW_USE_FLAT_HASH_MAP 1
 #endif
 
+// Initial entries for shared runtime indexes, independent of the map backend.
+#ifndef SW_CORE_MAP_INIT_SIZE
+#define SW_CORE_MAP_INIT_SIZE 1024
+#endif
+
 #define SW_MAX_SOCKETS_DEFAULT 1024
 
 #define SW_SOCKET_BUFFER_SIZE 8388608

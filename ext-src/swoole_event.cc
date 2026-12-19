@@ -438,6 +438,7 @@ php_socket *php_swoole_convert_to_socket(swSocketFd sock) {
 static void event_init_user_handlers() {
     auto *reactor = sw_reactor();
     if (sw_unlikely(!reactor->isset_handler(SW_FD_USER, SW_EVENT_READ))) {
+        event_socket_map.reserve(SW_CORE_MAP_INIT_SIZE);
         reactor->set_handler(SW_FD_USER, SW_EVENT_READ, event_readable_callback);
         reactor->set_handler(SW_FD_USER, SW_EVENT_WRITE, event_writable_callback);
         reactor->set_handler(SW_FD_USER, SW_EVENT_ERROR, event_error_callback);

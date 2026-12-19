@@ -120,7 +120,7 @@ void ReactorImpl::after_removal_failure(const Socket *_socket) const {
     }
 }
 
-Reactor::Reactor(int max_event, Type _type) {
+Reactor::Reactor(int max_event, Type _type) : sockets_(SW_CORE_MAP_INIT_SIZE) {
     if (_type == TYPE_AUTO) {
 #ifdef _WIN32
         type_ = TYPE_IOCP;

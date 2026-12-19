@@ -60,7 +60,7 @@ using swoole::Iocp;
 #define SW_USE_ASYNC 1
 #endif
 
-static std::unordered_map<swSocketFd, std::shared_ptr<SocketImpl>> socket_map;
+static std::unordered_map<swSocketFd, std::shared_ptr<SocketImpl>> socket_map{SW_CORE_MAP_INIT_SIZE};
 static std::mutex socket_map_lock;
 
 #if defined(__APPLE__) || defined(__MACH__)

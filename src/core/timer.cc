@@ -32,8 +32,8 @@ TimerDestructor Timer::set_user_destructor(TimerDestructor destructor) {
     return previous;
 }
 
-Timer::Timer(bool manually_trigger) {
-    heap_.reserve(16);
+Timer::Timer(bool manually_trigger) : map(SW_CORE_MAP_INIT_SIZE) {
+    heap_.reserve(SW_CORE_MAP_INIT_SIZE);
     _current_id = -1;
     next_msec_ = -1;
     _next_id = 1;
