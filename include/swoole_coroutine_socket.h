@@ -280,6 +280,12 @@ class Socket {
         reactor->set_handler(SW_FD_CO_SOCKET, SW_EVENT_ERROR, error_event_callback);
     }
 
+    // A resumed coroutine may hand its fd to another watcher before the readiness callback returns.
+    static bool release_idle_event(network::Socket *sock) {
+        return sock->fd_type == SW_FD_CO_SOCKET && sock->object && !static_cast<Socket *>(sock->object)->has_bound() &&
+               swoole_event_del(sock) == SW_OK;
+    }
+
     SocketType get_type() const {
         return type;
     }
@@ -427,11 +433,13 @@ class Socket {
     }
 
     swSocketFd move_fd() {
+        detach_events();
         sock_fd = SW_BAD_SOCKET;
         return socket->move_fd();
     }
 
     network::Socket *move_socket() {
+        detach_events();
         network::Socket *_socket = socket;
         socket = nullptr;
         return _socket;
@@ -518,7 +526,7 @@ class Socket {
     Coroutine *write_co = nullptr;
 
     // A TLS read may need the socket to become writable, and a TLS write may need it to become readable.
-    // These record the event each bound coroutine really waits for, SW_EVENT_NULL means the usual one.
+    // The actual readiness event, or SW_EVENT_NULL when not waiting for the reactor.
     EventType read_want_event = SW_EVENT_NULL;
     EventType write_want_event = SW_EVENT_NULL;
 
@@ -602,6 +610,17 @@ class Socket {
         protocol.package_length_offset = 0;
         protocol.package_body_offset = 0;
         protocol.package_max_length = SW_INPUT_BUFFER_SIZE;
+    }
+
+    void detach_events() {
+        if (socket && !socket->removed && swoole_event_is_available() &&
+            sw_reactor()->get_socket(socket->fd) == socket) {
+            swoole_event_del(socket);
+        }
+    }
+
+    bool waiting_for(EventType event) const {
+        return read_want_event == event || write_want_event == event;
     }
 
     bool add_event(EventType event);

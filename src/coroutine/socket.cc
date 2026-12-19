@@ -132,43 +132,55 @@ void Socket::timer_callback(Timer *timer, TimerNode *tnode) {
 
 int Socket::readable_event_callback(Reactor *reactor, Event *event) {
     auto *socket = static_cast<Socket *>(event->socket->object);
-    socket->set_err(0);
     // A writer blocked by a TLS read waits for this event as well as the reader.
     if (sw_unlikely(socket->write_co && socket->write_want_event == SW_EVENT_READ)) {
+        socket->set_err(0);
+        socket->write_want_event = SW_EVENT_NULL;
         socket->write_co->resume();
         // The writer may have closed and freed the socket.
         if (event->socket->removed) {
             return SW_OK;
         }
     }
-    if (sw_likely(socket->read_co && socket->read_want_event == SW_EVENT_NULL)) {
+    if (sw_likely(socket->read_co && socket->read_want_event == SW_EVENT_READ)) {
+        socket->set_err(0);
         if (socket->recv_barrier && (*socket->recv_barrier)() && !event->socket->event_hup) {
             return SW_OK;
         }
+        socket->read_want_event = SW_EVENT_NULL;
         socket->read_co->resume();
     }
 
+    if (!event->socket->removed && (event->socket->events & SW_EVENT_READ) && !socket->waiting_for(SW_EVENT_READ)) {
+        return reactor->remove_read_event(event->socket);
+    }
     return SW_OK;
 }
 
 int Socket::writable_event_callback(Reactor *reactor, Event *event) {
     auto *socket = static_cast<Socket *>(event->socket->object);
-    socket->set_err(0);
     // A reader blocked by a TLS write waits for this event as well as the writer.
     if (sw_unlikely(socket->read_co && socket->read_want_event == SW_EVENT_WRITE)) {
+        socket->set_err(0);
+        socket->read_want_event = SW_EVENT_NULL;
         socket->read_co->resume();
         // The reader may have closed and freed the socket.
         if (event->socket->removed) {
             return SW_OK;
         }
     }
-    if (sw_likely(socket->write_co && socket->write_want_event == SW_EVENT_NULL)) {
+    if (sw_likely(socket->write_co && socket->write_want_event == SW_EVENT_WRITE)) {
+        socket->set_err(0);
         if (socket->send_barrier && (*socket->send_barrier)() && !event->socket->event_hup) {
             return SW_OK;
         }
+        socket->write_want_event = SW_EVENT_NULL;
         socket->write_co->resume();
     }
 
+    if (!event->socket->removed && (event->socket->events & SW_EVENT_WRITE) && !socket->waiting_for(SW_EVENT_WRITE)) {
+        return reactor->remove_write_event(event->socket);
+    }
     return SW_OK;
 }
 
@@ -188,7 +200,7 @@ int Socket::error_event_callback(Reactor *reactor, Event *event) {
 
 bool Socket::add_event(const EventType event) {
     bool ret = true;
-    if (sw_likely(!(socket->events & event))) {
+    if (!(socket->events & event)) {
         if (socket->removed) {
             ret = swoole_event_add(socket, event) == SW_OK;
         } else {
@@ -258,7 +270,6 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
         } else {
             return false;
         }
-        (event == SW_EVENT_READ ? read_want_event : write_want_event) = added_event;
     } else if (sw_unlikely(!add_event(event))) {
         return false;
     }
@@ -279,22 +290,23 @@ bool Socket::wait_event(const EventType event, const void **_buf, size_t _n) {
         write_buffer->append(static_cast<const char *>(*_buf), _n);
         *_buf = write_buffer->str;
     }
+    auto &wanted = event == SW_EVENT_READ ? read_want_event : write_want_event;
+    wanted = added_event;
     {
         IoBinding binding(this, event, co);
         co->yield(&cancel_fn);
     }
-    (event == SW_EVENT_READ ? read_want_event : write_want_event) = SW_EVENT_NULL;
-    // The other coroutine may wait for the same event when we use SSL, keep it registered for that one.
-    const bool still_needed =
-        event == SW_EVENT_READ
-            ? (write_co && (write_want_event == SW_EVENT_NULL ? SW_EVENT_WRITE : write_want_event) == added_event)
-            : (read_co && (read_want_event == SW_EVENT_NULL ? SW_EVENT_READ : read_want_event) == added_event);
-    if (sw_likely(!still_needed)) {
-        Reactor *reactor = SwooleTG.reactor;
-        if (sw_likely(added_event == SW_EVENT_READ)) {
-            reactor->remove_read_event(socket);
-        } else {
-            reactor->remove_write_event(socket);
+    // A readiness callback clears wanted before resume() and removes the event only if
+    // neither coroutine waits for it again. Timeout, cancellation and errors clean up here.
+    if (sw_unlikely(wanted != SW_EVENT_NULL)) {
+        wanted = SW_EVENT_NULL;
+        if (!waiting_for(added_event)) {
+            Reactor *reactor = SwooleTG.reactor;
+            if (sw_likely(added_event == SW_EVENT_READ)) {
+                reactor->remove_read_event(socket);
+            } else {
+                reactor->remove_write_event(socket);
+            }
         }
     }
     swoole_trace_log(SW_TRACE_SOCKET,
@@ -1961,12 +1973,13 @@ bool Socket::close_impl(const std::function<void(Socket *)> &before_release) {
  * 3. called close() and it returns false, but it will not be accessed anywhere else
  */
 Socket::~Socket() {
+    detach_events();
     if (close_state_) {
         close_state_->socket_destroyed = true;
     }
 #ifdef SW_DEBUG
     if (SwooleG.running) {
-        SW_ASSERT(!has_bound() && socket->removed);
+        SW_ASSERT(!has_bound() && (!socket || socket->removed));
     }
 #endif
     if (dtor_ != nullptr) {
@@ -1983,9 +1996,6 @@ Socket::~Socket() {
     }
     // A hooked fclose() may only cancel pending I/O; release its fd when the last operation returns.
     if (has_close_wait()) {
-        if (swoole_event_is_available() && !socket->removed) {
-            swoole_event_del(socket);
-        }
         socket->close_fd();
     }
     socket->free();

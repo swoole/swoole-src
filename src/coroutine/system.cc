@@ -641,7 +641,8 @@ int System::wait_event(swSocketFd fd, int events, double timeout) {
     }
 
     // The reactor allows one registration per fd. Refuse here rather than failing inside epoll_ctl() with a warning.
-    if (sw_reactor() && sw_reactor()->exists(fd)) {
+    auto *registered = sw_reactor() ? sw_reactor()->get_socket(fd) : nullptr;
+    if (registered && !Socket::release_idle_event(registered)) {
         return wait_event_fail(EBUSY);
     }
 
