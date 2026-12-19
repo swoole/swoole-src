@@ -222,6 +222,27 @@ TEST(table, column_index_uses_stable_names_and_exact_lengths) {
     EXPECT_EQ(table->get_column("id2", 2), table->get_column("id"));
 }
 
+TEST(table, column_index_preserves_registered_key_after_name_assignment) {
+    auto *table = Table::make(64, 0.2);
+    ASSERT_NE(table, nullptr);
+    ON_SCOPE_EXIT {
+        table->destroy();
+    };
+    const std::string key(64, 'a');
+    ASSERT_TRUE(table->add_column(key, TableColumn::TYPE_INT, 0));
+    auto *column = table->get_column(key);
+    ASSERT_NE(column, nullptr);
+    column->name.assign(1024, 'b');
+    for (int i = 0; i < 128; ++i) {
+        ASSERT_TRUE(table->add_column(std::to_string(i), TableColumn::TYPE_INT, 0));
+    }
+    EXPECT_EQ(table->get_column(key), column);
+    EXPECT_EQ(table->get_column(column->name), nullptr);
+    *column = TableColumn("id", TableColumn::TYPE_INT, 0);
+    EXPECT_EQ(table->get_column(key), column);
+    EXPECT_EQ(table->get_column("id"), nullptr);
+}
+
 TEST(table, conditional_writes) {
     table_t table(128);
     auto ptr = table.ptr();

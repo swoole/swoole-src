@@ -22,6 +22,7 @@
 #include "swoole_string.h"
 
 #include <csignal>
+#include <memory>
 #include <vector>
 
 // #define SW_TABLE_DEBUG   0
@@ -116,7 +117,7 @@ struct TableColumn {
 
     Type type;
     uint32_t size;
-    const std::string name;
+    std::string name;
     size_t index;
 
     TableColumn(const std::string &_name, Type _type, size_t _size);
@@ -125,13 +126,14 @@ struct TableColumn {
 };
 
 class Table {
+    struct IndexedColumn;
     struct ColumnHash {
         size_t operator()(String::Part key) const noexcept;
     };
     struct ColumnEqual {
         bool operator()(String::Part lhs, String::Part rhs) const noexcept;
     };
-    using ColumnMap = HashMapImpl<String::Part, TableColumn *, ColumnHash, ColumnEqual>;
+    using ColumnMap = HashMapImpl<String::Part, std::unique_ptr<IndexedColumn>, ColumnHash, ColumnEqual>;
 
     ColumnMap *column_map;
     Mutex *mutex;

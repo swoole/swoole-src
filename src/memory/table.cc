@@ -25,6 +25,13 @@
 
 namespace swoole {
 
+// The registered key must survive both index growth and changes to the public TableColumn::name.
+struct Table::IndexedColumn : TableColumn {
+    const std::string key;
+
+    IndexedColumn(const std::string &name, Type type, size_t size) : TableColumn(name, type, size), key(name) {}
+};
+
 TableValue::TableValue(const TableColumn *_column, const void *value, size_t length) : column(_column) {
     if (length != 0) {
         data.assign(static_cast<const char *>(value), length);
@@ -115,14 +122,13 @@ bool Table::add_column(const std::string &_name, enum TableColumn::Type _type, s
         return false;
     }
 
-    auto col = std::make_unique<TableColumn>(_name, _type, _size);
+    auto col = std::make_unique<IndexedColumn>(_name, _type, _size);
     if (col->size > std::numeric_limits<size_t>::max() - item_size) {
         swoole_warning("table row size overflow");
         return false;
     }
     col->index = item_size;
-    // Only the column owns the immutable name. The caller's buffer may be temporary.
-    const auto inserted = column_map->emplace(col->name, col.get());
+    const auto inserted = column_map->emplace(col->key, nullptr);
     ON_SCOPE_EXIT {
         if (col) {
             column_map->erase(inserted.first);
@@ -130,7 +136,7 @@ bool Table::add_column(const std::string &_name, enum TableColumn::Type _type, s
     };
     column_list->push_back(col.get());
     item_size += col->size;
-    col.release();
+    inserted.first->second = std::move(col);
 
     return true;
 }
@@ -141,7 +147,7 @@ TableColumn *Table::get_column(const std::string &key) const {
 
 TableColumn *Table::get_column(const char *key, size_t keylen) const {
     auto i = column_map->find({key, keylen});
-    return i == column_map->end() ? nullptr : i->second;
+    return i == column_map->end() ? nullptr : i->second.get();
 }
 
 bool Table::exists(const char *key, size_t keylen) const {
@@ -305,9 +311,6 @@ void Table::destroy() {
 #endif
 
     delete column_map;
-    for (auto *column : *column_list) {
-        delete column;
-    }
     delete column_list;
     delete iterator;
     delete pool;
