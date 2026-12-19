@@ -53,7 +53,8 @@ struct SessionAddresses {
 static SW_THREAD_LOCAL std::unordered_map<SessionId, SessionAddresses> session_addresses;
 
 static bool http_context_send_data(HttpContext *ctx, const char *data, size_t length);
-static bool http_context_sendfile(HttpContext *ctx, zend_string *file, off_t offset, size_t length, bool &delete_file);
+static bool http_context_sendfile(
+    HttpContext *ctx, zend_string *file, int64_t offset, size_t length, bool &delete_file);
 static bool http_context_disconnect(HttpContext *ctx);
 
 static void http_context_discard(HttpContext *ctx) {
@@ -84,7 +85,7 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
 
     Connection *conn = serv->get_connection_verify_no_ssl(session_id);
     if (!conn) {
-        swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%ld] is closed", session_id);
+        swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%" PRId64 "] is closed", session_id);
         return SW_ERR;
     }
 
@@ -112,7 +113,7 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
     php_swoole_get_recv_data(serv, zdata, req);
 
     swoole_trace_log(SW_TRACE_SERVER,
-                     "http request from %ld with %d bytes: <<EOF\n%.*s\nEOF",
+                     "http request from %" PRId64 " with %d bytes: <<EOF\n%.*s\nEOF",
                      session_id,
                      (int) Z_STRLEN_P(zdata),
                      (int) Z_STRLEN_P(zdata),
@@ -359,7 +360,8 @@ bool http_context_send_data(HttpContext *ctx, const char *data, size_t length) {
     return retval;
 }
 
-static bool http_context_sendfile(HttpContext *ctx, zend_string *file, off_t offset, size_t length, bool &delete_file) {
+static bool http_context_sendfile(
+    HttpContext *ctx, zend_string *file, int64_t offset, size_t length, bool &delete_file) {
     auto *serv = ctx->get_async_server();
     return serv->sendfile(ctx->fd, file->val, file->len, offset, length, delete_file);
 }

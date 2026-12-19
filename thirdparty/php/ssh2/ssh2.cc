@@ -1053,6 +1053,10 @@ PHP_FUNCTION(ssh2_publickey_init) {
     pkey = libssh2_publickey_init(session);
 
     if (!pkey) {
+        // The session can be disconnected and freed while the call waits
+        if (!php_ssh2_session_is_open(Z_RES_P(zsession))) {
+            RETURN_FALSE;
+        }
         int last_error = 0;
         char *error_msg = NULL;
 
@@ -1096,6 +1100,8 @@ PHP_FUNCTION(ssh2_publickey_add) {
     if (!php_ssh2_session_is_open(data->session_rsrc)) {
         RETURN_FALSE;
     }
+
+    auto session = data->session;
 
     if (zattrs) {
         HashPosition pos;
@@ -1202,6 +1208,8 @@ PHP_FUNCTION(ssh2_publickey_remove) {
     if (!php_ssh2_session_is_open(data->session_rsrc)) {
         RETURN_FALSE;
     }
+
+    auto session = data->session;
 
     if (libssh2_publickey_remove_ex(data->pkey, (unsigned char *) algo, algo_len, (unsigned char *) blob, blob_len)) {
         php_error_docref(NULL, E_WARNING, "Unable to remove %s key", algo);

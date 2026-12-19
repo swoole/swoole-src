@@ -16,6 +16,15 @@ function compression_supported_codings(): array
     ]));
 }
 
+function compression_preferred_headers($encoding): array
+{
+    if (is_array($encoding)) {
+        // Different keys allow the client to send two field lines with the same name.
+        return ['Accept-Encoding' => $encoding[0], 'accept-encoding' => $encoding[1]];
+    }
+    return $encoding === null ? [] : ['Accept-Encoding' => $encoding];
+}
+
 function compression_preferred_cases(string $preferred): array
 {
     $others = array_values(array_diff(compression_supported_codings(), [$preferred]));
@@ -36,9 +45,14 @@ function compression_preferred_cases(string $preferred): array
         ["$preferred;q=0.5, identity;q=1", null],
         ["$preferred;q=0.5, identity;q=0.5", null],
         ["$preferred;q=0.5, identity;q=0.1", $preferred],
+        [["$preferred;q=0", '*;q=1'], $others[0] ?? null],
+        [['identity;q=1', $preferred], null],
+        [['gzip;q=0, deflate;q=0, br;q=0, zstd;q=0', '*;q=1'], null],
     ];
     foreach ($others as $other) {
         $cases[] = [$other, $other];
+        $cases[] = [[$other, "$preferred;q=0.1"], $other];
+        $cases[] = [[$preferred, $other], $preferred];
         $cases[] = ["$preferred;q=0, $other", $other];
         $cases[] = ["$preferred;q=0.5, $other;q=0.9", $other];
         $cases[] = ["$preferred;q=0.9, $other;q=0.5", $preferred];

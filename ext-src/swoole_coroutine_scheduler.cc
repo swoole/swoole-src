@@ -145,13 +145,13 @@ void php_swoole_set_coroutine_option(zend_array *vht) try {
         PHPCoroutine::set_max_num(max_num <= 0 ? SW_DEFAULT_MAX_CORO_NUM : max_num);
     }
     if (swoole::get_setting(vht, "enable_deadlock_check", ztmp)) {
-        PHPCoroutine::set_deadlock_check(zval_is_true(ztmp));
+        PHPCoroutine::set_deadlock_check(zend_is_true(ztmp));
     }
     if (swoole::get_setting(vht, "hook_flags", ztmp)) {
         PHPCoroutine::set_hook_flags(zend::setting::get_long(ztmp));
     }
     if (swoole::get_setting(vht, "enable_preemptive_scheduler", ztmp)) {
-        PHPCoroutine::enable_preemptive_scheduler(zval_is_true(ztmp));
+        PHPCoroutine::enable_preemptive_scheduler(zend_is_true(ztmp));
     }
     if (swoole::get_setting(vht, "c_stack_size", ztmp) || swoole::get_setting(vht, "stack_size", ztmp)) {
         Coroutine::set_stack_size(zend::setting::get_size(ztmp));

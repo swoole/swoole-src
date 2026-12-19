@@ -69,6 +69,37 @@ TEST(ringbuffer, alloc_overflow) {
     ASSERT_EQ(pool.alloc(std::numeric_limits<uint32_t>::max()), nullptr);
 }
 
+TEST(ringbuffer, reclaim_contiguous_blocks_on_first_wrap) {
+    RingBuffer pool(1024, false);
+    void *blocks[4];
+    for (auto &block : blocks) {
+        block = pool.alloc(224);
+        ASSERT_NE(block, nullptr);
+    }
+    for (auto block : blocks) {
+        pool.free(block);
+    }
+
+    // The new allocation must wrap and use all four freed blocks.
+    ASSERT_EQ(pool.alloc(4 * 224), blocks[0]);
+}
+
+TEST(ringbuffer, reclaim_stops_at_live_block) {
+    RingBuffer pool(1024, false);
+    void *blocks[4];
+    for (auto &block : blocks) {
+        block = pool.alloc(224);
+        ASSERT_NE(block, nullptr);
+    }
+    pool.free(blocks[0]);
+    pool.free(blocks[2]);
+    pool.free(blocks[3]);
+    ASSERT_EQ(pool.alloc(600), nullptr);
+
+    pool.free(blocks[1]);
+    ASSERT_EQ(pool.alloc(600), blocks[0]);
+}
+
 static void thread_write() {
     uint32_t size, yield_count = 0, yield_total_count = 0;
     void *ptr;

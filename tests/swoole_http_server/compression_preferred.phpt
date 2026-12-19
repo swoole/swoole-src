@@ -21,7 +21,7 @@ foreach (['gzip', 'deflate'] as $preferred) {
                 $client->set(['timeout' => 5, 'http_compression' => false]);
                 try {
                     foreach (compression_preferred_cases($preferred) as [$encoding, $expected]) {
-                        $client->setHeaders($encoding === null ? [] : ['Accept-Encoding' => $encoding]);
+                        $client->setHeaders(compression_preferred_headers($encoding));
                         Assert::true($client->get('/'));
                         Assert::same($client->headers['content-encoding'] ?? null, $expected);
                         Assert::same($client->body, compression_preferred_body());

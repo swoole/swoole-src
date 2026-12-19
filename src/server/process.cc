@@ -323,7 +323,7 @@ bool ProcessFactory::dispatch(SendData *task) {
         // The worker process can consume this queue concurrently with the reactor producer.
         conn->add_recv_queued_bytes<Connection::ReceiveQueueMode::SHARED_PROCESS>(task->info.len);
         swoole_trace_log(SW_TRACE_SERVER,
-                         "session_id=%ld, len=%d, qb=%d",
+                         "session_id=%" PRId64 ", len=%d, qb=%d",
                          conn->session_id,
                          task->info.len,
                          conn->get_recv_queued_bytes());
@@ -379,13 +379,14 @@ bool ProcessFactory::finish(SendData *resp) {
     }
     if (!conn) {
         if (resp->info.type != SW_SERVER_EVENT_CLOSE) {
-            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session#%ld does not exists", session_id);
+            swoole_error_log(
+                SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session#%" PRId64 " does not exists", session_id);
         }
         return false;
     } else if (conn->is_close_requested() && resp->info.type != SW_SERVER_EVENT_CLOSE) {
         swoole_error_log(SW_LOG_TRACE,
                          SW_ERROR_SESSION_CLOSED,
-                         "send %d bytes failed, because session#%ld is closed",
+                         "send %d bytes failed, because session#%" PRId64 " is closed",
                          resp->info.len,
                          session_id);
         return false;
@@ -396,7 +397,7 @@ bool ProcessFactory::finish(SendData *resp) {
         } else {
             swoole_error_log(SW_LOG_WARNING,
                              SW_ERROR_OUTPUT_BUFFER_OVERFLOW,
-                             "send failed, session=%ld output buffer overflow",
+                             "send failed, session=%" PRId64 " output buffer overflow",
                              session_id);
         }
         return false;

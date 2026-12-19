@@ -69,6 +69,9 @@ typedef struct {
     php_curl_write *write_header;
     php_curl_read *read;
     zval std_err;
+#if PHP_VERSION_ID >= 80600
+    zend_fcall_info_cache seek;
+#endif
     zend_fcall_info_cache progress;
     zend_fcall_info_cache xferinfo;
     zend_fcall_info_cache fnmatch;

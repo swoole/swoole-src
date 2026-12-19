@@ -125,3 +125,28 @@ TEST(lru_cache, single_entry_cache_can_be_reused_after_delete_and_clear) {
     cache.set("third", value);
     EXPECT_EQ(cache.get("third"), value);
 }
+
+TEST(lru_cache, growth_and_churn_preserve_list_iterators) {
+    constexpr int capacity = 257;
+    LRUCache<int> cache(capacity);
+    auto key = [](int i) { return "IPv4.service-" + to_string(i) + ".example.internal"; };
+    auto hot = make_shared<int>(0);
+    cache.set(key(0), hot);
+    for (int i = 1; i < capacity * 16; ++i) {
+        ASSERT_EQ(cache.get(key(0)), hot);
+        cache.set(key(i), make_shared<int>(i));
+        if (i >= capacity) {
+            ASSERT_EQ(cache.get(key(i - capacity + 1)), nullptr);
+        }
+    }
+    EXPECT_EQ(cache.get(key(0)), hot);
+    for (int i = capacity * 15 + 1; i < capacity * 16; ++i) {
+        auto value = cache.get(key(i));
+        ASSERT_NE(value, nullptr);
+        EXPECT_EQ(*value, i);
+        cache.del(key(i));
+        EXPECT_EQ(cache.get(key(i)), nullptr);
+    }
+    cache.clear();
+    EXPECT_EQ(hot.use_count(), 1);
+}

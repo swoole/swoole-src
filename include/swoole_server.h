@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "swoole_hash_map_impl.h"
 #include "swoole_string.h"
 #include "swoole_socket.h"
 #include "swoole_timer.h"
@@ -1031,7 +1032,7 @@ class Server {
 
     struct MultiTask {
         uint16_t count;
-        std::unordered_map<TaskId, uint16_t> map;
+        HashMapImpl<TaskId, uint16_t> map;
 
         std::function<TaskId(uint16_t index, EventData *buf)> pack;
         std::function<void(uint16_t index, EventData *result)> unpack;
@@ -1503,7 +1504,7 @@ class Server {
     /**
      * http compression level for gzip/br
      */
-    uint8_t http_compression_level = 0;
+    int http_compression_level = 0;
     // Zero preserves automatic HTTP compression negotiation.
     uint8_t http_compression_preferred = 0;
     uint32_t compression_min_length;
@@ -2123,9 +2124,13 @@ class Server {
      * This function is used for sending files in the HTTP server.
      * It will read the file from disk and send it to the client.
      */
-    bool sendfile(SessionId session_id, const char *file, uint32_t l_file, off_t offset, size_t length) const;
-    bool sendfile(
-        SessionId session_id, const char *file, uint32_t l_file, off_t offset, size_t length, bool &delete_file) const;
+    bool sendfile(SessionId session_id, const char *file, uint32_t l_file, int64_t offset, size_t length) const;
+    bool sendfile(SessionId session_id,
+                  const char *file,
+                  uint32_t l_file,
+                  int64_t offset,
+                  size_t length,
+                  bool &delete_file) const;
     bool sendwait(SessionId session_id, const void *data, uint32_t length) const;
     bool close(SessionId session_id, bool reset = false) const;
 
@@ -2285,6 +2290,7 @@ class Server {
 
   private:
     struct TaskResultChannel;
+    class TaskResultSlot;
     size_t pending_task_count_ = 0;
     std::shared_ptr<TaskResultChannel> task_result_channel_;
     std::string task_result_directory_;
@@ -2337,6 +2343,72 @@ class Server {
     std::unordered_map<uint16_t, network::Address> local_addr_v4_map;
     std::unordered_map<uint16_t, network::Address> local_addr_v6_map;
 
+    bool dispatch_command_request(WorkerId process_id,
+                                  Command::ProcessType process_type,
+                                  int command_id,
+                                  int64_t request_id,
+                                  const std::string &msg);
+    static bool send_command_response(
+        MessageBus &bus, network::Socket *socket, int64_t request_id, WorkerId worker_id, const std::string &result);
+    void dispatch_command_response(const MessageBus &bus);
+    ssize_t send_async_task_result(const Worker *worker, const EventData &result, const char *data, size_t length);
+    int handle_task_command(const Worker *worker, EventData *request);
+    static int on_task_worker_message(ProcessPool *pool, Worker *worker, EventData *task);
+
+    class ConnectionLock {
+        Connection *conn_;
+
+      public:
+        explicit ConnectionLock(Connection *conn) : conn_(conn) {
+            sw_spinlock(&conn_->lock);
+        }
+        ~ConnectionLock() {
+            sw_spinlock_release(&conn_->lock);
+        }
+        ConnectionLock(const ConnectionLock &) = delete;
+        ConnectionLock &operator=(const ConnectionLock &) = delete;
+    };
+
+    bool reserve_session(int fd, ReactorId reactor_id, SessionId &session_id) const;
+    void publish_connection(Connection *conn) const;
+    std::string retire_connection(Connection *conn) const;
+
+    struct ConnectionBounds {
+        int min_fd;
+        int max_fd;
+    };
+    ConnectionBounds get_connection_bounds() const;
+    int prepare_feedback(DataHead &info) const;
+    static Buffer *ensure_output_buffer(network::Socket *socket);
+    static bool take_sendfile_delete_flag(DataHead &info);
+    static int queue_sendfile(network::Socket *socket, SendData &event, const std::shared_ptr<File> *file);
+    static bool try_direct_send(Connection *conn, const char *&data, uint32_t &length);
+    int handle_close_command(Reactor *reactor, Connection *conn, uint16_t flags) const;
+    bool update_buffer_watermark(Connection *conn, ServerEventType event) const;
+    static int on_connection_write(Reactor *reactor, Event *event);
+    static int64_t get_datagram_dispatch_key(const network::Address &peer);
+    static int on_packet_received(Reactor *reactor, Event *event);
+    static uint32_t get_ipmod_key(const network::Address &peer, uint32_t fallback);
+    int call_dispatch_func(Connection *conn, SendData *data);
+    uint8_t get_datagram_dispatch_mode() const;
+
+    bool claim_connect_callback(SessionId session_id) const;
+    struct CloseClaim;
+    CloseClaim claim_close_worker(Connection *conn, SessionId session_id, int flags) const;
+    static int on_connection_close(Reactor *reactor, Event *event);
+
+    static SendData get_pipe_response(const MessageBus &bus) {
+        const auto packet = bus.get_packet();
+        SendData response{bus.get_buffer()->info, packet.data};
+        // The header can describe a PacketPtr. Use the payload length and borrow its data until pop().
+        response.info.len = packet.length;
+        return response;
+    }
+
+    static int on_reactor_process_pipe_read(Reactor *reactor, Event *event);
+    static int on_reactor_thread_pipe_read(Reactor *reactor, Event *event);
+    friend int ReactorThread::init(Server *serv, Reactor *reactor, uint16_t reactor_id);
+
     void create_pipe_buffers();
     void release_pipe_buffers();
     bool create_worker(Worker *worker);
@@ -2355,6 +2427,7 @@ class Server {
     int start_reactor_threads();
     int start_reactor_processes();
     int start_worker_threads();
+    Reactor *init_master_reactor();
     int start_master_thread(Reactor *reactor);
     void start_heartbeat_thread();
     bool reload_worker_threads(bool only_reload_taskworker) const;
@@ -2365,28 +2438,18 @@ class Server {
     bool init_network_interface_addr_map();
     uint16_t get_local_addr_index(network::Address *addr);
 
-    int get_lowest_load_worker_id() const {
-        uint32_t lowest_load_worker_id = 0;
-        size_t min_coroutine = workers[0].coroutine_num;
+    template <typename Counter>
+    int get_least_loaded_worker_id(Counter Worker::*counter) const {
+        uint32_t selected = 0;
+        auto minimum = workers[0].*counter;
         for (uint32_t i = 1; i < worker_num; i++) {
-            if (workers[i].coroutine_num < min_coroutine) {
-                min_coroutine = workers[i].coroutine_num;
-                lowest_load_worker_id = i;
+            const auto load = workers[i].*counter;
+            if (load < minimum) {
+                minimum = load;
+                selected = i;
             }
         }
-        return lowest_load_worker_id;
-    }
-
-    int get_lowest_concurrent_worker_id() const {
-        uint32_t lowest_concurrent_worker_id = 0;
-        size_t min_concurrency = workers[0].concurrency;
-        for (uint32_t i = 1; i < worker_num; i++) {
-            if (workers[i].concurrency < min_concurrency) {
-                min_concurrency = workers[i].concurrency;
-                lowest_concurrent_worker_id = i;
-            }
-        }
-        return lowest_concurrent_worker_id;
+        return selected;
     }
 
     int get_idle_worker_id() {

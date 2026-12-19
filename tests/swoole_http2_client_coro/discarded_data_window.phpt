@@ -40,6 +40,13 @@ Swoole\Coroutine\run(function () {
             http2_peer_send($peer, http2_test_frame(0, 1, $active, 'active response'));
             $continued = true;
         });
+        if ($window === 65535) {
+            $reset = $client->recv(3);
+            Assert::isInstanceOf($reset, Swoole\Http2\Response::class);
+            Assert::same($reset->streamId, $closed);
+            Assert::same($reset->statusCode, SWOOLE_HTTP_CLIENT_ESTATUS_SERVER_RESET);
+            Assert::same($reset->errCode, SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR);
+        }
         $response = $client->recv(3);
         Assert::isInstanceOf($response, Swoole\Http2\Response::class);
         Assert::same($response->streamId, $active);
@@ -67,6 +74,13 @@ Swoole\Coroutine\run(function () {
             }
         }
         http2_peer_send($peer, $frames);
+        if ($case === 'padding' || $case === 'window') {
+            $reset = $client->recv(2);
+            Assert::isInstanceOf($reset, Swoole\Http2\Response::class);
+            Assert::same($reset->streamId, 1);
+            Assert::same($reset->statusCode, SWOOLE_HTTP_CLIENT_ESTATUS_SERVER_RESET);
+            Assert::same($reset->errCode, SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR);
+        }
         Assert::false($client->recv(2));
         Assert::same($client->errCode, $error);
         Assert::false($client->connected);

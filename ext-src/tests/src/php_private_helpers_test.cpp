@@ -43,7 +43,8 @@ TEST(PhpPrivateHelpers, SocketPublicErrorUsesExposedPlatformConstants) {
     };
 
     sw_has_ext_sockets = false;
-    for (int code : {0, EINVAL, EBADF, ENOTCONN, ETIMEDOUT, EAGAIN, static_cast<int>(SW_ERROR_SSL_RESET)}) {
+    for (int code :
+         {0, EINVAL, EBADF, ENOTCONN, ETIMEDOUT, ECONNREFUSED, EAGAIN, static_cast<int>(SW_ERROR_SSL_RESET)}) {
         EXPECT_EQ(sw_socket_public_error(code), code);
     }
 
@@ -53,8 +54,9 @@ TEST(PhpPrivateHelpers, SocketPublicErrorUsesExposedPlatformConstants) {
     EXPECT_EQ(sw_socket_public_error(EBADF), WSAEBADF);
     EXPECT_EQ(sw_socket_public_error(ENOTCONN), WSAENOTCONN);
     EXPECT_EQ(sw_socket_public_error(ETIMEDOUT), WSAETIMEDOUT);
+    EXPECT_EQ(sw_socket_public_error(ECONNREFUSED), WSAECONNREFUSED);
 #else
-    for (int code : {EINVAL, EBADF, ENOTCONN, ETIMEDOUT}) {
+    for (int code : {EINVAL, EBADF, ENOTCONN, ETIMEDOUT, ECONNREFUSED}) {
         EXPECT_EQ(sw_socket_public_error(code), code);
     }
 #endif

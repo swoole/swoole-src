@@ -16,11 +16,13 @@
 
 #pragma once
 
-#include <unordered_map>
-#include <list>
-#include <utility>
-#include <memory>
+#include "swoole_hash_map_impl.h"
+
 #include <ctime>
+#include <list>
+#include <memory>
+#include <string>
+#include <utility>
 
 namespace swoole {
 /**
@@ -31,7 +33,7 @@ class LRUCache {
     typedef std::pair<time_t, std::shared_ptr<T>> cache_node_t;
     typedef std::list<std::pair<std::string, cache_node_t>> cache_list_t;
 
-    std::unordered_map<std::string, typename cache_list_t::iterator> cache_map;
+    HashMapImpl<std::string, typename cache_list_t::iterator> cache_map;
     cache_list_t cache_list;
     size_t cache_capacity;
 

@@ -11,6 +11,9 @@ skip('HTTP compression support is required',
 require __DIR__ . '/../include/bootstrap.php';
 
 Assert::same(SWOOLE_HTTP_COMPRESS_NONE, 0);
+if (defined('SWOOLE_HAVE_ZSTD')) {
+    Assert::same(SWOOLE_HAVE_ZSTD, true);
+}
 foreach ([
     ['ZLIB', 'GZIP', 1],
     ['ZLIB', 'DEFLATE', 2],

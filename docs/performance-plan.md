@@ -5,6 +5,8 @@ Completed entries explain the implementation, the workloads that benefit, and
 whether the benefit is measured or established only from the code. Deferred
 entries require a separate implementation review, regression tests and measurements.
 
+See the [HTTP/1 server work queue](#http1-server-work-queue) for the next experiments in priority order.
+
 ## Audit scope
 
 **Updated:** 2026-12-04. **Completed-work snapshot:**
@@ -610,3 +612,169 @@ An incremental single-process BASE comparison against the first SIMD version
 retired roughly 7% fewer server user instructions per request. Cycles, CPU time,
 memory and aggregate throughput remained broadly unchanged within the observed
 variation. These component improvements do not establish a server QPS gain.
+
+## HTTP/1 server work queue
+
+Planned on 2026-12-14 after [#6555](https://github.com/swoole/swoole-src/pull/6555).
+Start with small changes that remove a send or an allocation. Evaluate each
+item independently against the last accepted version. Record the result and
+commit or the reason for deferral here before moving on.
+
+### P0 — Reduce sends for medium responses
+
+- [x] **1. Raise the HTTP/1 response append threshold to 32 KiB.**
+  [686e75e30](https://github.com/swoole/swoole-src/commit/686e75e30)
+  changes only `SW_HTTP_MAX_APPEND_DATA` in production code. For bodies over
+  16 KiB and up to 32 KiB after optional compression, `end()` now submits the
+  headers and body in one server send. This also reduces `response_count` by
+  one per affected response. Larger bodies still use two sends.
+
+Six rounds rotated all three thresholds through every execution order on a
+shared Linux host. Each run used PHP 8.5.1 NTS, a Release build, one BASE
+worker, 64 loopback keep-alive connections, compression off, a one-second
+warm-up and four seconds of measurement. The server cycled through bodies
+of 2 B, 20 KiB, 1 KiB, 28 KiB, 2 B, 32 KiB, 4 KiB and 64 KiB. Three of every
+eight responses thus changed send count. Values are means across runs.
+
+| Threshold | Requests/s | p99 (ms) | CPU µs/request | Peak RSS (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| 16 KiB | 58,064 | 2.138 | 17.20 | 34,363 |
+| 24 KiB | 59,243 | 2.095 | 16.87 | 34,567 |
+| 32 KiB | 63,571 | 1.954 | 15.72 | 34,447 |
+
+The 32 KiB build beat 16 KiB in all six rounds (+9.5% on average). Kernel
+cycles per request fell 13.2% while user cycles rose 4.2%. The gain depends
+on the response size distribution. Small and 64 KiB controls showed no
+consistent change. BASE checks covered plain TCP, TLS, a slow reader and
+the send count on both sides of each threshold.
+
+Retaining 256 request objects after returning 32 KiB bodies held an additional
+7 MiB of PHP memory (28 KiB per request) because the context keeps its write
+buffer. PROCESS still applies `output_buffer_size` per send. Deployments with
+a small custom limit should allow room for headers and body together.
+
+### P1 — Keep chunked output changes local
+
+- [x] **2. Send the headers with the first small chunk.** When the first
+  `write()` receives 1–32,768 bytes, it submits the header and framed chunk
+  in one server send before returning. Empty writes and larger chunks retain
+  the previous behavior. Later chunks and the final terminator are unchanged.
+
+With the same BASE setup as item 1, four alternating pairs per workload
+used 128-byte chunks, one second of warm-up and three seconds of measurement.
+The table reports mean throughput and mean full-response p99 across runs.
+Send counts include the terminator from an empty `end()` without trailers.
+
+| Chunks | Server sends | Requests/s before → after | Change | p99 before → after (ms) |
+| --- | --- | ---: | ---: | ---: |
+| 1 | 3 → 2 | 41,451 → 49,959 | +20.5% | 2.742 → 2.467 |
+| 8 | 10 → 9 | 15,167 → 16,450 | +8.5% | 6.534 → 5.824 |
+| 64 | 66 → 65 | 2,588 → 2,677 | +3.4% | 30.444 → 28.989 |
+
+Separate single-connection checks measured median time to first byte of
+26–28 µs across all six cases. The regression test waits for the client
+to read the complete first chunk before the server calls `end()`. Additional
+checks covered the 32 KiB boundary, disconnects and retry after a failed
+first send. Long streams save only one send per response.
+
+- [x] **3. Format chunk sizes in caller-owned storage.** The inline overload
+  of `swoole_dec2hex()` writes digits at the end of the supplied buffer and
+  returns their count. HTTP/1 appends the digits and CRLF together. This
+  removes one allocation, one free and a `strlen()` per chunk. In a separate
+  64-write check, calls to the allocating overload fell from 64 to zero.
+  Tests cover binary content and hexadecimal boundaries through 65,536 bytes.
+
+The two-argument C++ overload now returns a null-terminated string owned by
+`std::unique_ptr<char[]>`. Native callers must rebuild and use `.get()` for
+borrowed access instead of freeing the result manually. The PHP API is unchanged.
+
+Repeating the item 2 benchmark against `84fe52f65` gave the following means
+across four pairs. Throughput varied in both directions. At 64 chunks, kernel
+work accounted for about 93% of server cycles, so the reduction in user
+instructions did not translate into a consistent throughput gain.
+
+| Chunks | User instructions/request before → after | User cycles/request | Requests/s before → after |
+| --- | ---: | ---: | ---: |
+| 1 | 12,840 → 12,640 | −1.7% | 50,881 → 50,367 |
+| 8 | 21,774 → 19,451 | −11.3% | 16,389 → 16,945 |
+| 64 | 93,486 → 74,479 | −15.1% | 2,666 → 2,616 |
+
+### P2 — Investigate only where the workload benefits
+
+- [x] **4. Preserve receive-buffer ownership flags during local dispatch.**
+  `MessageBus::pass()` now adds `SW_EVENT_DATA_PTR` without clearing
+  `SW_EVENT_DATA_POP_PTR`. In BASE and THREAD, `BaseFactory::dispatch()`
+  sets that flag when a single stream packet covers all buffered bytes,
+  the parser has consumed them all and the packet length reaches
+  `SW_RECV_BUFFER_POP_MIN_SIZE` (32 KiB by default). The PHP receive
+  handler adopts the buffer's Zend string. This rule excludes pipelined
+  tails, payload slices and separate reassembly buffers.
+
+In two preliminary pairs, transferring 4 KiB and 16 KiB POSTs changed
+throughput by −5.2% and +0.4%. Both 32 KiB pairs improved. Replacing every
+buffer with 64 KiB also reduced 128 KiB throughput by 14.8%. Keeping the
+original capacity lets the reactor discard oversized buffers as usual.
+
+The current PHP handler uses `assign_zend_string_by_val()` to set the length
+and terminator directly. It keeps the original allocation until the last
+reference is released. Both variants allocate a replacement socket buffer
+of the same capacity during `pop()`. Shrinking the old string afterwards
+cannot avoid that allocation.
+
+On PHP 8.5.1 NTS, a BASE worker retained 128 requests per case. Compared
+with shrinking the string, direct adoption used the same PHP heap space
+for repeated fixed-length bodies of 64, 96, 128 and 256 KiB. It used
+32 KiB more per 32 KiB body, or 88 KiB more after a 120 KiB body on the
+same connection. A 193 KiB chunked body grew the buffer to 256 KiB and
+retained 64 KiB more per request. With no retained requests, the next
+idle measurement of `memory_get_usage()` matched the starting value in
+each case. This measures live allocations, not process RSS.
+
+The throughput table and boundary check below measured the earlier
+`zend_string_truncate()` variant against `5442a99f2`. Four alternating
+pairs used the same BASE setup as item 1. Each run warmed up for one second and measured
+for two seconds. The handler checked Content-Length and returned `OK`.
+POST sizes below refer to the binary body. The measurements include buffer
+replacement and exclude any extra copy a PHP call to `getContent()` makes.
+
+Values are means before and after the change. The median of the four paired
+throughput changes helps interpret the variation on this shared machine.
+
+| Request | Requests/s | Mean change | Median paired change | p99 (ms) | CPU µs/request | Peak RSS (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GET | 78,156 → 77,873 | −0.4% | −1.8% | 1.450 → 1.514 | 12.73 → 12.77 | 33,760 → 33,792 |
+| POST 32 KiB | 49,758 → 56,276 | +13.1% | +7.7% | 2.709 → 2.106 | 20.41 → 17.77 | 35,839 → 35,941 |
+| POST 48 KiB | 39,680 → 42,271 | +6.5% | +6.2% | 2.673 → 2.602 | 25.26 → 23.85 | 36,832 → 37,038 |
+| POST 64 KiB | 27,028 → 28,458 | +5.3% | +2.7% | 3.506 → 3.415 | 37.13 → 35.27 | 37,963 → 37,924 |
+| POST 128 KiB | 21,909 → 24,636 | +12.4% | +12.7% | 4.375 → 3.942 | 45.72 → 40.56 | 33,913 → 33,799 |
+| POST 256 KiB | 13,410 → 14,634 | +9.1% | +8.2% | 7.101 → 7.044 | 74.56 → 68.08 | 34,224 → 34,153 |
+
+For a separate boundary check, the request line and headers took 99 bytes
+and the body took 32,669 bytes. At exactly 32,768 bytes the packet qualified
+for transfer. Across four pairs, throughput rose from 44,246 to 49,319
+requests/s (+11.5%, median paired change +9.9%). CPU time fell from 22.66
+to 20.31 µs/request. One pair was 0.7% slower. The threshold is a tuning
+choice for this workload and allocator.
+
+- [ ] **5. Reuse unformatted response header keys.** Compare the existing
+  `zend_string` overload with the current path for `header(..., false)`.
+  Preserve numeric keys, direct property writes and final output validation.
+  Measure identical API calls and wire bytes with 0, 3 and 12 custom headers.
+- [ ] **6. Profile Cookie and form decoding.** Isolate repeated scans of plain
+  fields. Keep PHP input filters, escaping, duplicate precedence, nested
+  variables and input limits intact. Benchmark with parsing enabled on both
+  sides. Stop if the change needs a second parser or shows only noisy gains.
+
+### Validation and deferrals
+
+The preliminary trials used the #6555 Release build, PHP 8.5 NTS, one BASE
+worker, 64 HTTP/1.1 keep-alive connections on loopback and compression off.
+Repeat with matched Release builds, warm up, alternate baseline and candidate
+order and retain per-round throughput, p99, CPU per request and peak memory.
+Run focused regression tests and compare the response bytes. Recheck noisy
+results before accepting a change. Defer changes that regress common traffic
+or require broad infrastructure for marginal gains.
+
+Revisit pipeline compaction only with evidence of batched traffic. Leave
+default buffer sizing, coroutine and object pooling, parser consolidation
+and a new vectored server send API outside this round.

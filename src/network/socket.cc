@@ -24,6 +24,7 @@
 #include "swoole_iocp.h"
 #endif
 
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -120,7 +121,7 @@ void IOVector::update_iterator(ssize_t _n) {
     abort();
 }
 
-static bool check_sendfile_parameters(const File *file, off_t begin, size_t length, off_t *end) {
+static bool check_sendfile_parameters(const File *file, int64_t begin, size_t length, int64_t *end) {
     auto filename = file->get_path().c_str();
     if (!file->ready()) {
         swoole_sys_warning("open('%s') failed", filename);
@@ -139,16 +140,19 @@ static bool check_sendfile_parameters(const File *file, off_t begin, size_t leng
     }
 
     if (begin < 0 || begin > file_stat.st_size || length > static_cast<size_t>(file_stat.st_size - begin)) {
-        swoole_error_log(
-            SW_LOG_WARNING, SW_ERROR_INVALID_PARAMS, "length[%zu] or offset[%ld] is invalid", length, (long) begin);
+        swoole_error_log(SW_LOG_WARNING,
+                         SW_ERROR_INVALID_PARAMS,
+                         "length[%zu] or offset[%jd] is invalid",
+                         length,
+                         static_cast<intmax_t>(begin));
         return false;
     }
 
-    *end = length == 0 ? file_stat.st_size : begin + static_cast<off_t>(length);
+    *end = length == 0 ? file_stat.st_size : begin + static_cast<int64_t>(length);
     return true;
 }
 
-static size_t get_sendfile_chunk_size(off_t begin, off_t end) {
+static size_t get_sendfile_chunk_size(int64_t begin, int64_t end) {
     size_t real_length = end - begin;
     return real_length > SW_SENDFILE_CHUNK_SIZE ? SW_SENDFILE_CHUNK_SIZE : real_length;
 }
@@ -232,8 +236,8 @@ bool Socket::wait_for(const std::function<ReturnCode()> &fn, int event, int time
     return false;
 }
 
-int Socket::sendfile_sync(const char *filename, off_t offset, size_t length) {
-    off_t end;
+int Socket::sendfile_sync(const char *filename, int64_t offset, size_t length) {
+    int64_t end;
     File file(filename, O_RDONLY);
 
     if (!check_sendfile_parameters(&file, offset, length, &end)) {
@@ -346,37 +350,39 @@ void Socket::clean() const {
  * Wait socket can read or write.
  */
 int Socket::wait_event(int timeout_ms, int _events) const {
+    using namespace std::chrono;
     pollfd event;
     event.fd = fd;
     event.events = translate_events_to_poll(_events);
 
-    if (timeout_ms < 0) {
-        timeout_ms = -1;
-    }
-
+    const auto start = timeout_ms > 0 ? steady_clock::now() : steady_clock::time_point{};
+    int remaining = timeout_ms < 0 ? -1 : timeout_ms;
     while (true) {
-        int ret = poll(&event, 1, timeout_ms);
+        int ret = poll(&event, 1, remaining);
+        if (ret > 0) {
+            return SW_OK;
+        }
         if (ret == 0) {
-            swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
-            sw_set_errno(EAGAIN);
+            break;
+        }
+        if (sw_errno() != EINTR || dont_restart) {
+            swoole_set_last_error(sw_errno());
             return SW_ERR;
         }
-        if (ret < 0) {
-            if (sw_errno() != EINTR) {
-                swoole_set_last_error(sw_errno());
-                return SW_ERR;
+        swoole_signal_dispatch();
+        if (timeout_ms > 0) {
+            // Include signal callbacks in the original budget. Truncate elapsed time to round the remainder up.
+            const auto elapsed = duration_cast<milliseconds>(steady_clock::now() - start).count();
+            if (elapsed >= timeout_ms) {
+                break;
             }
-            if (dont_restart) {
-                swoole_set_last_error(sw_errno());
-                return SW_ERR;
-            }
-            swoole_signal_dispatch();
-            continue;
+            remaining = timeout_ms - static_cast<int>(elapsed);
         }
-        return SW_OK;
     }
 
-    return SW_OK;
+    swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
+    sw_set_errno(EAGAIN);
+    return SW_ERR;
 }
 
 ssize_t Socket::send_sync(const void *_data, size_t _len, int flags) {
@@ -495,13 +501,23 @@ ssize_t Socket::recvfrom_sync(char *buf, size_t len, int flags, sockaddr *addr, 
     return rv ? bytes : -1;
 }
 
+void Socket::unlink_unix_path() {
+    if (!owner_pid || owner_pid != swoole_get_pid()) {
+        return;
+    }
+    // Some callers release the pathname before the reactor closes the descriptor.
+    owner_pid = 0;
+    if (get_name() == SW_OK && *get_addr()) {
+        ::unlink(get_addr());
+    }
+}
+
 void Socket::close_fd() {
     if (fd == SW_BAD_SOCKET) {
         return;
     }
-    // Resolve the bound UNIX path before invalidating the descriptor.
-    if (is_local() && bound && get_name() == SW_OK && *get_addr()) {
-        ::unlink(get_addr());
+    if (is_local()) {
+        unlink_unix_path();
     }
 #ifdef _WIN32
     int result = Iocp::close(fd);
@@ -585,6 +601,9 @@ int Socket::bind(const struct sockaddr *sa, socklen_t len) {
         return SW_ERR;
     }
     bound = 1;
+    if (is_local()) {
+        owner_pid = swoole_get_pid();
+    }
     return SW_OK;
 }
 
@@ -870,7 +889,11 @@ int Socket::handle_sendfile() {
     // A zero-length request has nothing to send, and FreeBSD's sendfile() would read to the end of the file.
     ssize_t rv = sendn == 0 ? 0 : sendfile(task->get_file(), &task->begin, sendn);
 
-    swoole_trace("rv=%ld|begin=%ld|sendn=%lu|end=%lu", rv, (long) task->begin, sendn, task->end);
+    swoole_trace("rv=%zd|begin=%jd|sendn=%zu|end=%jd",
+                 rv,
+                 static_cast<intmax_t>(task->begin),
+                 sendn,
+                 static_cast<intmax_t>(task->end));
 
     if (rv < 0) {
         switch (catch_write_error(sw_errno())) {
@@ -886,7 +909,8 @@ int Socket::handle_sendfile() {
                 return SW_OK;
             }
             // The rest of the file can't be sent, so close instead of sending later data after a gap.
-            swoole_sys_warning("sendfile(%s, %ld, %zu) failed", task->get_filename(), (long) task->begin, sendn);
+            swoole_sys_warning(
+                "sendfile(%s, %jd, %zu) failed", task->get_filename(), static_cast<intmax_t>(task->begin), sendn);
             sw_set_errno(error);
             close_wait = 1;
             return SW_ERR;
@@ -896,9 +920,9 @@ int Socket::handle_sendfile() {
         // The file ended before the requested range, e.g. it was truncated after the transfer started.
         swoole_error_log(SW_LOG_WARNING,
                          SW_ERROR_SYSTEM_CALL_FAIL,
-                         "sendfile(%s, %ld, %zu) reached the end of the file",
+                         "sendfile(%s, %jd, %zu) reached the end of the file",
                          task->get_filename(),
-                         (long) task->begin,
+                         static_cast<intmax_t>(task->begin),
                          sendn);
         sw_set_errno(EIO);
         close_wait = 1;
@@ -1039,7 +1063,7 @@ static void Socket_sendfile_destructor(BufferChunk *chunk) {
     delete task;
 }
 
-ssize_t Socket::sendfile(const File &fp, off_t *offset, size_t length) {
+ssize_t Socket::sendfile(const File &fp, int64_t *offset, size_t length) {
     if (ssl) {
         return ssl_sendfile(fp, offset, length);
     } else {
@@ -1047,7 +1071,7 @@ ssize_t Socket::sendfile(const File &fp, off_t *offset, size_t length) {
     }
 }
 
-int Socket::sendfile_async(const char *filename, off_t offset, size_t length, bool delete_file) {
+int Socket::sendfile_async(const char *filename, int64_t offset, size_t length, bool delete_file) {
     auto task = std::make_unique<SendfileRequest>(filename, offset, delete_file);
 
     if (!check_sendfile_parameters(&task->file, offset, length, &task->end)) {
@@ -1065,9 +1089,9 @@ int Socket::sendfile_async(const char *filename, off_t offset, size_t length, bo
     return SW_OK;
 }
 
-int Socket::sendfile_async(const std::shared_ptr<File> &file, off_t offset, size_t length) {
+int Socket::sendfile_async(const std::shared_ptr<File> &file, int64_t offset, size_t length) {
     if (!file || !file->ready() || offset < 0 || length == 0 ||
-        length > static_cast<uint64_t>(std::numeric_limits<off_t>::max() - offset)) {
+        length > static_cast<uint64_t>(std::numeric_limits<int64_t>::max() - offset)) {
         errno = EINVAL;
         return SW_ERR;
     }
@@ -1612,6 +1636,16 @@ const char *Socket::ssl_get_error_reason(int *reason) {
     return ERR_reason_error_string(error);
 }
 
+// OpenSSL can require a write during a read, or a read during a write.
+static bool ssl_set_wait_direction(Socket *socket, int error) {
+    if (error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE) {
+        return false;
+    }
+    socket->ssl_want_read = error == SSL_ERROR_WANT_READ;
+    socket->ssl_want_write = error == SSL_ERROR_WANT_WRITE;
+    return true;
+}
+
 ReturnCode Socket::ssl_accept() {
     ssl_clear_error();
 
@@ -1637,14 +1671,8 @@ ReturnCode Socket::ssl_accept() {
         return SW_ERROR;
     }
 
-    long err = SSL_get_error(ssl, n);
-    if (err == SSL_ERROR_WANT_READ) {
-        ssl_want_read = 1;
-        ssl_want_write = 0;
-        return SW_WAIT;
-    } else if (err == SSL_ERROR_WANT_WRITE) {
-        ssl_want_read = 0;
-        ssl_want_write = 1;
+    const int err = SSL_get_error(ssl, n);
+    if (ssl_set_wait_direction(this, err)) {
         return SW_WAIT;
     } else if (err == SSL_ERROR_SSL) {
         int reason;
@@ -1664,7 +1692,7 @@ ReturnCode Socket::ssl_accept() {
 #endif
         return SW_ERROR;
     }
-    swoole_warning("SSL_do_handshake() failed. Error: %s[%ld|%d]", strerror(sw_errno()), err, sw_errno());
+    swoole_warning("SSL_do_handshake() failed. Error: %s[%d|%d]", strerror(sw_errno()), err, sw_errno());
     return SW_ERROR;
 }
 
@@ -1684,15 +1712,8 @@ int Socket::ssl_connect() {
         return SW_OK;
     }
 
-    long err = SSL_get_error(ssl, n);
-    if (err == SSL_ERROR_WANT_READ) {
-        ssl_want_read = 1;
-        ssl_want_write = 0;
-        ssl_state = SW_SSL_STATE_WAIT_STREAM;
-        return SW_OK;
-    } else if (err == SSL_ERROR_WANT_WRITE) {
-        ssl_want_read = 0;
-        ssl_want_write = 1;
+    const int err = SSL_get_error(ssl, n);
+    if (ssl_set_wait_direction(this, err)) {
         ssl_state = SW_SSL_STATE_WAIT_STREAM;
         return SW_OK;
     } else if (err == SSL_ERROR_ZERO_RETURN) {
@@ -1711,7 +1732,7 @@ int Socket::ssl_connect() {
     ulong_t err_code = ERR_get_error();
     char error_buf[512];
     ERR_error_string_n(err_code, error_buf, sizeof(error_buf));
-    swoole_notice("ssl_connect(fd=%d) to server[%s:%d] failed. Error: %s[%ld|%d]",
+    swoole_notice("ssl_connect(fd=%d) to server[%s:%d] failed. Error: %s[%d|%d]",
                   fd,
                   info.get_addr(),
                   info.get_port(),
@@ -1722,7 +1743,7 @@ int Socket::ssl_connect() {
     return SW_ERR;
 }
 
-ssize_t Socket::ssl_sendfile(const File &fp, off_t *_offset, size_t _size) {
+ssize_t Socket::ssl_sendfile(const File &fp, int64_t *_offset, size_t _size) {
     char buf[SW_BUFFER_SIZE_BIG];
     ssize_t readn = _size > sizeof(buf) ? sizeof(buf) : _size;
 
@@ -1806,76 +1827,8 @@ void Socket::ssl_close() {
 }
 
 void Socket::ssl_catch_error() const {
-    int level = SW_LOG_NOTICE;
-    int reason = ERR_GET_REASON(ERR_peek_error());
-
-#if 0
-    /* handshake failures */
-    switch (reason)
-    {
-    case SSL_R_BAD_CHANGE_CIPHER_SPEC: /*  103 */
-    case SSL_R_BLOCK_CIPHER_PAD_IS_WRONG: /*  129 */
-    case SSL_R_DIGEST_CHECK_FAILED: /*  149 */
-    case SSL_R_ERROR_IN_RECEIVED_CIPHER_LIST: /*  151 */
-    case SSL_R_EXCESSIVE_MESSAGE_SIZE: /*  152 */
-    case SSL_R_LENGTH_MISMATCH:/*  159 */
-    case SSL_R_NO_CIPHERS_PASSED:/*  182 */
-    case SSL_R_NO_CIPHERS_SPECIFIED:/*  183 */
-    case SSL_R_NO_COMPRESSION_SPECIFIED: /*  187 */
-    case SSL_R_NO_SHARED_CIPHER:/*  193 */
-    case SSL_R_RECORD_LENGTH_MISMATCH: /*  213 */
-#ifdef SSL_R_PARSE_TLSEXT
-    case SSL_R_PARSE_TLSEXT:/*  227 */
-#endif
-    case SSL_R_UNEXPECTED_MESSAGE:/*  244 */
-    case SSL_R_UNEXPECTED_RECORD:/*  245 */
-    case SSL_R_UNKNOWN_ALERT_TYPE: /*  246 */
-    case SSL_R_UNKNOWN_PROTOCOL:/*  252 */
-    case SSL_R_WRONG_VERSION_NUMBER:/*  267 */
-    case SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC: /*  281 */
-#ifdef SSL_R_RENEGOTIATE_EXT_TOO_LONG
-    case SSL_R_RENEGOTIATE_EXT_TOO_LONG:/*  335 */
-    case SSL_R_RENEGOTIATION_ENCODING_ERR:/*  336 */
-    case SSL_R_RENEGOTIATION_MISMATCH:/*  337 */
-#endif
-#ifdef SSL_R_UNSAFE_LEGACY_RENEGOTIATION_DISABLED
-    case SSL_R_UNSAFE_LEGACY_RENEGOTIATION_DISABLED: /*  338 */
-#endif
-#ifdef SSL_R_SCSV_RECEIVED_WHEN_RENEGOTIATING
-    case SSL_R_SCSV_RECEIVED_WHEN_RENEGOTIATING:/*  345 */
-#endif
-#ifdef SSL_R_INAPPROPRIATE_FALLBACK
-    case SSL_R_INAPPROPRIATE_FALLBACK: /*  373 */
-#endif
-    case 1000:/* SSL_R_SSLV3_ALERT_CLOSE_NOTIFY */
-    case SSL_R_SSLV3_ALERT_UNEXPECTED_MESSAGE:/* 1010 */
-    case SSL_R_SSLV3_ALERT_BAD_RECORD_MAC:/* 1020 */
-    case SSL_R_TLSV1_ALERT_DECRYPTION_FAILED:/* 1021 */
-    case SSL_R_TLSV1_ALERT_RECORD_OVERFLOW:/* 1022 */
-    case SSL_R_SSLV3_ALERT_DECOMPRESSION_FAILURE:/* 1030 */
-    case SSL_R_SSLV3_ALERT_HANDSHAKE_FAILURE:/* 1040 */
-    case SSL_R_SSLV3_ALERT_NO_CERTIFICATE:/* 1041 */
-    case SSL_R_SSLV3_ALERT_BAD_CERTIFICATE:/* 1042 */
-    case SSL_R_SSLV3_ALERT_UNSUPPORTED_CERTIFICATE: /* 1043 */
-    case SSL_R_SSLV3_ALERT_CERTIFICATE_REVOKED:/* 1044 */
-    case SSL_R_SSLV3_ALERT_CERTIFICATE_EXPIRED:/* 1045 */
-    case SSL_R_SSLV3_ALERT_CERTIFICATE_UNKNOWN:/* 1046 */
-    case SSL_R_SSLV3_ALERT_ILLEGAL_PARAMETER:/* 1047 */
-    case SSL_R_TLSV1_ALERT_UNKNOWN_CA:/* 1048 */
-    case SSL_R_TLSV1_ALERT_ACCESS_DENIED:/* 1049 */
-    case SSL_R_TLSV1_ALERT_DECODE_ERROR:/* 1050 */
-    case SSL_R_TLSV1_ALERT_DECRYPT_ERROR:/* 1051 */
-    case SSL_R_TLSV1_ALERT_EXPORT_RESTRICTION:/* 1060 */
-    case SSL_R_TLSV1_ALERT_PROTOCOL_VERSION:/* 1070 */
-    case SSL_R_TLSV1_ALERT_INSUFFICIENT_SECURITY:/* 1071 */
-    case SSL_R_TLSV1_ALERT_INTERNAL_ERROR:/* 1080 */
-    case SSL_R_TLSV1_ALERT_USER_CANCELLED:/* 1090 */
-    case SSL_R_TLSV1_ALERT_NO_RENEGOTIATION: /* 1100 */
-        level = SW_LOG_WARNING;
-        break;
-#endif
-
-    swoole_error_log(level,
+    const int reason = ERR_GET_REASON(ERR_peek_error());
+    swoole_error_log(SW_LOG_NOTICE,
                      SW_ERROR_SSL_BAD_PROTOCOL,
                      "SSL connection#%d[%s:%d] protocol error[%d]",
                      fd,
@@ -1884,34 +1837,32 @@ void Socket::ssl_catch_error() const {
                      reason);
 }
 
+static bool ssl_handle_io_error(Socket *socket, int error) {
+    if (ssl_set_wait_direction(socket, error)) {
+        sw_set_errno(EAGAIN);
+        return true;
+    }
+    if (error == SSL_ERROR_SSL) {
+        socket->ssl_catch_error();
+        sw_set_errno(SW_ERROR_SSL_BAD_CLIENT);
+        return true;
+    }
+    return false;
+}
+
 ssize_t Socket::ssl_recv(void *_buf, size_t _n) {
     ssl_clear_error();
 
-    int n = SSL_read(ssl, _buf, _n);
-    if (n < 0) {
-        int _errno = SSL_get_error(ssl, n);
-        switch (_errno) {
-        case SSL_ERROR_WANT_READ:
-            ssl_want_read = 1;
-            sw_set_errno(EAGAIN);
-            return SW_ERR;
-
-        case SSL_ERROR_WANT_WRITE:
-            ssl_want_write = 1;
-            sw_set_errno(EAGAIN);
-            return SW_ERR;
-
-        case SSL_ERROR_SYSCALL:
-            return sw_errno() == 0 ? 0 : SW_ERR;
-
-        case SSL_ERROR_SSL:
-            ssl_catch_error();
-            sw_set_errno(SW_ERROR_SSL_BAD_CLIENT);
-            return SW_ERR;
-
-        default:
-            break;
-        }
+    const int n = SSL_read(ssl, _buf, _n);
+    if (n >= 0) {
+        return n;
+    }
+    const int error = SSL_get_error(ssl, n);
+    if (ssl_handle_io_error(this, error)) {
+        return SW_ERR;
+    }
+    if (error == SSL_ERROR_SYSCALL) {
+        return sw_errno() == 0 ? 0 : SW_ERR;
     }
     return n;
 }
@@ -1925,36 +1876,14 @@ ssize_t Socket::ssl_send(const void *_buf, size_t _n) {
     }
 #endif
 
-    int n = SSL_write(ssl, _buf, _n);
-    if (n <= 0 && _n > 0) {
-        int _errno = SSL_get_error(ssl, n);
-        switch (_errno) {
-        case SSL_ERROR_WANT_READ:
-            ssl_want_read = 1;
-            sw_set_errno(EAGAIN);
-            return SW_ERR;
-
-        case SSL_ERROR_WANT_WRITE:
-            ssl_want_write = 1;
-            sw_set_errno(EAGAIN);
-            return SW_ERR;
-
-        case SSL_ERROR_ZERO_RETURN:
-        case SSL_ERROR_SYSCALL:
-            sw_set_errno(SW_ERROR_SSL_RESET);
-            return SW_ERR;
-
-        case SSL_ERROR_SSL:
-            ssl_catch_error();
-            sw_set_errno(SW_ERROR_SSL_BAD_CLIENT);
-            return SW_ERR;
-
-        default:
-            sw_set_errno(SW_ERROR_SSL_RESET);
-            return SW_ERR;
-        }
+    const int n = SSL_write(ssl, _buf, _n);
+    if (n > 0 || _n == 0) {
+        return n;
     }
-    return n;
+    if (!ssl_handle_io_error(this, SSL_get_error(ssl, n))) {
+        sw_set_errno(SW_ERROR_SSL_RESET);
+    }
+    return SW_ERR;
 }
 
 ssize_t Socket::ssl_readv(IOVector *io_vector) {

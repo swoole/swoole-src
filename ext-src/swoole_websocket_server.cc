@@ -141,7 +141,7 @@ bool FrameObject::pack(String *buffer) {
     }
 
     zend::String str_zdata;
-    if (data && !ZVAL_IS_NULL(data)) {
+    if (data && !Z_ISNULL_P(data)) {
         str_zdata = data;
         ptr = str_zdata.val();
         len = str_zdata.len();
@@ -220,7 +220,7 @@ FrameObject::FrameObject(zval *zdata, zend_long _opcode, zend_long _flags, zend_
             flags = 0;
         }
         if ((ztmp = zend::object_get_not_null(zdata, known_strings.Finish))) {
-            if (zval_is_true(ztmp)) {
+            if (zend_is_true(ztmp)) {
                 sw_set_bit(flags, WebSocket::FLAG_FIN);
             } else {
                 sw_unset_bit(flags, WebSocket::FLAG_FIN);
@@ -253,7 +253,7 @@ void swoole_websocket_onBeforeHandshakeResponse(Server *serv, int server_fd, Htt
 void swoole_websocket_onOpen(Server *serv, const HttpContext *ctx) {
     Connection *conn = serv->get_connection_by_session_id(ctx->fd);
     if (!conn) {
-        swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%ld] is closed", ctx->fd);
+        swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%" PRId64 "] is closed", ctx->fd);
         return;
     }
     auto cb = php_swoole_server_get_callback(serv, conn->server_fd, SW_SERVER_CB_onOpen);
@@ -338,7 +338,7 @@ bool swoole_websocket_handshake(HttpContext *ctx) {
         serv = ctx->get_async_server();
         conn = serv->get_connection_by_session_id(ctx->fd);
         if (!conn) {
-            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%ld] is closed", ctx->fd);
+            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%" PRId64 "] is closed", ctx->fd);
             return false;
         }
     }
@@ -695,23 +695,23 @@ void WebSocket::apply_setting(WebSocketSettings &settings, zend_array *vht, bool
         settings.protocol = zend::String(ztmp).to_std_string();
     }
     if (swoole::get_setting(vht, "websocket_mask", ztmp)) {
-        settings.mask = zval_is_true(ztmp);
+        settings.mask = zend_is_true(ztmp);
     } else {
         settings.mask = !in_server;
     }
 #ifdef SW_HAVE_ZLIB
     if (swoole::get_setting(vht, "websocket_compression", ztmp)) {
-        settings.compression = zval_is_true(ztmp);
+        settings.compression = zend_is_true(ztmp);
     }
 #endif
     if (swoole::get_setting(vht, "open_websocket_close_frame", ztmp)) {
-        settings.open_close_frame = zval_is_true(ztmp);
+        settings.open_close_frame = zend_is_true(ztmp);
     }
     if (swoole::get_setting(vht, "open_websocket_ping_frame", ztmp)) {
-        settings.open_ping_frame = zval_is_true(ztmp);
+        settings.open_ping_frame = zend_is_true(ztmp);
     }
     if (swoole::get_setting(vht, "open_websocket_pong_frame", ztmp)) {
-        settings.open_pong_frame = zval_is_true(ztmp);
+        settings.open_pong_frame = zend_is_true(ztmp);
     }
 }
 

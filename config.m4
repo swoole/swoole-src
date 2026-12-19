@@ -1409,7 +1409,10 @@ EOF
     fi
 
     SW_PHP_VERSION_ID=`echo "${SW_PHP_VERSION}" | $AWK 'BEGIN { FS = "."; } { printf "%d", ([$]1 * 10 + [$]2); }'`
-    SW_PHP_THIRDPARTY_DIR="thirdparty/php${SW_PHP_VERSION_ID}"
+    AS_CASE([$SW_PHP_VERSION_ID],
+        [83|84], [SW_PHP_THIRDPARTY_DIR="thirdparty/php${SW_PHP_VERSION_ID}"],
+        [85|86], [SW_PHP_THIRDPARTY_DIR="thirdparty/php85"],
+        [AC_MSG_ERROR([Swoole 6.4 requires PHP 8.3 through 8.6, found $SW_PHP_VERSION])])
 
     AC_MSG_NOTICE([php version: $SW_PHP_VERSION, version_id: $SW_PHP_VERSION_ID, thirdparty_dir: $SW_PHP_THIRDPARTY_DIR])
 

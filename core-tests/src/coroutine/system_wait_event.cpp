@@ -39,7 +39,7 @@ void expect_wait_error(swSocketFd fd, int events, double timeout, int error) {
 enum class InterruptReady { CANCEL, TIMEOUT };
 struct ReadyInterruption {
     ReactorHandler original;
-    long cid;
+    swoole::CoroutineId cid;
     InterruptReady interrupt;
     bool called = false;
 };

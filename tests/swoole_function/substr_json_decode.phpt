@@ -22,6 +22,13 @@ Assert::eq(@swoole_substr_json_decode($str, 0, -1, true), false);
 Assert::eq(@swoole_substr_json_decode($str, 6, 0, true), false);
 Assert::eq(@swoole_substr_json_decode($str, strlen($str) + 10, 0, true), false);
 Assert::eq(@swoole_substr_json_decode($str, - (strlen($str) + 5), 0, true), false);
+// A successful decode must clear the previous error, including its location on PHP 8.6.
+Assert::same(swoole_substr_json_decode("x[1,\n]", 1), null);
+Assert::same(json_last_error(), JSON_ERROR_SYNTAX);
+Assert::same(swoole_substr_json_decode('x[1]', 1), [1]);
+Assert::same(json_last_error(), JSON_ERROR_NONE);
+Assert::same(json_last_error_msg(), 'No error');
+
 // offset is negative
 Assert::eq(swoole_substr_json_decode($str, -(strlen($str)-4), $l, true), $a);
 ?>

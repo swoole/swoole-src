@@ -264,7 +264,7 @@ static PHP_METHOD(swoole_process, __construct) {
     zend_long pipe_type = PIPE_TYPE_DGRAM;
     zend_bool enable_coroutine = false;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 4)
+    ZEND_PARSE_PARAMETERS_START(1, 4)
     Z_PARAM_FUNC(func.fci, func.fci_cache);
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(redirect_stdin_and_stdout)
@@ -382,9 +382,9 @@ static PHP_METHOD(swoole_process, wait) {
 }
 
 static PHP_METHOD(swoole_process, useQueue) {
-    long msgkey = 0;
-    long mode = SW_MSGQUEUE_BALANCE;
-    long capacity = -1;
+    zend_long msgkey = 0;
+    zend_long mode = SW_MSGQUEUE_BALANCE;
+    zend_long capacity = -1;
 
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "|lll", &msgkey, &mode, &capacity) == FAILURE) {
         RETURN_FALSE;
@@ -617,8 +617,8 @@ static PHP_METHOD(swoole_process, alarm) {
     struct itimerval timer_set = {};
 
     if (usec > 0) {
-        long _sec = usec / 1000000;
-        long _usec = usec - (_sec * 1000000);
+        auto _sec = usec / 1000000;
+        auto _usec = usec - (_sec * 1000000);
 
         timer_set.it_interval.tv_sec = _sec;
         timer_set.it_interval.tv_usec = _usec;
@@ -1015,7 +1015,7 @@ static PHP_METHOD(swoole_process, daemon) {
         int fd = 0;
         zval *elem;
         ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(zpipes), elem) {
-            if (!ZVAL_IS_NULL(elem)) {
+            if (!Z_ISNULL_P(elem)) {
                 int new_fd = php_swoole_convert_to_fd(elem);
                 if (new_fd >= 0) {
                     if (dup2(new_fd, fd) < 0) {
@@ -1063,7 +1063,7 @@ static PHP_METHOD(swoole_process, getAffinity) {
 #endif
 
 static PHP_METHOD(swoole_process, exit) {
-    long ret_code = 0;
+    zend_long ret_code = 0;
 
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "|l", &ret_code) == FAILURE) {
         RETURN_FALSE;
@@ -1089,7 +1089,7 @@ static PHP_METHOD(swoole_process, exit) {
 }
 
 static PHP_METHOD(swoole_process, close) {
-    long which = 0;
+    zend_long which = 0;
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "|l", &which) == FAILURE) {
         RETURN_FALSE;
     }
@@ -1140,7 +1140,7 @@ static PHP_METHOD(swoole_process, set) {
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "must call constructor first");
     }
     if (swoole::get_setting(vht, "enable_coroutine", ztmp)) {
-        po->enable_coroutine = zval_is_true(ztmp);
+        po->enable_coroutine = zend_is_true(ztmp);
     }
 }
 

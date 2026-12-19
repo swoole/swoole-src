@@ -874,14 +874,14 @@ SW_API bool php_swoole_socket_set_protocol(SocketImpl *sock, const zval *zset) t
      * ssl
      */
     if (swoole::get_setting(vht, "open_ssl", ztmp)) {
-        if (zval_is_true(ztmp)) {
+        if (zend_is_true(ztmp)) {
             if (!sock->ssl_is_enable() && !sock->enable_ssl_encrypt()) {
                 return php_swoole_throw_setting_exception("failed to enable SSL: %s", sock->errMsg);
             }
         }
     }
     if (swoole::get_setting(vht, "open_http2_protocol", ztmp)) {
-        sock->http2 = zval_is_true(ztmp);
+        sock->http2 = zend_is_true(ztmp);
     }
     if (sock->ssl_is_enable()) {
         if (!php_swoole_socket_set_ssl(sock, zset)) {
@@ -893,11 +893,11 @@ SW_API bool php_swoole_socket_set_protocol(SocketImpl *sock, const zval *zset) t
      */
     // buffer: eof check
     if (swoole::get_setting(vht, "open_eof_check", ztmp)) {
-        sock->open_eof_check = zval_is_true(ztmp);
+        sock->open_eof_check = zend_is_true(ztmp);
     }
     // buffer: split package with eof
     if (swoole::get_setting(vht, "open_eof_split", ztmp)) {
-        sock->protocol.split_by_eof = zval_is_true(ztmp);
+        sock->protocol.split_by_eof = zend_is_true(ztmp);
         if (sock->protocol.split_by_eof) {
             sock->open_eof_check = true;
         }
@@ -908,7 +908,7 @@ SW_API bool php_swoole_socket_set_protocol(SocketImpl *sock, const zval *zset) t
     }
     if (swoole::get_setting(vht, "open_fastcgi_protocol", ztmp)) {
 #define FCGI_HEADER_LEN 8
-        sock->open_length_check = zval_is_true(ztmp);
+        sock->open_length_check = zend_is_true(ztmp);
         sock->protocol.package_length_size = FCGI_HEADER_LEN;
         sock->protocol.package_length_offset = 0;
         sock->protocol.package_body_offset = 0;
@@ -925,14 +925,14 @@ SW_API bool php_swoole_socket_set_protocol(SocketImpl *sock, const zval *zset) t
     }
     // open mqtt protocol
     if (swoole::get_setting(vht, "open_mqtt_protocol", ztmp)) {
-        sock->open_length_check = zval_is_true(ztmp);
-        if (zval_is_true(ztmp)) {
+        sock->open_length_check = zend_is_true(ztmp);
+        if (zend_is_true(ztmp)) {
             swoole::mqtt::set_protocol(&sock->protocol);
         }
     }
     // open length check
     if (swoole::get_setting(vht, "open_length_check", ztmp)) {
-        sock->open_length_check = zval_is_true(ztmp);
+        sock->open_length_check = zend_is_true(ztmp);
         sock->protocol.get_package_length = Protocol::default_length_func;
     }
     // package length size
@@ -1035,7 +1035,7 @@ SW_API bool php_swoole_socket_set(SocketImpl *cli, const zval *zset) try {
      */
     if (swoole::get_setting(vht, "open_tcp_nodelay", ztmp)) {
         if (cli->get_type() == SW_SOCK_TCP || cli->get_type() == SW_SOCK_TCP6) {
-            if (!cli->get_socket()->set_tcp_nodelay(zval_is_true(ztmp))) {
+            if (!cli->get_socket()->set_tcp_nodelay(zend_is_true(ztmp))) {
                 return php_swoole_throw_setting_exception("failed to set TCP_NODELAY: %s", strerror(errno));
             }
         }
@@ -1111,9 +1111,9 @@ SW_API bool php_swoole_socket_set_ssl(SocketImpl *sock, const zval *zset) try {
         sock->set_ssl_protocols(v);
     }
     if (swoole::get_setting(vht, "ssl_compress", ztmp)) {
-        sock->set_ssl_disable_compress(!zval_is_true(ztmp));
+        sock->set_ssl_disable_compress(!zend_is_true(ztmp));
     } else if (swoole::get_setting(vht, "ssl_disable_compression", ztmp)) {
-        sock->set_ssl_disable_compress(!zval_is_true(ztmp));
+        sock->set_ssl_disable_compress(!zend_is_true(ztmp));
     }
     if (swoole::get_setting(vht, "ssl_cert_file", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
@@ -1142,13 +1142,13 @@ SW_API bool php_swoole_socket_set_ssl(SocketImpl *sock, const zval *zset) try {
     }
 #endif
     if (swoole::get_setting(vht, "ssl_verify_peer", ztmp)) {
-        sock->set_ssl_verify_peer(zval_is_true(ztmp));
+        sock->set_ssl_verify_peer(zend_is_true(ztmp));
     }
     if (swoole::get_setting(vht, "ssl_verify_host", ztmp)) {
-        sock->set_ssl_verify_host(zval_is_true(ztmp));
+        sock->set_ssl_verify_host(zend_is_true(ztmp));
     }
     if (swoole::get_setting(vht, "ssl_allow_self_signed", ztmp)) {
-        sock->set_ssl_allow_self_signed(zval_is_true(ztmp));
+        sock->set_ssl_allow_self_signed(zend_is_true(ztmp));
     }
     if (swoole::get_setting(vht, "ssl_client_cert_file", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
@@ -1232,7 +1232,7 @@ PHP_FUNCTION(swoole_coroutine_socketpair) {
 static PHP_METHOD(swoole_socket_coro, __construct) {
     zend_long domain, type, protocol = IPPROTO_IP;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 2, 3)
+    ZEND_PARSE_PARAMETERS_START(2, 3)
     Z_PARAM_LONG(domain)
     Z_PARAM_LONG(type)
     Z_PARAM_OPTIONAL
@@ -1489,13 +1489,7 @@ static PHP_METHOD(swoole_socket_coro, recvPacket) {
         sock->socket->get_read_buffer()->clear();
         RETURN_EMPTY_STRING();
     } else {
-        auto strval = sock->socket->pop_packet();
-        if (strval == nullptr) {
-            sock->socket->set_err(ENOMEM);
-            RETURN_FALSE;
-        } else {
-            zend::assign_zend_string_by_val(return_value, strval, retval);
-        }
+        zend::assign_zend_string_by_val(return_value, sock->socket->pop_packet(), retval);
     }
 }
 
@@ -1772,7 +1766,7 @@ static PHP_METHOD(swoole_socket_coro, recvfrom) {
         RETURN_FALSE;
     }
 
-    zval_dtor(peername);
+    zval_ptr_dtor_nogc(peername);
     array_init(peername);
     zend::array_set(peername, known_strings.Address, (char *) sock->socket->get_addr());
     zend::array_set(peername, known_strings.Port, sock->socket->get_port());

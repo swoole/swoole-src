@@ -73,10 +73,10 @@ void ChannelBase::yield(Opcode type) {
     };
     if (type == PRODUCER) {
         producer_queue.push_back(co);
-        swoole_trace_log(SW_TRACE_CHANNEL, "producer cid=%ld", co->get_cid());
+        swoole_trace_log(SW_TRACE_CHANNEL, "producer cid=%" PRId64, co->get_cid());
     } else {
         consumer_queue.push_back(co);
-        swoole_trace_log(SW_TRACE_CHANNEL, "consumer cid=%ld", co->get_cid());
+        swoole_trace_log(SW_TRACE_CHANNEL, "consumer cid=%" PRId64, co->get_cid());
     }
     try {
         co->yield(&cancel_fn);

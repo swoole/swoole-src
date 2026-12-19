@@ -5,6 +5,9 @@ on:
     branches:
       - coverity_scan
 
+permissions:
+  contents: read
+
 env:
   COVERITY_SCAN_TOKEN: ${{ secrets.COVERITY_SCAN_TOKEN }}
   COVERITY_SCAN_EMAIL: team@swoole.com
@@ -20,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:

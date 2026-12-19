@@ -87,7 +87,7 @@ void swoole_http2_server_release_sessions();
 
 bool swoole_http2_server_end(swoole::http::Context *ctx, zend_string *sdata);
 bool swoole_http2_server_write(swoole::http::Context *ctx, zend_string *sdata);
-bool swoole_http2_server_send_file(swoole::http::Context *ctx, zend_string *file, off_t offset, size_t length);
+bool swoole_http2_server_send_file(swoole::http::Context *ctx, zend_string *file, int64_t offset, size_t length);
 bool swoole_http2_server_coro_send(swoole::http::Context *ctx, const char *data, size_t length);
 // Sends the frames the coroutine server's receive loop queued while nothing owned the connection's writes
 void swoole_http2_server_coro_write_queued(SocketImpl *socket);
@@ -131,6 +131,6 @@ static inline void http_server_add_server_array(HashTable *ht, zend_string *key,
 
 static inline void http_server_set_object_fd_property(zend_object *object,
                                                       const zend::PropertyOffset &property,
-                                                      long fd) {
+                                                      swoole::SessionId fd) {
     ZVAL_LONG(OBJ_PROP(object, property.offset()), fd);
 }

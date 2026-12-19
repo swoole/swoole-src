@@ -36,9 +36,7 @@ Coroutine\run(function () {
             foreach (compression_preferred_cases($preferred) as [$encoding, $expected]) {
                 $request = new Request;
                 $request->headers = ['Host' => '127.0.0.1'];
-                if ($encoding !== null) {
-                    $request->headers['Accept-Encoding'] = $encoding;
-                }
+                $request->headers += compression_preferred_headers($encoding);
                 Assert::assert($client->send($request));
                 $response = $client->recv();
                 Assert::assert($response);

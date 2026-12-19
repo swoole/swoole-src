@@ -82,7 +82,7 @@ if ("${env:FIX_PICKLE}" -Eq "1"){
 
 info "Start nmake"
 if ($env:GITHUB_ACTIONS -eq 'true') {
-    $jobs = [Environment]::ProcessorCount
+    $jobs = if ($env:SWOOLE_BUILD_JOBS) { [int]$env:SWOOLE_BUILD_JOBS } else { [Environment]::ProcessorCount }
     if ($jobs -lt 1) { throw 'Unable to detect runner logical CPU count' }
     $env:CMAKE_BUILD_PARALLEL_LEVEL = "$jobs"
     $env:PHP_COMPILER_JOBS = "$jobs"

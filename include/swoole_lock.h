@@ -130,7 +130,7 @@ class SpinLock final : public Lock {
 #endif
 
 class CoroutineLock final : public Lock {
-    long cid = 0;
+    CoroutineId cid = 0;
     sw_atomic_t *value = nullptr;
     void *coroutine = nullptr;
     int recursion_count = 0;

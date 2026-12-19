@@ -25,7 +25,10 @@ ARG_WITH("nghttp2-dir", "dir of nghttp2", "no");
 if (PHP_SWOOLE != "no") {
 	// Calculate PHP version ID (e.g., PHP 8.4 -> 84, PHP 8.5 -> 85)
 	var PHP_VERSION_ID = parseInt(PHP_VERSION + "" + PHP_MINOR_VERSION);
-	var PHP_THIRDPARTY_DIR = "thirdparty\\php" + PHP_VERSION_ID;
+	if (PHP_VERSION_ID < 83 || PHP_VERSION_ID > 86) {
+		ERROR("Swoole 6.4 requires PHP 8.3 through 8.6");
+	}
+	var PHP_THIRDPARTY_DIR = "thirdparty\\php" + Math.min(PHP_VERSION_ID, 85);
 
 	// Base source files
 	var swoole_source_files = "";
@@ -350,7 +353,9 @@ if (PHP_SWOOLE != "no") {
 
 	// Add zstd and brotli libraries AFTER all other libraries (especially libcurl)
 	// to ensure proper link order: consumers first, dependencies last
-	CHECK_LIB("libzstd.lib", "swoole", null);
+	if (!CHECK_LIB("libzstd_a.lib;libzstd.lib", "swoole", null)) {
+		ERROR("Swoole requires the zstd library");
+	}
 	CHECK_LIB("brotlienc.lib", "swoole", null);
 	CHECK_LIB("brotlidec.lib", "swoole", null);
 	CHECK_LIB("brotlicommon.lib", "swoole", null);

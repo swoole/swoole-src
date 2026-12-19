@@ -158,6 +158,9 @@ struct Http2HeaderSnapshot {
     }
 };
 
+// Coroutine servers store a native socket handle, while worker servers store a session ID.
+static_assert(sizeof(SessionId) >= sizeof(swSocketFd), "HTTP socket handles must fit in a session ID");
+
 struct Context {
     SessionId fd;
     uchar completed : 1;
@@ -189,9 +192,18 @@ struct Context {
     String *write_buffer;
 
 #ifdef SW_HAVE_COMPRESSION
-    int8_t compression_level;
+    int compression_level;
     int8_t compression_method;
     swHttpCompressMethod compression_preferred = HTTP_COMPRESS_NONE;
+    // Store qvalues (0..1000, -1 for unspecified) per request, never across HTTP/2 streams.
+    struct {
+        int16_t wildcard = 0;
+        int16_t identity = 0;
+        int16_t br = -1;
+        int16_t gzip = -1;
+        int16_t deflate = -1;
+        int16_t zstd = -1;
+    } encoding_quality;
     uint32_t compression_min_length;
     std::shared_ptr<std::unordered_set<std::string>> compression_types;
     std::shared_ptr<String> zlib_buffer;
@@ -218,7 +230,7 @@ struct Context {
     // The `private_data_2` pointer is used to save callback function
     void *private_data_2;
     bool (*send)(Context *ctx, const char *data, size_t length);
-    bool (*sendfile)(Context *ctx, zend_string *file, off_t offset, size_t length, bool &delete_file);
+    bool (*sendfile)(Context *ctx, zend_string *file, int64_t offset, size_t length, bool &delete_file);
     bool (*close)(Context *ctx);
     bool (*onBeforeRequest)(Context *ctx);
     void (*onAfterResponse)(Context *ctx);
@@ -246,7 +258,7 @@ struct Context {
     HTTP_API bool set_header(zend_string *, const std::string &);
     HTTP_API void end(zend_string *sdata, zval *return_value);
     HTTP_API void write(zend_string *sdata, zval *return_value);
-    HTTP_API bool send_file(zend_string *file, off_t offset, size_t length, bool delete_file);
+    HTTP_API bool send_file(zend_string *file, int64_t offset, size_t length, bool delete_file);
 
     String *get_write_buffer();
 
@@ -272,7 +284,7 @@ struct Context {
     }
 
     bool is_co_socket() const {
-        return !ZVAL_IS_NULL(&zsocket);
+        return !Z_ISNULL_P(&zsocket);
     }
 
     Server *get_async_server() const {
@@ -284,7 +296,10 @@ struct Context {
     }
 
 #ifdef SW_HAVE_COMPRESSION
-    void set_compression_method(const char *accept_encoding, size_t length);
+    // Resolve the negotiated codec's level without modifying the configured value.
+    int get_compression_level() const;
+    // Append field lines from the same request, or start a fresh negotiation for a standalone value.
+    void set_compression_method(const char *accept_encoding, size_t length, bool append = false);
     const char *get_content_encoding() const;
     bool compress(const char *data, size_t length);
 #endif
@@ -294,8 +309,7 @@ struct Context {
 
   private:
     void build_header(String *http_buffer, const char *body, size_t length);
-    ssize_t build_trailer(String *http_buffer) const;
-    void send_trailer(zval *return_value);
+    bool send_trailer();
 };
 
 class Cookie {
@@ -387,7 +401,7 @@ class Stream {
     bool header_end_stream = false;
     uint64_t content_length = UINT64_MAX;  // UINT64_MAX when the request declares none.
     // CID of the opted-in Request coroutine, recorded when it yields to its worker.
-    long request_cid = 0;
+    CoroutineId request_cid = 0;
 
     Stream(const Session *client, uint32_t _id);
     ~Stream();
@@ -400,12 +414,13 @@ class Stream {
                    bool end_stream,
                    const std::shared_ptr<Session> &session,
                    const WriteOperation &operation,
-                   off_t offset = 0,
+                   int64_t offset = 0,
                    size_t length = 0);
     bool send_end_stream_data_frame(const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
     bool send_trailer(const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
 
     bool reset(uint32_t error_code) const;
+    bool reset(uint32_t error_code, const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
 
   private:
     bool send_header_block(const String *frame,
@@ -437,8 +452,8 @@ class Session : public std::enable_shared_from_this<Session> {
     bool is_coro;
     // The coroutine server's write lock, or the async server's header turn
     std::unique_ptr<coroutine::Channel> write_lock;
-    long write_owner = 0;
-    long reader_cid = 0;
+    CoroutineId write_owner = 0;
+    CoroutineId reader_cid = 0;
     // Capture configuration before a writer temporarily replaces the shared socket's timeout.
     double write_timeout = 0;
     std::string queued_frames;
@@ -449,7 +464,7 @@ class Session : public std::enable_shared_from_this<Session> {
         uint32_t stream_id;
         std::shared_ptr<coroutine::Channel> channel;
     };
-    std::unordered_map<long, FlowControlWaiter> flow_control_waiters;
+    std::unordered_map<CoroutineId, FlowControlWaiter> flow_control_waiters;
 
     http::Context *default_ctx = nullptr;
     void *private_data = nullptr;
@@ -511,9 +526,15 @@ void php_brotli_free(void *opaque, void *address);
 #endif
 
 #ifdef SW_HAVE_COMPRESSION
+// Bound the PHP integer before conversion. Codec-specific limits apply only after negotiation.
+static sw_inline int php_swoole_http_normalize_compression_level(zend_long level) {
+    return level < 0 ? 0 : (level > INT_MAX ? INT_MAX : static_cast<int>(level));
+}
+
 // @ownership BORROW  Scan an already validated Vary header for accept-encoding or '*'.
 bool swoole_http_response_vary_contains_encoding(const char *value, size_t length);
 
+// Accept automatic negotiation and only the codecs compiled into this extension.
 static sw_inline bool php_swoole_http_compression_method_is_supported(zend_long method) {
     switch (method) {
     case HTTP_COMPRESS_NONE:

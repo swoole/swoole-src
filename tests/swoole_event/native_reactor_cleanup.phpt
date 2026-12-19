@@ -57,6 +57,24 @@ Event::wait();
 Assert::null($oldRef->get(), 'replaced cycle callback must be released with the event loop');
 Assert::null($newRef->get(), 'replacement cycle callback must be released with the event loop');
 
+// The next defer queue is discarded if set() and exit() run in the same deferred callback.
+$read = static function () {};
+$write = static function () {};
+$readRef = WeakReference::create($read);
+$writeRef = WeakReference::create($write);
+Assert::notSame(Event::add($a, $read, $write, SWOOLE_EVENT_READ), false);
+unset($read, $write);
+Event::defer(static function () use ($a, $readRef, $writeRef) {
+    $replacement = static function () {};
+    Assert::true(Event::set($a, $replacement, $replacement, SWOOLE_EVENT_READ));
+    Assert::notNull($readRef->get());
+    Assert::notNull($writeRef->get());
+    Event::exit();
+});
+Event::wait();
+Assert::null($readRef->get(), 'replaced read callback was retained after exit');
+Assert::null($writeRef->get(), 'replaced write callback was retained after exit');
+
 // The same descriptor can be registered with the next event loop.
 Assert::notSame(Event::add($a, function () {}), false);
 Assert::true(Event::isset($a));

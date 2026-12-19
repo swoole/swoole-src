@@ -974,7 +974,7 @@ static void create_certinfo(struct curl_certinfo *ci, zval *listcode) {
 /* {{{ _php_curl_set_default_options()
    Set default options for a handle */
 static void _php_curl_set_default_options(php_curl *ch) {
-    char *cainfo;
+    const char *cainfo;
 
     curl_easy_setopt(ch->cp, CURLOPT_NOPROGRESS, 1L);
     curl_easy_setopt(ch->cp, CURLOPT_VERBOSE, 0L);

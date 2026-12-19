@@ -40,7 +40,7 @@ run_curl_hook_comparison(function () {
         if ($result !== ($expectedError ? false : true) || curl_errno($ch) !== $expectedError || $received !== $expectedBody) {
             throw new RuntimeException('Unexpected write delivery: ' . var_export([$suffix, $result, curl_errno($ch), $received], true));
         }
-        curl_close($ch);
+        unset($ch);
     };
     try {
         $check('?redirect=1', true, false, 'FINAL', CURLE_OK);
@@ -61,7 +61,7 @@ run_curl_hook_comparison(function () {
         if (curl_exec($ch) !== 'FINAL' || $received !== '') {
             throw new RuntimeException('RETURNTRANSFER did not replace the write callback');
         }
-        curl_close($ch);
+        unset($ch);
     } finally {
         $server->shutdown();
     }
