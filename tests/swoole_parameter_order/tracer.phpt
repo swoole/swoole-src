@@ -19,6 +19,9 @@ $file = tempnam(sys_get_temp_dir(), 'swoole-profile-');
 try {
     Assert::true(swoole_tracer_prof_begin([]));
     Assert::true(swoole_tracer_prof_end($file));
+    Assert::true(swoole_tracer_prof_begin(null));
+    Assert::false(swoole_tracer_prof_begin(null));
+    Assert::true(swoole_tracer_prof_end($file));
 } finally {
     unlink($file);
 }

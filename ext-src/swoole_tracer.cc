@@ -662,7 +662,7 @@ PHP_FUNCTION(swoole_tracer_prof_begin) {
 
     ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
     Z_PARAM_OPTIONAL
-    Z_PARAM_ARRAY(options)
+    Z_PARAM_ARRAY_OR_NULL(options)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     if (!SWOOLE_G(profile) || TracerG.profiling) {
