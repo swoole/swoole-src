@@ -2647,6 +2647,7 @@
             <file role="test" name="tests/swoole_library/exec/exec/2.phpt" />
             <file role="test" name="tests/swoole_library/exec/shell_exec/1.phpt" />
             <file role="test" name="tests/swoole_library/fastcgi/response.phpt" />
+            <file role="test" name="tests/swoole_library/http/ipv6_literal.phpt" />
             <file role="test" name="tests/swoole_library/multibyte_string_object/base.phpt" />
             <file role="test" name="tests/swoole_library/name_resolver/1.phpt" />
             <file role="test" name="tests/swoole_library/name_resolver/local.phpt" />
