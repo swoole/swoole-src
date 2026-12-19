@@ -311,6 +311,13 @@ else()
 endif()
 
 target_link_libraries(ext-swoole swoole pq curl odbc ssh2 fbclient sqlite3)
+# The HTTP compression tests call the codecs directly to check the encoded bytes.
+if (SWOOLE_CONFIG_FILE MATCHES "define SW_HAVE_ZSTD 1")
+    target_link_libraries(ext-swoole zstd)
+endif()
+if (SWOOLE_CONFIG_FILE MATCHES "define SW_HAVE_BROTLI 1")
+    target_link_libraries(ext-swoole brotlienc brotlidec)
+endif()
 
 # ext-src white-box tests (gtest + embed SAPI)
 add_subdirectory(ext-src/tests)
