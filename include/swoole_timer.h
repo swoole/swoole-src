@@ -17,11 +17,11 @@
 
 #pragma once
 
+#include "swoole_hash_map_impl.h"
 #include "swoole_reactor.h"
 #include "swoole_util.h"
 
 #include <cmath>
-#include <unordered_map>
 #include <vector>
 
 #define SW_TIMER_MIN_MS 1
@@ -60,7 +60,7 @@ class Timer {
     Reactor *reactor_ = nullptr;
     // Updating a deadline changes only heap order, not the set of registered timers.
     mutable std::vector<HeapEntry> heap_;
-    std::unordered_map<TimerId, TimerNode *> map;
+    HashMapImpl<TimerId, TimerNode *> map;
     TimerId _next_id;
     TimerId _current_id;
     /*---------------event timer--------------*/
@@ -156,7 +156,7 @@ class Timer {
         return remove(get(id));
     }
 
-    const std::unordered_map<TimerId, TimerNode *> &get_map() {
+    const auto &get_map() const {
         return map;
     }
 };
