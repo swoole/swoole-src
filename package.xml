@@ -3549,6 +3549,7 @@
             <file role="test" name="tests/swoole_socket_coro/readVector_ssl.phpt" />
             <file role="test" name="tests/swoole_socket_coro/readVector_ssl_eagain.phpt" />
             <file role="test" name="tests/swoole_socket_coro/readVector_zero_length.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/readiness_reuse.phpt" />
             <file role="test" name="tests/swoole_socket_coro/readv.phpt" />
             <file role="test" name="tests/swoole_socket_coro/readv_eagain.phpt" />
             <file role="test" name="tests/swoole_socket_coro/recvAll.phpt" />

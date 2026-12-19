@@ -155,6 +155,62 @@ TEST(socket_poll, readiness_and_timeout) {
     });
 }
 
+#ifndef SW_USE_IOCP_SOCKET
+TEST(socket_poll, reuse_registration_until_callback_returns) {
+    coroutine::run([](void *) {
+        auto pair = poll_socket_pair();
+        ASSERT_NE(pair.second, nullptr);
+        auto &client = pair.first;
+        auto *raw = client->get_socket();
+        ASSERT_EQ(pair.second->send("xy", 2), 2);
+        for (auto event : {SW_EVENT_READ, SW_EVENT_WRITE}) {
+            for (int i = 0; i < 3; i++) {
+                ASSERT_TRUE(client->poll(event, 1));
+                EXPECT_TRUE(raw->events & event);
+                EXPECT_FALSE(client->has_bound());
+            }
+            // Both unread data and a writable socket stay ready. No consumer should keep the loop busy.
+            swoole::coroutine::System::sleep(0.01);
+            EXPECT_TRUE(raw->removed);
+            EXPECT_EQ(raw->events, 0);
+        }
+        ASSERT_TRUE(client->poll(SW_EVENT_READ, 1));
+        EXPECT_EQ(swoole::coroutine::System::wait_event(client->get_fd(), SW_EVENT_READ, 1), SW_EVENT_READ);
+        EXPECT_TRUE(raw->removed);
+    });
+}
+
+TEST(socket_poll, cancel_shared_readiness_wait) {
+    coroutine::run([](void *) {
+        auto pair = poll_socket_pair();
+        ASSERT_NE(pair.second, nullptr);
+        auto &client = pair.second;  // The connecting end can still be inside its writable callback.
+        auto *raw = client->get_socket();
+        ASSERT_TRUE(raw->removed);
+        Coroutine::create([&](void *) {
+            EXPECT_FALSE(client->poll(SW_EVENT_READ, 1));
+            EXPECT_EQ(client->errCode, ECANCELED);
+        });
+        // Model SSL_write waiting for the same readable event as the reader.
+        raw->ssl = reinterpret_cast<SSL *>(raw);
+        raw->ssl_want_read = 1;
+        Channel done(1);
+        Coroutine::create([&](void *) {
+            EXPECT_TRUE(client->poll(SW_EVENT_WRITE, 1));
+            done.push(raw);
+        });
+        raw->ssl = nullptr;
+        raw->ssl_want_read = 0;
+        ASSERT_TRUE(client->cancel(SW_EVENT_READ));
+        EXPECT_EQ(raw->events, SW_EVENT_READ);
+        ASSERT_EQ(pair.first->send("x", 1), 1);
+        EXPECT_EQ(done.pop(2), raw);
+        swoole::coroutine::System::sleep(0.001);  // Allow the readiness callback to return after the channel wakeup.
+        EXPECT_TRUE(raw->removed);
+    });
+}
+#endif
+
 TEST(socket_poll, all_ready_descriptors_are_collected_before_resume) {
     coroutine::run([](void *) {
         std::array<decltype(poll_socket_pair()), 3> pairs;
