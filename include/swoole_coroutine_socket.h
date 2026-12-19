@@ -579,20 +579,10 @@ class Socket {
     bool reinit_sock(SocketType _type);
     bool init_reactor_socket(swSocketFd fd);
 
-    void check_return_value(ssize_t retval) {
-        if (retval >= 0) {
-            set_err(0);
-        } else if (errCode == 0) {
-            set_err(sw_errno());
-        }
-    }
-
-    // io_uring and IOCP report completion errors through errno. Cancellation and timeout
-    // take precedence over a temporary close-wait error recorded while waking the operation.
+    // Only set the socket error on I/O failure. Success and EOF do not make errCode meaningful.
+    // io_uring and IOCP report the current completion's error through errno.
     ssize_t check_completion_result(ssize_t result) {
-        if (result >= 0) {
-            set_err(0);
-        } else if (errno == ECANCELED || errno == ETIMEDOUT || errCode == 0) {
+        if (result < 0) {
             set_err(errno);
         }
         return result;
@@ -681,6 +671,8 @@ class Socket {
         Socket *socket_;
         TimerCallback callback;
     };
+
+    bool retry_io(EventType event, TimerController &timer, const void **buf = nullptr, size_t len = 0);
 
   public:
     class TimeoutSetter {

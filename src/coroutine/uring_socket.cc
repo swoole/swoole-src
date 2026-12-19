@@ -234,7 +234,7 @@ ssize_t UringSocket::recv(void *_buf, size_t _n) {
     }
 
     IoBinding binding(this, SW_EVENT_READ);
-    return check_completion_result(has_ssl() ? ssl_recv(_buf, _n) : uring_recv(_buf, _n));
+    return has_ssl() ? ssl_recv(_buf, _n) : check_completion_result(uring_recv(_buf, _n));
 }
 
 ssize_t UringSocket::send(const void *_buf, size_t _n) {
@@ -243,7 +243,7 @@ ssize_t UringSocket::send(const void *_buf, size_t _n) {
     }
 
     IoBinding binding(this, SW_EVENT_WRITE);
-    return check_completion_result(has_ssl() ? ssl_send(_buf, _n) : uring_send(_buf, _n));
+    return has_ssl() ? ssl_send(_buf, _n) : check_completion_result(uring_send(_buf, _n));
 }
 
 ssize_t UringSocket::recv_all(void *_buf, size_t _n) {
@@ -323,7 +323,6 @@ bool UringSocket::sendfile(const char *filename, int64_t offset, size_t length) 
         set_err(errno != 0 ? errno : EIO);
         return false;
     }
-    check_completion_result(retval);
     return complete;
 }
 
@@ -343,7 +342,7 @@ ssize_t UringSocket::readv(network::IOVector *io_vector) {
         }
     } while (retval < 0 && errno == EINTR);
 
-    return check_completion_result(retval);
+    return has_ssl() ? retval : check_completion_result(retval);
 }
 
 ssize_t UringSocket::writev(network::IOVector *io_vector) {
@@ -352,7 +351,6 @@ ssize_t UringSocket::writev(network::IOVector *io_vector) {
         return -1;
     }
 
-    set_err(0);
     IoBinding binding(this, SW_EVENT_WRITE);
     do {
         if (has_ssl()) {
@@ -361,11 +359,10 @@ ssize_t UringSocket::writev(network::IOVector *io_vector) {
         } else {
             retval = uring_writev(io_vector->get_iterator(), io_vector->get_remain_count());
             io_vector->update_iterator(retval);
-            check_completion_result(retval);
         }
     } while (retval < 0 && errno == EINTR);
 
-    return retval;
+    return has_ssl() ? retval : check_completion_result(retval);
 }
 
 ssize_t UringSocket::readv_all(network::IOVector *io_vector) {
@@ -380,7 +377,6 @@ ssize_t UringSocket::readv_all(network::IOVector *io_vector) {
         total_bytes += retval;
     } while (retval > 0 && io_vector->get_remain_count() > 0);
 
-    check_completion_result(retval);
     return retval < 0 && total_bytes == 0 ? -1 : total_bytes;
 }
 
@@ -394,7 +390,8 @@ ssize_t UringSocket::writev_all(network::IOVector *io_vector) {
             break;
         }
         total_bytes += retval;
-        if (errCode != 0) {
+        // ssl_writev() already loops until all data is sent or a TLS write fails.
+        if (has_ssl()) {
             break;
         }
     } while (retval > 0 && io_vector->get_remain_count() > 0);
@@ -594,7 +591,6 @@ ssize_t UringSocket::ssl_writev(network::IOVector *io_vector) {
         } else {
             retval = ssl_send(io_vector->get_iterator()->iov_base, io_vector->get_iterator()->iov_len);
         }
-        check_completion_result(retval);
         total_bytes += retval > 0 ? retval : 0;
         io_vector->update_iterator(retval);
     } while (retval > 0 && io_vector->get_remain_count() > 0);

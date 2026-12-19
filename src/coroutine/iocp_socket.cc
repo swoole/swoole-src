@@ -221,7 +221,7 @@ ssize_t IocpSocket::recv(void *_buf, size_t _n) {
     }
 
     IoBinding binding(this, SW_EVENT_READ);
-    return check_completion_result(has_ssl() ? ssl_recv(_buf, _n) : iocp_recv(_buf, _n));
+    return has_ssl() ? ssl_recv(_buf, _n) : iocp_recv(_buf, _n);
 }
 
 ssize_t IocpSocket::send(const void *_buf, size_t _n) {
@@ -230,7 +230,7 @@ ssize_t IocpSocket::send(const void *_buf, size_t _n) {
     }
 
     IoBinding binding(this, SW_EVENT_WRITE);
-    return check_completion_result(has_ssl() ? ssl_send(_buf, _n) : iocp_send(_buf, _n));
+    return has_ssl() ? ssl_send(_buf, _n) : check_completion_result(iocp_send(_buf, _n));
 }
 
 ssize_t IocpSocket::recv_all(void *_buf, size_t _n) {
@@ -246,9 +246,7 @@ ssize_t IocpSocket::recv_all(void *_buf, size_t _n) {
                 return -1;
             }
             IoBinding binding(this, SW_EVENT_READ);
-            const auto n = Iocp::recv(socket->get_fd(), buf, length, 0, remaining);
-            set_err(n < 0 ? errno : 0);
-            return n;
+            return check_completion_result(Iocp::recv(socket->get_fd(), buf, length, 0, remaining));
         });
 }
 
@@ -335,7 +333,7 @@ ssize_t IocpSocket::readv(network::IOVector *io_vector) {
         }
     } while (retval < 0 && errno == EINTR);
 
-    return check_completion_result(retval);
+    return has_ssl() ? retval : check_completion_result(retval);
 }
 
 ssize_t IocpSocket::writev(network::IOVector *io_vector) {
@@ -354,7 +352,7 @@ ssize_t IocpSocket::writev(network::IOVector *io_vector) {
         }
     } while (retval < 0 && errno == EINTR);
 
-    return check_completion_result(retval);
+    return has_ssl() ? retval : check_completion_result(retval);
 }
 
 ssize_t IocpSocket::readv_all(network::IOVector *io_vector) {
@@ -369,7 +367,6 @@ ssize_t IocpSocket::readv_all(network::IOVector *io_vector) {
         total_bytes += retval;
     } while (retval > 0 && io_vector->get_remain_count() > 0);
 
-    check_completion_result(retval);
     return retval < 0 && total_bytes == 0 ? -1 : total_bytes;
 }
 
@@ -385,7 +382,6 @@ ssize_t IocpSocket::writev_all(network::IOVector *io_vector) {
         total_bytes += retval;
     } while (retval > 0 && io_vector->get_remain_count() > 0);
 
-    check_completion_result(retval);
     return retval < 0 && total_bytes == 0 ? -1 : total_bytes;
 }
 

@@ -744,7 +744,9 @@ TEST(uring_socket, sendfile_range) {
             EXPECT_EQ(writer.errCode, EINVAL);
             const bool complete = lengths[i] != 4;
             ASSERT_EQ(writer.sendfile(file.get_path().c_str(), offsets[i], lengths[i]), complete);
-            EXPECT_EQ(writer.errCode, complete ? 0 : EIO);
+            if (!complete) {
+                EXPECT_EQ(writer.errCode, EIO);
+            }
             ASSERT_TRUE(writer.close());
 
             char data[20];

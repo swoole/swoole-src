@@ -412,12 +412,7 @@ static ssize_t socket_stdio_read(php_stream *stream, char *buf, size_t count) {
     if (!abstract) {
         return -1;
     }
-    abstract->stream.timeout_event = 0;
-    auto result = socket_read(stream, buf, count);
-    if (stream->abstract) {
-        abstract->stream.timeout_event = result < 0 && abstract->socket->is_timedout();
-    }
-    return result;
+    return socket_read(stream, buf, count);
 }
 
 static ssize_t socket_stdio_write(php_stream *stream, const char *buf, size_t count) {
@@ -431,12 +426,7 @@ static ssize_t socket_stdio_write(php_stream *stream, const char *buf, size_t co
     if (!abstract) {
         return -1;
     }
-    abstract->stream.timeout_event = 0;
-    auto result = socket_write(stream, buf, count);
-    if (stream->abstract) {
-        abstract->stream.timeout_event = abstract->is_blocking() && abstract->socket->is_timedout();
-    }
-    return result;
+    return socket_write(stream, buf, count);
 }
 
 static int socket_stdio_set_option(php_stream *stream, int option, int value, void *ptrparam) {
@@ -743,12 +733,11 @@ static ssize_t socket_write(php_stream *stream, const char *buf, size_t count) {
         return didwrite;
     }
 
+    // A blocking send_all() may time out after writing part of the buffer.
+    abstract->stream.timeout_event = (didwrite < 0 || (size_t) didwrite < count) && sock->is_timedout();
     // Preserve positive partial counts so PHP can retry the unwritten remainder.
     if (didwrite < 0) {
-        const bool timed_out = sock->is_timedout();
-        abstract->stream.timeout_event = timed_out;
-
-        if (!timed_out) {
+        if (!abstract->stream.timeout_event) {
             if (sock->get_socket()->catch_write_error(sock->errCode) == SW_WAIT) {
                 didwrite = 0;
             } else {
@@ -805,11 +794,13 @@ static ssize_t socket_read(php_stream *stream, char *buf, size_t count) {
         return nr_bytes;
     }
 
+    // Stream metadata describes this read even when the socket retains an earlier error.
+    abstract->stream.timeout_event = nr_bytes < 0 && sock->is_timedout();
     if (nr_bytes > 0) {
         php_stream_notify_progress_increment(PHP_STREAM_CONTEXT(stream), nr_bytes, 0);
     }
 
-    if (nr_bytes < 0 && !sock->is_timedout()) {
+    if (nr_bytes < 0 && !abstract->stream.timeout_event) {
         if (sock->get_socket()->catch_read_error(sock->errCode) == SW_WAIT) {
             nr_bytes = 0;
         } else {
@@ -1428,7 +1419,12 @@ static int socket_set_option(php_stream *stream, int option, int value, void *pt
         abstract->set_blocking(value != 0);
         break;
     case PHP_STREAM_OPTION_XPORT_API: {
-        return socket_xport_api(stream, sock, (php_stream_xport_param *) ptrparam STREAMS_CC);
+        auto *param = static_cast<php_stream_xport_param *>(ptrparam);
+        int rc = socket_xport_api(stream, sock, param STREAMS_CC);
+        if (stream->abstract == abstract && (param->op == STREAM_XPORT_OP_SEND || param->op == STREAM_XPORT_OP_RECV)) {
+            abstract->stream.timeout_event = param->outputs.returncode < 0 && sock->is_timedout();
+        }
+        return rc;
     }
     case PHP_STREAM_OPTION_META_DATA_API: {
         SSL *ssl = sock->get_ssl();
@@ -1473,7 +1469,7 @@ static int socket_set_option(php_stream *stream, int option, int value, void *pt
             add_assoc_string(&tmp, "cipher_version", SSL_CIPHER_get_version(cipher));
             add_assoc_zval((zval *) ptrparam, "crypto", &tmp);
         }
-        add_assoc_bool((zval *) ptrparam, "timed_out", sock->is_timedout());
+        add_assoc_bool((zval *) ptrparam, "timed_out", abstract->stream.timeout_event);
         add_assoc_bool((zval *) ptrparam, "eof", stream->eof);
         add_assoc_bool((zval *) ptrparam, "blocked", abstract->is_blocking());
         break;
