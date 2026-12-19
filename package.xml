@@ -2030,6 +2030,7 @@
             <file role="test" name="tests/swoole_http2_client_coro/goaway_debug_data_limit.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/goaway_draining.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/goaway_frame_length.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/goaway_many_streams.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/gzip_members.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/gzip_repeated_encoding.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/header_buffer_bounds.phpt" />
@@ -2160,6 +2161,7 @@
             <file role="test" name="tests/swoole_http2_server/sendfile_stream_termination.phpt" />
             <file role="test" name="tests/swoole_http2_server/server_addr.phpt" />
             <file role="test" name="tests/swoole_http2_server/session_shutdown.phpt" />
+            <file role="test" name="tests/swoole_http2_server/session_stream_growth.phpt" />
             <file role="test" name="tests/swoole_http2_server/settings_max_frame_size.phpt" />
             <file role="test" name="tests/swoole_http2_server/static_file_short_read.phpt" />
             <file role="test" name="tests/swoole_http2_server/static_handler.phpt" />
@@ -3416,6 +3418,7 @@
             <file role="test" name="tests/swoole_server/task/task_array_input_snapshot.phpt" />
             <file role="test" name="tests/swoole_server/task/task_batch_api_consistency.phpt" />
             <file role="test" name="tests/swoole_server/task/task_callback.phpt" />
+            <file role="test" name="tests/swoole_server/task/task_callback_growth.phpt" />
             <file role="test" name="tests/swoole_server/task/task_callback_reload.phpt" />
             <file role="test" name="tests/swoole_server/task/task_co.phpt" />
             <file role="test" name="tests/swoole_server/task/task_co_empty_limit_and_delegation.phpt" />
@@ -3665,6 +3668,7 @@
             <file role="test" name="tests/swoole_table/big_size.phpt" />
             <file role="test" name="tests/swoole_table/bug_2263.phpt" />
             <file role="test" name="tests/swoole_table/bug_2290.phpt" />
+            <file role="test" name="tests/swoole_table/column_name_bytes.phpt" />
             <file role="test" name="tests/swoole_table/conditional_conversion.phpt" />
             <file role="test" name="tests/swoole_table/conditional_lifecycle.phpt" />
             <file role="test" name="tests/swoole_table/conditional_race.phpt" />
