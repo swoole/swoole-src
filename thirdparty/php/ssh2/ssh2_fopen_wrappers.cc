@@ -61,9 +61,6 @@ enum php_ssh2_channel_completion_state {
 };
 
 static php_ssh2_channel_completion_state php_ssh2_channel_complete(php_ssh2_channel_data *abstract, bool may_block) {
-    if (!php_ssh2_channel_eof_raw(abstract->channel)) {
-        return PHP_SSH2_CHANNEL_COMPLETION_INCOMPLETE;
-    }
     if (!abstract->wait_for_remote_close) {
         return PHP_SSH2_CHANNEL_COMPLETION_COMPLETE;
     }
@@ -304,8 +301,8 @@ static int php_ssh2_channel_stream_set_option(php_stream *stream, int option, in
             return PHP_STREAM_OPTION_RETURN_ERR;
         }
 
-        auto completion = php_ssh2_channel_complete(abstract, false);
-        stream->eof = completion != PHP_SSH2_CHANNEL_COMPLETION_INCOMPLETE;
+        stream->eof = php_ssh2_channel_eof_raw(abstract->channel) &&
+                      php_ssh2_channel_complete(abstract, false) != PHP_SSH2_CHANNEL_COMPLETION_INCOMPLETE;
         /* This check never blocks, so a completion error means the stream is dead. */
         return stream->eof ? PHP_STREAM_OPTION_RETURN_ERR : PHP_STREAM_OPTION_RETURN_OK;
     }
