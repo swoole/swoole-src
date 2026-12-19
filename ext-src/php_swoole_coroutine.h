@@ -102,6 +102,13 @@ struct PHPContext {
     size_t switch_count;
 };
 
+struct PHPContextWithErrorHandler : PHPContext {
+    zval user_error_handler;
+    int user_error_handler_error_reporting;
+    zend_stack user_error_handlers;
+    zend_stack user_error_handlers_error_reporting;
+};
+
 class PHPCoroutine {
   public:
     struct Args {
@@ -116,6 +123,7 @@ class PHPCoroutine {
         uint32_t hook_flags;
         bool enable_preemptive_scheduler;
         bool enable_deadlock_check;
+        bool enable_error_handler_isolation;
     };
 
     static SW_THREAD_LOCAL zend_array *options;
@@ -221,6 +229,10 @@ class PHPCoroutine {
         config.enable_deadlock_check = value;
     }
 
+    static inline void set_error_handler_isolation(bool value = true) {
+        config.enable_error_handler_isolation = value;
+    }
+
     static inline bool is_schedulable(PHPContext *ctx) {
         return interrupt_thread_running && ctx->enable_scheduler &&
                (Timer::get_absolute_msec() - ctx->last_msec > MAX_EXEC_MSEC);
@@ -277,7 +289,7 @@ class PHPCoroutine {
 
   protected:
     static SW_THREAD_LOCAL bool activated;
-    static SW_THREAD_LOCAL PHPContext main_context;
+    static SW_THREAD_LOCAL PHPContextWithErrorHandler main_context;
     static SW_THREAD_LOCAL Config config;
 
     static SW_THREAD_LOCAL std::atomic_bool interrupt_thread_running;

@@ -38,6 +38,7 @@ END_EXTERN_C()
 
 #include <unordered_map>
 #include <chrono>
+#include <new>
 
 /**
  * The coroutine canceled exception must be explicitly caught in the php code.
@@ -52,6 +53,7 @@ using std::unordered_map;
 using swoole::Coroutine;
 using swoole::CoroutineId;
 using swoole::PHPContext;
+using swoole::PHPContextWithErrorHandler;
 using swoole::PHPCoroutine;
 using swoole::Timer;
 using swoole::TimerNode;
@@ -68,9 +70,10 @@ SW_THREAD_LOCAL PHPCoroutine::Config PHPCoroutine::config{
     0,
     false,
     true,
+    false,
 };
 
-SW_THREAD_LOCAL PHPContext PHPCoroutine::main_context{};
+SW_THREAD_LOCAL PHPContextWithErrorHandler PHPCoroutine::main_context{};
 SW_THREAD_LOCAL std::thread PHPCoroutine::interrupt_thread;
 SW_THREAD_LOCAL std::atomic_bool PHPCoroutine::interrupt_thread_running{false};
 
@@ -78,6 +81,7 @@ extern void php_swoole_load_library();
 
 static SW_THREAD_LOCAL unordered_map<CoroutineId, Coroutine *> user_yield_coros;
 static SW_THREAD_LOCAL int default_error_reporting = E_ALL;
+static SW_THREAD_LOCAL bool error_handler_isolation = false;
 static zend_function swoole_coroutine_internal_function;
 
 #if PHP_VERSION_ID < 80400
@@ -302,7 +306,12 @@ static void coro_interrupt_function(zend_execute_data *execute_data) {
 }
 
 PHPContext *PHPCoroutine::create_context(const Args *args) {
-    auto *ctx = static_cast<PHPContext *>(emalloc(sizeof(PHPContext)));
+    PHPContext *ctx;
+    if (sw_unlikely(error_handler_isolation)) {
+        ctx = new (emalloc(sizeof(PHPContextWithErrorHandler))) PHPContextWithErrorHandler;
+    } else {
+        ctx = static_cast<PHPContext *>(emalloc(sizeof(PHPContext)));
+    }
     ctx->output_ptr = nullptr;
     ctx->serialize_lock = 0;
     ctx->serialize = {};
@@ -337,6 +346,12 @@ PHPContext *PHPCoroutine::create_context(const Args *args) {
     memset(EG(current_execute_data), 0, sizeof(zend_execute_data));
 
     EG(error_reporting) = default_error_reporting;
+    if (sw_unlikely(error_handler_isolation)) {
+        ZVAL_COPY(&EG(user_error_handler), &main_context.user_error_handler);
+        EG(user_error_handler_error_reporting) = main_context.user_error_handler_error_reporting;
+        zend_stack_init(&EG(user_error_handlers), sizeof(zval));
+        zend_stack_init(&EG(user_error_handlers_error_reporting), sizeof(int));
+    }
     EG(error_handling) = EH_NORMAL;
     EG(exception_class) = nullptr;
     EG(exception) = nullptr;
@@ -414,6 +429,11 @@ void PHPCoroutine::activate() {
     }
     const auto *ini_entry = EG(error_reporting_ini_entry);
     default_error_reporting = ini_entry && ini_entry->value ? atoi(ZSTR_VAL(ini_entry->value)) : E_ALL;
+    // Keep the active layout fixed while any coroutine exists, including survivors from an earlier run.
+    // A pending change applies on the next activation with no live coroutines.
+    if (Coroutine::count() == 0) {
+        error_handler_isolation = config.enable_error_handler_isolation;
+    }
 
     zval *enable_library = zend_get_constant_str(ZEND_STRL("SWOOLE_LIBRARY"));
     if (enable_library == nullptr || !zval_is_true(enable_library)) {
@@ -566,6 +586,13 @@ inline void PHPCoroutine::save_vm_stack(PHPContext *ctx) {
     ctx->exception_class = EG(exception_class);
     ctx->exception = EG(exception);
     ctx->opline_before_exception = EG(opline_before_exception);
+    if (sw_unlikely(error_handler_isolation)) {
+        auto *eh = static_cast<PHPContextWithErrorHandler *>(ctx);
+        eh->user_error_handler = EG(user_error_handler);
+        eh->user_error_handler_error_reporting = EG(user_error_handler_error_reporting);
+        eh->user_error_handlers = EG(user_error_handlers);
+        eh->user_error_handlers_error_reporting = EG(user_error_handlers_error_reporting);
+    }
 #ifdef ZEND_CHECK_STACK_LIMIT
     ctx->stack_base = EG(stack_base);
     ctx->stack_limit = EG(stack_limit);
@@ -587,6 +614,13 @@ inline void PHPCoroutine::restore_vm_stack(PHPContext *ctx) {
     EG(exception_class) = ctx->exception_class;
     EG(exception) = ctx->exception;
     EG(opline_before_exception) = ctx->opline_before_exception;
+    if (sw_unlikely(error_handler_isolation)) {
+        auto *eh = static_cast<PHPContextWithErrorHandler *>(ctx);
+        EG(user_error_handler) = eh->user_error_handler;
+        EG(user_error_handler_error_reporting) = eh->user_error_handler_error_reporting;
+        EG(user_error_handlers) = eh->user_error_handlers;
+        EG(user_error_handlers_error_reporting) = eh->user_error_handlers_error_reporting;
+    }
 #ifdef ZEND_CHECK_STACK_LIMIT
     EG(stack_base) = ctx->stack_base;
     EG(stack_limit) = ctx->stack_limit;
@@ -760,6 +794,24 @@ void PHPCoroutine::destroy_context(PHPContext *ctx) {
     zval return_value = ctx->return_value;
     ZVAL_UNDEF(&ctx->return_value);
     zval_ptr_dtor(&return_value);
+
+    if (sw_unlikely(error_handler_isolation)) {
+        // Releasing a handler may run a destructor that changes the handlers, so restore the previous one first.
+        while (Z_TYPE(EG(user_error_handler)) != IS_UNDEF || !zend_stack_is_empty(&EG(user_error_handlers))) {
+            zval handler = EG(user_error_handler);
+            if (zend_stack_is_empty(&EG(user_error_handlers))) {
+                ZVAL_UNDEF(&EG(user_error_handler));
+            } else {
+                EG(user_error_handler) = *static_cast<zval *>(zend_stack_top(&EG(user_error_handlers)));
+                EG(user_error_handler_error_reporting) = zend_stack_int_top(&EG(user_error_handlers_error_reporting));
+                zend_stack_del_top(&EG(user_error_handlers));
+                zend_stack_del_top(&EG(user_error_handlers_error_reporting));
+            }
+            zval_ptr_dtor(&handler);
+        }
+        zend_stack_destroy(&EG(user_error_handlers));
+        zend_stack_destroy(&EG(user_error_handlers_error_reporting));
+    }
 
     fiber_context_try_destroy(ctx, get_origin_context(ctx));
 
