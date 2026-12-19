@@ -23,7 +23,7 @@ namespace swoole {
 SW_THREAD_LOCAL Coroutine *Coroutine::current = nullptr;
 SW_THREAD_LOCAL CoroutineId Coroutine::last_cid = 0;
 SW_THREAD_LOCAL CoroutineId Coroutine::socket_bound_cid = 0;
-SW_THREAD_LOCAL std::unordered_map<CoroutineId, Coroutine *> Coroutine::coroutines;
+SW_THREAD_LOCAL Coroutine::Map Coroutine::coroutines;
 SW_THREAD_LOCAL uint64_t Coroutine::peak_num = 0;
 SW_THREAD_LOCAL bool Coroutine::activated = false;
 

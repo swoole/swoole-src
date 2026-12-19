@@ -36,7 +36,6 @@ BEGIN_EXTERN_C()
 #include "stubs/php_swoole_coroutine_arginfo.h"
 END_EXTERN_C()
 
-#include <unordered_map>
 #include <chrono>
 
 /**
@@ -48,7 +47,6 @@ END_EXTERN_C()
 
 #define INVALID_PTR -1
 
-using std::unordered_map;
 using swoole::Coroutine;
 using swoole::CoroutineId;
 using swoole::PHPContext;
@@ -76,7 +74,7 @@ SW_THREAD_LOCAL std::atomic_bool PHPCoroutine::interrupt_thread_running{false};
 
 extern void php_swoole_load_library();
 
-static SW_THREAD_LOCAL unordered_map<CoroutineId, Coroutine *> user_yield_coros;
+static SW_THREAD_LOCAL Coroutine::Map user_yield_coros;
 static SW_THREAD_LOCAL int default_error_reporting = E_ALL;
 static zend_function swoole_coroutine_internal_function;
 
@@ -1342,7 +1340,7 @@ static PHP_METHOD(swoole_coroutine, resume) {
     }
 
     Coroutine *co = coroutine_iterator->second;
-    user_yield_coros.erase(cid);
+    user_yield_coros.erase(coroutine_iterator);
     co->resume();
 
     RETURN_TRUE;

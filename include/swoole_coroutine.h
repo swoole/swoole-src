@@ -19,6 +19,7 @@
 
 #include "swoole_string.h"
 #include "swoole_socket.h"
+#include "swoole_hash_map_impl.h"
 #include "swoole_reactor.h"
 #include "swoole_timer.h"
 #include "swoole_async.h"
@@ -30,7 +31,6 @@
 
 #include <functional>
 #include <string>
-#include <unordered_map>
 #ifdef SW_USE_THREAD_CONTEXT
 #include <system_error>
 #endif
@@ -151,7 +151,8 @@ class Coroutine {
         return ctx;
     }
 
-    static SW_THREAD_LOCAL std::unordered_map<CoroutineId, Coroutine *> coroutines;
+    using Map = HashMapImpl<CoroutineId, Coroutine *>;
+    static SW_THREAD_LOCAL Map coroutines;
 
     static void set_on_yield(SwapCallback func);
     static void set_on_resume(SwapCallback func);

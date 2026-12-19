@@ -22,6 +22,7 @@
 #include <liburing.h>
 
 #include <deque>
+#include <unordered_map>
 
 enum swIouringFlag {
     SW_IOURING_DEFAULT = 0,
