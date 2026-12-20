@@ -4,6 +4,13 @@
 #define SSH2_ASYNC_CALL_EX(T, session, libssh2_func, ...)                                                              \
     ssh2_async_call_ex<T>(session, [&](void) -> T * { return libssh2_func(__VA_ARGS__); })
 
+/* For calls whose interrupted request leaves state in libssh2 that a later call of the same type would pick up */
+#define SSH2_ASYNC_CALL_ABANDON(session, libssh2_func, ...)                                                            \
+    ssh2_async_call(session, [&](void) { return libssh2_func(__VA_ARGS__); }, 0, nullptr, nullptr, true)
+
+#define SSH2_ASYNC_CALL_EX_ABANDON(T, session, libssh2_func, ...)                                                      \
+    ssh2_async_call_ex<T>(session, [&](void) -> T * { return libssh2_func(__VA_ARGS__); }, true)
+
 #define libssh2_session_handshake(session, sockfd) SSH2_ASYNC_CALL(session, libssh2_session_handshake, session, sockfd)
 
 #undef libssh2_session_disconnect
@@ -106,47 +113,47 @@
         LIBSSH2_CHANNEL, session, libssh2_channel_direct_tcpip_ex, (session), (host), (port), "127.0.0.1", 22)
 
 #undef libssh2_sftp_fstat
-#define libssh2_sftp_fstat(handle, attrs) SSH2_ASYNC_CALL(session, libssh2_sftp_fstat_ex, handle, attrs, 0)
+#define libssh2_sftp_fstat(handle, attrs) SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_fstat_ex, handle, attrs, 0)
 
 #define libssh2_sftp_stat_ex(sftp, path, path_len, stat_type, attrs)                                                   \
-    SSH2_ASYNC_CALL(session, libssh2_sftp_stat_ex, sftp, path, path_len, stat_type, attrs)
+    SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_stat_ex, sftp, path, path_len, stat_type, attrs)
 
 #define libssh2_sftp_symlink_ex(sftp, path, path_len, target, target_len, link_type)                                   \
-    SSH2_ASYNC_CALL(session, libssh2_sftp_symlink_ex, sftp, path, path_len, target, target_len, link_type)
+    SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_symlink_ex, sftp, path, path_len, target, target_len, link_type)
 
 #undef libssh2_sftp_open
 #define libssh2_sftp_open(sftp, filename, flags, mode)                                                                 \
-    SSH2_ASYNC_CALL_EX(LIBSSH2_SFTP_HANDLE,                                                                            \
-                       session,                                                                                        \
-                       libssh2_sftp_open_ex,                                                                           \
-                       (sftp),                                                                                         \
-                       (filename),                                                                                     \
-                       strlen(filename),                                                                               \
-                       (flags),                                                                                        \
-                       (mode),                                                                                         \
-                       LIBSSH2_SFTP_OPENFILE)
+    SSH2_ASYNC_CALL_EX_ABANDON(LIBSSH2_SFTP_HANDLE,                                                                    \
+                               session,                                                                                \
+                               libssh2_sftp_open_ex,                                                                   \
+                               (sftp),                                                                                 \
+                               (filename),                                                                             \
+                               strlen(filename),                                                                       \
+                               (flags),                                                                                \
+                               (mode),                                                                                 \
+                               LIBSSH2_SFTP_OPENFILE)
 
 #undef libssh2_sftp_opendir
 #define libssh2_sftp_opendir(sftp, path)                                                                               \
-    SSH2_ASYNC_CALL_EX(                                                                                                \
+    SSH2_ASYNC_CALL_EX_ABANDON(                                                                                        \
         LIBSSH2_SFTP_HANDLE, session, libssh2_sftp_open_ex, (sftp), (path), strlen(path), 0, 0, LIBSSH2_SFTP_OPENDIR)
 
 #undef libssh2_sftp_readdir
 #define libssh2_sftp_readdir(handle, buffer, buffer_maxlen, attrs)                                                     \
-    SSH2_ASYNC_CALL(session, libssh2_sftp_readdir_ex, (handle), (buffer), (buffer_maxlen), NULL, 0, (attrs))
+    SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_readdir_ex, (handle), (buffer), (buffer_maxlen), NULL, 0, (attrs))
 
 #undef libssh2_sftp_tell
 #define libssh2_sftp_tell(handle) SSH2_ASYNC_CALL(session, libssh2_sftp_tell, handle)
 
 #undef libssh2_sftp_read
 #define libssh2_sftp_read(handle, buffer, count)                                                                       \
-    SSH2_ASYNC_CALL(session, libssh2_sftp_read, (handle), (buffer), (count))
+    SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_read, (handle), (buffer), (count))
 
 #undef libssh2_sftp_write
 #define libssh2_sftp_write(handle, buffer, count)                                                                      \
-    SSH2_ASYNC_CALL(session, libssh2_sftp_write, (handle), (buffer), (count))
+    SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_write, (handle), (buffer), (count))
 
-#define libssh2_sftp_init(session) SSH2_ASYNC_CALL_EX(LIBSSH2_SFTP, session, libssh2_sftp_init, session)
+#define libssh2_sftp_init(session) SSH2_ASYNC_CALL_EX_ABANDON(LIBSSH2_SFTP, session, libssh2_sftp_init, session)
 
 #define libssh2_publickey_init(session) SSH2_ASYNC_CALL_EX(LIBSSH2_PUBLICKEY, session, libssh2_publickey_init, session)
 
@@ -166,23 +173,23 @@
     SSH2_ASYNC_CALL_EX(LIBSSH2_CHANNEL, session, libssh2_scp_send_ex, session, path, mode, size, mtime, atime)
 
 #undef libssh2_sftp_close
-#define libssh2_sftp_close(handle) SSH2_ASYNC_CALL(session, libssh2_sftp_close_handle, handle)
+#define libssh2_sftp_close(handle) ssh2_sftp_handle_close(session, handle)
 
 #define libssh2_sftp_unlink_ex(sftp, filename, filename_len)                                                           \
-    SSH2_ASYNC_CALL(session, libssh2_sftp_unlink_ex, (sftp), (filename), filename_len)
+    SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_unlink_ex, (sftp), (filename), filename_len)
 
 #undef libssh2_sftp_unlink
 #define libssh2_sftp_unlink(sftp, filename) libssh2_sftp_unlink_ex((sftp), (filename), strlen(filename))
 
 #define libssh2_sftp_rename_ex(sftp, source_filename, srouce_filename_len, dest_filename, dest_filename_len, flags)    \
-    SSH2_ASYNC_CALL(session,                                                                                           \
-                    libssh2_sftp_rename_ex,                                                                            \
-                    sftp,                                                                                              \
-                    source_filename,                                                                                   \
-                    srouce_filename_len,                                                                               \
-                    dest_filename,                                                                                     \
-                    dest_filename_len,                                                                                 \
-                    flags)
+    SSH2_ASYNC_CALL_ABANDON(session,                                                                                   \
+                            libssh2_sftp_rename_ex,                                                                    \
+                            sftp,                                                                                      \
+                            source_filename,                                                                           \
+                            srouce_filename_len,                                                                       \
+                            dest_filename,                                                                             \
+                            dest_filename_len,                                                                         \
+                            flags)
 
 #undef libssh2_sftp_rename
 #define libssh2_sftp_rename(sftp, sourcefile, destfile)                                                                \
@@ -194,13 +201,13 @@
                            LIBSSH2_SFTP_RENAME_OVERWRITE | LIBSSH2_SFTP_RENAME_ATOMIC | LIBSSH2_SFTP_RENAME_NATIVE)
 
 #define libssh2_sftp_mkdir_ex(sftp, path, path_len, mode)                                                              \
-    SSH2_ASYNC_CALL(session, libssh2_sftp_mkdir_ex, (sftp), (path), path_len, (mode))
+    SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_mkdir_ex, (sftp), (path), path_len, (mode))
 
 #undef libssh2_sftp_mkdir
 #define libssh2_sftp_mkdir(sftp, path, mode) libssh2_sftp_mkdir_ex((sftp), (path), strlen(path), (mode))
 
 #define libssh2_sftp_rmdir_ex(sftp, path, path_len)                                                                    \
-    SSH2_ASYNC_CALL(session, libssh2_sftp_rmdir_ex, (sftp), (path), path_len)
+    SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_rmdir_ex, (sftp), (path), path_len)
 
 #undef libssh2_sftp_rmdir
 #define libssh2_sftp_rmdir(sftp, path) libssh2_sftp_rmdir_ex((sftp), (path), strlen(path))
