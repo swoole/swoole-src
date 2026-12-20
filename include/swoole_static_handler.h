@@ -53,11 +53,13 @@ class StaticHandler {
     char filename[PATH_MAX];
     struct stat file_stat{};
     std::shared_ptr<File> file;
-    bool last = false;
+    bool location_matched = false;
     std::string content_type;
     std::string boundary;
     std::string end_part;
     size_t content_length = 0;
+
+    bool matches_location(const char *path, size_t length, bool directory = false) const;
 
   public:
     int status_code = SW_HTTP_OK;
@@ -91,7 +93,7 @@ class StaticHandler {
     bool set_filename(const std::string &filename);
 
     bool catch_error() {
-        if (last) {
+        if (location_matched) {
             status_code = SW_HTTP_NOT_FOUND;
             return true;
         } else {
