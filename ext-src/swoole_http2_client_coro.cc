@@ -1055,18 +1055,22 @@ ReturnCode Client::receive_frame(
     if (timeout == 0) {
         timeout = socket->get_timeout(SW_TIMEOUT_READ);
     }
-    const double deadline = timeout > 0 && read_lock->is_full() ? http2_client_now() + timeout : 0;
-    if (!read_lock->push(nullptr, timeout)) {
-        if (socket != socket_ || !socket->is_connected()) {
-            return SW_CLOSE;
-        }
-        socket->set_err(read_lock->get_error() == Channel::ERROR_CANCELED ? ECANCELED : ETIMEDOUT);
+    // Report upload failures before releasing the read lock, as the next reader can change the socket error.
+    const auto read_wait_error = [this, socket, upload](int error) -> ReturnCode {
+        socket->set_err(error);
         if (upload != 0) {
             send_error();
             return SW_CLOSE;
         }
         io_error();
         return SW_ERROR;
+    };
+    const double deadline = timeout > 0 && read_lock->is_full() ? http2_client_now() + timeout : 0;
+    if (!read_lock->push(nullptr, timeout)) {
+        if (socket != socket_ || !socket->is_connected()) {
+            return SW_CLOSE;
+        }
+        return read_wait_error(read_lock->get_error() == Channel::ERROR_CANCELED ? ECANCELED : ETIMEDOUT);
     }
     ON_SCOPE_EXIT {
         read_lock->pop();
@@ -1096,13 +1100,7 @@ ReturnCode Client::receive_frame(
     if (deadline > 0) {
         timeout = deadline - http2_client_now();
         if (timeout <= 0) {
-            socket->set_err(ETIMEDOUT);
-            if (upload != 0) {
-                send_error();
-                return SW_CLOSE;
-            }
-            io_error();
-            return SW_ERROR;
+            return read_wait_error(ETIMEDOUT);
         }
     }
     const auto received = socket->recv_packet(timeout);
@@ -1163,10 +1161,8 @@ ReturnCode Client::receive_frame(
         pending_responses.push_back({std::move(response), bytes, true});
         ++pending_upload_responses;
         ret = SW_CONTINUE;
-    } else if (ret == SW_CONTINUE) {
-        if (data) {
-            buffered_pipeline_data = true;
-        }
+    } else if (ret == SW_CONTINUE && data) {
+        buffered_pipeline_data = true;
     } else if (ret == SW_ERROR && socket == socket_ && socket->is_connected()) {
         if (socket->errCode == 0) {
             socket->set_err(SW_ERROR_HTTP2_INTERNAL_ERROR, "failed to receive HTTP/2 upload credit");
