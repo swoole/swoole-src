@@ -79,18 +79,12 @@ function runStalledDisconnect(int $passServerReplies, callable $setup, callable 
 
     $remainingReplies = $passServerReplies;
     $armed = true;
-    $disconnected = new Swoole\Coroutine\Channel(1);
-    go(static function () use ($session, $stalled, $release, $disconnected): void {
-        if ($stalled->pop(5) === true) {
-            Co::sleep(0.02);
-            ssh2_disconnect($session);
-        }
-        $release->push(true);
-        $disconnected->push(true);
-    });
-
-    var_dump($operation($session, $ctx));
-    $disconnected->pop();
+    var_dump(ssh2t_disconnect_during_wait(
+        $session,
+        $stalled,
+        $release,
+        static fn () => $operation($session, $ctx),
+    ));
     $proxyDone->pop();
 }
 

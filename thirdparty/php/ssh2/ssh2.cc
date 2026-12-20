@@ -802,6 +802,18 @@ PHP_FUNCTION(ssh2_auth_password) {
 }
 /* }}} */
 
+static void php_ssh2_auth_pubkey_error(zend_resource *session_rsrc, const char *username) {
+    char *message = nullptr;
+    if (php_ssh2_session_is_open(session_rsrc)) {
+        libssh2_session_last_error(static_cast<LIBSSH2_SESSION *>(session_rsrc->ptr), &message, nullptr, 0);
+    }
+    if (message) {
+        php_error_docref(NULL, E_WARNING, "Authentication failed for %s using public key: %s", username, message);
+    } else {
+        php_error_docref(NULL, E_WARNING, "Authentication failed for %s using public key", username);
+    }
+}
+
 /* {{{ proto bool ssh2_auth_pubkey_file(resource session, string username, string pubkeyfile, string privkeyfile[,
  * string passphrase]) Authenticate using a public key
  */
@@ -849,15 +861,7 @@ PHP_FUNCTION(ssh2_auth_pubkey_file) {
     /* TODO: Support passphrase callback */
     if (libssh2_userauth_publickey_fromfile_ex(
             session, ZSTR_VAL(username), ZSTR_LEN(username), ZSTR_VAL(pubkey), ZSTR_VAL(privkey), passphrase_ptr)) {
-        if (php_ssh2_session_is_open(Z_RES_P(zsession))) {
-            char *buf;
-            int len;
-            libssh2_session_last_error(session, &buf, &len, 0);
-            php_error_docref(
-                NULL, E_WARNING, "Authentication failed for %s using public key: %s", ZSTR_VAL(username), buf);
-        } else {
-            php_error_docref(NULL, E_WARNING, "Authentication failed for %s using public key", ZSTR_VAL(username));
-        }
+        php_ssh2_auth_pubkey_error(Z_RES_P(zsession), ZSTR_VAL(username));
         RETURN_FALSE;
     }
 
@@ -890,15 +894,7 @@ PHP_FUNCTION(ssh2_auth_pubkey) {
                                               ZSTR_VAL(privkey),
                                               ZSTR_LEN(privkey),
                                               passphrase_ptr)) {
-        if (php_ssh2_session_is_open(Z_RES_P(zsession))) {
-            char *buf;
-            int len;
-            libssh2_session_last_error(session, &buf, &len, 0);
-            php_error_docref(
-                NULL, E_WARNING, "Authentication failed for %s using public key: %s", ZSTR_VAL(username), buf);
-        } else {
-            php_error_docref(NULL, E_WARNING, "Authentication failed for %s using public key", ZSTR_VAL(username));
-        }
+        php_ssh2_auth_pubkey_error(Z_RES_P(zsession), ZSTR_VAL(username));
         RETURN_FALSE;
     }
 

@@ -645,6 +645,12 @@ session_authed:
  * Shell Wrapper *
  ***************** */
 
+static inline void php_ssh2_release_channel_if_open(zend_resource *session_rsrc, LIBSSH2_CHANNEL *channel) {
+    if (php_ssh2_session_is_open(session_rsrc)) {
+        ssh2_release_channel(static_cast<LIBSSH2_SESSION *>(session_rsrc->ptr), channel);
+    }
+}
+
 /* {{{ php_ssh2_shell_open
  * Make a stream from a session
  */
@@ -698,26 +704,20 @@ static php_stream *php_ssh2_shell_open(LIBSSH2_SESSION *session,
     if (type == PHP_SSH2_TERM_UNIT_CHARS) {
         if (libssh2_channel_request_pty_ex(channel, term, term_len, NULL, 0, width, height, 0, 0)) {
             php_error_docref(NULL, E_WARNING, "Failed allocating %s pty at %ldx%ld characters", term, width, height);
-            if (php_ssh2_session_is_open(resource)) {
-                ssh2_release_channel(session, channel);
-            }
+            php_ssh2_release_channel_if_open(resource, channel);
             return NULL;
         }
     } else {
         if (libssh2_channel_request_pty_ex(channel, term, term_len, NULL, 0, 0, 0, width, height)) {
             php_error_docref(NULL, E_WARNING, "Failed allocating %s pty at %ldx%ld pixels", term, width, height);
-            if (php_ssh2_session_is_open(resource)) {
-                ssh2_release_channel(session, channel);
-            }
+            php_ssh2_release_channel_if_open(resource, channel);
             return NULL;
         }
     }
 
     if (libssh2_channel_shell(channel)) {
         php_error_docref(NULL, E_WARNING, "Unable to request shell from remote host");
-        if (php_ssh2_session_is_open(resource)) {
-            ssh2_release_channel(session, channel);
-        }
+        php_ssh2_release_channel_if_open(resource, channel);
         return NULL;
     }
 
@@ -962,17 +962,13 @@ static php_stream *php_ssh2_exec_command(LIBSSH2_SESSION *session,
             if (libssh2_channel_request_pty_ex(channel, term, term_len, NULL, 0, width, height, 0, 0)) {
                 php_error_docref(
                     NULL, E_WARNING, "Failed allocating %s pty at %ldx%ld characters", term, width, height);
-                if (php_ssh2_session_is_open(rsrc)) {
-                    ssh2_release_channel(session, channel);
-                }
+                php_ssh2_release_channel_if_open(rsrc, channel);
                 return NULL;
             }
         } else {
             if (libssh2_channel_request_pty_ex(channel, term, term_len, NULL, 0, 0, 0, width, height)) {
                 php_error_docref(NULL, E_WARNING, "Failed allocating %s pty at %ldx%ld pixels", term, width, height);
-                if (php_ssh2_session_is_open(rsrc)) {
-                    ssh2_release_channel(session, channel);
-                }
+                php_ssh2_release_channel_if_open(rsrc, channel);
                 return NULL;
             }
         }
@@ -980,9 +976,7 @@ static php_stream *php_ssh2_exec_command(LIBSSH2_SESSION *session,
 
     if (libssh2_channel_exec(channel, command)) {
         php_error_docref(NULL, E_WARNING, "Unable to request command execution on remote host");
-        if (php_ssh2_session_is_open(rsrc)) {
-            ssh2_release_channel(session, channel);
-        }
+        php_ssh2_release_channel_if_open(rsrc, channel);
         return NULL;
     }
 

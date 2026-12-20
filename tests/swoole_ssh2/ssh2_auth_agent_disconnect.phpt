@@ -163,18 +163,12 @@ try {
                 $armed = true;
             }
 
-            $disconnected = new Swoole\Coroutine\Channel(1);
-            go(static function () use ($session, $stalled, $release, $disconnected): void {
-                if ($stalled->pop(5) === true) {
-                    Co::sleep(0.02);
-                    ssh2_disconnect($session);
-                }
-                $release->push(true);
-                $disconnected->push(true);
-            });
-
-            var_dump(ssh2_auth_agent($session, TEST_SSH2_USER));
-            $disconnected->pop();
+            var_dump(ssh2t_disconnect_during_wait(
+                $session,
+                $stalled,
+                $release,
+                static fn () => ssh2_auth_agent($session, TEST_SSH2_USER),
+            ));
             $proxyDone->pop();
             var_dump($stalledHit, is_file($listedFlag));
         };
