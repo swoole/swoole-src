@@ -420,7 +420,10 @@ class Stream {
     bool send_trailer(const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
 
     bool reset(uint32_t error_code) const;
-    bool reset(uint32_t error_code, const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
+    bool reset(uint32_t error_code,
+               const std::shared_ptr<Session> &session,
+               const WriteOperation &operation,
+               HeaderTurn *turn = nullptr) const;
 
   private:
     bool send_header_block(const String *frame,
@@ -460,6 +463,7 @@ class Session : public std::enable_shared_from_this<Session> {
     bool queued_partial = false;
     bool terminating = false;
     bool flow_control_wakeup_scheduled = false;
+    uint32_t pending_resets = 0;
     struct FlowControlWaiter {
         uint32_t stream_id;
         std::shared_ptr<coroutine::Channel> channel;
