@@ -95,6 +95,15 @@ typedef struct _php_ssh2_pkey_subsys_data {
         RETURN_FALSE;                                                                                                  \
     }
 
+typedef struct _php_ssh2_channel_state {
+    /* Bytes and stream ID of a write that returned EAGAIN, which libssh2 must be given again */
+    zend_string *pending_write;
+    unsigned int pending_write_streamid;
+
+    /* Allow one stream to be closed while the other is kept open */
+    unsigned char refcount;
+} php_ssh2_channel_state;
+
 typedef struct _php_ssh2_channel_data {
     LIBSSH2_CHANNEL *channel;
 
@@ -110,9 +119,8 @@ typedef struct _php_ssh2_channel_data {
     /* Resource */
     zend_resource *session_rsrc;
 
-    /* Allow one stream to be closed while the other is kept open */
-    unsigned char *refcount;
-
+    /* Shared across all PHP streams on the same LIBSSH2_CHANNEL */
+    php_ssh2_channel_state *state;
 } php_ssh2_channel_data;
 
 static inline php_ssh2_channel_data *php_ssh2_channel_data_create(LIBSSH2_CHANNEL *channel,
@@ -128,7 +136,7 @@ static inline php_ssh2_channel_data *php_ssh2_channel_data_create(LIBSSH2_CHANNE
     data->close_write_skipped = false;
     data->poll = {};
     data->session_rsrc = session_rsrc;
-    data->refcount = NULL;
+    data->state = NULL;
     return data;
 }
 

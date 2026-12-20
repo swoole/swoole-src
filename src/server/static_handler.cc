@@ -249,6 +249,20 @@ bool StaticHandler::get_absolute_path() {
     return true;
 }
 
+bool StaticHandler::matches_location(const char *path, size_t length, bool directory) const {
+    for (const auto &location : *serv->locations) {
+        size_t prefix_length = location.size();
+        // realpath() drops the trailing slash when resolving the location directory itself.
+        if (directory && prefix_length == length + 1 && location.back() == '/') {
+            --prefix_length;
+        }
+        if (swoole_str_istarts_with(path, length, location.c_str(), prefix_length)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool StaticHandler::try_serve() {
     serv->apply_rewrite_rules(this);
 
@@ -274,13 +288,8 @@ bool StaticHandler::try_serve() {
     const size_t l_document_root = document_root.length();
 
     if (!serv->locations->empty()) {
-        for (const auto &location : *serv->locations) {
-            if (swoole_str_istarts_with(url, url_length, location.c_str(), location.size())) {
-                last = true;
-                break;
-            }
-        }
-        if (!last) {
+        location_matched = matches_location(url, url_length);
+        if (!location_matched) {
             return false;
         }
     }
@@ -343,6 +352,10 @@ bool StaticHandler::try_serve() {
         if (!get_absolute_path() || !is_located_in_document_root()) {
             return catch_error();
         }
+        // Recheck all configured prefixes after resolving "..". Overlapping locations have no defined order.
+        if (location_matched && !matches_location(filename + l_document_root, l_filename - l_document_root, is_dir())) {
+            return false;
+        }
     }
 
     if (serv->http_index_files && !serv->http_index_files->empty() && is_dir()) {
@@ -353,7 +366,7 @@ bool StaticHandler::try_serve() {
         return true;
     }
 
-    if (!mime_type::exists(filename) && !last) {
+    if (!location_matched && !mime_type::exists(filename)) {
         return false;
     }
 
@@ -676,6 +689,7 @@ bool Server::select_static_handler(const http_server::Request *request, const Co
     if (!handler.try_serve()) {
         return false;
     }
+    // Decide the redirect from the requested directory before index lookup replaces it with a file.
     const auto redirect = handler.status_code == SW_HTTP_OK ? handler.get_directory_redirect() : std::string{};
     if (handler.status_code == SW_HTTP_OK && (!handler.try_serve_index_file() || !handler.open_file())) {
         return false;
@@ -723,8 +737,7 @@ bool Server::select_static_handler(const http_server::Request *request, const Co
             status == SW_HTTP_PRECONDITION_FAILED || status == SW_HTTP_RANGE_NOT_SATISFIABLE) {
             header.append_format("ETag: %s\r\n", handler.get_etag().c_str());
         }
-        header.append(extra);
-        header.append(SW_STRL("\r\n"));
+        header.append({extra, SW_CRLF});
         send(header.str, header.length);
     };
 
@@ -740,10 +753,19 @@ bool Server::select_static_handler(const http_server::Request *request, const Co
         send_header(SW_HTTP_MOVED_PERMANENTLY, 0, "text/html", "Location: " + redirect + "\r\n");
         return complete();
     }
-    const int condition = handler.evaluate_preconditions(request->get_header("If-Match"),
-                                                         request->get_header("If-Unmodified-Since"),
-                                                         request->get_header("If-None-Match"),
-                                                         request->get_header("If-Modified-Since"));
+
+    // Scan once and keep the first occurrence of each field, including empty values.
+    // The values point into the request buffer, which the reactor can reuse after this call.
+    using http_server::detail::HeaderField;
+    HeaderField if_match("If-Match"), if_unmodified_since("If-Unmodified-Since");
+    HeaderField if_none_match("If-None-Match"), if_modified_since("If-Modified-Since");
+    HeaderField range("Range"), if_range("If-Range");
+    http_server::detail::find_headers(
+        *request, {&if_match, &if_unmodified_since, &if_none_match, &if_modified_since, &range, &if_range});
+
+    // Preconditions take precedence over Range. A 304 or 412 needs neither a range plan nor a directory listing.
+    const int condition = handler.evaluate_preconditions(
+        if_match.str(), if_unmodified_since.str(), if_none_match.str(), if_modified_since.str());
     if (condition != SW_HTTP_OK) {
         send_header(condition, 0, "text/html", "");
         return complete();
@@ -758,12 +780,15 @@ bool Server::select_static_handler(const http_server::Request *request, const Co
         return complete();
     }
 
-    handler.parse_range(request->get_header("Range").c_str(), request->get_header("If-Range").c_str());
+    // Only file responses need NUL-terminated copies of the range fields. HEAD uses the same plan
+    // as GET to compute the response headers, then skips the file transfer.
+    handler.parse_range(range.str().c_str(), if_range.str().c_str());
     const auto &tasks = handler.get_tasks();
     std::string extra;
     if (handler.status_code == SW_HTTP_RANGE_NOT_SATISFIABLE) {
         extra = "Content-Range: bytes */" + std::to_string(handler.get_filesize()) + "\r\n";
     } else if (handler.status_code == SW_HTTP_PARTIAL_CONTENT && tasks.size() == 1) {
+        // Multipart responses carry Content-Range in each part's header.
         extra = "Content-Range: bytes " + std::to_string(tasks[0].offset) + "-" +
                 std::to_string(tasks[0].offset + tasks[0].length - 1) + "/" + std::to_string(handler.get_filesize()) +
                 "\r\n";

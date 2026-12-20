@@ -24,6 +24,12 @@ typedef struct _php_ssh2_session_data {
      * on the session so concurrent coroutines cannot overwrite callback state. */
     const char *kbd_password;
     size_t kbd_password_len;
+
+#ifdef PHP_SSH2_AGENT_AUTH
+    /* In-flight ssh-agent handle during libssh2_agent_userauth(), freed before
+     * libssh2_session_free() if the session is disconnected while waiting. */
+    LIBSSH2_AGENT *agent;
+#endif
 } php_ssh2_session_data;
 
 // Block directions describe the most recent libssh2 call. Query them after each EAGAIN,
@@ -60,6 +66,11 @@ struct php_ssh2_poll_state {
     SocketImpl *socket;
     swoole::EventType event;
     bool closing;
+    bool release_on_return;
+
+    bool owns_wait() const {
+        return co && swoole_event_is_available() && socket->get_bound_co(event) == co;
+    }
 };
 
 static inline int ssh2_async_call(LIBSSH2_SESSION *session,
@@ -81,22 +92,21 @@ static inline int ssh2_async_call(LIBSSH2_SESSION *session,
         rc = fn();
         if (rc == LIBSSH2_ERROR_EAGAIN) {
             const auto event = ssh2_get_event_type(session);
-            bool ready;
             if (poll_state) {
                 poll_state->co = swoole::Coroutine::get_current();
                 poll_state->socket = socket;
                 poll_state->event = event;
-                ON_SCOPE_EXIT {
-                    poll_state->co = nullptr;
-                    poll_state->socket = nullptr;
-                    poll_state->event = SW_EVENT_NULL;
-                };
-                ready = socket->poll(event, timeout);
-            } else {
-                ready = socket->poll(event, timeout);
             }
-            if (!ready || (poll_state && poll_state->closing)) {
-                if (!ready && timeout_event) {
+            const bool ready = socket->poll(event, timeout);
+            if (poll_state) {
+                poll_state->co = nullptr;
+                // The closer may have cancelled the poll or raced with a ready completion.
+                if (poll_state->closing) {
+                    return LIBSSH2_ERROR_SOCKET_NONE;
+                }
+            }
+            if (!ready) {
+                if (timeout_event) {
                     *timeout_event = socket->is_timedout();
                 }
                 return LIBSSH2_ERROR_SOCKET_NONE;
@@ -122,6 +132,8 @@ static inline T *ssh2_async_call_ex(LIBSSH2_SESSION *session, const std::functio
             return handle;
         }
         if (libssh2_session_last_errno(session) == LIBSSH2_ERROR_EAGAIN && socket->poll(ssh2_get_event_type(session))) {
+            // A retry can return NULL without setting an error, so clear the EAGAIN first as libssh2's own wait does
+            libssh2_session_set_last_error(session, LIBSSH2_ERROR_NONE, NULL);
             continue;
         }
         break;

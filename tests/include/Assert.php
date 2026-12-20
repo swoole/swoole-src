@@ -714,7 +714,7 @@ class Assert
             static::reportInvalidArgument(sprintf(
                 $message ?: 'Expected one of: %2$s. Got: %s',
                 static::valueToString($value),
-                implode(', ', array_map(['static', 'valueToString'], $values))
+                implode(', ', array_map([static::class, 'valueToString'], $values))
             ));
             return false;
         }

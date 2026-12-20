@@ -48,9 +48,9 @@ extern "C" {
 /**
  * basic API
  */
-long swoole_coroutine_create(void (*routine)(void *), void *arg);
+int64_t swoole_coroutine_create(void (*routine)(void *), void *arg);
 uint8_t swoole_coroutine_is_in(void);
-long swoole_coroutine_get_id(void);
+int64_t swoole_coroutine_get_id(void);
 void swoole_coroutine_sleep(int sec);
 void swoole_coroutine_usleep(int usec);
 
@@ -61,7 +61,7 @@ int swoole_coroutine_access(const char *pathname, int mode);
 int swoole_coroutine_open(const char *pathname, int flags, mode_t mode);
 ssize_t swoole_coroutine_read(int fd, void *buf, size_t count);
 ssize_t swoole_coroutine_write(int fd, const void *buf, size_t count);
-off_t swoole_coroutine_lseek(int fd, off_t offset, int whence);
+int64_t swoole_coroutine_lseek(int fd, int64_t offset, int whence);
 int swoole_coroutine_fstat(int fd, struct stat *statbuf);
 int swoole_coroutine_stat(const char *path, struct stat *statbuf);
 int swoole_coroutine_lstat(const char *path, struct stat *statbuf);
@@ -75,7 +75,7 @@ int swoole_coroutine_statvfs(const char *path, struct statvfs *buf);
 int swoole_coroutine_close(int fd);
 int swoole_coroutine_fsync(int fd);
 int swoole_coroutine_fdatasync(int fd);
-int swoole_coroutine_ftruncate(int fd, off_t length);
+int swoole_coroutine_ftruncate(int fd, int64_t length);
 
 /**
  * stdio

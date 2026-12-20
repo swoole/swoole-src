@@ -23,6 +23,7 @@
 #include "swoole_async.h"
 
 #include <cassert>
+#include <chrono>
 
 namespace swoole {
 namespace network {
@@ -35,8 +36,8 @@ static ssize_t Client_tcp_send_sync(Client *cli, const char *data, size_t length
 static ssize_t Client_tcp_send_async(Client *cli, const char *data, size_t length, int flags);
 static ssize_t Client_udp_send(Client *cli, const char *data, size_t length, int flags);
 
-static int Client_tcp_sendfile_sync(Client *cli, const char *filename, off_t offset, size_t length);
-static int Client_tcp_sendfile_async(Client *cli, const char *filename, off_t offset, size_t length);
+static int Client_tcp_sendfile_sync(Client *cli, const char *filename, int64_t offset, size_t length);
+static int Client_tcp_sendfile_async(Client *cli, const char *filename, int64_t offset, size_t length);
 
 static ssize_t Client_tcp_recv_sync(Client *cli, char *data, size_t len, int flags);
 static ssize_t Client_udp_recv(Client *cli, char *data, size_t len, int flags);
@@ -435,11 +436,9 @@ int Client::close() {
             socket->ssl_close();
         }
     }
-#ifndef _WIN32
-    if (socket->socket_type == SW_SOCK_UNIX_DGRAM) {
-        unlink(socket->info.addr.un.sun_path);
+    if (socket->is_local()) {
+        socket->unlink_unix_path();
     }
-#endif
     if (async) {
         // remove from reactor
         if (!socket->removed) {
@@ -473,6 +472,34 @@ int Client::close() {
     return sw_close_socket(fd);
 }
 
+namespace {
+// All fragments of a proxy handshake share one read timeout. Restore it before TLS or application I/O.
+class ProxyReadTimeout {
+    using Clock = std::chrono::steady_clock;
+    double &timeout_;
+    const double original_;
+    const Clock::time_point start_;
+
+  public:
+    explicit ProxyReadTimeout(Socket *socket)
+        : timeout_(socket->read_timeout),
+          original_(timeout_),
+          start_(original_ > 0 ? Clock::now() : Clock::time_point{}) {}
+
+    ~ProxyReadTimeout() {
+        timeout_ = original_;
+    }
+
+    bool update() {
+        if (original_ <= 0) {
+            return true;
+        }
+        timeout_ = original_ - std::chrono::duration<double>(Clock::now() - start_).count();
+        return timeout_ > 0;
+    }
+};
+}  // namespace
+
 static int Client_tcp_connect_sync(Client *cli, const char *host, int port, double timeout, int nonblock) {
     cli->set_timeout(timeout);
     if (timeout > 0) {
@@ -505,19 +532,11 @@ static int Client_tcp_connect_sync(Client *cli, const char *host, int port, doub
                 return SW_ERR;
             }
             ctx->state = SW_SOCKS5_STATE_HANDSHAKE;
-            const double read_timeout = cli->socket->read_timeout;
-            const double deadline = read_timeout > 0 ? microtime() + read_timeout : 0;
-            ON_SCOPE_EXIT {
-                cli->socket->read_timeout = read_timeout;
-            };
+            ProxyReadTimeout read_timeout(cli->socket);
             while (true) {
-                if (read_timeout > 0) {
-                    const double remaining = deadline - microtime();
-                    if (remaining <= 0) {
-                        swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
-                        return SW_ERR;
-                    }
-                    cli->socket->read_timeout = remaining;
+                if (!read_timeout.update()) {
+                    swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
+                    return SW_ERR;
                 }
                 const ssize_t n = cli->recv(recv_buf->str, ctx->get_recv_length(), 0);
                 if (n == 0) {
@@ -542,19 +561,11 @@ static int Client_tcp_connect_sync(Client *cli, const char *host, int port, doub
 
             String recv_buf(cli->input_buffer_size);
             bool response_complete = false;
-            const double read_timeout = cli->socket->read_timeout;
-            const double deadline = read_timeout > 0 ? microtime() + read_timeout : 0;
-            ON_SCOPE_EXIT {
-                cli->socket->read_timeout = read_timeout;
-            };
+            ProxyReadTimeout read_timeout(cli->socket);
             while (recv_buf.length < recv_buf.size) {
-                if (read_timeout > 0) {
-                    const double remaining = deadline - microtime();
-                    if (remaining <= 0) {
-                        swoole_set_last_error(SW_ERROR_HTTP_PROXY_HANDSHAKE_FAILED);
-                        return SW_ERR;
-                    }
-                    cli->socket->read_timeout = remaining;
+                if (!read_timeout.update()) {
+                    swoole_set_last_error(SW_ERROR_HTTP_PROXY_HANDSHAKE_FAILED);
+                    return SW_ERR;
                 }
 
                 const ssize_t n_peek =
@@ -651,16 +662,13 @@ static int Client_tcp_connect_async(Client *cli, const char *host, int port, dou
     }
 
     do {
-        ret = cli->socket->connect(cli->server_addr);
-        if (ret < 0 && sw_errno() == EINTR) {
-            continue;
-        }
-        if ((ret < 0 && sw_errno() == EINPROGRESS) || ret == 0) {
+        const auto status = cli->socket->connect_async(cli->server_addr);
+        ret = status == SW_READY ? SW_OK : SW_ERR;
+        if (status == SW_WAIT || status == SW_READY) {
             /**
-             * A return value of 0 indicates that the connection has been successfully established,
-             * and there is no need to add a timer to check for connection timeouts.
+             * An already completed connection does not need a connect timeout timer.
              */
-            if (ret < 0 && timeout > 0) {
+            if (status == SW_WAIT && timeout > 0) {
                 cli->timer = swoole_timer_add(timeout, false, Client_onTimeout, cli);
                 if (!cli->timer) {
                     return SW_ERR;
@@ -707,7 +715,7 @@ static ssize_t Client_tcp_send_sync(Client *cli, const char *data, size_t length
     return cli->socket->send_sync(data, length, flags);
 }
 
-static int Client_tcp_sendfile_sync(Client *cli, const char *filename, off_t offset, size_t length) {
+static int Client_tcp_sendfile_sync(Client *cli, const char *filename, int64_t offset, size_t length) {
     if (cli->socket->sendfile_sync(filename, offset, length) < 0) {
         swoole_set_last_error(sw_errno());
         return SW_ERR;
@@ -715,7 +723,7 @@ static int Client_tcp_sendfile_sync(Client *cli, const char *filename, off_t off
     return SW_OK;
 }
 
-static int Client_tcp_sendfile_async(Client *cli, const char *filename, off_t offset, size_t length) {
+static int Client_tcp_sendfile_async(Client *cli, const char *filename, int64_t offset, size_t length) {
     if (cli->socket->sendfile_async(filename, offset, length) < 0) {
         swoole_set_last_error(sw_errno());
         return SW_ERR;
@@ -769,27 +777,27 @@ static int Client_udp_connect(Client *cli, const char *host, int port, double ti
         return ClientDnsRequest::dispatch(cli);
     }
 
-    cli->active = true;
     cli->socket->set_buffer_size(Socket::default_buffer_size);
 
     if (timeout > 0) {
         cli->socket->set_timeout(timeout);
     }
 
-    if (cli->socket->socket_type == SW_SOCK_UNIX_DGRAM) {
 #ifndef _WIN32
+    if (cli->socket->socket_type == SW_SOCK_UNIX_DGRAM && !cli->socket->bound) {
         sockaddr_un *client_addr = &cli->socket->info.addr.un;
         sprintf(client_addr->sun_path, "/tmp/swoole-client.%d.%d.sock", getpid(), cli->socket->fd);
         client_addr->sun_family = AF_UNIX;
         unlink(client_addr->sun_path);
 
-        if (bind(cli->socket->fd, reinterpret_cast<sockaddr *>(client_addr), sizeof(cli->socket->info.addr.un)) < 0) {
+        if (cli->socket->bind(reinterpret_cast<sockaddr *>(client_addr), sizeof(*client_addr)) < 0) {
             swoole_sys_warning("bind(%s) failed", client_addr->sun_path);
             return SW_ERR;
         }
-#endif
     }
+#endif
 
+    cli->active = true;
     if (cli->open_ssl)
 #ifdef SW_SUPPORT_DTLS
     {
@@ -1117,11 +1125,15 @@ static int Client_onWrite(Reactor *reactor, Event *event) {
     }
 
     ret = _socket->get_option(SOL_SOCKET, SO_ERROR, &err);
-    swoole_set_last_error(err);
     if (ret < 0) {
         swoole_sys_warning("getsockopt(%d) failed", event->fd);
         return SW_ERR;
     }
+#ifdef _WIN32
+    sw_set_errno(err);
+    err = sw_errno();
+#endif
+    swoole_set_last_error(err);
 
     // success
     if (swoole_get_last_error() == 0) {

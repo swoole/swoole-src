@@ -32,7 +32,8 @@ run(function () use ($fp) {
     $retval = System::waitEvent($fp);
     echo "Done\n";
     Assert::eq($retval, false);
-    Assert::eq(swoole_last_error(), SWOOLE_ERROR_CO_CANCELED);
+    Assert::same(swoole_last_error(), SOCKET_ECANCELED);
+    Assert::true(Coroutine::isCanceled());
 });
 
 fclose($fp);

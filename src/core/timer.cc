@@ -18,6 +18,7 @@
 #include "swoole_timer.h"
 #include "swoole_util.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace swoole {
@@ -31,8 +32,8 @@ TimerDestructor Timer::set_user_destructor(TimerDestructor destructor) {
     return previous;
 }
 
-Timer::Timer(bool manually_trigger) {
-    heap_.reserve(16);
+Timer::Timer(bool manually_trigger) : map(SW_CORE_MAP_INIT_SIZE) {
+    heap_.reserve(SW_CORE_MAP_INIT_SIZE);
     _current_id = -1;
     next_msec_ = -1;
     _next_id = 1;
@@ -42,7 +43,7 @@ Timer::Timer(bool manually_trigger) {
 
 void Timer::init(bool manually_trigger) {
     if (manually_trigger) {
-        set = [](Timer *, long) -> int { return SW_OK; };
+        set = [](Timer *, int64_t) -> int { return SW_OK; };
         close = [](Timer *) {};
         return;
     }
@@ -62,8 +63,9 @@ void Timer::release_node(TimerNode *tnode) {
 
 void Timer::init_with_reactor(Reactor *reactor) {
     reactor_ = reactor;
-    set = [](Timer *timer, long exec_msec) -> int {
-        timer->reactor_->timeout_msec = exec_msec;
+    set = [](Timer *timer, int64_t exec_msec) -> int {
+        // Limit only this wait. select() recomputes the remaining time from the original deadline.
+        timer->reactor_->timeout_msec = static_cast<int>(std::min<int64_t>(exec_msec, INT_MAX));
         return SW_OK;
     };
     close = [](Timer *timer) {
@@ -166,9 +168,9 @@ void Timer::heap_remove(TimerNode *tnode) {
     tnode->heap_index = SIZE_MAX;
 }
 
-TimerNode *Timer::add(long _msec, bool persistent, void *data, const TimerCallback &callback) {
+TimerNode *Timer::add(int64_t _msec, bool persistent, void *data, const TimerCallback &callback) {
     if (sw_unlikely(_msec <= 0)) {
-        swoole_error_log(SW_LOG_WARNING, SW_ERROR_INVALID_PARAMS, "msec value[%ld] is invalid", _msec);
+        swoole_error_log(SW_LOG_WARNING, SW_ERROR_INVALID_PARAMS, "msec value[%" PRId64 "] is invalid", _msec);
         return nullptr;
     }
 
@@ -176,7 +178,7 @@ TimerNode *Timer::add(long _msec, bool persistent, void *data, const TimerCallba
     // Check before allocating an ID or changing the heap/backend timeout.
     if (sw_unlikely(now_msec > INT64_MAX - _msec)) {
         swoole_error_log(
-            SW_LOG_WARNING, SW_ERROR_INVALID_PARAMS, "msec value[%ld] overflows the timer deadline", _msec);
+            SW_LOG_WARNING, SW_ERROR_INVALID_PARAMS, "msec value[%" PRId64 "] overflows the timer deadline", _msec);
         return nullptr;
     }
 
@@ -202,13 +204,24 @@ TimerNode *Timer::add(long _msec, bool persistent, void *data, const TimerCallba
     map.emplace(tnode->id, tnode.get());
     heap_entry.release();
     swoole_trace_log(SW_TRACE_TIMER,
-                     "id=%ld, exec_msec=%" PRId64 ", msec=%ld, round=%" PRIu64 ", exist=%lu",
+                     "id=%" PRId64 ", exec_msec=%" PRId64 ", msec=%" PRId64 ", round=%" PRIu64 ", exist=%zu",
                      tnode->id,
                      tnode->exec_msec,
                      _msec,
                      tnode->round,
                      count());
     return tnode.release();
+}
+
+void Timer::delay(TimerNode *tnode, int64_t delay_ms) const {
+    const int64_t now_ms = get_relative_msec();
+    const int64_t base = now_ms < 0 ? tnode->exec_msec : now_ms;
+    if (sw_unlikely(delay_ms > 0 && base > INT64_MAX - delay_ms)) {
+        swoole_error_log(SW_LOG_WARNING, SW_ERROR_INVALID_PARAMS, "timer delay overflows the deadline");
+        return;
+    }
+    tnode->exec_msec = base + delay_ms;
+    update(tnode);
 }
 
 bool Timer::remove(TimerNode *tnode) {
@@ -218,7 +231,7 @@ bool Timer::remove(TimerNode *tnode) {
     if (sw_unlikely(_current_id > 0 && tnode->id == _current_id)) {
         tnode->removed = true;
         swoole_trace_log(SW_TRACE_TIMER,
-                         "set-remove: id=%ld, exec_msec=%" PRId64 ", round=%" PRIu64 ", exist=%lu",
+                         "set-remove: id=%" PRId64 ", exec_msec=%" PRId64 ", round=%" PRIu64 ", exist=%zu",
                          tnode->id,
                          tnode->exec_msec,
                          tnode->round,
@@ -230,7 +243,7 @@ bool Timer::remove(TimerNode *tnode) {
     }
     heap_remove(tnode);
     swoole_trace_log(SW_TRACE_TIMER,
-                     "id=%ld, exec_msec=%" PRId64 ", round=%" PRIu64 ", exist=%lu",
+                     "id=%" PRId64 ", exec_msec=%" PRId64 ", round=%" PRIu64 ", exist=%zu",
                      tnode->id,
                      tnode->exec_msec,
                      tnode->round,
@@ -248,8 +261,10 @@ static sw_noinline bool advance_overdue_timer(TimerNode *tnode, int64_t now_msec
     // select() snapshot, without replaying callbacks for the skipped periods.
     const auto delay = static_cast<int64_t>(interval - elapsed % interval);
     if (sw_unlikely(now_msec > INT64_MAX - delay)) {
-        swoole_error_log(
-            SW_LOG_WARNING, SW_ERROR_INVALID_PARAMS, "timer#%ld cannot be rescheduled: deadline overflow", tnode->id);
+        swoole_error_log(SW_LOG_WARNING,
+                         SW_ERROR_INVALID_PARAMS,
+                         "timer#%" PRId64 " cannot be rescheduled: deadline overflow",
+                         tnode->id);
         return false;
     }
     tnode->exec_msec = now_msec + delay;
@@ -290,6 +305,7 @@ void Timer::select() {
     const int64_t now_msec = get_relative_msec();
     const uint64_t current_round = get_round();
     TimerNode *tnode = nullptr;
+    bool ran_callback = false;
 
     swoole_trace_log(SW_TRACE_TIMER, "select begin: now_msec=%" PRId64 ", round=%" PRId64, now_msec, current_round);
 
@@ -306,12 +322,14 @@ void Timer::select() {
             };
             if (!tnode->removed) {
                 swoole_trace_log(SW_TRACE_TIMER,
-                                 "execute callback [id=%ld, exec_msec=%" PRId64 ", round=%" PRIu64 ", exist=%lu]",
+                                 "execute callback [id=%" PRId64 ", exec_msec=%" PRId64 ", round=%" PRIu64
+                                 ", exist=%zu]",
                                  tnode->id,
                                  tnode->exec_msec,
                                  tnode->round,
                                  count() - 1);
                 tnode->callback(this, tnode);
+                ran_callback = true;
             }
         } while (0);
 
@@ -335,10 +353,9 @@ void Timer::select() {
         next_msec_ = -1;
         set(this, -1);
     } else {
-        next_msec_ = tnode->exec_msec - now_msec;
-        if (next_msec_ <= 0) {
-            next_msec_ = 1;
-        }
+        // Keep one snapshot for dispatch, but account for callback time before waiting again.
+        const auto now = ran_callback ? get_relative_msec() : now_msec;
+        next_msec_ = tnode->exec_msec > now ? tnode->exec_msec - now : SW_TIMER_MIN_MS;
         set(this, next_msec_);
     }
 }

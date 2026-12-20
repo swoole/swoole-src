@@ -43,6 +43,31 @@ using namespace std;
 
 static const string test_data("hello world\n");
 
+TEST(base, wait_for_retries_after_the_last_sleep) {
+    using Clock = std::chrono::steady_clock;
+    for (int timeout_ms : {1, 2, 10}) {
+        SCOPED_TRACE(timeout_ms);
+        // Become ready 80% of the way through the timeout, during the final sleep.
+        const auto ready_at = Clock::now() + std::chrono::microseconds(timeout_ms * 800);
+        EXPECT_TRUE(sw_wait_for([&]() { return Clock::now() >= ready_at; }, timeout_ms));
+
+        const auto start = Clock::now();
+        EXPECT_FALSE(sw_wait_for([]() { return false; }, timeout_ms));
+        EXPECT_GE(Clock::now() - start, std::chrono::milliseconds(timeout_ms));
+    }
+}
+
+TEST(base, wait_for_stops_on_success_or_zero_timeout) {
+    int attempts = 0;
+    EXPECT_FALSE(sw_wait_for([&]() { return ++attempts == 2; }, 0));
+    EXPECT_EQ(attempts, 1);
+    for (int timeout_ms : {-1, 0, INT_MAX}) {
+        attempts = 0;
+        EXPECT_TRUE(sw_wait_for([&]() { return ++attempts == 1; }, timeout_ms));
+        EXPECT_EQ(attempts, 1);
+    }
+}
+
 TEST(base, system_random_range) {
     for (int i = 0; i < 1000; i++) {
         int v = swoole_system_random(5, 8);
@@ -79,8 +104,21 @@ TEST(base, datahead_dump) {
 
 TEST(base, dec2hex) {
     auto result = swoole_dec2hex(2684326179, 16);
-    ASSERT_STREQ(result, "9fff9123");
-    sw_free(result);
+    ASSERT_STREQ(result.get(), "9fff9123");
+    EXPECT_STREQ(swoole_dec2hex(0, 16).get(), "0");
+    EXPECT_STREQ(swoole_dec2hex(35, 36).get(), "z");
+    EXPECT_EQ(swoole_dec2hex(1, 1), nullptr);
+    EXPECT_EQ(swoole_dec2hex(1, 37), nullptr);
+}
+
+TEST(base, dec2hex_buffer) {
+    char buf[16];
+    ASSERT_EQ(swoole_dec2hex(UINT64_MAX, 16, buf, sizeof(buf)), sizeof(buf));
+    EXPECT_EQ(string(buf, sizeof(buf)), "ffffffffffffffff");
+    ASSERT_EQ(swoole_dec2hex(0, 16, buf, sizeof(buf)), 1u);
+    EXPECT_EQ(buf[sizeof(buf) - 1], '0');
+    EXPECT_EQ(swoole_dec2hex(16, 16, buf, 1), 0u);
+    EXPECT_EQ(swoole_dec2hex(0, 16, buf, 0), 0u);
 }
 
 TEST(base, hex2dec) {
@@ -531,9 +569,13 @@ TEST(base, log_level) {
 }
 
 TEST(base, trace_flag) {
-    int flags = SwooleG.trace_flags;
-    swoole_set_trace_flags(SW_TRACE_CARES);
-    EXPECT_EQ(SW_TRACE_CARES, SwooleG.trace_flags);
+    const auto flags = SwooleG.trace_flags;
+    for (int64_t mask : {SW_TRACE_CARES, SW_TRACE_ZLIB, SW_TRACE_CO_SQLITE, SW_TRACE_THREAD, SW_TRACE_ALL}) {
+        swoole_set_trace_flags(mask);
+        EXPECT_EQ(mask, SwooleG.trace_flags);
+    }
+    swoole_set_trace_flags(SW_TRACE_CARES | SW_TRACE_THREAD);
+    EXPECT_EQ(SW_TRACE_CARES | SW_TRACE_THREAD, SwooleG.trace_flags);
     swoole_set_trace_flags(flags);
 }
 

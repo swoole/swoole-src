@@ -16,6 +16,7 @@
 
 #include <sys/uio.h>
 #include <sys/mman.h>
+#include <utility>
 
 #include "swoole_server.h"
 #include "swoole_memory.h"
@@ -84,57 +85,68 @@ static sw_inline bool Worker_discard_data(const Server *serv,
         return false;
     }
     if (status == Connection::ReceiveEventStatus::CLOSED) {
-        swoole_trace_log(SW_TRACE_SERVER, "discard queued data for closing session#%ld", info->fd);
+        swoole_trace_log(SW_TRACE_SERVER, "discard queued data for closing session#%" PRId64, info->fd);
         return true;
     }
     swoole_error_log(SW_LOG_WARNING,
                      SW_ERROR_SESSION_DISCARD_TIMEOUT_DATA,
-                     "[2] ignore data[%u bytes] received from session#%ld",
+                     "[2] ignore data[%u bytes] received from session#%" PRId64,
                      info->len,
                      info->fd);
     return true;
 }
 
-typedef std::function<int(Server *, RecvData *)> TaskCallback;
-
-static sw_inline void Worker_do_task(Server *serv, Worker *worker, const DataHead *info, const TaskCallback &callback) {
-    RecvData recv_data;
-    auto packet = serv->get_worker_message_bus()->get_packet();
-    recv_data.info = *info;
-    recv_data.info.len = packet.length;
-    recv_data.data = packet.data;
-
-    if (callback(serv, &recv_data) == SW_OK) {
-        worker->add_request_count();
-        serv->increment_request_count();
+bool Server::claim_connect_callback(SessionId session_id) const {
+    auto *conn = get_connection_verify_no_ssl(session_id);
+    if (!conn) {
+        return false;
     }
+    ConnectionLock slot(conn);
+    if (!conn->active || conn->session_id != session_id || conn->is_close_worker_started()) {
+        return false;
+    }
+    return !std::exchange(conn->connect_callback_claimed, true);
 }
 
 void Server::worker_accept_event(DataHead *info) {
     Worker *worker = sw_worker();
     worker->set_status_to_busy();
 
+    auto dispatch_packet = [this, worker, info](const PacketPtr &packet, const auto &callback) {
+        RecvData data{*info, packet.data};
+        data.info.len = packet.length;
+        if (callback(this, &data) == SW_OK) {
+            worker->add_request_count();
+            increment_request_count();
+        }
+    };
+
     switch (info->type) {
     case SW_SERVER_EVENT_RECV_DATA: {
-        Connection *conn = get_connection_verify(info->fd);
+        auto *conn = get_connection_verify(info->fd);
+        // A pointer-backed header carries the descriptor size. Use the same payload for
+        // queue accounting and delivery, and defer lookup when there are no bytes to account for.
+        const bool queued = conn && info->len > 0;
+        const auto packet = queued ? get_worker_message_bus()->get_packet() : PacketPtr{};
         auto status = Connection::ReceiveEventStatus::STALE;
         if (conn) {
-            const auto length = info->len > 0 ? get_worker_message_bus()->get_packet().length : 0;
             // PROCESS updates shared metadata across processes; BASE/THREAD run on the slot's owner reactor.
-            status = is_process_mode() ? conn->prepare_receive_event(info->fd, length, info->time)
-                                       : conn->prepare_receive_event_on_reactor(info->fd, length, info->time);
-            if (length > 0 && status == Connection::ReceiveEventStatus::READY) {
-                swoole_trace_log(
-                    SW_TRACE_SERVER, "[Worker] session_id=%ld, len=%u", info->fd, static_cast<uint32_t>(length));
+            status = is_process_mode() ? conn->prepare_receive_event(info->fd, packet.length, info->time)
+                                       : conn->prepare_receive_event_on_reactor(info->fd, packet.length, info->time);
+            if (packet.length > 0 && status == Connection::ReceiveEventStatus::READY) {
+                swoole_trace_log(SW_TRACE_SERVER,
+                                 "[Worker] session_id=%" PRId64 ", len=%u",
+                                 info->fd,
+                                 static_cast<uint32_t>(packet.length));
             }
         }
         if (!Worker_discard_data(this, status, info)) {
-            Worker_do_task(this, worker, info, onReceive);
+            dispatch_packet(queued ? packet : get_worker_message_bus()->get_packet(), onReceive);
         }
         break;
     }
     case SW_SERVER_EVENT_RECV_DGRAM: {
-        Worker_do_task(this, worker, info, onPacket);
+        dispatch_packet(get_worker_message_bus()->get_packet(), onPacket);
         break;
     }
     case SW_SERVER_EVENT_CLOSE: {
@@ -148,27 +160,7 @@ void Server::worker_accept_event(DataHead *info) {
         break;
     }
     case SW_SERVER_EVENT_CONNECT: {
-        auto *conn = get_connection_verify_no_ssl(info->fd);
-        if (!conn) {
-            break;
-        }
-        std::unique_ptr<String> certificate;
-        if (info->len > 0) {
-            auto packet = get_worker_message_bus()->get_packet();
-            certificate.reset(new String(packet.data, packet.length));
-        }
-        bool claimed = false;
-        sw_spinlock(&conn->lock);
-        if (conn->active && conn->session_id == info->fd && !conn->is_close_worker_started()) {
-            claimed = !conn->connect_callback_claimed;
-            conn->connect_callback_claimed = true;
-            if (claimed && certificate) {
-                conn->ssl_client_cert = certificate.release();
-                conn->ssl_client_cert_pid = swoole_get_worker_pid();
-            }
-        }
-        sw_spinlock_release(&conn->lock);
-        if (claimed && onConnect) {
+        if (claim_connect_callback(info->fd) && onConnect) {
             onConnect(this, info);
         }
         break;
@@ -671,7 +663,8 @@ ssize_t Server::send_to_worker_from_worker(const Worker *dst_worker, const void 
 
 /**
  * receive data from reactor
- * This function is intended solely for process mode; in thread or base mode, `ReactorThread_onRead()` will be executed.
+ * This function is intended solely for process mode; in thread or base mode, `Server::on_connection_read()` will be
+ * executed.
  */
 static int Worker_onPipeReceive(Reactor *reactor, Event *event) {
     auto *serv = static_cast<Server *>(reactor->ptr);

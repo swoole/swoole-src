@@ -85,7 +85,9 @@ class TaskCommandTest : public testing::Test {
 }  // namespace
 
 TEST_F(TaskCommandTest, commands_preserve_payload_without_changing_task_statistics) {
-    const std::string payload = "{\"value\":42}";
+    constexpr int64_t first_id = (int64_t{1} << 40) + 7;
+    server.command_current_request_id = first_id;
+    const std::string payload("before\0after", 12);
     int64_t request_id = -1;
     bool completed = false;
     ASSERT_TRUE(server.command(0,
@@ -103,6 +105,7 @@ TEST_F(TaskCommandTest, commands_preserve_payload_without_changing_task_statisti
     EventData message{};
     receive(&message);
     EXPECT_EQ(message.info.type, SW_SERVER_EVENT_COMMAND_REQUEST);
+    EXPECT_EQ(request_id, first_id);
     EXPECT_EQ(message.info.fd, request_id);
     EXPECT_EQ(message.info.server_fd, server.commands.at("echo").id);
     EXPECT_EQ(std::string(message.data, message.info.len), payload);
@@ -247,6 +250,39 @@ TEST_F(ThreadCommandTest, other_threads_cannot_access_the_request_registry) {
     caller.join();
     EXPECT_EQ(server.command_current_request_id, initial_id);
     EXPECT_TRUE(server.command_callbacks.empty());
+}
+
+TEST_F(ServerCommandTest, chunked_response_preserves_request_id_and_binary_payload) {
+    UnixSocket pipe(false, SOCK_DGRAM);
+    ASSERT_TRUE(pipe.ready());
+    auto &bus = server.message_bus;
+    bus.set_buffer_size(sizeof(DataHead) + 128);
+    bus.alloc_buffer();
+
+    constexpr int64_t request_id = (int64_t{1} << 40) + 7;
+    std::string payload(300, 'x');
+    payload[127] = '\0';
+    SendData request{};
+    request.info.type = SW_SERVER_EVENT_COMMAND_REQUEST;
+    request.info.server_fd = server.commands.at("echo").id;
+    request.info.fd = request_id;
+    request.info.len = payload.size();
+    request.data = payload.data();
+    bus.pass(&request);
+    server.call_command_handler(bus, 3, pipe.get_socket(true));
+
+    std::string reply;
+    server.command_callbacks.emplace(request_id, [&](Server *, const std::string &result) { reply = result; });
+    Reactor reactor;
+    reactor.ptr = &server;
+    Event event{};
+    event.socket = pipe.get_socket(false);
+    ASSERT_EQ(Server::accept_command_result(&reactor, &event), SW_OK);
+    EXPECT_EQ(bus.get_buffer()->info.type, SW_SERVER_EVENT_COMMAND_RESPONSE);
+    EXPECT_EQ(bus.get_buffer()->info.reactor_id, 3);
+    EXPECT_EQ(reply, payload);
+    EXPECT_TRUE(server.command_callbacks.empty());
+    EXPECT_TRUE(bus.empty());
 }
 
 TEST(server_command, callback_is_consumed_before_invocation) {

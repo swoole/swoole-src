@@ -1,4 +1,13 @@
-/.github/ export-ignore
+# GitHub downloads composite actions and their Windows helpers via git archive.
+/.github/* export-ignore
+/.github/actions -export-ignore
+/.github/workflows -export-ignore
+/.github/workflows/* export-ignore
+/.github/workflows/winext -export-ignore
+/.github/workflows/winext/* export-ignore
+/.github/workflows/winext/build.ps1 -export-ignore
+/.github/workflows/winext/deps.ps1 -export-ignore
+/.github/workflows/winext/utils.ps1 -export-ignore
 /benchmark/ export-ignore
 /core-tests/ export-ignore
 *.h linguist-language=cpp

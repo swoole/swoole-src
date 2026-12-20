@@ -25,6 +25,15 @@ BEGIN_EXTERN_C()
 
 #include "ext/pdo/php_pdo_driver.h"
 
+/* Keep native pdo_pgsql from overriding Swoole's coroutine I/O error handler. */
+#define _pdo_pgsql_error swoole_pdo_pgsql_error
+
+/* Keep shared COPY helpers from binding to native pdo_pgsql implementations. */
+#define pgsqlCopyFromArray_internal swoole_pgsql_copy_from_array
+#define pgsqlCopyFromFile_internal swoole_pgsql_copy_from_file
+#define pgsqlCopyToArray_internal swoole_pgsql_copy_to_array
+#define pgsqlCopyToFile_internal swoole_pgsql_copy_to_file
+
 #if PHP_VERSION_ID < 80300
 #include "thirdparty/php82/pdo_pgsql/php_pdo_pgsql_int.h"
 #elif PHP_VERSION_ID >= 80300 && PHP_VERSION_ID < 80400
@@ -44,6 +53,11 @@ void swoole_pgsql_set_blocking(bool blocking);
 void swoole_pgsql_finish(PGconn *conn);
 bool php_swoole_pgsql_handle_io_error(pdo_dbh_t *dbh, const char **message);
 zend_result php_swoole_pgsql_check_liveness(pdo_dbh_t *dbh);
+bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh);
+
+int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async);
+int swoole_pgsql_put_copy_data(PGconn *conn, const char *buffer, int length);
+int swoole_pgsql_put_copy_end(PGconn *conn, const char *error);
 
 PGconn *swoole_pgsql_connectdb(const char *conninfo);
 PGresult *swoole_pgsql_prepare(
@@ -75,6 +89,9 @@ PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName);
 #define PQexecPrepared swoole_pgsql_exec_prepared
 #define PQexec swoole_pgsql_exec
 #define PQexecParams swoole_pgsql_exec_params
+#define PQgetCopyData swoole_pgsql_get_copy_data
+#define PQputCopyData swoole_pgsql_put_copy_data
+#define PQputCopyEnd swoole_pgsql_put_copy_end
 #ifdef HAVE_PQCLOSEPREPARED
 #define PQclosePrepared swoole_pgsql_close_prepared
 #endif

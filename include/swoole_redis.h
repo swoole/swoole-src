@@ -55,7 +55,7 @@ int recv_packet(Protocol *protocol, Connection *conn, String *buffer);
 std::vector<std::string> parse(const char *data, size_t len);
 void format_nil(String *buf);
 void format(String *buf, ReplyType type, const std::string &value);
-void format(String *buf, ReplyType type, long value);
+void format(String *buf, ReplyType type, int64_t value);
 
 }  // namespace redis
 }  // namespace swoole

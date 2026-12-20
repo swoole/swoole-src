@@ -17,12 +17,12 @@
 
 #pragma once
 
+#include "swoole_hash_map_impl.h"
 #include "swoole_socket.h"
 
 #include <array>
 #include <list>
 #include <memory>
-#include <unordered_map>
 #include <utility>
 
 namespace swoole {
@@ -30,6 +30,8 @@ namespace swoole {
 struct DeferCallback {
     Callback callback;
     void *data;
+    // Releases `data` when the reactor is destroyed with the task still installed.
+    Cleanup discard;
 };
 
 class Reactor;
@@ -37,6 +39,10 @@ class Reactor;
 class ReactorImpl {
   protected:
     Reactor *reactor_;
+
+    bool check_add(const network::Socket *socket, int events, int max_events) const;
+    bool check_set(const network::Socket *socket, int events) const;
+    bool check_del(const network::Socket *socket) const;
 
   public:
     explicit ReactorImpl(Reactor *_reactor) {
@@ -260,7 +266,7 @@ class Reactor {
     // An empty function denotes an unregistered slot.
     std::array<std::function<void(Reactor *)>, PRIORITY_IOURING_SUBMIT + 1> end_callbacks;
     std::array<std::function<bool(Reactor *, size_t &)>, EXIT_CONDITION_USER_AFTER_DEFAULT + 1> exit_conditions;
-    std::unordered_map<int, network::Socket *> sockets_;
+    HashMapImpl<swSocketFd, network::Socket *> sockets_;
     void discard_defer_tasks();
 
   public:
@@ -359,7 +365,7 @@ class Reactor {
         return !_socket->removed && _socket->events;
     }
 
-    bool exists(const int fd) const {
+    bool exists(swSocketFd fd) const {
         return sockets_.find(fd) != sockets_.end();
     }
 
@@ -375,11 +381,11 @@ class Reactor {
         return sockets_.size();
     }
 
-    const std::unordered_map<int, network::Socket *> &get_sockets() {
+    const auto &get_sockets() const {
         return sockets_;
     }
 
-    network::Socket *get_socket(const int fd) const {
+    network::Socket *get_socket(swSocketFd fd) const {
         auto i = sockets_.find(fd);
         if (i == sockets_.end()) {
             return nullptr;
@@ -387,7 +393,7 @@ class Reactor {
         return i->second;
     }
 
-    void foreach_socket(const std::function<void(int, network::Socket *)> &callback) const {
+    void foreach_socket(const std::function<void(swSocketFd, network::Socket *)> &callback) const {
         for (auto &kv : sockets_) {
             callback(kv.first, kv.second);
         }
@@ -456,7 +462,7 @@ class Reactor {
     }
 
     bool _exists(const network::Socket *_socket) {
-        return sockets_.find(_socket->fd) != sockets_.end();
+        return exists(_socket->fd);
     }
 
     void _del(network::Socket *_socket) {

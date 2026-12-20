@@ -23,7 +23,9 @@ $port = get_one_free_port();
 run(function () use ($port) {
     $socket = new Socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
     Assert::false($socket->connect('127.0.0.1', $port));
+    Assert::same($socket->errCode, SOCKET_ECONNREFUSED);
     Assert::contains(strtolower($socket->errMsg), 'refused');
+    Assert::contains(strtolower(swoole_strerror($socket->errCode)), 'refused');
 });
 
 echo "DONE\n";

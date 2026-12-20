@@ -5,6 +5,9 @@ on:
     branches:
       - coverity_scan
 
+permissions:
+  contents: read
+
 env:
   COVERITY_SCAN_TOKEN: ${{ secrets.COVERITY_SCAN_TOKEN }}
   COVERITY_SCAN_EMAIL: team@swoole.com
@@ -16,10 +19,12 @@ env:
 
 jobs:
   coverity-scan:
-    if: "github.repository_owner == 'swoole' && (!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[coverity]'))"
+    if: "github.repository_owner == 'swoole' && (!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[coverity]'))"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:

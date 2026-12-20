@@ -150,7 +150,7 @@ TEST(os_sendfile, native_range_and_zero_count) {
     };
     const std::string data = "prefix-wanted-suffix";
     ASSERT_EQ(file.write(data.data(), data.length()), static_cast<ssize_t>(data.length()));
-    off_t offset = 7;
+    int64_t offset = 7;
     EXPECT_EQ(swoole_sendfile(sender, file.get_fd(), &offset, 0), 0);
     EXPECT_EQ(offset, 7);
     char received[32];

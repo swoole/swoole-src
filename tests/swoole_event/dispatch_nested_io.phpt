@@ -1,5 +1,7 @@
 --TEST--
 swoole_event: dispatch rejects reentry from an I/O callback
+--INI--
+fatal_error_backtraces=0
 --SKIPIF--
 <?php
 require __DIR__ . '/../include/skipif.inc';

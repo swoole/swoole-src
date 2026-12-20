@@ -42,7 +42,7 @@ typedef swoole::network::Client NetClient;
 
 struct ClientObject {
     NetClient *cli;
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
     zval *zsocket;
 #endif
     AsyncClientObject *async;
@@ -66,7 +66,7 @@ static inline NetClient *php_swoole_client_get_cli(const zval *zobject) {
     return php_swoole_client_fetch_object(Z_OBJ_P(zobject))->cli;
 }
 
-static inline enum swSocketType php_swoole_client_get_type(long type) {
+static inline enum swSocketType php_swoole_client_get_type(zend_long type) {
     return (enum swSocketType)(type & (~SW_FLAG_SYNC) & (~SW_FLAG_ASYNC) & (~SW_FLAG_KEEP) & (~SW_SOCK_SSL));
 }
 

@@ -14,12 +14,19 @@
   +----------------------------------------------------------------------+
 */
 
+#ifdef _WIN32
+// PHP 8.5's win32/ioutil.h uses zend_always_inline.
+#include "Zend/zend_portability.h"
+#endif
+
 #include "swoole_iocp.h"
 #include "swoole_coroutine_system.h"
 
 #ifdef _WIN32
 
 #include <algorithm>
+#include <chrono>
+#include <memory>
 #include <io.h>
 #include <fcntl.h>
 #ifdef realpath
@@ -331,7 +338,7 @@ bool Iocp::associate(swSocketFd fd) {
     if (!associate(reinterpret_cast<HANDLE>(fd), static_cast<ULONG_PTR>(fd))) {
         return false;
     }
-    associated_sockets.insert(fd);
+    associated_sockets.emplace(fd, false);
     swoole_trace_log(SW_TRACE_EVENT, "IOCP associate fd=%d", (int) fd);
     return true;
 }
@@ -341,7 +348,7 @@ bool Iocp::associate_socket(swSocketFd fd) {
     // calling Iocp::close(), so a cached descriptor can refer to a new, unassociated socket.
     // Revalidate only on registration; ordinary coroutine I/O retains the cached fast path.
     if (CreateIoCompletionPort(reinterpret_cast<HANDLE>(fd), port, static_cast<ULONG_PTR>(fd), 0) == port) {
-        associated_sockets.insert(fd);
+        associated_sockets[fd] = false;
         return true;
     }
     const DWORD error = GetLastError();
@@ -356,12 +363,14 @@ bool Iocp::associate_socket(swSocketFd fd) {
 
 bool Iocp::associate_duplicate(swSocketFd original, swSocketFd duplicate) {
     auto *iocp = get_instance();
-    if (!iocp->associate(original)) {
+    // A native PHP stream can reuse a handle closed outside Iocp::close().
+    if (!iocp->associate_socket(original)) {
         return false;
     }
     // Duplicated Winsock handles share the completion port association. Associating
     // either handle again fails with ERROR_INVALID_PARAMETER, even for the same port.
-    iocp->associated_sockets.insert(duplicate);
+    iocp->associated_sockets[original] = true;
+    iocp->associated_sockets[duplicate] = true;
     return true;
 }
 
@@ -585,6 +594,7 @@ int Iocp::accept(swSocketFd fd, struct sockaddr *addr, socklen_t *len, int flags
         set_socket_error(WSAGetLastError());
         return -1;
     }
+    iocp->forget_socket(accept_fd);
 
     auto *event = new IocpEvent(SW_IOCP_ACCEPT, fd);
     char accept_buffer[(sizeof(sockaddr_storage) + 16) * 2] = {};
@@ -622,8 +632,30 @@ int Iocp::accept(swSocketFd fd, struct sockaddr *addr, socklen_t *len, int flags
 
 ssize_t Iocp::recv(swSocketFd fd, void *buf, size_t len, int flags, double timeout) {
     auto iocp = get_instance();
-    if (!iocp->associate(fd)) {
-        return -1;
+    const auto it = iocp->associated_sockets.find(fd);
+    if (it == iocp->associated_sockets.end()) {
+        if (!iocp->associate(fd)) {
+            return -1;
+        }
+    } else if (it->second) {
+        // Canceling an overlapped WSARecv can abort outstanding reads on other handles
+        // for the same socket. Wait with a nonexclusive AFD poll before consuming data.
+        pollfd pfd{fd, POLLRDNORM, 0};
+        const int timeout_ms = timeout > 0 ? std::min<int64_t>(INT_MAX, std::max<int64_t>(1, sec2msec(timeout))) : -1;
+        const int ready = poll(&pfd, 1, timeout_ms);
+        if (ready == 0) {
+            errno = ETIMEDOUT;
+            swoole_set_last_error(errno);
+            return -1;
+        }
+        if (ready < 0) {
+            return -1;
+        }
+        const int n = ::recv(fd, static_cast<char *>(buf), static_cast<int>(std::min<size_t>(INT_MAX, len)), flags);
+        if (n == SOCKET_ERROR) {
+            set_socket_error(WSAGetLastError());
+        }
+        return n;
     }
     auto *event = new IocpEvent(SW_IOCP_RECV, fd);
     event->wsabuf.buf = static_cast<CHAR *>(buf);
@@ -830,15 +862,22 @@ ssize_t Iocp::write(swSocketFd fd, const void *buf, size_t size, double timeout)
     return send(fd, buf, size, 0, timeout);
 }
 
-static bool get_file_handle(int fd, HANDLE *handle) {
-    auto h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
-    if (h == INVALID_HANDLE_VALUE) {
+HANDLE Iocp::associate_file(int fd) {
+    auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (handle == INVALID_HANDLE_VALUE) {
         errno = EBADF;
         swoole_set_last_error(errno);
-        return false;
+        return INVALID_HANDLE_VALUE;
     }
-    *handle = h;
-    return true;
+    if (associated_files.find(fd) != associated_files.end()) {
+        return handle;
+    }
+    if (!associate(handle, static_cast<ULONG_PTR>(fd))) {
+        return INVALID_HANDLE_VALUE;
+    }
+    associated_files.insert(fd);
+    swoole_trace_log(SW_TRACE_AIO, "IOCP associate file fd=%d", fd);
+    return handle;
 }
 
 static bool get_file_offset(HANDLE handle, uint64_t *offset, bool append) {
@@ -936,124 +975,79 @@ int Iocp::close_file(int fd) {
     return _close(fd);
 }
 
-ssize_t Iocp::read_file(int fd, void *buf, size_t size, double timeout) {
+template <typename Submit>
+ssize_t Iocp::transfer_file(IocpOpcode opcode, int fd, size_t size, double timeout, Submit submit_io) {
     if (size == 0) {
         return 0;
     }
-    if (size > UINT_MAX) {
-        size = UINT_MAX;
-    }
 
-    auto iocp = get_instance();
+    auto *iocp = get_instance();
     if (!iocp) {
         return -1;
     }
-
-    HANDLE handle;
-    if (!get_file_handle(fd, &handle)) {
-        return -1;
-    }
-    if (iocp->associated_files.find(fd) == iocp->associated_files.end()) {
-        if (!iocp->associate(handle, static_cast<ULONG_PTR>(fd))) {
-            return -1;
-        }
-        iocp->associated_files.insert(fd);
-        swoole_trace_log(SW_TRACE_AIO, "IOCP associate file fd=%d", fd);
-    }
-
-    uint64_t offset = 0;
-    if (!get_file_offset(handle, &offset, false)) {
+    HANDLE handle = iocp->associate_file(fd);
+    if (handle == INVALID_HANDLE_VALUE) {
         return -1;
     }
 
-    auto *event = new IocpEvent(SW_IOCP_FILE_READ, static_cast<swSocketFd>(fd));
-    event->socket_event = false;
-    event->handle = handle;
-    event->overlapped.Offset = static_cast<DWORD>(offset & 0xffffffff);
-    event->overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
-
-    if (!ReadFile(handle, buf, static_cast<DWORD>(size), nullptr, &event->overlapped)) {
-        DWORD error = GetLastError();
-        if (error == ERROR_HANDLE_EOF) {
-            delete event;
-            return 0;
-        }
-        if (error != ERROR_IO_PENDING) {
-            set_system_error(error);
-            delete event;
-            return -1;
-        }
+    bool append = false;
+    if (opcode == SW_IOCP_FILE_WRITE) {
+        const auto it = iocp->file_flags.find(fd);
+        append = it != iocp->file_flags.end() && (it->second & _O_APPEND);
     }
-
-    ssize_t n = iocp->execute(event, timeout);
-    if (n >= 0) {
-        set_file_offset(handle, offset + static_cast<uint64_t>(n));
-    }
-    return n;
-}
-
-ssize_t Iocp::write_file(int fd, const void *buf, size_t size, double timeout) {
-    if (size == 0) {
-        return 0;
-    }
-    if (size > UINT_MAX) {
-        size = UINT_MAX;
-    }
-
-    auto iocp = get_instance();
-    if (!iocp) {
-        return -1;
-    }
-
-    HANDLE handle;
-    if (!get_file_handle(fd, &handle)) {
-        return -1;
-    }
-    if (iocp->associated_files.find(fd) == iocp->associated_files.end()) {
-        if (!iocp->associate(handle, static_cast<ULONG_PTR>(fd))) {
-            return -1;
-        }
-        iocp->associated_files.insert(fd);
-        swoole_trace_log(SW_TRACE_AIO, "IOCP associate file fd=%d", fd);
-    }
-
-    const auto flags_iter = iocp->file_flags.find(fd);
-    const bool append = flags_iter != iocp->file_flags.end() && (flags_iter->second & _O_APPEND);
     uint64_t offset = 0;
     if (!get_file_offset(handle, &offset, append)) {
         return -1;
     }
 
-    auto *event = new IocpEvent(SW_IOCP_FILE_WRITE, static_cast<swSocketFd>(fd));
+    auto event = std::make_unique<IocpEvent>(opcode, static_cast<swSocketFd>(fd));
     event->socket_event = false;
     event->handle = handle;
     event->overlapped.Offset = static_cast<DWORD>(offset & 0xffffffff);
     event->overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
 
-    if (!WriteFile(handle, buf, static_cast<DWORD>(size), nullptr, &event->overlapped)) {
-        DWORD error = GetLastError();
+    const auto length = static_cast<DWORD>(std::min<size_t>(size, UINT_MAX));
+    if (!submit_io(handle, length, &event->overlapped)) {
+        const DWORD error = GetLastError();
+        if (opcode == SW_IOCP_FILE_READ && error == ERROR_HANDLE_EOF) {
+            return 0;
+        }
         if (error != ERROR_IO_PENDING) {
             set_system_error(error);
-            delete event;
             return -1;
         }
     }
 
-    ssize_t n = iocp->execute(event, timeout);
+    // Even an immediate success queues a completion packet. execute() owns the event until it is dequeued.
+    ssize_t n = iocp->execute(event.release(), timeout);
     if (n >= 0) {
         set_file_offset(handle, offset + static_cast<uint64_t>(n));
     }
     return n;
 }
 
-ssize_t Iocp::sendfile(swSocketFd out_fd, int in_fd, off_t *offset, size_t size, double timeout) {
+ssize_t Iocp::read_file(int fd, void *buf, size_t size, double timeout) {
+    return transfer_file(
+        SW_IOCP_FILE_READ, fd, size, timeout, [buf](HANDLE handle, DWORD length, OVERLAPPED *overlapped) {
+            return ReadFile(handle, buf, length, nullptr, overlapped);
+        });
+}
+
+ssize_t Iocp::write_file(int fd, const void *buf, size_t size, double timeout) {
+    return transfer_file(
+        SW_IOCP_FILE_WRITE, fd, size, timeout, [buf](HANDLE handle, DWORD length, OVERLAPPED *overlapped) {
+            return WriteFile(handle, buf, length, nullptr, overlapped);
+        });
+}
+
+ssize_t Iocp::sendfile(swSocketFd out_fd, int in_fd, int64_t *offset, size_t size, double timeout) {
     if (size == 0) {
         return 0;
     }
 
     char buffer[SW_BUFFER_SIZE_BIG];
     size_t total = 0;
-    off_t current_offset = offset ? *offset : 0;
+    int64_t current_offset = offset ? *offset : 0;
     while (total < size) {
         size_t read_size = std::min(size - total, sizeof(buffer));
         ssize_t n = sw_pread(in_fd, buffer, read_size, current_offset + total);
@@ -1083,6 +1077,38 @@ int Iocp::close(swSocketFd fd) {
     return closesocket(fd);
 }
 
+// Unlike a data transfer, a poll owns all buffers used by the kernel. A canceled
+// waiter can return immediately and leave the completion packet to free them.
+struct IocpPollEvent final : IocpEvent {
+    afd::PollInfo info{};
+
+    explicit IocpPollEvent(const pollfd &pfd) : IocpEvent(SW_IOCP_CUSTOM, pfd.fd) {
+        ULONG events = afd::POLL_ERROR_EVENTS;
+        if (pfd.events & POLLRDNORM) {
+            events |= afd::POLL_RECEIVE | afd::POLL_ACCEPT | afd::POLL_DISCONNECT;
+        }
+        if (pfd.events & POLLRDBAND) {
+            events |= afd::POLL_RECEIVE_EXPEDITED;
+        }
+        if (pfd.events & POLLOUT) {
+            events |= afd::POLL_SEND;
+        }
+        afd::init_poll_info(&info, fd, events);
+        // Read and write waiters on the same socket can be owned by different coroutines.
+        info.exclusive = FALSE;
+        coroutine = Coroutine::get_current_safe();
+        callback = on_complete;
+    }
+
+    static void on_complete(IocpEvent *event, DWORD transferred, DWORD error) {
+        if (!event->orphaned) {
+            event->set_result(transferred, error);
+            event->coroutine->resume();
+        }
+        delete static_cast<IocpPollEvent *>(event);
+    }
+};
+
 int Iocp::poll(struct pollfd *fds, nfds_t nfds, int timeout) {
     if (nfds != 1) {
         errno = EINVAL;
@@ -1090,30 +1116,55 @@ int Iocp::poll(struct pollfd *fds, nfds_t nfds, int timeout) {
         return -1;
     }
 
-    const double timeout_sec = timeout > 0 ? static_cast<double>(timeout) / 1000 : timeout;
-    const double started = microtime();
+    using Clock = std::chrono::steady_clock;
+    const auto started = timeout > 0 ? Clock::now() : Clock::time_point{};
     while (true) {
-        fds[0].revents = 0;
-        // poll is a Windows compatibility macro for WSAPoll, including this method's name.
-        // Qualify the system API to avoid resolving to Iocp::WSAPoll recursively.
-        int retval = ::WSAPoll(fds, nfds, 0);
+        // Preserve Winsock revents and the immediate path. Recheck only after an AFD
+        // notification, as another consumer may have drained the socket in the meantime.
+        fds->revents = 0;
+        const int retval = ::WSAPoll(fds, nfds, 0);
         if (retval != 0 || timeout == 0) {
             if (retval < 0) {
                 set_socket_error(WSAGetLastError());
             }
             return retval;
         }
-        if (timeout > 0 && microtime() - started >= timeout_sec) {
-            return 0;
+        double remaining = -1;
+        if (timeout > 0) {
+            remaining = msec2sec(timeout) - std::chrono::duration<double>(Clock::now() - started).count();
+            if (remaining <= 0) {
+                return 0;
+            }
         }
-        // A timer wakeup continues polling. Co::cancel() and Socket::cancel()/close() must end it,
-        // including a bare resume that does not set the coroutine's cancellation flag.
-        auto *co = Coroutine::get_current_safe();
-        co->yield_ex(0.001);
-        if (sw_unlikely(!co->is_timedout())) {
+        auto *iocp = get_instance();
+        if (!iocp->associate(fds->fd)) {
+            return -1;
+        }
+        auto *event = new IocpPollEvent(*fds);
+        if (iocp->submit_poll(event, &event->info) != SW_OK) {
+            delete event;
+            return -1;
+        }
+        auto *co = event->coroutine;
+        co->yield_ex(remaining);
+        if (!event->completed) {
+            // Socket::cancel() and close() resume without setting a cancellation code.
+            cancel(event);
+            if (co->is_timedout()) {
+                return 0;
+            }
             errno = ECANCELED;
             swoole_set_last_error(errno);
             return -1;
+        }
+        if (event->error) {
+            errno = event->error;
+            swoole_set_last_error(errno);
+            return -1;
+        }
+        if (event->info.handles[0].status != 0) {
+            fds->revents = POLLERR;
+            return 1;
         }
     }
 }

@@ -113,6 +113,7 @@ enum swHttp2StreamFlag {
     swoole_trace_log(SW_TRACE_HTTP2, SW_ECHO_RED_BG " " _trace_str, " RECV ", ##__VA_ARGS__)
 
 namespace swoole {
+class Reactor;
 namespace http2 {
 
 struct Settings {
@@ -157,7 +158,7 @@ ReturnCode unpack_setting_data(const char *buf,
                                ssize_t length,
                                const std::function<ReturnCode(uint16_t, uint32_t)> &cb);
 ssize_t get_frame_length(const Protocol *protocol, network::Socket *conn, PacketLength *pl);
-int send_setting_frame(Protocol *protocol, network::Socket *conn);
+ssize_t send_setting_frame(Reactor *reactor, network::Socket *conn);
 bool parse_content_length(const char *value, size_t length, uint64_t max_body_size, uint64_t *out);
 bool parse_status_code(const char *value, size_t length, uint16_t *out);
 const char *get_type(int type);

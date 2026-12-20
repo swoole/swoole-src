@@ -21,6 +21,7 @@ BEGIN_EXTERN_C()
 END_EXTERN_C()
 
 using swoole::NameResolver;
+using zend::known_strings;
 
 BEGIN_EXTERN_C()
 
@@ -188,16 +189,14 @@ PHP_FUNCTION(swoole_name_resolver_remove) {
 END_EXTERN_C()
 
 bool php_swoole_name_resolver_add(zval *zresolver) {
-    auto ce = zend_lookup_class(SW_ZSTR_KNOWN(SW_ZEND_STR_CLASS_NAME_RESOLVER));
+    auto ce = zend_lookup_class(known_strings.ClassNameResolver);
     if (ce == nullptr) {
-        php_swoole_fatal_error(
-            E_WARNING, "Class \"%s\" not found", SW_ZSTR_KNOWN(SW_ZEND_STR_CLASS_NAME_RESOLVER)->val);
+        php_swoole_fatal_error(E_WARNING, "Class \"%s\" not found", known_strings.ClassNameResolver->val);
         return false;
     }
     if (!instanceof_function(Z_OBJCE_P(zresolver), ce)) {
-        php_swoole_fatal_error(E_WARNING,
-                               "the given object is not an instance of %s",
-                               SW_ZSTR_KNOWN(SW_ZEND_STR_CLASS_NAME_RESOLVER)->val);
+        php_swoole_fatal_error(
+            E_WARNING, "the given object is not an instance of %s", known_strings.ClassNameResolver->val);
         return false;
     }
     bool exists = false;
@@ -240,7 +239,7 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
         if (sw_likely(resolver->lookup)) {
             zend_call_known_instance_method_with_1_params(resolver->lookup, Z_OBJ(resolver->object), &retval, &zname);
         } else {
-            zend_call_method_with_1_params(Z_OBJ(resolver->object), nullptr, nullptr, "lookup", &retval, &zname);
+            zend::object_call(&resolver->object, known_strings.Lookup, &retval, &zname);
         }
         zval_dtor(&zname);
         if (EG(exception)) {
@@ -250,7 +249,7 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
         }
         if (Z_TYPE(retval) == IS_OBJECT) {
             // The CE is request-owned, so it must not be cached; the lowercase known string keeps this allocation-free.
-            zend_class_entry *cluster_ce = zend_lookup_class(SW_ZSTR_KNOWN(SW_ZEND_STR_CLASS_NAME_RESOLVER_CLUSTER));
+            zend_class_entry *cluster_ce = zend_lookup_class(known_strings.ClassNameResolverCluster);
             if (sw_unlikely(!cluster_ce) || !instanceof_function(Z_OBJCE(retval), cluster_ce)) {
                 zval_ptr_dtor(&retval);
                 zend_type_error("NameResolver::lookup() must return a Cluster, node array, IP string, false or null");
@@ -320,7 +319,7 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
     while (true) {
         if (ctx->private_data) {
             ZVAL_UNDEF(&retval);
-            sw_zend_call_method_with_0_params((zval *) ctx->private_data, nullptr, nullptr, "pop", &retval);
+            zend::object_call(static_cast<zval *>(ctx->private_data), known_strings.Pop, &retval);
             if (EG(exception)) {
                 zval_ptr_dtor(&retval);
                 return "";
@@ -338,8 +337,8 @@ std::string php_swoole_name_resolver_lookup(const std::string &name, NameResolve
             return "";
         }
 
-        zval *zhost = zend_hash_str_find(Z_ARRVAL(retval), ZEND_STRL("host"));
-        zval *zport = zend_hash_str_find(Z_ARRVAL(retval), ZEND_STRL("port"));
+        zval *zhost = zend::array_get(&retval, known_strings.Host);
+        zval *zport = zend::array_get(&retval, known_strings.Port);
         if (!zhost || Z_TYPE_P(zhost) != IS_STRING ||
             (!swoole::network::Address::verify_ip(AF_INET, std::string(Z_STRVAL_P(zhost), Z_STRLEN_P(zhost))) &&
              !swoole::network::Address::verify_ip(AF_INET6, std::string(Z_STRVAL_P(zhost), Z_STRLEN_P(zhost)))) ||

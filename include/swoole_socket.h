@@ -54,7 +54,7 @@
 #define s6_addr32 _S6_un._S6_u32
 #endif
 
-ssize_t swoole_sendfile(int out_fd, int in_fd, off_t *offset, size_t size);
+ssize_t swoole_sendfile(swSocketFd out_fd, int in_fd, int64_t *offset, size_t size);
 
 namespace swoole {
 struct GethostbynameRequest;
@@ -62,7 +62,7 @@ struct GetaddrinfoRequest;
 
 namespace network {
 struct SendfileTask {
-    off_t offset;
+    int64_t offset;
     size_t length;
     char filename[0];
 };
@@ -72,12 +72,12 @@ struct SendfileRequest {
     // Static multipart tasks share one opened file; ordinary sendfile owns its inline File.
     std::shared_ptr<File> shared_file;
     int8_t corked;
-    off_t begin;
-    off_t end;
+    int64_t begin;
+    int64_t end;
     bool delete_file;
 
   public:
-    SendfileRequest(const char *filename, off_t _offset, bool _delete_file = false)
+    SendfileRequest(const char *filename, int64_t _offset, bool _delete_file = false)
         : file(filename, File::READ | File::BINARY) {
         begin = _offset;
         end = 0;
@@ -85,7 +85,7 @@ struct SendfileRequest {
         delete_file = _delete_file;
     }
 
-    SendfileRequest(std::shared_ptr<File> opened, off_t offset, size_t length)
+    SendfileRequest(std::shared_ptr<File> opened, int64_t offset, size_t length)
         : file(-1),
           shared_file(std::move(opened)),
           corked(0),
@@ -278,7 +278,7 @@ struct Socket {
     uchar recv_paused : 1;
     uchar event_hup : 1;
     // A positive-length stream receive observed EOF; independent of event registration and close requests.
-    uchar recv_eof : 1;
+    mutable uchar recv_eof : 1;
     /**
      * The default setting is false, meaning that system calls interrupted by signals will be automatically retried. If
      * set to true, the call will not be retried but will immediately return -1, setting errno to EINTR. In this case,
@@ -289,6 +289,8 @@ struct Socket {
     // memory buffer size [user space]
     uint32_t buffer_size;
     uint32_t chunk_size;
+    // Only the process that bound a Unix socket owns its pathname.
+    pid_t owner_pid = 0;
 
     void *object;
 
@@ -410,11 +412,39 @@ struct Socket {
     bool set_tcp_nodelay(int nodelay = 1);
     bool check_liveness();
 
-    int sendfile_async(const char *filename, off_t offset, size_t length, bool delete_file = false);
+    int sendfile_async(const char *filename, int64_t offset, size_t length, bool delete_file = false);
     // The caller has validated this range against the opened file's metadata.
-    int sendfile_async(const std::shared_ptr<File> &file, off_t offset, size_t length);
-    int sendfile_sync(const char *filename, off_t offset, size_t length);
-    ssize_t sendfile(const File &fp, off_t *offset, size_t length);
+    int sendfile_async(const std::shared_ptr<File> &file, int64_t offset, size_t length);
+    int sendfile_sync(const char *filename, int64_t offset, size_t length);
+    ssize_t sendfile(const File &fp, int64_t *offset, size_t length);
+
+    // Record the underlying read before a caller combines partial reads or maps a hangup to zero.
+    ssize_t track_recv_result(ssize_t n, size_t requested, int flags = 0) const {
+        if (sw_unlikely(n == 0) && requested > 0 && is_stream()) {
+#ifdef MSG_ERRQUEUE
+            if (flags & MSG_ERRQUEUE) {
+                return n;
+            }
+#endif
+            recv_eof = 1;
+        }
+        return n;
+    }
+
+    ssize_t track_recv_result(ssize_t n, const iovec *iov, size_t count, int flags = 0) const {
+        if (sw_unlikely(n == 0)) {
+            for (size_t i = 0; i < count; i++) {
+                if (iov[i].iov_len > 0) {
+                    return track_recv_result(n, iov[i].iov_len, flags);
+                }
+            }
+        }
+        return n;
+    }
+
+    ssize_t track_recvmsg_result(ssize_t n, const msghdr *msg, int flags) const {
+        return n == 0 ? track_recv_result(n, msg->msg_iov, msg->msg_iovlen, flags) : n;
+    }
 
     ssize_t recv(void *_buf, size_t _n, int _flags);
     ssize_t send(const void *_buf, size_t _n, int _flags);
@@ -511,7 +541,7 @@ struct Socket {
     ssize_t ssl_send(const void *_buf, size_t _n);
     ssize_t ssl_readv(IOVector *io_vector);
     ssize_t ssl_writev(IOVector *io_vector);
-    ssize_t ssl_sendfile(const File &fp, off_t *offset, size_t size);
+    ssize_t ssl_sendfile(const File &fp, int64_t *offset, size_t size);
     STACK_OF(X509) * ssl_get_peer_cert_chain() const;
     std::vector<std::string> ssl_get_peer_cert_chain(int limit) const;
     X509 *ssl_get_peer_certificate() const;
@@ -551,6 +581,7 @@ struct Socket {
     int wait_event(int timeout_ms, int _events) const;
     bool wait_for(const std::function<ReturnCode()> &fn, int event, int timeout_msec = -1);
     int what_event_want(int default_event) const;
+    void unlink_unix_path();
     void close_fd();
     void free();
 
@@ -632,9 +663,9 @@ struct Socket {
 
     ssize_t read(void *_buf, size_t _len) const {
 #ifdef _WIN32
-        return ::recv(fd, static_cast<char *>(_buf), _len, 0);
+        return track_recv_result(::recv(fd, static_cast<char *>(_buf), _len, 0), _len);
 #else
-        return ::read(fd, _buf, _len);
+        return track_recv_result(::read(fd, _buf, _len), _len);
 #endif
     }
 

@@ -60,5 +60,5 @@ $pm->childFirst();
 $pm->run();
 ?>
 --EXPECTF--
-[%s]	NOTICE	ReactorThread_verify_ssl_state() (ERRNO %d): peer certificate from fd#%d is required
+[%s]	NOTICE	Server::advance_ssl_handshake() (ERRNO %d): peer certificate from fd#%d is required
 DONE

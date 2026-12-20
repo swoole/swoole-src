@@ -1,5 +1,5 @@
 --TEST--
-swoole_server: Unix datagram FDMOD uses CRC32 of the peer path without sockaddr metadata
+swoole_server: Unix datagram FDMOD uses CRC32C of the peer path without sockaddr metadata
 --SKIPIF--
 <?php
 require __DIR__ . '/../include/skipif.inc';
@@ -18,7 +18,7 @@ Assert::setThrowException(true);
 $prefix = '/tmp/sw-dgram-crc-' . getmypid();
 $serverPath = $prefix . '.server';
 $peerPaths = [$prefix . str_repeat('a', 32) . '.peer', $prefix . '.short', $prefix . str_repeat('b', 32) . '.peer'];
-$keys = array_map('crc32', $peerPaths);
+$keys = array_map(static fn ($path) => (int) hexdec(hash('crc32c', $path)), $peerPaths);
 $calls = new Atomic();
 $pm = new ProcessManager();
 $pm->parentFunc = function () use ($pm, $serverPath, $peerPaths, $keys, $calls) {
@@ -69,7 +69,7 @@ $pm->childFunc = function () use ($pm, $serverPath, $keys, $calls) {
     });
     $server->on('packet', function (Server $server, string $data, array $client) {
         Assert::same($data, 'ping');
-        Assert::same($server->worker_id, crc32($client['address']) % 4);
+        Assert::same($server->worker_id, (int) hexdec(hash('crc32c', $client['address'])) % 4);
         Assert::true($server->send($client['address'], $server->worker_id . "\n"));
     });
     $server->start();

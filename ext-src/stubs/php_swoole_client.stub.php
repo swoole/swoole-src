@@ -17,7 +17,7 @@ namespace Swoole {
 		public function getpeername(): array|false {}
 		public function close(bool $force = false): bool {}
 		public function shutdown(int $how): bool {}
-		#ifdef SWOOLE_SOCKETS_SUPPORT
+		#ifdef SW_SOCKETS
 		public function getSocket(): \Socket|false {}
 		#endif
 	}

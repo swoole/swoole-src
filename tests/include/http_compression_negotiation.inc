@@ -32,6 +32,17 @@ function compression_negotiation_response($request, $response): void
     $response->end($body);
 }
 
+function compression_repeated_encoding_cases(): array
+{
+    return [
+        ['gzip', 'deflate;q=0.1', 'gzip'],
+        ['gzip;q=0, br;q=0, zstd;q=0', '*;q=1', 'deflate'],
+        ['*;q=1', 'gzip;q=0, br;q=0, zstd;q=0', 'deflate'],
+        ['identity;q=1', 'gzip', null],
+        ['deflate', 'gzip', 'gzip'],
+    ];
+}
+
 function compression_negotiation_test(int $port): void
 {
     $preferred = defined('SWOOLE_HAVE_BROTLI') ? 'br' : 'gzip';
@@ -77,6 +88,13 @@ function compression_negotiation_test(int $port): void
             Assert::same($client->headers['content-encoding'] ?? null, $expected);
             Assert::same($client->body, compression_negotiation_body());
             Assert::same(strtolower($client->headers['vary']), 'accept-encoding');
+        }
+        foreach (compression_repeated_encoding_cases() as [$first, $second, $expected]) {
+            // Distinct PHP keys let the client send two field lines with the same name.
+            $client->setHeaders(['Accept-Encoding' => $first, 'accept-encoding' => $second]);
+            Assert::true($client->get('/'));
+            Assert::same($client->headers['content-encoding'] ?? null, $expected);
+            Assert::same($client->body, compression_negotiation_body());
         }
         foreach ([null, 'gzip'] as $encoding) {
             $client->setHeaders($encoding === null ? [] : ['Accept-Encoding' => $encoding]);

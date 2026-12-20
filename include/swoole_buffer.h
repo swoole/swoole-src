@@ -50,10 +50,17 @@ struct BufferChunk {
 };
 
 class Buffer {
+    friend class Reactor;
+    friend class Server;
+
     // 0: don't use chunk
     uint32_t chunk_size;
     uint32_t total_length = 0;
     std::deque<BufferChunk *> queue_;
+
+    BufferChunk *get_append_chunk(uint32_t remaining, bool stream);
+    void append_data(const char *data, uint32_t size, bool stream);
+    void append_iov(const struct iovec *iov, size_t iovcnt, off_t offset, bool stream);
 
   public:
     explicit Buffer(uint32_t _chunk_size);

@@ -103,6 +103,8 @@ struct Frame {
     bool compressed() const {
         return header.RSV1;
     }
+
+    bool has_valid_header(bool compression_negotiated) const;
 };
 
 #define WEBSOCKET_VERSION 13
@@ -143,6 +145,17 @@ static inline bool is_control_frame(uchar opcode) {
     return opcode == OPCODE_CLOSE || opcode == OPCODE_PING || opcode == OPCODE_PONG;
 }
 
+// RFC 6455 §5.2 and RFC 7692 §6.1. Only the first data fragment can signal compression.
+inline bool Frame::has_valid_header(bool compression_negotiated) const {
+    if (header.RSV2 || header.RSV3) {
+        return false;
+    }
+    if (header.OPCODE == OPCODE_TEXT || header.OPCODE == OPCODE_BINARY) {
+        return !header.RSV1 || compression_negotiated;
+    }
+    return !header.RSV1 && (header.OPCODE == OPCODE_CONTINUATION || is_control_frame(header.OPCODE));
+}
+
 static inline uint16_t get_ext_flags(uchar opcode, uchar flags) {
     uint16_t ext_flags = opcode;
     ext_flags = ext_flags << 8;
@@ -173,7 +186,6 @@ static inline uchar set_flags(uchar fin, uchar mask, uchar rsv1, uchar rsv2, uch
 bool encode(String *buffer, const char *data, size_t length, uint8_t opcode, uint8_t flags);
 bool parse_frame(Frame *frame, const char *data, size_t length);
 bool decode(Frame *frame, char *data, size_t length);
-void mask(char *data, size_t len, const char *mask_key);
 bool pack_close_frame(String *buffer, int code, const char *reason, size_t length, uint8_t flags);
 void print_frame(const Frame *frame);
 

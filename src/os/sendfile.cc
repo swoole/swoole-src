@@ -58,8 +58,7 @@ ssize_t sendfile_with_retry(
 }  // namespace swoole
 
 #ifdef _WIN32
-// Windows: use TransmitFile for zero-copy sendfile
-ssize_t swoole_sendfile(int out_fd, int in_fd, off_t *offset, size_t size) {
+ssize_t swoole_sendfile(swSocketFd out_fd, int in_fd, int64_t *offset, size_t size) {
     HANDLE hFile = reinterpret_cast<HANDLE>(_get_osfhandle(in_fd));
     if (hFile == INVALID_HANDLE_VALUE) {
         errno = EBADF;
@@ -90,11 +89,11 @@ ssize_t swoole_sendfile(int out_fd, int in_fd, off_t *offset, size_t size) {
 #elif defined(__linux__)
 #include <sys/sendfile.h>
 
-ssize_t swoole_sendfile(int out_fd, int in_fd, off_t *offset, size_t size) {
+ssize_t swoole_sendfile(int out_fd, int in_fd, int64_t *offset, size_t size) {
     return sendfile(out_fd, in_fd, offset, size);
 }
 #elif defined(HAVE_SENDFILE) && defined(HAVE_KQUEUE)
-ssize_t swoole_sendfile(int out_fd, int in_fd, off_t *offset, size_t size) {
+ssize_t swoole_sendfile(int out_fd, int in_fd, int64_t *offset, size_t size) {
     const auto native_sendfile = [](int out_fd, int in_fd, off_t begin, size_t count, off_t *sent_bytes) {
 #ifdef __MACH__
         *sent_bytes = static_cast<off_t>(count);
@@ -111,7 +110,7 @@ ssize_t swoole_sendfile(int out_fd, int in_fd, off_t *offset, size_t size) {
     return ret;
 }
 #else
-ssize_t swoole_sendfile(int out_fd, int in_fd, off_t *offset, size_t size) {
+ssize_t swoole_sendfile(int out_fd, int in_fd, int64_t *offset, size_t size) {
     char buf[SW_BUFFER_SIZE_BIG];
     size_t readn = size > sizeof(buf) ? sizeof(buf) : size;
     ssize_t n = sw_pread(in_fd, buf, readn, *offset);

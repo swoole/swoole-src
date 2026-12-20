@@ -92,6 +92,16 @@ class Socket {
         return sock_fd == SW_BAD_SOCKET;
     }
 
+    // Encapsulates the underlying network::Socket::close_wait bit, which is set while
+    // close() drains pending I/O. Callers must not reach through get_socket() for it.
+    bool has_close_wait() const {
+        return socket->close_wait;
+    }
+
+    void set_close_wait() {
+        socket->close_wait = 1;
+    }
+
     bool is_port_required() const {
         return type <= SW_SOCK_UDP6;
     }
@@ -149,7 +159,7 @@ class Socket {
     bool bind(const std::string &address, int port = 0);
     bool bind(const sockaddr *sa, socklen_t len);
     bool listen(int backlog = 0);
-    virtual bool sendfile(const char *filename, off_t offset, size_t length);
+    virtual bool sendfile(const char *filename, int64_t offset, size_t length);
     virtual ssize_t sendto(const std::string &host, int port, const void *_buf, size_t _n);
     ssize_t recvfrom(void *_buf, size_t _n);
     virtual ssize_t recvfrom(void *_buf, size_t _n, sockaddr *_addr, socklen_t *_socklen);
@@ -270,6 +280,12 @@ class Socket {
         reactor->set_handler(SW_FD_CO_SOCKET, SW_EVENT_ERROR, error_event_callback);
     }
 
+    // A resumed coroutine may hand its fd to another watcher before the readiness callback returns.
+    static bool release_idle_event(network::Socket *sock) {
+        return sock->fd_type == SW_FD_CO_SOCKET && sock->object && !static_cast<Socket *>(sock->object)->has_bound() &&
+               swoole_event_del(sock) == SW_OK;
+    }
+
     SocketType get_type() const {
         return type;
     }
@@ -327,7 +343,7 @@ class Socket {
         return nullptr;
     }
 
-    long get_bound_cid(const EventType event = SW_EVENT_RDWR) const {
+    CoroutineId get_bound_cid(const EventType event = SW_EVENT_RDWR) const {
         Coroutine *co = get_bound_co(event);
         return co ? co->get_cid() : 0;
     }
@@ -417,11 +433,13 @@ class Socket {
     }
 
     swSocketFd move_fd() {
+        detach_events();
         sock_fd = SW_BAD_SOCKET;
         return socket->move_fd();
     }
 
     network::Socket *move_socket() {
+        detach_events();
         network::Socket *_socket = socket;
         socket = nullptr;
         return _socket;
@@ -452,7 +470,39 @@ class Socket {
     void notify_io_waiters();
 
   protected:
-    bool wait_for_pending_io_impl(const std::function<bool()> &pump);
+    // Non-coroutine callers can pump one completion at a time until the original I/O unbinds.
+    bool wait_for_pending_io_impl(int (*pump)());
+
+    // A binding reserves only the requested directions. A non-blocking poll can run without a coroutine.
+    class IoBinding {
+        Socket *owner;
+        EventType events;
+
+      public:
+        IoBinding(Socket *socket, EventType mask, Coroutine *co = nullptr) : owner(socket), events(mask) {
+            if (events == SW_EVENT_NULL) {
+                return;
+            }
+            if (!co) {
+                co = Coroutine::get_current_safe();
+            }
+            if (events & SW_EVENT_READ) {
+                owner->read_co = co;
+            }
+            if (events & SW_EVENT_WRITE) {
+                owner->write_co = co;
+            }
+        }
+
+        ~IoBinding() {
+            if (events != SW_EVENT_NULL) {
+                owner->clear_bound_co(events);
+            }
+        }
+
+        IoBinding(const IoBinding &) = delete;
+        IoBinding &operator=(const IoBinding &) = delete;
+    };
 
     // Used by readiness waits, DNS cleanup and completion-backend I/O guards. Notification is deferred
     // so clearing a binding cannot immediately free the native operation's enclosing PHP/C++ frame.
@@ -479,7 +529,7 @@ class Socket {
     Coroutine *write_co = nullptr;
 
     // A TLS read may need the socket to become writable, and a TLS write may need it to become readable.
-    // These record the event each bound coroutine really waits for, SW_EVENT_NULL means the usual one.
+    // The actual readiness event, or SW_EVENT_NULL when not waiting for the reactor.
     EventType read_want_event = SW_EVENT_NULL;
     EventType write_want_event = SW_EVENT_NULL;
 
@@ -532,12 +582,13 @@ class Socket {
     bool reinit_sock(SocketType _type);
     bool init_reactor_socket(swSocketFd fd);
 
-    void check_return_value(ssize_t retval) {
-        if (retval >= 0) {
-            set_err(0);
-        } else if (errCode == 0) {
-            set_err(sw_errno());
+    // Only set the socket error on I/O failure. Success and EOF do not make errCode meaningful.
+    // io_uring and IOCP report the current completion's error through errno.
+    ssize_t check_completion_result(ssize_t result) {
+        if (result < 0) {
+            set_err(errno);
         }
+        return result;
     }
 
     void init_options() {
@@ -552,6 +603,17 @@ class Socket {
         protocol.package_length_offset = 0;
         protocol.package_body_offset = 0;
         protocol.package_max_length = SW_INPUT_BUFFER_SIZE;
+    }
+
+    void detach_events() {
+        if (socket && !socket->removed && swoole_event_is_available() &&
+            sw_reactor()->get_socket(socket->fd) == socket) {
+            swoole_event_del(socket);
+        }
+    }
+
+    bool waiting_for(EventType event) const {
+        return read_want_event == event || write_want_event == event;
     }
 
     bool add_event(EventType event);
@@ -580,7 +642,7 @@ class Socket {
             set_err(EBADF);
             return false;
         }
-        if (sw_unlikely(socket->close_wait)) {
+        if (sw_unlikely(has_close_wait())) {
             set_err(SW_ERROR_CO_SOCKET_CLOSE_WAIT);
             return false;
         }
@@ -612,6 +674,8 @@ class Socket {
         Socket *socket_;
         TimerCallback callback;
     };
+
+    bool retry_io(EventType event, TimerController &timer, const void **buf = nullptr, size_t len = 0);
 
   public:
     class TimeoutSetter {

@@ -154,7 +154,7 @@ int php_swoole_redis_server_onReceive(Server *serv, RecvData *req) {
                 }
                 p = q;
                 if (ret == -1) {
-                    add_next_index_null(&zparams);
+                    zend::array_add(&zparams, nullptr);
                     break;
                 }
                 length = ret;
@@ -168,7 +168,7 @@ int php_swoole_redis_server_onReceive(Server *serv, RecvData *req) {
                     return SW_OK;
                 }
                 p = q;
-                add_next_index_long(&zparams, ret);
+                zend::array_add(&zparams, ret);
                 break;
             }
             /* no break */
@@ -184,7 +184,7 @@ int php_swoole_redis_server_onReceive(Server *serv, RecvData *req) {
                 command_len = length;
                 add_param = 1;
             } else {
-                add_next_index_stringl(&zparams, p, length);
+                zend::array_add(&zparams, p, length);
             }
             p += length + SW_CRLF_LEN;
             state = Redis::STATE_RECEIVE_LENGTH;
@@ -349,8 +349,7 @@ static bool redis_response_format(String *buf, zend_long type, zval *value) {
             buf->append("$0\r\n\r\n");
         } else {
             buf->append_format("$%zu\r\n", str_value.len());
-            buf->append(str_value.val(), str_value.len());
-            buf->append(SW_CRLF, SW_CRLF_LEN);
+            buf->append({{str_value.val(), str_value.len()}, SW_CRLF});
         }
     } else if (type == Redis::REPLY_SET) {
         if (!value) {

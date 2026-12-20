@@ -77,14 +77,58 @@ struct StreamNoFcloseGuard {
     }
 };
 
+static void php_ssh2_channel_release(php_ssh2_channel_data *abstract) {
+    if (!abstract->state || (--abstract->state->refcount == 0)) {
+        /* Last one out, turn off the lights */
+        if (abstract->state) {
+            if (abstract->state->pending_write) {
+                zend_string_release(abstract->state->pending_write);
+            }
+            efree(abstract->state);
+        }
+        if (php_ssh2_session_is_open(abstract->session_rsrc)) {
+            auto session = ssh2_get_session(abstract);
+#ifdef PHP_SSH2_SESSION_TIMEOUT
+            const double timeout = abstract->timeout / 1000.0;
+#else
+            const double timeout = 0;
+#endif
+            ssh2_release_channel(session, abstract->channel, timeout);
+        }
+
+        zend_list_delete(abstract->session_rsrc);
+    }
+    efree(abstract);
+}
+
+// Keep the wait local to this stream. A fetched sibling shares the channel but owns its own poll.
+template <typename Call>
+static int php_ssh2_channel_call(php_stream *stream, php_ssh2_channel_data *data, Call call) {
+#ifdef PHP_SSH2_SESSION_TIMEOUT
+    const double timeout = data->timeout / 1000.0;
+#else
+    const double timeout = 0;
+#endif
+    const int rc = ssh2_async_call(
+        ssh2_get_session(data),
+        [&]() {
+            StreamNoFcloseGuard no_fclose(stream);
+            return call();
+        },
+        timeout,
+        &data->timeout_event,
+        &data->poll);
+    if (data->poll.release_on_return) {
+        php_ssh2_channel_release(data);
+    }
+    return rc;
+}
+
 static php_ssh2_channel_completion_state php_ssh2_channel_complete(php_stream *stream,
                                                                    php_ssh2_channel_data *abstract,
                                                                    bool may_block) {
     if (abstract->poll.closing) {
         return PHP_SSH2_CHANNEL_COMPLETION_ERROR;
-    }
-    if (!php_ssh2_channel_eof_raw(abstract->channel)) {
-        return PHP_SSH2_CHANNEL_COMPLETION_INCOMPLETE;
     }
     if (!abstract->wait_for_remote_close) {
         return PHP_SSH2_CHANNEL_COMPLETION_COMPLETE;
@@ -92,21 +136,8 @@ static php_ssh2_channel_completion_state php_ssh2_channel_complete(php_stream *s
 
     int state;
     if (may_block) {
-        auto session = ssh2_get_session(abstract);
-#ifdef PHP_SSH2_SESSION_TIMEOUT
-        const double timeout = abstract->timeout / 1000.0;
-#else
-        const double timeout = 0;
-#endif
-        state = ssh2_async_call(
-            session,
-            [&]() {
-                StreamNoFcloseGuard no_fclose(stream);
-                return libssh2_channel_wait_closed(abstract->channel);
-            },
-            timeout,
-            &abstract->timeout_event,
-            &abstract->poll);
+        state =
+            php_ssh2_channel_call(stream, abstract, [&]() { return libssh2_channel_wait_closed(abstract->channel); });
     } else {
         StreamNoFcloseGuard no_fclose(stream);
         state = libssh2_channel_wait_closed(abstract->channel);
@@ -119,6 +150,32 @@ static php_ssh2_channel_completion_state php_ssh2_channel_complete(php_stream *s
         return PHP_SSH2_CHANNEL_COMPLETION_INCOMPLETE;
     }
     return PHP_SSH2_CHANNEL_COMPLETION_ERROR;
+}
+
+static php_ssh2_channel_state *php_ssh2_channel_ensure_state(php_ssh2_channel_data *data) {
+    if (!data->state) {
+        data->state = (php_ssh2_channel_state *) emalloc(sizeof(php_ssh2_channel_state));
+        data->state->pending_write = NULL;
+        data->state->pending_write_streamid = 0;
+        data->state->refcount = 1;
+    }
+    return data->state;
+}
+
+static void php_ssh2_channel_track_write(php_ssh2_channel_data *abstract,
+                                         ssize_t writestate,
+                                         const char *buf,
+                                         size_t length) {
+    if (writestate == LIBSSH2_ERROR_EAGAIN) {
+        php_ssh2_channel_state *state = php_ssh2_channel_ensure_state(abstract);
+        if (!state->pending_write) {
+            state->pending_write = zend_string_init(buf, length, 0);
+            state->pending_write_streamid = abstract->streamid;
+        }
+    } else if (abstract->state && abstract->state->pending_write) {
+        zend_string_release(abstract->state->pending_write);
+        abstract->state->pending_write = NULL;
+    }
 }
 
 static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf, size_t count) {
@@ -145,31 +202,35 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
         return -1;
     }
 
+    // libssh2 sends at most 32700 bytes per call, so this bounds the bytes kept for a retry
+    size_t length = MIN(count, 32768);
+    // After EAGAIN, libssh2 finishes the earlier write and reports its length whatever buffer or stream ID it is
+    // given next, so a shorter buffer would be over-read and different bytes or another stream ID would be
+    // reported as written
+    if (abstract->state && abstract->state->pending_write) {
+        zend_string *pending = abstract->state->pending_write;
+        if (abstract->streamid != abstract->state->pending_write_streamid || count < ZSTR_LEN(pending) ||
+            memcmp(buf, ZSTR_VAL(pending), ZSTR_LEN(pending)) != 0) {
+            return -1;
+        }
+        length = ZSTR_LEN(pending);
+    }
+
     if (!abstract->is_blocking) {
         StreamNoFcloseGuard no_fclose(stream);
-        writestate = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, count);
+        writestate = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, length);
+        php_ssh2_channel_track_write(abstract, writestate, buf, length);
         if (writestate == LIBSSH2_ERROR_EAGAIN) {
             return 0;
         }
         return writestate;
     }
 
-#ifdef PHP_SSH2_SESSION_TIMEOUT
-    const double timeout = abstract->timeout / 1000.0;
-#else
-    const double timeout = 0;
-#endif
-
-    // Channel timeouts are stream-local; pass them to the poll instead of mutating the shared session socket.
-    writestate = ssh2_async_call(
-        session,
-        [&]() {
-            StreamNoFcloseGuard no_fclose(stream);
-            return php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, count);
-        },
-        timeout,
-        &abstract->timeout_event,
-        &abstract->poll);
+    writestate = php_ssh2_channel_call(stream, abstract, [&]() {
+        ssize_t rc = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, length);
+        php_ssh2_channel_track_write(abstract, rc, buf, length);
+        return rc;
+    });
 
     return writestate;
 }
@@ -210,24 +271,9 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
         return readstate;
     }
 
-    auto session = ssh2_get_session(abstract);
-
-#ifdef PHP_SSH2_SESSION_TIMEOUT
-    const double timeout = abstract->timeout / 1000.0;
-#else
-    const double timeout = 0;
-#endif
-
-    // Channel timeouts are stream-local; pass them to the poll instead of mutating the shared session socket.
-    readstate = ssh2_async_call(
-        session,
-        [&]() {
-            StreamNoFcloseGuard no_fclose(stream);
-            return php_ssh2_channel_read_raw(abstract->channel, abstract->streamid, buf, count);
-        },
-        timeout,
-        &abstract->timeout_event,
-        &abstract->poll);
+    readstate = php_ssh2_channel_call(stream, abstract, [&]() {
+        return php_ssh2_channel_read_raw(abstract->channel, abstract->streamid, buf, count);
+    });
 
     if (readstate == 0) {
         auto completion = php_ssh2_channel_complete(stream, abstract, true);
@@ -242,51 +288,26 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
 }
 
 static int php_ssh2_channel_stream_close(php_stream *stream, int close_handle) {
-    php_ssh2_channel_data *abstract = (php_ssh2_channel_data *) stream->abstract;
-
-    // Another coroutine is polling for this stream: cancel its wait and ensure it finishes
-    // before releasing channel data, including when cancellation is asynchronous or races.
-    if (abstract->poll.co) {
-        abstract->poll.closing = true;
-        if (abstract->poll.socket && abstract->poll.socket->get_bound_co(abstract->poll.event) == abstract->poll.co) {
-            abstract->poll.socket->cancel(abstract->poll.event);
-        }
-        int drain_err = 0;
-        if (abstract->poll.co && abstract->poll.socket &&
-            abstract->poll.socket->get_bound_co(abstract->poll.event) == abstract->poll.co) {
-            if (!abstract->poll.socket->wait_for_pending_io()) {
-                drain_err = abstract->poll.socket->errCode;
-            }
-        }
-        if (abstract->poll.co) {
-            if (drain_err != SW_ERROR_CO_CANNOT_CANCEL && swoole_event_is_available() && !sw_reactor()->terminated) {
-                errno = drain_err;
-                swoole_sys_error("failed to drain pending SSH2 channel I/O before closing stream");
-            }
-            return 0;
-        }
+    auto *data = static_cast<php_ssh2_channel_data *>(stream->abstract);
+    auto &poll = data->poll;
+    poll.closing = true;
+    if (poll.owns_wait()) {
+        poll.socket->cancel(poll.event);
+    }
+    // Cancellation may resume the caller synchronously and even destroy the session socket.
+    int error = SW_ERROR_CO_CANNOT_CANCEL;
+    if (poll.owns_wait() && !poll.socket->wait_for_pending_io()) {
+        error = poll.socket->errCode;
+    }
+    if (poll.co) {
+        // PHP frees the stream even if close fails. The suspended operation still owns the channel.
+        poll.release_on_return = true;
+        php_error_docref(NULL, E_WARNING, "Unable to finish pending SSH2 channel I/O during close (error %d)", error);
+        return -1;
     }
 
-    const bool close_write_skipped = abstract->close_write_skipped;
-
-    if (!abstract->refcount || (--(*(abstract->refcount)) == 0)) {
-        /* Last one out, turn off the lights */
-        if (abstract->refcount) {
-            efree(abstract->refcount);
-        }
-        if (php_ssh2_session_is_open(abstract->session_rsrc)) {
-            auto session = ssh2_get_session(abstract);
-#ifdef PHP_SSH2_SESSION_TIMEOUT
-            const double timeout = abstract->timeout / 1000.0;
-#else
-            const double timeout = 0;
-#endif
-            ssh2_release_channel(session, abstract->channel, timeout);
-        }
-
-        zend_list_delete(abstract->session_rsrc);
-    }
-    efree(abstract);
+    const bool close_write_skipped = data->close_write_skipped;
+    php_ssh2_channel_release(data);
 
     // Warn after releasing the channel, so a throwing error handler cannot skip cleanup.
     if (close_write_skipped) {
@@ -302,6 +323,12 @@ static int php_ssh2_channel_stream_flush(php_stream *stream) {
 
     if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
         return -1;
+    }
+
+    // libssh2_channel_flush_ex() discards queued data and may send a window adjustment mid-write.
+    // Skip the implicit flush on close, but report failure to explicit fflush() callers.
+    if (abstract->state && abstract->state->pending_write) {
+        return stream->in_free ? 0 : -1;
     }
 
     auto session = ssh2_get_session(abstract);
@@ -392,8 +419,8 @@ static int php_ssh2_channel_stream_set_option(php_stream *stream, int option, in
             return PHP_STREAM_OPTION_RETURN_ERR;
         }
 
-        auto completion = php_ssh2_channel_complete(stream, abstract, false);
-        stream->eof = completion != PHP_SSH2_CHANNEL_COMPLETION_INCOMPLETE;
+        stream->eof = php_ssh2_channel_eof_raw(abstract->channel) &&
+                      php_ssh2_channel_complete(stream, abstract, false) != PHP_SSH2_CHANNEL_COMPLETION_INCOMPLETE;
         /* This check never blocks, so a completion error means the stream is dead. */
         return stream->eof ? PHP_STREAM_OPTION_RETURN_ERR : PHP_STREAM_OPTION_RETURN_OK;
     }
@@ -736,6 +763,12 @@ session_authed:
  * Shell Wrapper *
  ***************** */
 
+static inline void php_ssh2_release_channel_if_open(zend_resource *session_rsrc, LIBSSH2_CHANNEL *channel) {
+    if (php_ssh2_session_is_open(session_rsrc)) {
+        ssh2_release_channel(static_cast<LIBSSH2_SESSION *>(session_rsrc->ptr), channel);
+    }
+}
+
 /* {{{ php_ssh2_shell_open
  * Make a stream from a session
  */
@@ -767,6 +800,10 @@ static php_stream *php_ssh2_shell_open(LIBSSH2_SESSION *session,
 
                 zval_copy_ctor(&copyval);
                 convert_to_string(&copyval);
+                if (!php_ssh2_session_is_open(resource)) {
+                    zval_ptr_dtor_nogc(&copyval);
+                    return NULL;
+                }
 
                 if (libssh2_channel_setenv_ex(channel, key->val, key->len, Z_STRVAL(copyval), Z_STRLEN(copyval))) {
                     php_error_docref(
@@ -776,26 +813,29 @@ static php_stream *php_ssh2_shell_open(LIBSSH2_SESSION *session,
             } else {
                 php_error_docref(NULL, E_NOTICE, "Skipping numeric index in environment array");
             }
+            if (!php_ssh2_session_is_open(resource)) {
+                return NULL;
+            }
         } ZEND_HASH_FOREACH_END();
     }
 
     if (type == PHP_SSH2_TERM_UNIT_CHARS) {
         if (libssh2_channel_request_pty_ex(channel, term, term_len, NULL, 0, width, height, 0, 0)) {
             php_error_docref(NULL, E_WARNING, "Failed allocating %s pty at %ldx%ld characters", term, width, height);
-            ssh2_release_channel(session, channel);
+            php_ssh2_release_channel_if_open(resource, channel);
             return NULL;
         }
     } else {
         if (libssh2_channel_request_pty_ex(channel, term, term_len, NULL, 0, 0, 0, width, height)) {
             php_error_docref(NULL, E_WARNING, "Failed allocating %s pty at %ldx%ld pixels", term, width, height);
-            ssh2_release_channel(session, channel);
+            php_ssh2_release_channel_if_open(resource, channel);
             return NULL;
         }
     }
 
     if (libssh2_channel_shell(channel)) {
         php_error_docref(NULL, E_WARNING, "Unable to request shell from remote host");
-        ssh2_release_channel(session, channel);
+        php_ssh2_release_channel_if_open(resource, channel);
         return NULL;
     }
 
@@ -1017,6 +1057,10 @@ static php_stream *php_ssh2_exec_command(LIBSSH2_SESSION *session,
 
                 zval_copy_ctor(&copyval);
                 convert_to_string(&copyval);
+                if (!php_ssh2_session_is_open(rsrc)) {
+                    zval_ptr_dtor_nogc(&copyval);
+                    return NULL;
+                }
                 if (libssh2_channel_setenv_ex(channel, key->val, key->len, Z_STRVAL(copyval), Z_STRLEN(copyval))) {
                     php_error_docref(
                         NULL, E_WARNING, "Failed setting environment variable %s on remote end", ZSTR_VAL(key));
@@ -1024,6 +1068,9 @@ static php_stream *php_ssh2_exec_command(LIBSSH2_SESSION *session,
                 zval_ptr_dtor_nogc(&copyval);
             } else {
                 php_error_docref(NULL, E_NOTICE, "Skipping numeric index in environment array");
+            }
+            if (!php_ssh2_session_is_open(rsrc)) {
+                return NULL;
             }
         } ZEND_HASH_FOREACH_END();
     }
@@ -1033,13 +1080,13 @@ static php_stream *php_ssh2_exec_command(LIBSSH2_SESSION *session,
             if (libssh2_channel_request_pty_ex(channel, term, term_len, NULL, 0, width, height, 0, 0)) {
                 php_error_docref(
                     NULL, E_WARNING, "Failed allocating %s pty at %ldx%ld characters", term, width, height);
-                ssh2_release_channel(session, channel);
+                php_ssh2_release_channel_if_open(rsrc, channel);
                 return NULL;
             }
         } else {
             if (libssh2_channel_request_pty_ex(channel, term, term_len, NULL, 0, 0, 0, width, height)) {
                 php_error_docref(NULL, E_WARNING, "Failed allocating %s pty at %ldx%ld pixels", term, width, height);
-                ssh2_release_channel(session, channel);
+                php_ssh2_release_channel_if_open(rsrc, channel);
                 return NULL;
             }
         }
@@ -1047,7 +1094,7 @@ static php_stream *php_ssh2_exec_command(LIBSSH2_SESSION *session,
 
     if (libssh2_channel_exec(channel, command)) {
         php_error_docref(NULL, E_WARNING, "Unable to request command execution on remote host");
-        ssh2_release_channel(session, channel);
+        php_ssh2_release_channel_if_open(rsrc, channel);
         return NULL;
     }
 
@@ -1215,9 +1262,13 @@ static php_stream *php_ssh2_scp_xfer(LIBSSH2_SESSION *session, zend_resource *rs
 #endif
     channel = libssh2_scp_recv(session, filename, NULL);
     if (!channel) {
-        char *error;
-        libssh2_session_last_error(session, &error, NULL, 0);
-        php_error_docref(NULL, E_WARNING, "Unable to request a channel from remote host: %s", error);
+        if (php_ssh2_session_is_open(rsrc)) {
+            char *error;
+            libssh2_session_last_error(session, &error, NULL, 0);
+            php_error_docref(NULL, E_WARNING, "Unable to request a channel from remote host: %s", error);
+        } else {
+            php_error_docref(NULL, E_WARNING, "Unable to request a channel from remote host");
+        }
         return NULL;
     }
 
@@ -1278,6 +1329,187 @@ static php_stream_wrapper_ops php_ssh2_scp_stream_wops = {php_ssh2_fopen_wrapper
 
 php_stream_wrapper php_ssh2_stream_wrapper_scp = {&php_ssh2_scp_stream_wops, NULL, 0};
 
+static bool php_ssh2_scp_ignore_stderr(LIBSSH2_SESSION *session,
+                                       zend_resource *session_rsrc,
+                                       LIBSSH2_CHANNEL *channel,
+                                       const char *error_msg) {
+    bool timed_out = false;
+    if (!php_ssh2_session_is_open(session_rsrc)) {
+        php_error_docref(NULL, E_WARNING, "%s", error_msg);
+        return false;
+    }
+
+    // Nothing reads remote stderr, and unread extended data stops libssh2_channel_eof() from
+    // reporting EOF. Flush explicitly because libssh2's extData2_state check skips its own flush.
+    int rc = ssh2_async_call(
+        session,
+        [&]() { return libssh2_channel_handle_extended_data2(channel, LIBSSH2_CHANNEL_EXTENDED_DATA_IGNORE); },
+        0,
+        &timed_out);
+    if (rc < 0 || !php_ssh2_session_is_open(session_rsrc)) {
+        php_error_docref(NULL, E_WARNING, "%s", timed_out ? "Operation timed out" : error_msg);
+        return false;
+    }
+
+    rc = ssh2_async_call(
+        session,
+        [&]() { return (libssh2_channel_flush_ex) (channel, LIBSSH2_CHANNEL_FLUSH_EXTENDED_DATA); },
+        0,
+        &timed_out);
+    if (rc < 0 || !php_ssh2_session_is_open(session_rsrc)) {
+        php_error_docref(NULL, E_WARNING, "%s", timed_out ? "Operation timed out" : error_msg);
+        return false;
+    }
+
+    return true;
+}
+
+// libssh2 may return zero without EOF. Yield until the channel can make progress.
+static int php_ssh2_scp_read(LIBSSH2_SESSION *session,
+                             zend_resource *session_rsrc,
+                             LIBSSH2_CHANNEL *channel,
+                             char *buffer,
+                             size_t length,
+                             bool *timed_out = nullptr) {
+    if (!php_ssh2_session_is_open(session_rsrc)) {
+        return LIBSSH2_ERROR_SOCKET_NONE;
+    }
+
+    return ssh2_async_call(
+        session,
+        [&]() -> int {
+            auto n = php_ssh2_channel_read_raw(channel, 0, buffer, length);
+            if (n == 0 && php_ssh2_session_is_open(session_rsrc) && !php_ssh2_channel_eof_raw(channel)) {
+                return LIBSSH2_ERROR_EAGAIN;
+            }
+            return (int) n;
+        },
+        0,
+        timed_out);
+}
+
+// SCP terminates the payload with a status byte and, on error, a diagnostic line.
+static bool php_ssh2_scp_read_status(LIBSSH2_SESSION *session,
+                                     zend_resource *session_rsrc,
+                                     LIBSSH2_CHANNEL *channel,
+                                     const char *eof_error) {
+    char status;
+    bool timed_out = false;
+    if (php_ssh2_scp_read(session, session_rsrc, channel, &status, 1, &timed_out) != 1) {
+        php_error_docref(NULL, E_WARNING, "%s", timed_out ? "Operation timed out" : eof_error);
+        return false;
+    }
+    if (status == '\0') {
+        return true;
+    }
+
+    char message[1024];
+    size_t length = 0;
+    if (status == '\001' || status == '\002') {
+        while (length < sizeof(message) - 1) {
+            auto n = php_ssh2_scp_read(session, session_rsrc, channel, message + length, sizeof(message) - 1 - length);
+            if (n <= 0) {
+                break;
+            }
+            auto *newline = static_cast<char *>(memchr(message + length, '\n', n));
+            if (newline) {
+                length = newline - message;
+                break;
+            }
+            length += n;
+        }
+    }
+    if (length > 0 && message[length - 1] == '\r') {
+        length--;
+    }
+    message[length] = '\0';
+    php_error_docref(NULL, E_WARNING, "%s", length ? message : eof_error);
+    return false;
+}
+
+static void php_ssh2_scp_write_error(zend_resource *session_rsrc, int error, bool timed_out) {
+    if (timed_out) {
+        php_error_docref(NULL, E_WARNING, "Operation timed out");
+        return;
+    }
+
+    switch (error) {
+    case LIBSSH2_ERROR_ALLOC:
+        php_error_docref(NULL, E_WARNING, "An internal memory allocation call failed");
+        break;
+    case LIBSSH2_ERROR_CHANNEL_CLOSED:
+        php_error_docref(NULL, E_WARNING, "The channel has been closed");
+        break;
+    case LIBSSH2_ERROR_CHANNEL_EOF_SENT:
+        php_error_docref(NULL, E_WARNING, "The channel has been requested to be closed");
+        break;
+    case LIBSSH2_ERROR_SOCKET_SEND:
+    case LIBSSH2_ERROR_SOCKET_NONE:
+        php_error_docref(NULL, E_WARNING, "Unable to send data on socket");
+        break;
+    default:
+        char *message = NULL;
+        if (php_ssh2_session_is_open(session_rsrc)) {
+            libssh2_session_last_error(static_cast<LIBSSH2_SESSION *>(session_rsrc->ptr), &message, NULL, 0);
+        }
+        php_error_docref(NULL, E_WARNING, "Unable to send data on socket: %s", message ? message : "Unknown error");
+    }
+}
+
+static int php_ssh2_scp_write(zend_resource *session_rsrc,
+                              LIBSSH2_CHANNEL *channel,
+                              const char *buffer,
+                              size_t length) {
+    for (;;) {
+        auto n = php_ssh2_channel_write_raw(channel, 0, buffer, length);
+        if (n != 0 && n != LIBSSH2_ERROR_EAGAIN) {
+            return (int) n;
+        }
+        if (!php_ssh2_session_is_open(session_rsrc)) {
+            return LIBSSH2_ERROR_SOCKET_NONE;
+        }
+        if (libssh2_channel_window_write(channel) > 0) {
+            return n == 0 ? LIBSSH2_ERROR_SOCKET_SEND : LIBSSH2_ERROR_EAGAIN;
+        }
+
+        // An unread SCP error can mask EOF in libssh2_channel_eof(). Probe the peer directly.
+        int rc = libssh2_channel_wait_eof(channel);
+        if (rc != LIBSSH2_ERROR_EAGAIN) {
+            return rc == 0 ? LIBSSH2_ERROR_CHANNEL_CLOSED : rc;
+        }
+        if (!php_ssh2_session_is_open(session_rsrc)) {
+            return LIBSSH2_ERROR_SOCKET_NONE;
+        }
+        // wait_eof() may have consumed a window adjustment. Retry the same bytes before polling.
+        if (libssh2_channel_window_write(channel) == 0) {
+            return LIBSSH2_ERROR_EAGAIN;
+        }
+    }
+}
+
+static bool php_ssh2_scp_write_all(LIBSSH2_SESSION *session,
+                                   zend_resource *session_rsrc,
+                                   LIBSSH2_CHANNEL *channel,
+                                   const char *buffer,
+                                   size_t length) {
+    while (length > 0) {
+        if (!php_ssh2_session_is_open(session_rsrc)) {
+            php_ssh2_scp_write_error(session_rsrc, LIBSSH2_ERROR_SOCKET_NONE, false);
+            return false;
+        }
+        bool timed_out = false;
+        int n = ssh2_async_call(
+            session, [&]() { return php_ssh2_scp_write(session_rsrc, channel, buffer, length); }, 0, &timed_out);
+        if (n <= 0) {
+            php_ssh2_scp_write_error(session_rsrc, n, timed_out);
+            return false;
+        }
+        buffer += n;
+        length -= n;
+    }
+    return true;
+}
+
 /* {{{ proto bool ssh2_scp_recv(resource session, string remote_file, string local_file)
  * Request a file via SCP
  */
@@ -1285,10 +1517,11 @@ PHP_FUNCTION(ssh2_scp_recv) {
     LIBSSH2_SESSION *session;
     LIBSSH2_CHANNEL *remote_file;
     struct stat sb;
-    php_stream *local_file;
+    php_stream *local_file = NULL;
     zval *zsession;
     char *remote_filename, *local_filename;
     size_t remote_filename_len, local_filename_len;
+    bool ok = false;
 
     if (zend_parse_parameters(ZEND_NUM_ARGS(),
                               "rss",
@@ -1301,6 +1534,7 @@ PHP_FUNCTION(ssh2_scp_recv) {
     }
 
     SSH2_FETCH_AUTHENTICATED_SESSION(session, zsession);
+    auto *session_rsrc = Z_RES_P(zsession);
 
     remote_file = libssh2_scp_recv(session, remote_filename, &sb);
     if (!remote_file) {
@@ -1308,56 +1542,61 @@ PHP_FUNCTION(ssh2_scp_recv) {
         RETURN_FALSE;
     }
 
+    if (!php_ssh2_scp_ignore_stderr(session, session_rsrc, remote_file, "Error reading from remote file")) {
+        goto cleanup;
+    }
+
     local_file = php_stream_open_wrapper(local_filename, "wb", REPORT_ERRORS, NULL);
     if (!local_file) {
         php_error_docref(NULL, E_WARNING, "Unable to write to local file");
-        ssh2_release_channel(session, remote_file);
-        RETURN_FALSE;
+        goto cleanup;
     }
 
     while (sb.st_size) {
         char buffer[8192];
-        ssize_t bytes_read, bytes_written;
-
-        bytes_read = libssh2_channel_read(remote_file, buffer, sb.st_size > 8192 ? 8192 : sb.st_size);
-        // A zero read alone is allowed by libssh2. EOF with bytes still outstanding, however,
-        // cannot make progress and would otherwise keep this loop running without yielding.
-        if (bytes_read < 0 || (bytes_read == 0 && libssh2_channel_eof(remote_file))) {
+        auto bytes_read = php_ssh2_scp_read(session, session_rsrc, remote_file, buffer, MIN(8192, sb.st_size));
+        if (bytes_read <= 0 || !php_ssh2_session_is_open(session_rsrc)) {
             php_error_docref(NULL, E_WARNING, "Error reading from remote file");
-            ssh2_release_channel(session, remote_file);
-            php_stream_close(local_file);
-            RETURN_FALSE;
+            goto cleanup;
         }
-        bytes_written = php_stream_write(local_file, buffer, bytes_read);
+        auto bytes_written = php_stream_write(local_file, buffer, bytes_read);
         if (bytes_written < 0) {
             php_error_docref(NULL, E_WARNING, "Error writing to local file");
-            ssh2_release_channel(session, remote_file);
-            php_stream_close(local_file);
-            RETURN_FALSE;
+            goto cleanup;
         }
         if (bytes_read != bytes_written) {
             php_error_docref(
                 NULL, E_WARNING, "Mismatch in bytes read from remote file and bytes written to local file");
-            ssh2_release_channel(session, remote_file);
-            php_stream_close(local_file);
-            RETURN_FALSE;
+            goto cleanup;
         }
         sb.st_size -= bytes_read;
     }
 
-    ssh2_release_channel(session, remote_file);
-    php_stream_close(local_file);
+    if (!php_ssh2_scp_read_status(session, session_rsrc, remote_file, "Error reading from remote file")) {
+        goto cleanup;
+    }
+    // Acknowledge completion so the remote scp process exits cleanly.
+    if (!php_ssh2_scp_write_all(session, session_rsrc, remote_file, "\0", 1)) {
+        goto cleanup;
+    }
 
-    RETURN_TRUE;
+    ok = true;
+
+cleanup:
+    php_ssh2_release_channel_if_open(session_rsrc, remote_file);
+    if (local_file) {
+        php_stream_close(local_file);
+    }
+    RETURN_BOOL(ok);
 }
 /* }}} */
 
-/* {{{ proto stream ssh2_scp_send(resource session, string local_file, string remote_file[, int create_mode = 0644])
+/* {{{ proto bool ssh2_scp_send(resource session, string local_file, string remote_file[, int create_mode = 0644])
  * Send a file via SCP
  */
 PHP_FUNCTION(ssh2_scp_send) {
     LIBSSH2_SESSION *session;
-    LIBSSH2_CHANNEL *remote_file;
+    LIBSSH2_CHANNEL *remote_file = NULL;
     php_stream *local_file;
     zval *zsession;
     char *local_filename, *remote_filename;
@@ -1365,6 +1604,7 @@ PHP_FUNCTION(ssh2_scp_send) {
     zend_long create_mode = 0644;
     php_stream_statbuf ssb;
     int argc = ZEND_NUM_ARGS();
+    bool ok = false;
 
     if (zend_parse_parameters(argc,
                               "rss|l",
@@ -1378,6 +1618,7 @@ PHP_FUNCTION(ssh2_scp_send) {
     }
 
     SSH2_FETCH_AUTHENTICATED_SESSION(session, zsession);
+    auto *session_rsrc = Z_RES_P(zsession);
 
     local_file = php_stream_open_wrapper(local_filename, "rb", REPORT_ERRORS, NULL);
     if (!local_file) {
@@ -1387,8 +1628,12 @@ PHP_FUNCTION(ssh2_scp_send) {
 
     if (php_stream_stat(local_file, &ssb)) {
         php_error_docref(NULL, E_WARNING, "Failed statting local file");
-        php_stream_close(local_file);
-        RETURN_FALSE;
+        goto cleanup;
+    }
+
+    if (!php_ssh2_session_is_open(session_rsrc)) {
+        php_error_docref(NULL, E_WARNING, "Failure creating remote file");
+        goto cleanup;
     }
 
     if (argc < 4) {
@@ -1396,68 +1641,55 @@ PHP_FUNCTION(ssh2_scp_send) {
     }
 
     remote_file =
-        libssh2_scp_send_ex(session, remote_filename, create_mode, ssb.sb.st_size, ssb.sb.st_atime, ssb.sb.st_mtime);
+        libssh2_scp_send_ex(session, remote_filename, create_mode, ssb.sb.st_size, ssb.sb.st_mtime, ssb.sb.st_atime);
     if (!remote_file) {
-        int last_error = 0;
-        char *error_msg = NULL;
+        if (php_ssh2_session_is_open(session_rsrc)) {
+            char *error_msg = NULL;
+            int last_error = libssh2_session_last_error(session, &error_msg, NULL, 0);
+            php_error_docref(NULL, E_WARNING, "Failure creating remote file: %s (%d)", error_msg, last_error);
+        } else {
+            php_error_docref(NULL, E_WARNING, "Failure creating remote file");
+        }
+        goto cleanup;
+    }
 
-        last_error = libssh2_session_last_error(session, &error_msg, NULL, 0);
-        php_error_docref(NULL, E_WARNING, "Failure creating remote file: %s (%d)", error_msg, last_error);
-        php_stream_close(local_file);
-        RETURN_FALSE;
+    if (!php_ssh2_scp_ignore_stderr(session, session_rsrc, remote_file, "Unable to send data on socket")) {
+        goto cleanup;
     }
 
     while (ssb.sb.st_size) {
         char buffer[8192];
         ssize_t toread = MIN(8192, ssb.sb.st_size);
         ssize_t bytesread = php_stream_read(local_file, buffer, toread);
-        ssize_t sent = 0;
-        ssize_t justsent = 0;
 
         if (bytesread <= 0 || bytesread > toread) {
             php_error_docref(NULL, E_WARNING, "Failed copying file 2");
-            php_stream_close(local_file);
-            ssh2_release_channel(session, remote_file);
-            RETURN_FALSE;
+            goto cleanup;
         }
 
-        while (bytesread - sent > 0) {
-            if ((justsent = libssh2_channel_write(remote_file, (buffer + sent), bytesread - sent)) < 0) {
-                switch (justsent) {
-                case LIBSSH2_ERROR_EAGAIN:
-                    php_error_docref(NULL, E_WARNING, "Operation would block");
-                    break;
-
-                case LIBSSH2_ERROR_ALLOC:
-                    php_error_docref(NULL, E_WARNING, "An internal memory allocation call failed");
-                    break;
-
-                case LIBSSH2_ERROR_SOCKET_SEND:
-                    php_error_docref(NULL, E_WARNING, "Unable to send data on socket");
-                    break;
-
-                case LIBSSH2_ERROR_CHANNEL_CLOSED:
-                    php_error_docref(NULL, E_WARNING, "The channel has been closed");
-                    break;
-
-                case LIBSSH2_ERROR_CHANNEL_EOF_SENT:
-                    php_error_docref(NULL, E_WARNING, "The channel has been requested to be closed");
-                    break;
-                }
-
-                php_stream_close(local_file);
-                ssh2_release_channel(session, remote_file);
-                RETURN_FALSE;
-            }
-            sent = sent + justsent;
+        if (!php_ssh2_scp_write_all(session, session_rsrc, remote_file, buffer, (size_t) bytesread)) {
+            goto cleanup;
         }
         ssb.sb.st_size -= bytesread;
     }
 
-    libssh2_channel_flush_ex(remote_file, LIBSSH2_CHANNEL_FLUSH_ALL);
+    // Send SCP's trailing NUL byte so the remote side applies timestamps and reports write errors,
+    // then wait for its final status reply.
+    if (!php_ssh2_scp_write_all(session, session_rsrc, remote_file, "\0", 1)) {
+        goto cleanup;
+    }
+    if (!php_ssh2_scp_read_status(session, session_rsrc, remote_file, "Error waiting for remote confirmation")) {
+        goto cleanup;
+    }
+
+    ok = true;
+
+cleanup:
     php_stream_close(local_file);
-    ssh2_release_channel(session, remote_file);
-    RETURN_TRUE;
+    if (remote_file) {
+        php_ssh2_release_channel_if_open(session_rsrc, remote_file);
+    }
+    RETURN_BOOL(ok);
 }
 /* }}} */
 
@@ -1622,17 +1854,14 @@ PHP_FUNCTION(ssh2_fetch_stream) {
         RETURN_FALSE;
     }
 
-    if (!data->refcount) {
-        data->refcount = (uchar *) emalloc(sizeof(uchar));
-        *(data->refcount) = 1;
-    }
+    php_ssh2_channel_state *state = php_ssh2_channel_ensure_state(data);
 
-    if (*(data->refcount) == 255) {
+    if (state->refcount == 255) {
         php_error_docref(NULL, E_WARNING, "Too many streams associated to a single channel");
         RETURN_FALSE;
     }
 
-    (*(data->refcount))++;
+    state->refcount++;
 
     stream_data = (php_ssh2_channel_data *) emalloc(sizeof(php_ssh2_channel_data));
     memcpy(stream_data, data, sizeof(php_ssh2_channel_data));
@@ -1643,9 +1872,9 @@ PHP_FUNCTION(ssh2_fetch_stream) {
 
     stream = php_stream_alloc(&php_ssh2_channel_stream_ops, stream_data, 0, "r+");
     if (!stream) {
-        php_error_docref(NULL, E_WARNING, "Error opening substream");
         efree(stream_data);
-        (*(data->refcount))--;
+        state->refcount--;
+        php_error_docref(NULL, E_WARNING, "Error opening substream");
         RETURN_FALSE;
     }
 

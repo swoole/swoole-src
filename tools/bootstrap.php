@@ -41,6 +41,21 @@ function space(int $length): string
     return str_repeat(' ', $length);
 }
 
+function swoole_get_setting_keys(string $source): array
+{
+    // Match a literal second argument, allowing nested calls in the table argument.
+    // Dynamic keys (used for stream SSL options) are intentionally not generated.
+    $result = preg_match_all(
+        '/\bswoole::get_setting\s*\(\s*(?:[^(),]++|(\((?:[^()]++|(?1))*\)))+\s*,\s*"([^"]+)"\s*,/',
+        $source,
+        $matches
+    );
+    if ($result === false) {
+        throw new RuntimeException('Unable to extract setting keys: ' . preg_last_error_msg());
+    }
+    return array_values(array_unique($matches[2]));
+}
+
 function camelize(string $uncamelized_words, string $separator = '_'): string
 {
     $uncamelized_words = $separator . str_replace($separator, ' ', strtolower($uncamelized_words));
