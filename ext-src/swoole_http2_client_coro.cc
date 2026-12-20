@@ -482,12 +482,19 @@ class Client {
 
     // Part of a frame may already be on the wire, so the connection can't be used again.
     void send_error() {
-        int code = socket_->errCode;
-        std::string msg = socket_->errMsg;
+        auto *socket = socket_;
+        if (socket->has_close_wait()) {
+            io_error();
+            socket->close();
+            return;
+        }
+        int code = socket->errCode;
+        std::string msg = socket->errMsg;
         connection_error = true;
-        close();
-        // close() resumes coroutines bound to the socket, and they record their own errors.
-        update_error_properties(code, msg.c_str());
+        if (close() && !socket_replaced(socket)) {
+            // close() resumes coroutines bound to the socket, and they record their own errors.
+            update_error_properties(code, msg.c_str());
+        }
     }
 
     bool send(const char *buf, size_t len, bool flush = true) {
@@ -1048,14 +1055,22 @@ ReturnCode Client::receive_frame(
     if (timeout == 0) {
         timeout = socket->get_timeout(SW_TIMEOUT_READ);
     }
+    // Report upload failures before releasing the read lock, as the next reader can change the socket error.
+    const auto read_wait_error = [this, socket, upload](int error) -> ReturnCode {
+        socket->set_err(error);
+        if (upload != 0) {
+            send_error();
+            return SW_CLOSE;
+        }
+        io_error();
+        return SW_ERROR;
+    };
     const double deadline = timeout > 0 && read_lock->is_full() ? http2_client_now() + timeout : 0;
     if (!read_lock->push(nullptr, timeout)) {
         if (socket != socket_ || !socket->is_connected()) {
             return SW_CLOSE;
         }
-        socket->set_err(read_lock->get_error() == Channel::ERROR_CANCELED ? ECANCELED : ETIMEDOUT);
-        io_error();
-        return SW_ERROR;
+        return read_wait_error(read_lock->get_error() == Channel::ERROR_CANCELED ? ECANCELED : ETIMEDOUT);
     }
     ON_SCOPE_EXIT {
         read_lock->pop();
@@ -1085,16 +1100,22 @@ ReturnCode Client::receive_frame(
     if (deadline > 0) {
         timeout = deadline - http2_client_now();
         if (timeout <= 0) {
-            socket->set_err(ETIMEDOUT);
-            io_error();
-            return SW_ERROR;
+            return read_wait_error(ETIMEDOUT);
         }
     }
     const auto received = socket->recv_packet(timeout);
     if (received <= 0) {
+        if (socket->has_close_wait()) {
+            if (socket == socket_) {
+                io_error();
+            }
+            socket->close();
+            return SW_CLOSE;
+        }
         if (drain_timed_out) {
-            close();
-            update_error_properties(ETIMEDOUT, "HTTP/2 GOAWAY drain timed out");
+            if (close() && !socket_replaced(socket)) {
+                update_error_properties(ETIMEDOUT, "HTTP/2 GOAWAY drain timed out");
+            }
             return SW_CLOSE;
         }
         // EOF leaves errCode unchanged. Preserve protocol errors that also return zero.
@@ -1102,13 +1123,20 @@ ReturnCode Client::receive_frame(
         if (eof || (upload != 0 && socket->errCode == 0)) {
             socket->set_err(upload != 0 ? ECONNRESET : 0);
         }
-        io_error();
-        const bool keep_draining =
-            received < 0 && (socket->errCode == ECANCELED || (upload == 0 && socket->is_timedout()));
-        if (socket->has_close_wait() || (is_draining() && !keep_draining)) {
-            close();
+        if (upload != 0) {
+            send_error();
             return SW_CLOSE;
         }
+        const bool keep_draining = received < 0 && (socket->errCode == ECANCELED || socket->is_timedout());
+        if (is_draining() && !keep_draining) {
+            int code = socket->errCode;
+            std::string msg = socket->errMsg;
+            if (close() && !socket_replaced(socket)) {
+                update_error_properties(code, msg.c_str());
+            }
+            return SW_CLOSE;
+        }
+        io_error();
         return SW_ERROR;
     }
 
@@ -1135,6 +1163,12 @@ ReturnCode Client::receive_frame(
         ret = SW_CONTINUE;
     } else if (ret == SW_CONTINUE && data) {
         buffered_pipeline_data = true;
+    } else if (ret == SW_ERROR && socket == socket_ && socket->is_connected()) {
+        if (socket->errCode == 0) {
+            socket->set_err(SW_ERROR_HTTP2_INTERNAL_ERROR, "failed to receive HTTP/2 upload credit");
+        }
+        send_error();
+        return SW_CLOSE;
     }
     if (ret != SW_CLOSE && close_if_drained() && ret == SW_CONTINUE) {
         return SW_CLOSE;
@@ -1972,8 +2006,9 @@ ssize_t Client::build_header(zval *zrequest, SocketImpl *socket, String *&buffer
     ssize_t rv = nghttp2_hd_deflate_hd(
         deflater, (uchar *) buffer->str + SW_HTTP2_FRAME_HEADER_SIZE, buflen, headers.get(), headers.len());
     if (rv < 0) {
-        nghttp2_error(rv, "nghttp2_hd_deflate_hd() failed");
-        close();
+        if (close() && !socket_replaced(socket)) {
+            nghttp2_error(rv, "nghttp2_hd_deflate_hd() failed");
+        }
         return rv;
     }
     if ((uint64_t) rv > remote_settings.max_frame_size) {
@@ -2115,14 +2150,7 @@ bool Client::send_data(const Upload &upload, const char *p, size_t len, int flag
                 send_error();
                 return false;
             }
-            auto ret = receive_frame(socket, deadline - now, nullptr, false, _stream_id);
-            if (ret == SW_ERROR && socket == socket_ && socket->is_connected()) {
-                if (socket->errCode == 0) {
-                    socket->set_err(SW_ERROR_HTTP2_INTERNAL_ERROR, "failed to receive HTTP/2 upload credit");
-                }
-                send_error();
-            }
-            if (ret != SW_CONTINUE) {
+            if (receive_frame(socket, deadline - now, nullptr, false, _stream_id) != SW_CONTINUE) {
                 return false;
             }
             continue;
@@ -2406,6 +2434,9 @@ static void http2_client_coro_recv(INTERNAL_FUNCTION_PARAMETERS, bool pipeline_r
         if (deadline > 0) {
             remaining = deadline - http2_client_now();
             if (remaining <= 0) {
+                if (socket != h2c->socket_ || !socket->is_connected()) {
+                    RETURN_FALSE;
+                }
                 socket->set_err(ETIMEDOUT);
                 h2c->io_error();
                 RETURN_FALSE;
