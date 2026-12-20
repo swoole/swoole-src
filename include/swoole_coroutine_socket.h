@@ -470,6 +470,9 @@ class Socket {
     void notify_io_waiters();
 
   protected:
+    // Non-coroutine callers can pump one completion at a time until the original I/O unbinds.
+    bool wait_for_pending_io_impl(int (*pump)());
+
     // A binding reserves only the requested directions. A non-blocking poll can run without a coroutine.
     class IoBinding {
         Socket *owner;

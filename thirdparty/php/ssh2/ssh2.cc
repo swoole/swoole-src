@@ -78,18 +78,18 @@ static void php_ssh2_callback_free(zval *callback) {
 }
 
 static void php_ssh2_session_data_free(php_ssh2_session_data *data) {
-    php_ssh2_callback_free(data->ignore_cb);
-    php_ssh2_callback_free(data->debug_cb);
-    php_ssh2_callback_free(data->macerror_cb);
-    php_ssh2_callback_free(data->disconnect_cb);
-    // close() cancels bound coroutines so they stop retrying libssh2 calls against freed resources.
-    // Cancellation resumes synchronously; if no binding remains afterwards, deletion is safe. A
-    // remaining binding cannot resume, so close its descriptor while retaining the socket object.
+    // close() marks close_wait and drains bound coroutines before callback destructors can yield
+    // and let shutdown readiness retry a freed libssh2 session. A remaining binding cannot resume,
+    // so close its descriptor while retaining the socket object.
     if (data->socket->close() || !data->socket->has_bound()) {
         delete data->socket;
     } else {
         sw_close_socket(data->socket->move_fd());
     }
+    php_ssh2_callback_free(data->ignore_cb);
+    php_ssh2_callback_free(data->debug_cb);
+    php_ssh2_callback_free(data->macerror_cb);
+    php_ssh2_callback_free(data->disconnect_cb);
     efree(data);
 }
 

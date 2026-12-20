@@ -87,26 +87,28 @@ bool UringSocket::cancel(EventType event) {
         set_err(EINVAL);
         return false;
     }
+    if (!SwooleTG.iouring) {
+        set_err(SW_ERROR_CO_CANNOT_CANCEL);
+        return false;
+    }
     set_err(ECANCELED);
     return co->cancel();
 }
 
 bool UringSocket::wait_for_pending_io() {
-    if (Coroutine::get_current() || !has_bound()) {
+    if (sw_unlikely(resolve_state_ != ResolveState::IDLE)) {
         return Socket::wait_for_pending_io();
     }
-    while (has_bound()) {
-        // The ring is destroyed with the event loop; no completion can arrive for the bound coroutine anymore.
-        if (!SwooleTG.iouring) {
-            set_err(SW_ERROR_CO_CANNOT_CANCEL);
-            return false;
-        }
-        if (SwooleTG.iouring->wait_for_completion() < 0) {
-            set_err(errno);
-            return false;
-        }
+    if (has_bound() && !SwooleTG.iouring) {
+        set_err(SW_ERROR_CO_CANNOT_CANCEL);
+        return false;
     }
-    return true;
+    return wait_for_pending_io_impl([]() -> int {
+        if (!SwooleTG.iouring) {
+            return SW_ERROR_CO_CANNOT_CANCEL;
+        }
+        return SwooleTG.iouring->wait_for_completion() < 0 ? errno : 0;
+    });
 }
 
 NetSocket *UringSocket::uring_accept(double timeout) {
@@ -301,7 +303,8 @@ bool UringSocket::poll(EventType _type, double timeout) {
         set_err(rc == 0 ? ETIMEDOUT : errno);
         return false;
     }
-    return true;
+    // Completion can race with shutdown while close() drains the poll.
+    return is_available(SW_EVENT_NULL);
 }
 
 bool UringSocket::sendfile(const char *filename, int64_t offset, size_t length) {

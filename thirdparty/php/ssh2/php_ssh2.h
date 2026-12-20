@@ -113,6 +113,8 @@ typedef struct _php_ssh2_channel_data {
     long timeout;
     bool timeout_event;
     bool wait_for_remote_close;
+    bool close_write_skipped;
+    php_ssh2_poll_state poll;
 
     /* Resource */
     zend_resource *session_rsrc;
@@ -131,6 +133,8 @@ static inline php_ssh2_channel_data *php_ssh2_channel_data_create(LIBSSH2_CHANNE
     data->timeout = 0;
     data->timeout_event = false;
     data->wait_for_remote_close = wait_for_remote_close;
+    data->close_write_skipped = false;
+    data->poll = {};
     data->session_rsrc = session_rsrc;
     data->state = NULL;
     return data;

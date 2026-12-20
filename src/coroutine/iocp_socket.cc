@@ -29,21 +29,19 @@ namespace swoole {
 namespace coroutine {
 
 bool IocpSocket::wait_for_pending_io() {
-    if (Coroutine::get_current() || !has_bound()) {
+    if (sw_unlikely(resolve_state_ != ResolveState::IDLE)) {
         return Socket::wait_for_pending_io();
     }
-    // Non-coroutine stream shutdown must pump real completion packets without starting a reactor loop.
-    while (has_bound()) {
-        if (sw_reactor() && sw_reactor()->terminated) {
-            set_err(SW_ERROR_CO_CANNOT_CANCEL);
-            return false;
-        }
-        if (!SwooleTG.iocp || SwooleTG.iocp->wait(-1) < 0) {
-            set_err(errno);
-            return false;
-        }
+    if (has_bound() && !SwooleTG.iocp) {
+        set_err(SW_ERROR_CO_CANNOT_CANCEL);
+        return false;
     }
-    return true;
+    return wait_for_pending_io_impl([]() -> int {
+        if (!SwooleTG.iocp) {
+            return SW_ERROR_CO_CANNOT_CANCEL;
+        }
+        return SwooleTG.iocp->wait(-1) < 0 ? errno : 0;
+    });
 }
 
 bool IocpSocket::connect(const sockaddr *addr, socklen_t addrlen) {
@@ -298,8 +296,7 @@ bool IocpSocket::poll(EventType _type, double timeout) {
         set_err(EIO);
         return false;
     }
-    set_err(0);
-    return true;
+    return is_available(SW_EVENT_NULL);
 }
 
 bool IocpSocket::sendfile(const char *filename, int64_t offset, size_t length) {

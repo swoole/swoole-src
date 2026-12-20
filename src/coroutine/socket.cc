@@ -28,6 +28,8 @@
 #include "swoole_iocp.h"
 #endif
 
+#include <algorithm>
+
 namespace swoole {
 namespace coroutine {
 
@@ -35,12 +37,11 @@ struct Socket::CloseState {
     struct Waiter {
         CoroutineId cid;
         // Suppress a deferred notification if the caller has already left the wait.
-        bool waiting = true;
-        // Used by close waiters only: the owner's attempt has finished, successfully or otherwise.
-        // I/O unbinding alone must never complete a close waiter.
+        bool waiting;
+        // For close_waiters, the owner's attempt finished; for io_waiters, the original binding cleared.
         bool completed = false;
         int error = 0;
-        explicit Waiter(Coroutine *co) : cid(co ? co->get_cid() : -1) {}
+        explicit Waiter(Coroutine *co) : cid(co ? co->get_cid() : -1), waiting(co != nullptr) {}
     };
     bool closing = false;
     // Only this suspension may be resumed after a non-coroutine caller pumps native completions.
@@ -64,7 +65,9 @@ struct Socket::CloseState {
     }
 
     static void resume_later(std::vector<std::shared_ptr<Waiter>> waiters) {
-        if (waiters.empty()) {
+        if (std::none_of(waiters.begin(), waiters.end(), [](const std::shared_ptr<Waiter> &waiter) {
+                return waiter->waiting && waiter->cid > 0;
+            })) {
             return;
         }
         // No Socket/CloseState pointer escapes: a caller can destroy the socket before this task runs.
@@ -88,29 +91,50 @@ void Socket::notify_io_waiters() {
     // resumed code can complete close() and destroy this CloseState without invalidating the task.
     std::vector<std::shared_ptr<CloseState::Waiter>> waiters;
     waiters.swap(close_state_->io_waiters);
+    for (const auto &waiter : waiters) {
+        waiter->completed = true;
+    }
     CloseState::resume_later(std::move(waiters));
 }
 
 bool Socket::wait_for_pending_io() {
+    return wait_for_pending_io_impl(nullptr);
+}
+
+bool Socket::wait_for_pending_io_impl(int (*pump)()) {
     if (!has_bound()) {
         return true;
     }
     auto *co = Coroutine::get_current();
-    if (!co) {
+    if ((!co && !pump) || !swoole_event_is_available() || sw_reactor()->terminated) {
         set_err(SW_ERROR_CO_CANNOT_CANCEL);
         return false;
     }
     if (!close_state_) {
         close_state_ = std::make_shared<CloseState>();
     }
+    auto state = close_state_;
     auto waiter = std::make_shared<CloseState::Waiter>(co);
-    close_state_->io_waiters.push_back(waiter);
-    // The owner must retain its receiver, PHP stream and buffers until native completions have
-    // finished. No cancellation callback is installed; an explicit early resume rechecks the binding.
-    do {
-        co->yield();
-    } while (has_bound());
-    waiter->waiting = false;
+    state->io_waiters.push_back(waiter);
+    if (co) {
+        // The owner must retain its receiver, PHP stream and buffers until native completions have
+        // finished. No cancellation callback is installed; an explicit early resume rechecks completion.
+        do {
+            co->yield();
+        } while (!waiter->completed);
+        waiter->waiting = false;
+        return true;
+    }
+    // A completion can resume code that immediately reuses or destroys this socket.
+    while (!waiter->completed && !state->socket_destroyed) {
+        const int error = !swoole_event_is_available() || sw_reactor()->terminated ? SW_ERROR_CO_CANNOT_CANCEL : pump();
+        if (error && !waiter->completed && !state->socket_destroyed) {
+            auto &waiters = state->io_waiters;
+            waiters.erase(std::remove(waiters.begin(), waiters.end(), waiter), waiters.end());
+            set_err(error);
+            return false;
+        }
+    }
     return true;
 }
 
@@ -1816,18 +1840,21 @@ bool Socket::cancel(const EventType event) {
         resolve_state_ = previous_state;
         return false;
     }
-    if (event == SW_EVENT_READ) {
-        set_err(ECANCELED);
-        read_co->resume();
-        return true;
-    } else if (event == SW_EVENT_WRITE) {
-        set_err(ECANCELED);
-        write_co->resume();
-        return true;
-    } else {
+    if (event != SW_EVENT_READ && event != SW_EVENT_WRITE) {
         set_err(EINVAL);
         return false;
     }
+    if (sw_unlikely(!swoole_event_is_available())) {
+        set_err(SW_ERROR_CO_CANNOT_CANCEL);
+        return false;
+    }
+    set_err(ECANCELED);
+    if (event == SW_EVENT_READ) {
+        read_co->resume();
+    } else {
+        write_co->resume();
+    }
+    return true;
 }
 
 // A close request owns the whole cancellation/release sequence. Other callers join its barrier.
