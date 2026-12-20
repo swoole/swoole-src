@@ -143,23 +143,9 @@ static php_stream_ops unix_socket_ops {
     socket_set_option,
 };
 
-struct StreamHostDeleter {
-    bool persistent = false;
-
-    void operator()(char *host) const {
-        pefree(host, persistent);
-    }
-};
-
-using StreamHost = std::unique_ptr<char, StreamHostDeleter>;
-
 struct NetStream {
     php_netstream_data_t stream{};
     std::shared_ptr<SocketImpl> socket;
-#if PHP_VERSION_ID < 80300
-    // PHP 8.2 does not populate orig_path for socket transports.
-    StreamHost original_host;
-#endif
 
     NetStream() {
         stream.timeout.tv_sec = FG(default_socket_timeout);
@@ -660,8 +646,7 @@ void php_swoole_runtime_mshutdown() {
 #endif
 }
 
-static inline char *parse_ip_address_ex(
-    const char *str, size_t str_len, int *portno, int get_err, zend_string **err, bool persistent = false) {
+static inline char *parse_ip_address_ex(const char *str, size_t str_len, int *portno, int get_err, zend_string **err) {
     char *colon;
     char *host = nullptr;
 
@@ -683,7 +668,7 @@ static inline char *parse_ip_address_ex(
             return nullptr;
         }
         *portno = sw_atoi(p + 2);
-        return pestrndup(str + 1, p - str - 1, persistent);
+        return estrndup(str + 1, p - str - 1);
     }
     if (str_len) {
         colon = (char *) memchr(str, ':', str_len - 1);
@@ -692,7 +677,7 @@ static inline char *parse_ip_address_ex(
     }
     if (colon) {
         *portno = sw_atoi(colon + 1);
-        host = pestrndup(str, colon - str, persistent);
+        host = estrndup(str, colon - str);
     } else {
         if (get_err) {
             *err = strpprintf(0, "Failed to parse address \"%s\"", str);
@@ -908,26 +893,18 @@ static int socket_stat(php_stream *stream, php_stream_statbuf *ssb) {
 static inline int socket_connect(php_stream *stream, SocketImpl *sock, php_stream_xport_param *xparam) {
     char *host = nullptr, *bindto = nullptr;
     int portno = 0, bindport = 0;
+    int ret = 0;
     zval *tmpzval = nullptr;
-#if PHP_VERSION_ID < 80300
-    const bool persistent = stream->is_persistent;
-#else
-    constexpr bool persistent = false;
-#endif
-    StreamHost ip_address(nullptr, StreamHostDeleter{persistent});
+    char *ip_address = nullptr;
 
     if (UNEXPECTED(sock->get_fd() < 0)) {
         return FAILURE;
     }
 
     if (sock->get_socket()->is_inet()) {
-        ip_address.reset(parse_ip_address_ex(xparam->inputs.name,
-                                             xparam->inputs.namelen,
-                                             &portno,
-                                             xparam->want_errortext,
-                                             &xparam->outputs.error_text,
-                                             persistent));
-        host = ip_address.get();
+        ip_address = parse_ip_address_ex(
+            xparam->inputs.name, xparam->inputs.namelen, &portno, xparam->want_errortext, &xparam->outputs.error_text);
+        host = ip_address;
         if (sock->get_sock_type() == SOCK_STREAM) {
             sock->get_socket()->set_tcp_nodelay();
         }
@@ -937,6 +914,11 @@ static inline int socket_connect(php_stream *stream, SocketImpl *sock, php_strea
     if (host == nullptr) {
         return FAILURE;
     }
+    ON_SCOPE_EXIT {
+        if (ip_address) {
+            efree(ip_address);
+        }
+    };
     if (PHP_STREAM_CONTEXT(stream) &&
         (tmpzval = php_stream_context_get_option(PHP_STREAM_CONTEXT(stream), "socket", "bindto")) != nullptr) {
         if (Z_TYPE_P(tmpzval) != IS_STRING) {
@@ -972,14 +954,9 @@ static inline int socket_connect(php_stream *stream, SocketImpl *sock, php_strea
         if (sock->errMsg) {
             xparam->outputs.error_text = zend_string_init(sock->errMsg, strlen(sock->errMsg), false);
         }
-        return -1;
+        ret = -1;
     }
-#if PHP_VERSION_ID < 80300
-    if (stream->abstract && sock->get_socket()->is_tcp() && !sock->ssl_is_enable()) {
-        static_cast<NetStream *>(stream->abstract)->original_host = std::move(ip_address);
-    }
-#endif
-    return 0;
+    return ret;
 }
 
 static inline int socket_bind(php_stream *stream, SocketImpl *sock, php_stream_xport_param *xparam STREAMS_DC) {
@@ -1297,12 +1274,6 @@ static bool socket_ssl_set_peer_name(php_stream *stream, SocketImpl *sock) {
         return true;
     }
 
-#if PHP_VERSION_ID < 80300
-    const auto &host = static_cast<NetStream *>(stream->abstract)->original_host;
-    if (host) {
-        ssl->tls_host_name = host.get();
-    }
-#else
     // A plain TCP connection had no TLS context at connect time. PHP keeps the original, unresolved address.
     const char *address = stream->orig_path;
     if (address) {
@@ -1315,7 +1286,6 @@ static bool socket_ssl_set_peer_name(php_stream *stream, SocketImpl *sock) {
             ssl->tls_host_name = host.get();
         }
     }
-#endif
     if (ssl->verify_host == 1 && ssl->tls_host_name.empty()) {
         sock->set_err(SW_ERROR_SSL_VERIFY_FAILED);
         return false;
@@ -1743,6 +1713,13 @@ static php_stream *socket_create(const char *proto,
         delete abstract;
         return nullptr;
     }
+
+#if PHP_VERSION_ID < 80300
+    // PHP 8.3+ saves the original address for us. A plain TCP stream may need it for a later TLS upgrade.
+    if (!(flags & STREAM_XPORT_SERVER) && sock->get_socket()->is_tcp() && !sock->ssl_is_enable()) {
+        stream->orig_path = pestrndup(resourcename, resourcenamelen, stream->is_persistent);
+    }
+#endif
 
     if (!socket_ssl_set_options(sock, context, !(flags & STREAM_XPORT_SERVER))) {
         goto _failed;
