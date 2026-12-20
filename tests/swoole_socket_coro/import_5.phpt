@@ -38,9 +38,17 @@ Coroutine\run(function () {
     Assert::same($peer->send('b'), 1);
     Assert::same($result->pop(2), 'b');
 
+    // Timing out the stream must also leave the duplicate's read intact.
+    Coroutine::create(fn () => $result->push($socket->recvAll(1, 2)));
+    Assert::true(stream_set_timeout($stream, 0, 10000));
+    Assert::false(fread($stream, 1));
+    Assert::true(stream_get_meta_data($stream)['timed_out']);
+    Assert::same($peer->send('c'), 1);
+    Assert::same($result->pop(2), 'c');
+
     fclose($stream);
-    Event::defer(fn () => $peer->send('c'));
-    Assert::same(socket_read($socket, 1), 'c');
+    Event::defer(fn () => $peer->send('d'));
+    Assert::same(socket_read($socket, 1), 'd');
     $peer->close();
     Assert::same(socket_read($socket, 1), '');
     socket_close($socket);

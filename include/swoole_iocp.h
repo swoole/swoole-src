@@ -83,7 +83,8 @@ class Iocp {
     Reactor *reactor = nullptr;
     uint32_t blocking_task_num = 0;
     std::unordered_set<IocpEvent *> submissions;
-    std::unordered_set<swSocketFd> associated_sockets;
+    // True when another Winsock handle may share this socket's receive queue.
+    std::unordered_map<swSocketFd, bool> associated_sockets;
     std::unordered_set<int> associated_files;
     std::unordered_map<int, int> file_flags;
 

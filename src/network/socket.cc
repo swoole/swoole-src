@@ -1993,6 +1993,10 @@ int socket(int sock_domain, int sock_type, int socket_protocol, int flags) {
     if (sockfd == SW_BAD_SOCKET) {
         return -1;
     }
+    // Native PHP streams may release an associated handle without calling Iocp::close().
+    if (SwooleTG.iocp) {
+        SwooleTG.iocp->forget_socket(sockfd);
+    }
     if (nonblock || cloexec) {
         if (!network::_fcntl_set_option((int) sockfd, nonblock ? 1 : -1, cloexec ? 1 : -1)) {
             closesocket(sockfd);

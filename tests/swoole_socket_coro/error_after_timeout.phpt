@@ -26,6 +26,7 @@ Co\run(function () {
 
         Assert::false($client->recv(1, 0.03));
         Assert::same($client->errCode, SOCKET_ETIMEDOUT);
+        Assert::same($client->errMsg, swoole_strerror(SOCKET_ETIMEDOUT));
 
         if ($error === SOCKET_ECONNRESET) {
             Assert::true($peer->setOption(SOL_SOCKET, SO_LINGER, ['l_onoff' => 1, 'l_linger' => 0]));

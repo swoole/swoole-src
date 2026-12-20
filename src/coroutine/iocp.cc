@@ -338,7 +338,7 @@ bool Iocp::associate(swSocketFd fd) {
     if (!associate(reinterpret_cast<HANDLE>(fd), static_cast<ULONG_PTR>(fd))) {
         return false;
     }
-    associated_sockets.insert(fd);
+    associated_sockets.emplace(fd, false);
     swoole_trace_log(SW_TRACE_EVENT, "IOCP associate fd=%d", (int) fd);
     return true;
 }
@@ -348,7 +348,7 @@ bool Iocp::associate_socket(swSocketFd fd) {
     // calling Iocp::close(), so a cached descriptor can refer to a new, unassociated socket.
     // Revalidate only on registration; ordinary coroutine I/O retains the cached fast path.
     if (CreateIoCompletionPort(reinterpret_cast<HANDLE>(fd), port, static_cast<ULONG_PTR>(fd), 0) == port) {
-        associated_sockets.insert(fd);
+        associated_sockets[fd] = false;
         return true;
     }
     const DWORD error = GetLastError();
@@ -363,12 +363,14 @@ bool Iocp::associate_socket(swSocketFd fd) {
 
 bool Iocp::associate_duplicate(swSocketFd original, swSocketFd duplicate) {
     auto *iocp = get_instance();
-    if (!iocp->associate(original)) {
+    // A native PHP stream can reuse a handle closed outside Iocp::close().
+    if (!iocp->associate_socket(original)) {
         return false;
     }
     // Duplicated Winsock handles share the completion port association. Associating
     // either handle again fails with ERROR_INVALID_PARAMETER, even for the same port.
-    iocp->associated_sockets.insert(duplicate);
+    iocp->associated_sockets[original] = true;
+    iocp->associated_sockets[duplicate] = true;
     return true;
 }
 
@@ -592,6 +594,7 @@ int Iocp::accept(swSocketFd fd, struct sockaddr *addr, socklen_t *len, int flags
         set_socket_error(WSAGetLastError());
         return -1;
     }
+    iocp->forget_socket(accept_fd);
 
     auto *event = new IocpEvent(SW_IOCP_ACCEPT, fd);
     char accept_buffer[(sizeof(sockaddr_storage) + 16) * 2] = {};
@@ -629,8 +632,30 @@ int Iocp::accept(swSocketFd fd, struct sockaddr *addr, socklen_t *len, int flags
 
 ssize_t Iocp::recv(swSocketFd fd, void *buf, size_t len, int flags, double timeout) {
     auto iocp = get_instance();
-    if (!iocp->associate(fd)) {
-        return -1;
+    const auto it = iocp->associated_sockets.find(fd);
+    if (it == iocp->associated_sockets.end()) {
+        if (!iocp->associate(fd)) {
+            return -1;
+        }
+    } else if (it->second) {
+        // Canceling an overlapped WSARecv can abort outstanding reads on other handles
+        // for the same socket. Wait with a nonexclusive AFD poll before consuming data.
+        pollfd pfd{fd, POLLRDNORM, 0};
+        const int timeout_ms = timeout > 0 ? std::min<int64_t>(INT_MAX, std::max<int64_t>(1, sec2msec(timeout))) : -1;
+        const int ready = poll(&pfd, 1, timeout_ms);
+        if (ready == 0) {
+            errno = ETIMEDOUT;
+            swoole_set_last_error(errno);
+            return -1;
+        }
+        if (ready < 0) {
+            return -1;
+        }
+        const int n = ::recv(fd, static_cast<char *>(buf), static_cast<int>(std::min<size_t>(INT_MAX, len)), flags);
+        if (n == SOCKET_ERROR) {
+            set_socket_error(WSAGetLastError());
+        }
+        return n;
     }
     auto *event = new IocpEvent(SW_IOCP_RECV, fd);
     event->wsabuf.buf = static_cast<CHAR *>(buf);

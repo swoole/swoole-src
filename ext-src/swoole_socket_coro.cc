@@ -753,8 +753,15 @@ void php_swoole_socket_coro_minit(int module_number) {
 }
 
 static sw_inline void socket_coro_sync_properties(const zval *zobject, const SocketObject *sock) {
-    zend::object_update(zobject, known_strings.ErrCode, sw_socket_public_error(sock->socket->errCode));
-    zend::object_update(zobject, known_strings.ErrMsg, sock->socket->errMsg);
+    const int code = sw_socket_public_error(sock->socket->errCode);
+    const char *message = sock->socket->errMsg;
+#ifdef _WIN32
+    if (code != sock->socket->errCode) {
+        message = sw_win32_strerror(code);
+    }
+#endif
+    zend::object_update(zobject, known_strings.ErrCode, code);
+    zend::object_update(zobject, known_strings.ErrMsg, message);
 }
 
 static void sw_inline socket_coro_init(const zval *zobject, const SocketObject *sock) {
