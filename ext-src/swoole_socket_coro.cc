@@ -756,7 +756,8 @@ static sw_inline void socket_coro_sync_properties(const zval *zobject, const Soc
     const int code = sw_socket_public_error(sock->socket->errCode);
     const char *message = sock->socket->errMsg;
 #ifdef _WIN32
-    if (code != sock->socket->errCode) {
+    // set_err(code, message) points errMsg at errString. Only translate the default system message.
+    if (code != sock->socket->errCode && message != sock->socket->errString.c_str()) {
         message = sw_win32_strerror(code);
     }
 #endif
