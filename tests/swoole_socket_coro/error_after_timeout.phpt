@@ -40,7 +40,12 @@ Co\run(function () {
         }
         Assert::same($client->errCode, $error);
         Assert::same($client->errMsg, swoole_strerror($error));
-        $client->close();
+        $lastError = swoole_last_error();
+        Assert::notSame($lastError, 0);
+        Assert::true($client->close());
+        Assert::same(swoole_last_error(), $lastError);
+        Assert::same($client->errCode, 0);
+        Assert::same($client->errMsg, '');
     }
     $listener->close();
 });

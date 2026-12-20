@@ -1951,9 +1951,7 @@ bool Socket::close_impl(const std::function<void(Socket *)> &before_release) {
     if (state) {
         state->finish(EBADF);
     }
-    if (!state || !state->socket_destroyed) {
-        set_err(0);
-    }
+    // A successful cleanup close must not clear the error from the failed I/O operation.
     return true;
 }
 
