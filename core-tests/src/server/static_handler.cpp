@@ -332,6 +332,20 @@ TEST(static_handler, location_match_does_not_survive_dot_segments_leaving_the_lo
     EXPECT_TRUE(back_inside.try_serve());
     EXPECT_EQ(back_inside.status_code, SW_HTTP_OK);
 
+    const std::string images = dir + "/images";
+    ASSERT_EQ(mkdir(images.c_str(), 0755), 0);
+    // Resolving the path leaves the narrower location but still matches the parent.
+    for (bool reverse : {false, true}) {
+        serv.locations->clear();
+        serv.add_static_handler_location(reverse ? "/static/images" : "/static");
+        serv.add_static_handler_location(reverse ? "/static" : "/static/images");
+        StaticHandler nested(&serv, SW_STRL("/static/images/../a.txt"));
+        EXPECT_TRUE(nested.try_serve());
+        EXPECT_EQ(nested.status_code, SW_HTTP_OK);
+        EXPECT_EQ(nested.get_filename_std_string(), serv.get_document_root() + "/static/a.txt");
+    }
+
+    rmdir(images.c_str());
     unlink(script.c_str());
     unlink(asset.c_str());
     rmdir(dir.c_str());
