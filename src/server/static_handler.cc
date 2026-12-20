@@ -102,6 +102,22 @@ bool StaticHandler::get_absolute_path() {
     return true;
 }
 
+bool StaticHandler::matches_location(const char *path, size_t length, bool directory) const {
+    for (const auto &location : *serv->locations) {
+        size_t prefix_length = location.size();
+        // realpath() drops the trailing slash when resolving the location directory itself.
+        if (directory && prefix_length == length + 1 && location.back() == '/') {
+            --prefix_length;
+        }
+        // The location must end at a path boundary: "/static" does not cover "/static-secret.php".
+        if (swoole_str_istarts_with(path, length, location.c_str(), prefix_length) &&
+            (length <= prefix_length || path[prefix_length] == '/' || location.back() == '/')) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool StaticHandler::try_serve() {
     serv->apply_rewrite_rules(this);
 
@@ -125,12 +141,8 @@ bool StaticHandler::try_serve() {
     p += l_document_root;
 
     if (!serv->locations->empty()) {
-        for (const auto &i : *serv->locations) {
-            if (swoole_str_istarts_with(url, url_length, i.c_str(), i.size())) {
-                last = true;
-            }
-        }
-        if (!last) {
+        location_matched = matches_location(url, n);
+        if (!location_matched) {
             return false;
         }
     }
@@ -171,6 +183,10 @@ bool StaticHandler::try_serve() {
         if (!get_absolute_path() || !is_located_in_document_root()) {
             return catch_error();
         }
+        // Recheck all configured prefixes after resolving "..". Overlapping locations have no defined order.
+        if (location_matched && !matches_location(filename + l_document_root, l_filename - l_document_root, is_dir())) {
+            return false;
+        }
     }
 
     if (serv->http_index_files && !serv->http_index_files->empty() && is_dir()) {
@@ -181,7 +197,7 @@ bool StaticHandler::try_serve() {
         return true;
     }
 
-    if (!mime_type::exists(filename) && !last) {
+    if (!location_matched && !mime_type::exists(filename)) {
         return false;
     }
 
