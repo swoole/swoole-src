@@ -663,7 +663,8 @@ ssize_t Server::send_to_worker_from_worker(const Worker *dst_worker, const void 
 
 /**
  * receive data from reactor
- * This function is intended solely for process mode; in thread or base mode, `ReactorThread_onRead()` will be executed.
+ * This function is intended solely for process mode; in thread or base mode, `Server::on_connection_read()` will be
+ * executed.
  */
 static int Worker_onPipeReceive(Reactor *reactor, Event *event) {
     auto *serv = static_cast<Server *>(reactor->ptr);

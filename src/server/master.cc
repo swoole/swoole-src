@@ -381,14 +381,8 @@ int Server::connection_incoming(Reactor *reactor, Connection *conn) const {
         }
 #ifdef SW_SUPPORT_DTLS
         if (conn->socket->dtls) {
-            // The verified ClientHello arrived on the listener and is already queued in the session:
-            // no datagram on this socket will announce it, so continue the handshake now.
-            Event event{};
-            event.fd = conn->socket->fd;
-            event.reactor_id = reactor->id;
-            event.type = conn->socket->fd_type;
-            event.socket = conn->socket;
-            reactor->get_handler(conn->socket->fd_type, SW_EVENT_READ)(reactor, &event);
+            // The ClientHello is already in the BIO. No read event is needed to start the handshake.
+            return advance_ssl_handshake(reactor, port, conn->socket) == SW_ERROR ? SW_ERR : SW_OK;
         }
 #endif
         return SW_OK;
@@ -410,10 +404,10 @@ int Server::connection_incoming(Reactor *reactor, Connection *conn) const {
 }
 
 #ifdef SW_SUPPORT_DTLS
-// UDP-listener reactor only, before handoff. The listener's packet pointer is borrowed only
-// for this synchronous call. DTLS consumes it here using its existing receive queue; no packet
-// storage travels in IncomingConnection. After return the caller may transfer the socket once.
-Socket *Server::accept_dtls_socket(const ListenPort *port, const Address *sa, const char *packet, size_t length) {
+// Create the connected UDP socket only after the listener has accepted the ClientHello.
+dtls::Session *Server::accept_dtls_socket(const ListenPort *port,
+                                          const Address *sa,
+                                          std::unique_ptr<dtls::Session> session) {
     Socket *sock = make_socket(port->type, SW_FD_SESSION, SW_SOCK_CLOEXEC | SW_SOCK_NONBLOCK);
     if (!sock) {
         return nullptr;
@@ -454,17 +448,9 @@ Socket *Server::accept_dtls_socket(const ListenPort *port, const Address *sa, co
 
     memcpy(&sock->info, sa, sizeof(*sa));
     sock->chunk_size = SW_SSL_BUFFER_SIZE;
-    auto *session = port->create_dtls_session(sock);
-    if (!session) {
-        return nullptr;
-    }
-    session->append(packet, length);
-    if (!session->listen()) {
-        return nullptr;
-    }
-
-    success = true;
-    return sock;
+    auto *accepted = port->register_dtls_session(sock, std::move(session));
+    success = accepted != nullptr;
+    return accepted;
 }
 #endif
 

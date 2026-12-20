@@ -22,6 +22,7 @@
 #include <deque>
 
 namespace swoole {
+struct ListenPort;
 namespace dtls {
 //-------------------------------------------------------------------------------
 using Socket = network::Socket;
@@ -41,18 +42,14 @@ struct Buffer {
 };
 
 struct Session {
-    std::shared_ptr<SSLContext> ctx;
-    bool listened = false;
     Socket *socket;
     std::deque<Buffer *> rxqueue;
     bool peek_mode = false;
-    // Set only while answering a ClientHello on the listening socket: replies go to this address.
-    const network::Address *peer = nullptr;
+    const network::Address *peer;
+    // The connected socket takes ownership only after DTLSv1_listen succeeds.
+    std::unique_ptr<SSL, decltype(&SSL_free)> pending_ssl{nullptr, SSL_free};
 
-    Session(Socket *_sock, const std::shared_ptr<SSLContext> &_ctx) {
-        socket = _sock;
-        ctx = _ctx;
-    }
+    Session(Socket *listener, const network::Address *address) : socket(listener), peer(address) {}
 
     ~Session() {
         while (!rxqueue.empty()) {
@@ -62,17 +59,11 @@ struct Session {
         }
     }
 
-    bool init();
-    bool listen();
-    /**
-     * Answer a datagram received on the listening socket without allocating a connection.
-     * Returns true only when it is a ClientHello carrying a valid cookie for `peer`.
-     */
-    static bool verify_cookie(Socket *listener,
-                              SSLContext *ctx,
-                              const network::Address *peer,
-                              const char *data,
-                              size_t length);
+    static std::unique_ptr<Session> listen(const ListenPort &port,
+                                           const network::Address &peer,
+                                           const char *data,
+                                           size_t length);
+    bool attach(Socket *client);
 
     void append(const char *data, ssize_t len);
 

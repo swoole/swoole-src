@@ -652,7 +652,6 @@ static int swoole_ssl_generate_cookie(SSL *ssl, uchar *cookie, uint *cookie_len)
     uint length = 0, result_len;
     Address sa{};
 
-
     /* Read peer information */
     (void) BIO_dgram_get_peer(SSL_get_wbio(ssl), &sa);
 

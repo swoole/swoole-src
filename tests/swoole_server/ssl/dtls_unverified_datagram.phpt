@@ -1,7 +1,14 @@
 --TEST--
 swoole_server/ssl: a datagram that never completes the DTLS cookie exchange holds no connection
 --SKIPIF--
-<?php require __DIR__ . '/../../include/skipif.inc'; ?>
+<?php
+require __DIR__ . '/../../include/skipif.inc';
+skip_if_no_ssl();
+skip('DTLS is required', !defined('SWOOLE_SSL_DTLS'));
+ob_start();
+(new ReflectionExtension('swoole'))->info();
+skip('BoringSSL does not provide DTLSv1_listen()', stripos(ob_get_clean(), 'BoringSSL') !== false);
+?>
 --FILE--
 <?php
 require __DIR__ . '/../../include/bootstrap.php';

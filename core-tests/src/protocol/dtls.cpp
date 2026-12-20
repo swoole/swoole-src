@@ -1,5 +1,6 @@
 #include "test_core.h"
 #include "swoole_dtls.h"
+#include "swoole_server.h"
 #include "swoole_util.h"
 
 #include <atomic>
@@ -85,7 +86,9 @@ static std::string dtls_recv_datagram(network::Socket *sock) {
 }  // namespace
 
 TEST(DTLSMethods, the_listener_answers_a_client_hello_without_a_session_until_the_cookie_is_echoed) {
-    SSLContext ctx{};
+    ListenPort port(nullptr);
+    port.ssl_context = std::make_shared<SSLContext>();
+    auto &ctx = *port.ssl_context;
     ctx.protocols = SW_SSL_DTLS;
     ASSERT_TRUE(ctx.set_cert_file(swoole::test::get_ssl_dir() + "/server.crt"));
     ASSERT_TRUE(ctx.set_key_file(swoole::test::get_ssl_dir() + "/server.key"));
@@ -94,11 +97,11 @@ TEST(DTLSMethods, the_listener_answers_a_client_hello_without_a_session_until_th
     auto *listener = make_socket(SW_SOCK_UDP, SW_FD_DGRAM_SERVER, SW_SOCK_NONBLOCK);
     auto *peer = make_socket(SW_SOCK_UDP, SW_FD_DGRAM_CLIENT, SW_SOCK_NONBLOCK);
     auto *other = make_socket(SW_SOCK_UDP, SW_FD_DGRAM_CLIENT, SW_SOCK_NONBLOCK);
+    port.socket = listener;
     ASSERT_NE(listener, nullptr);
     ASSERT_NE(peer, nullptr);
     ASSERT_NE(other, nullptr);
     ON_SCOPE_EXIT {
-        listener->free();
         peer->free();
         other->free();
     };
@@ -113,7 +116,7 @@ TEST(DTLSMethods, the_listener_answers_a_client_hello_without_a_session_until_th
     ASSERT_FALSE(hello.empty());
 
     // No cookie yet: the reply is a HelloVerifyRequest sent from the listener, and nothing is accepted.
-    EXPECT_FALSE(dtls::Session::verify_cookie(listener, &ctx, &peer->info, hello.data(), hello.size()));
+    EXPECT_FALSE(dtls::Session::listen(port, peer->info, hello.data(), hello.size()));
     const auto verify_request = dtls_recv_datagram(peer);
     ASSERT_GT(verify_request.size(), 14u);
     EXPECT_EQ(verify_request[0], 22);  // handshake record
@@ -122,11 +125,43 @@ TEST(DTLSMethods, the_listener_answers_a_client_hello_without_a_session_until_th
     const auto hello_with_cookie = client.next_flight(verify_request);
     ASSERT_FALSE(hello_with_cookie.empty());
     // The cookie is bound to the address it was issued to.
-    EXPECT_FALSE(
-        dtls::Session::verify_cookie(listener, &ctx, &other->info, hello_with_cookie.data(), hello_with_cookie.size()));
-    EXPECT_TRUE(
-        dtls::Session::verify_cookie(listener, &ctx, &peer->info, hello_with_cookie.data(), hello_with_cookie.size()));
-    // A datagram that is not a ClientHello never passes.
-    EXPECT_FALSE(dtls::Session::verify_cookie(listener, &ctx, &peer->info, "x", 1));
+    EXPECT_FALSE(dtls::Session::listen(port, other->info, hello_with_cookie.data(), hello_with_cookie.size()));
+    auto session = dtls::Session::listen(port, peer->info, hello_with_cookie.data(), hello_with_cookie.size());
+    ASSERT_NE(session, nullptr);
+    EXPECT_FALSE(dtls::Session::listen(port, peer->info, "x", 1));
+
+    // The accepted socket resumes the same handshake with its original BIO and queued data.
+    auto *ssl = session->pending_ssl.get();
+    ASSERT_NE(ssl, nullptr);
+    auto *bio = SSL_get_rbio(ssl);
+    ASSERT_NE(bio, nullptr);
+    const auto queued = session->rxqueue.size();
+    session->append("first", 5);
+    session->append("next", 4);
+    auto *accepted = make_socket(SW_SOCK_UDP, SW_FD_SESSION, SW_SOCK_NONBLOCK);
+    ASSERT_NE(accepted, nullptr);
+    ON_SCOPE_EXIT {
+        accepted->free();
+    };
+    ASSERT_TRUE(session->attach(accepted));
+    EXPECT_EQ(session->pending_ssl.get(), nullptr);
+    EXPECT_EQ(accepted->ssl, ssl);
+    EXPECT_EQ(SSL_get_rbio(accepted->ssl), bio);
+    EXPECT_EQ(BIO_get_data(bio), session.get());
+    EXPECT_EQ(SSL_get_ex_data(ssl, swoole_ssl_get_ex_connection_index()), accepted);
+    EXPECT_EQ(SSL_get_ex_data(ssl, swoole_ssl_get_ex_port_index()), &port);
+    EXPECT_EQ(listener->ssl, nullptr);
+
+    // Some OpenSSL versions leave the verified ClientHello in the BIO.
+    ASSERT_EQ(session->rxqueue.size(), queued + 2);
+    char data[2048];
+    for (size_t i = 0; i < queued; i++) {
+        ASSERT_GT(BIO_read(bio, data, sizeof(data)), 0);
+    }
+    ASSERT_EQ(BIO_read(bio, data, sizeof(data)), 5);
+    EXPECT_EQ(std::string(data, 5), "first");
+    ASSERT_EQ(BIO_read(bio, data, sizeof(data)), 4);
+    EXPECT_EQ(std::string(data, 4), "next");
+    EXPECT_TRUE(session->rxqueue.empty());
 }
 #endif
