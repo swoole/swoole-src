@@ -162,6 +162,14 @@ Co\run(function (): void {
 
             fclose($stderr);
 
+            // An explicit flush on the last handle must preserve the pending write and the queued banner.
+            if (fflush($survivor) !== false) {
+                throw new RuntimeException('Expected fflush() to fail while a channel write is pending.');
+            }
+            if (fwrite($survivor, 'XYZ') !== false) {
+                throw new RuntimeException('fflush() lost the pending channel write.');
+            }
+
             var_dump($retry($survivor, $offset), $digest($session, $survivor));
             unset($socket);
             fclose($survivor);

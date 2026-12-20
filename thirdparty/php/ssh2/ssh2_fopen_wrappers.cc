@@ -265,11 +265,10 @@ static int php_ssh2_channel_stream_flush(php_stream *stream) {
         return -1;
     }
 
-    // Closing one handle while another remains open with a pending write must not flush the channel:
-    // libssh2_channel_flush_ex() would discard queued output for the remaining handle and can send a
-    // window adjustment that interferes with the partial write packet.
-    if (stream->in_free && abstract->state && abstract->state->refcount > 1 && abstract->state->pending_write) {
-        return 0;
+    // libssh2_channel_flush_ex() discards queued data and may send a window adjustment mid-write.
+    // Skip the implicit flush on close, but report failure to explicit fflush() callers.
+    if (abstract->state && abstract->state->pending_write) {
+        return stream->in_free ? 0 : -1;
     }
 
     auto session = ssh2_get_session(abstract);
