@@ -1390,9 +1390,17 @@ static void php_ssh2_session_dtor(zend_resource *rsrc) {
     php_ssh2_session_data **data = (php_ssh2_session_data **) libssh2_session_abstract(session);
     php_ssh2_session_data *session_data = *data;
 
+    if (session_data->pending_send_channel) {
+        ssh2_abandon_session(session);
+    }
+
     // Unclosed SFTP handles are not freed by libssh2_session_free(). Close them while the connection can still
     // confirm it, and release what remains locally after the shutdown.
     ssh2_sftp_handles_release(session);
+
+    if (session_data->pending_send_channel) {
+        ssh2_abandon_session(session);
+    }
 
     ssh2_release_call(session, [&]() {
         return libssh2_session_disconnect_ex(

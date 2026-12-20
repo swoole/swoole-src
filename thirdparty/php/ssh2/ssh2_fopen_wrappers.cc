@@ -43,11 +43,13 @@ static inline ssize_t php_ssh2_channel_read_raw(LIBSSH2_CHANNEL *channel, int st
     return (libssh2_channel_read_ex)(channel, streamid, buf, count);
 }
 
-static inline ssize_t php_ssh2_channel_write_raw(LIBSSH2_CHANNEL *channel,
-                                                 int streamid,
-                                                 const char *buf,
-                                                 size_t count) {
-    return (libssh2_channel_write_ex)(channel, streamid, buf, count);
+static inline ssize_t php_ssh2_channel_write_raw(
+    zend_resource *session_rsrc, LIBSSH2_CHANNEL *channel, int streamid, const char *buf, size_t count) {
+    ssize_t rc = (libssh2_channel_write_ex) (channel, streamid, buf, count);
+    if (php_ssh2_session_is_open(session_rsrc)) {
+        ssh2_channel_track_pending_send(static_cast<LIBSSH2_SESSION *>(session_rsrc->ptr), channel, streamid, rc);
+    }
+    return rc;
 }
 
 static inline int php_ssh2_channel_eof_raw(LIBSSH2_CHANNEL *channel) {
@@ -218,7 +220,8 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
 
     if (!abstract->is_blocking) {
         StreamNoFcloseGuard no_fclose(stream);
-        writestate = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, length);
+        writestate =
+            php_ssh2_channel_write_raw(abstract->session_rsrc, abstract->channel, abstract->streamid, buf, length);
         php_ssh2_channel_track_write(abstract, writestate, buf, length);
         if (writestate == LIBSSH2_ERROR_EAGAIN) {
             return 0;
@@ -227,7 +230,8 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
     }
 
     writestate = php_ssh2_channel_call(stream, abstract, [&]() {
-        ssize_t rc = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, length);
+        ssize_t rc =
+            php_ssh2_channel_write_raw(abstract->session_rsrc, abstract->channel, abstract->streamid, buf, length);
         php_ssh2_channel_track_write(abstract, rc, buf, length);
         return rc;
     });
@@ -1461,7 +1465,7 @@ static int php_ssh2_scp_write(zend_resource *session_rsrc,
                               const char *buffer,
                               size_t length) {
     for (;;) {
-        auto n = php_ssh2_channel_write_raw(channel, 0, buffer, length);
+        auto n = php_ssh2_channel_write_raw(session_rsrc, channel, 0, buffer, length);
         if (n != 0 && n != LIBSSH2_ERROR_EAGAIN) {
             return (int) n;
         }
