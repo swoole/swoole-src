@@ -41,6 +41,10 @@ static int swoole_ssl_set_default_dhparam(SSL_CTX *ssl_context);
 #endif
 
 #ifdef SW_SUPPORT_DTLS
+#define COOKIE_SECRET_LENGTH (32)
+// One secret per server process tree, drawn before workers fork: a cookie has to verify on a
+// different SSL object (and worker) than the one that issued it.
+static uchar dtls_cookie_secret[COOKIE_SECRET_LENGTH];
 static int swoole_ssl_generate_cookie(SSL *ssl, uchar *cookie, uint *cookie_len);
 static int swoole_ssl_verify_cookie(SSL *ssl, const uchar *cookie, uint cookie_len);
 #endif
@@ -75,6 +79,10 @@ void swoole_ssl_init() {
 #ifdef SW_SUPPORT_DTLS
     if (!swoole::dtls::BIO_methods_init()) {
         swoole_error("DTLS BIO_METHOD initialization failed");
+        return;
+    }
+    if (RAND_bytes(dtls_cookie_secret, sizeof(dtls_cookie_secret)) != 1) {
+        swoole_error("RAND_bytes() failed");
         return;
     }
 #endif
@@ -639,18 +647,10 @@ static int swoole_ssl_verify_callback(int ok, X509_STORE_CTX *x509_store) {
 
 #ifdef SW_SUPPORT_DTLS
 
-#define COOKIE_SECRET_LENGTH (32)
-
 static int swoole_ssl_generate_cookie(SSL *ssl, uchar *cookie, uint *cookie_len) {
     uchar result[EVP_MAX_MD_SIZE];
     uint length = 0, result_len;
     Address sa{};
-
-    uintptr_t cookie_secret[COOKIE_SECRET_LENGTH / sizeof(uintptr_t)];
-    static_assert(sizeof(cookie_secret) == COOKIE_SECRET_LENGTH, "DTLS cookie must contain whole pointer values");
-    for (auto &word : cookie_secret) {
-        word = reinterpret_cast<uintptr_t>(ssl);
-    }
 
     /* Read peer information */
     (void) BIO_dgram_get_peer(SSL_get_wbio(ssl), &sa);
@@ -690,7 +690,7 @@ static int swoole_ssl_generate_cookie(SSL *ssl, uchar *cookie, uint *cookie_len)
         break;
     }
 
-    HMAC(EVP_sha1(), cookie_secret, sizeof(cookie_secret), buffer, length, result, &result_len);
+    HMAC(EVP_sha1(), dtls_cookie_secret, sizeof(dtls_cookie_secret), buffer, length, result, &result_len);
     OPENSSL_free(buffer);
 
     memcpy(cookie, result, result_len);

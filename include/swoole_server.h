@@ -583,7 +583,7 @@ struct ListenPort {
     using DTLSSessionMap = std::unordered_map<int, std::unique_ptr<dtls::Session>>;
     std::unique_ptr<DTLSSessionMap> dtls_sessions;
     mutable std::mutex dtls_sessions_mutex;
-    dtls::Session *create_dtls_session(network::Socket *sock) const;
+    dtls::Session *register_dtls_session(network::Socket *sock, std::unique_ptr<dtls::Session> session) const;
     dtls::Session *get_dtls_session(int fd) const;
     void remove_dtls_session(int fd) const;
 #endif
@@ -2086,10 +2086,9 @@ class Server {
     void close_idle_connection(Reactor *reactor, SessionId session_id) const;
     static int accept_connection(Reactor *reactor, Event *event);
 #ifdef SW_SUPPORT_DTLS
-    network::Socket *accept_dtls_socket(const ListenPort *ls,
-                                        const network::Address *sa,
-                                        const char *packet,
-                                        size_t length);
+    dtls::Session *accept_dtls_socket(const ListenPort *port,
+                                      const network::Address *peer,
+                                      std::unique_ptr<dtls::Session> session);
 #endif
     static int accept_command_result(Reactor *reactor, Event *event);
     static int close_connection(Reactor *reactor, network::Socket *_socket);
@@ -2383,8 +2382,10 @@ class Server {
     static bool try_direct_send(Connection *conn, const char *&data, uint32_t &length);
     int handle_close_command(Reactor *reactor, Connection *conn, uint16_t flags) const;
     bool update_buffer_watermark(Connection *conn, ServerEventType event) const;
+    static int on_connection_read(Reactor *reactor, Event *event);
     static int on_connection_write(Reactor *reactor, Event *event);
     static int64_t get_datagram_dispatch_key(const network::Address &peer);
+    static ReturnCode advance_ssl_handshake(Reactor *reactor, ListenPort *port, network::Socket *socket);
     static int on_packet_received(Reactor *reactor, Event *event);
     static uint32_t get_ipmod_key(const network::Address &peer, uint32_t fallback);
     int call_dispatch_func(Connection *conn, SendData *data);
