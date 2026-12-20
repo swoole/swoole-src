@@ -1097,11 +1097,15 @@ ReturnCode Client::receive_frame(
             update_error_properties(ETIMEDOUT, "HTTP/2 GOAWAY drain timed out");
             return SW_CLOSE;
         }
-        if (upload != 0 && socket->errCode == 0) {
-            socket->set_err(ECONNRESET);
+        // EOF leaves errCode unchanged. Preserve protocol errors that also return zero.
+        const bool eof = received == 0 && socket->get_socket()->recv_eof;
+        if (eof || (upload != 0 && socket->errCode == 0)) {
+            socket->set_err(upload != 0 ? ECONNRESET : 0);
         }
         io_error();
-        if (socket->has_close_wait() || (is_draining() && (received == 0 || socket->errCode != ECANCELED))) {
+        const bool keep_draining =
+            received < 0 && (socket->errCode == ECANCELED || (upload == 0 && socket->is_timedout()));
+        if (socket->has_close_wait() || (is_draining() && !keep_draining)) {
             close();
             return SW_CLOSE;
         }
