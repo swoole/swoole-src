@@ -18,6 +18,7 @@ Co\run(function (): void {
 
     $sftp = ssh2_sftp($ssh);
     $mtime = 978307200;
+    $atime = 946684800;
     $local = tempnam(sys_get_temp_dir(), 'ssh2_scp_send_');
     $downloaded = tempnam(sys_get_temp_dir(), 'ssh2_scp_recv_');
     $remote = ssh2t_tempnam();
@@ -25,17 +26,20 @@ Co\run(function (): void {
     try {
         foreach (['hello scp', '', str_repeat('a', 3 * 1024 * 1024)] as $payload) {
             file_put_contents($local, $payload);
-            touch($local, $mtime, $mtime);
+            touch($local, $mtime, $atime);
             clearstatcache(true, $local);
 
             var_dump(ssh2_scp_send($ssh, $local, $remote));
             $stat = ssh2_sftp_stat($sftp, $remote);
-            var_dump($stat['mtime'] === $mtime);
+            // Check both timestamps before downloading the file changes its access time.
+            var_dump($stat['mtime'] === $mtime, $stat['atime'] === $atime);
 
             var_dump(ssh2_scp_recv($ssh, $remote, $downloaded));
             var_dump(file_get_contents($downloaded) === $payload);
 
             ssh2_sftp_unlink($sftp, $remote);
+            $mtime++;
+            $atime++;
         }
     } finally {
         @unlink($local);
@@ -46,6 +50,9 @@ Co\run(function (): void {
 });
 ?>
 --EXPECT--
+bool(true)
+bool(true)
+bool(true)
 bool(true)
 bool(true)
 bool(true)

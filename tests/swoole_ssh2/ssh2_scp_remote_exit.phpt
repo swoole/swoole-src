@@ -28,13 +28,23 @@ Co\run(function (): void {
         $changedFile = "{$dir}/changed.txt";
         var_dump(ssh2_scp_recv($session, '/changed.txt', $changedFile));
 
+        // A complete payload alone does not establish success.
+        $missingFile = "{$dir}/missing-status.txt";
+        var_dump(ssh2_scp_recv($session, '/missing-status.txt', $missingFile));
+        var_dump(file_get_contents($missingFile) === '0123456789');
+
         $smallFile = "{$dir}/small.bin";
         file_put_contents($smallFile, '0123456789');
         var_dump(ssh2_scp_send($session, $smallFile, '/full.bin'));
+        var_dump(ssh2_scp_send($session, $smallFile, '/missing-status.bin'));
 
-        // Larger than OpenSSH's 2 MiB channel window so the write must wait for window space.
+        // The fixture consumes just one byte. Exceed the SSH channel window and any pipe buffering.
         $uploadFile = "{$dir}/upload.bin";
-        file_put_contents($uploadFile, str_repeat('a', 4 * 1024 * 1024));
+        $stream = fopen($uploadFile, 'wb');
+        if (!ftruncate($stream, 8 * 1024 * 1024)) {
+            throw new RuntimeException('Failed to size the SCP upload fixture.');
+        }
+        fclose($stream);
 
         ssh2_set_timeout($session, 5);
         var_dump(ssh2_scp_send($session, $uploadFile, '/upload.bin'));
@@ -65,11 +75,10 @@ Co\run(function (): void {
         $disconnectDone = new Swoole\Coroutine\Channel(1);
         Swoole\Coroutine::create(function () use ($disconnectSession, $disconnectDone): void {
             Swoole\Coroutine::sleep(0.4);
-            ssh2_disconnect($disconnectSession);
-            $disconnectDone->push(true);
+            $disconnectDone->push(ssh2_disconnect($disconnectSession));
         });
         var_dump(ssh2_scp_send($disconnectSession, $smallFile, '/status-stall.bin'));
-        $disconnectDone->pop();
+        var_dump($disconnectDone->pop());
 
         ssh2_disconnect($session);
     } finally {
@@ -84,7 +93,14 @@ Co\run(function (): void {
 Warning: ssh2_scp_recv(): scp: /changed.txt: Broken pipe in %s on line %d
 bool(false)
 
+Warning: ssh2_scp_recv(): Error reading from remote file in %s on line %d
+bool(false)
+bool(true)
+
 Warning: ssh2_scp_send(): scp: /full.bin: No space left on device in %s on line %d
+bool(false)
+
+Warning: ssh2_scp_send(): Error waiting for remote confirmation in %s on line %d
 bool(false)
 
 Warning: ssh2_scp_send(): The channel has been closed in %s on line %d
@@ -101,3 +117,4 @@ array(2) {
 
 Warning: ssh2_scp_send(): Error waiting for remote confirmation in %s on line %d
 bool(false)
+bool(true)
