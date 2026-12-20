@@ -20,6 +20,7 @@ $cases = [
     'other host, matching peer_name' => ['tcp://localhost', ['peer_name' => '127.0.0.1']],
     'other host, verify_peer_name off' => ['tcp://localhost', ['verify_peer_name' => false]],
     'matching host, wrong peer_name' => ['tcp://127.0.0.1', ['peer_name' => 'other.example']],
+    'persistent matching host' => ['tcp://127.0.0.1', [], STREAM_CLIENT_PERSISTENT],
 ];
 
 $ready = new Chan;
@@ -41,9 +42,11 @@ go(function () use ($ready, $cases) {
 
 go(function () use ($ready, $cases) {
     $port = $ready->pop();
-    foreach ($cases as $name => [$address, $options]) {
+    foreach ($cases as $name => $case) {
+        [$address, $options] = $case;
+        $flags = STREAM_CLIENT_CONNECT | ($case[2] ?? 0);
         $context = stream_context_create(['ssl' => ['cafile' => SSL_FILE_DIR . '/ca.crt'] + $options]);
-        $fp = stream_socket_client("{$address}:{$port}", $errno, $errstr, 3, STREAM_CLIENT_CONNECT, $context);
+        $fp = stream_socket_client("{$address}:{$port}", $errno, $errstr, 3, $flags, $context);
         Assert::assert(is_resource($fp));
         $ok = @stream_socket_enable_crypto($fp, true, STREAM_CRYPTO_METHOD_TLS_CLIENT);
         echo $name, ': ', $ok ? 'accepted' : 'refused', "\n";
@@ -58,3 +61,4 @@ other host without scheme: refused
 other host, matching peer_name: accepted
 other host, verify_peer_name off: accepted
 matching host, wrong peer_name: refused
+persistent matching host: accepted
