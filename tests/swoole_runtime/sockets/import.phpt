@@ -24,6 +24,8 @@ run(function () {
     Assert::notEmpty($sock);
     socket_write($sock, "test message");
     socket_close($sock);
+    Assert::resource($s0);
+    fclose($s0);
 
     var_dump(stream_get_contents($s1));
 });

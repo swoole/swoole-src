@@ -142,8 +142,6 @@ PHP_METHOD(swoole_coroutine_system, writeFile) {
 }
 
 PHP_FUNCTION(swoole_coroutine_gethostbyname) {
-    Coroutine::get_current_safe();
-
     char *domain_name;
     size_t l_domain_name;
     zend_long family = AF_INET;
@@ -155,6 +153,8 @@ PHP_FUNCTION(swoole_coroutine_gethostbyname) {
     Z_PARAM_LONG(family)
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Coroutine::get_current_safe();
 
     if (l_domain_name == 0) {
         php_swoole_fatal_error(E_WARNING, "domain name is empty");
@@ -306,7 +306,6 @@ static void swoole_coroutine_system_wait(INTERNAL_FUNCTION_PARAMETERS, pid_t pid
 }
 
 PHP_METHOD(swoole_coroutine_system, wait) {
-    SW_MUST_BE_MAIN_THREAD();
     double timeout = -1;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -314,11 +313,12 @@ PHP_METHOD(swoole_coroutine_system, wait) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    SW_MUST_BE_MAIN_THREAD();
+
     swoole_coroutine_system_wait(INTERNAL_FUNCTION_PARAM_PASSTHRU, -1, timeout);
 }
 
 PHP_METHOD(swoole_coroutine_system, waitPid) {
-    SW_MUST_BE_MAIN_THREAD();
     zend_long pid;
     double timeout = -1;
 
@@ -327,6 +327,8 @@ PHP_METHOD(swoole_coroutine_system, waitPid) {
     Z_PARAM_OPTIONAL
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    SW_MUST_BE_MAIN_THREAD();
 
     // pid_t is int; a larger value would wrap to another process's id.
     if (pid < INT_MIN || pid > INT_MAX) {
@@ -338,7 +340,6 @@ PHP_METHOD(swoole_coroutine_system, waitPid) {
 }
 
 PHP_METHOD(swoole_coroutine_system, waitSignal) {
-    SW_MUST_BE_MAIN_THREAD();
     zval *zsignals;
     double timeout = -1;
 
@@ -347,6 +348,8 @@ PHP_METHOD(swoole_coroutine_system, waitSignal) {
     Z_PARAM_OPTIONAL
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    SW_MUST_BE_MAIN_THREAD();
 
     std::vector<int> signals;
     auto add_signal = [&signals](zval *value) {

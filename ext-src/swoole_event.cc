@@ -17,6 +17,7 @@
  */
 
 #include "php_swoole_cxx.h"
+#include "swoole_hash_map_impl.h"
 
 #include <limits>
 #include <memory>
@@ -41,7 +42,7 @@ using swoole::network::Socket;
 using zend::known_strings;
 
 // Every thread has its own reactor, so the descriptors registered with it are per thread as well.
-static SW_THREAD_LOCAL std::unordered_map<swSocketFd, Socket *> event_socket_map;
+static SW_THREAD_LOCAL swoole::HashMapImpl<swSocketFd, Socket *> event_socket_map;
 
 zend_class_entry *swoole_event_ce;
 static zend_object_handlers swoole_event_handlers;
@@ -156,7 +157,7 @@ static void event_release_socket(Socket *socket, bool defer_object_free) {
 static void event_release_reactor_resources(void *data) {
     // Event::exit() may leave descriptors registered. Detach them all before running user destructors.
     decltype(event_socket_map) sockets;
-    sockets.swap(event_socket_map);
+    std::swap(sockets, event_socket_map);
     for (const auto &entry : sockets) {
         event_release_socket(entry.second, false);
     }
@@ -200,6 +201,12 @@ static int event_writable_callback(Reactor *reactor, Event *event) {
 }
 
 static int event_error_callback(Reactor *reactor, Event *event) {
+#ifndef _WIN32
+    // A closed descriptor cannot be passed to the user's read or write callback.
+    if (reactor->type_ == Reactor::TYPE_POLL && fcntl(event->fd, F_GETFD) == -1 && errno == EBADF) {
+        return event_remove_socket(event->fd, true);
+    }
+#endif
     if (!(event->socket->events & SW_EVENT_ERROR)) {
         const auto type = (event->socket->events & SW_EVENT_READ) ? SW_EVENT_READ : SW_EVENT_WRITE;
         return reactor->get_handler(event->socket->fd_type, type)(reactor, event);
@@ -431,6 +438,7 @@ php_socket *php_swoole_convert_to_socket(swSocketFd sock) {
 static void event_init_user_handlers() {
     auto *reactor = sw_reactor();
     if (sw_unlikely(!reactor->isset_handler(SW_FD_USER, SW_EVENT_READ))) {
+        event_socket_map.reserve(SW_CORE_MAP_INIT_SIZE);
         reactor->set_handler(SW_FD_USER, SW_EVENT_READ, event_readable_callback);
         reactor->set_handler(SW_FD_USER, SW_EVENT_WRITE, event_writable_callback);
         reactor->set_handler(SW_FD_USER, SW_EVENT_ERROR, event_error_callback);

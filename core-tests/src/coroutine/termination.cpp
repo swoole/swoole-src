@@ -9,7 +9,7 @@ TEST(coroutine_termination, reject_resume_and_cancel) {
 
     bool resumed = false;
     bool canceled = false;
-    long cid = Coroutine::create([&](void *) {
+    swoole::CoroutineId cid = Coroutine::create([&](void *) {
         Coroutine::CancelFunc cancel = [&](Coroutine *co) {
             canceled = true;
             co->resume();

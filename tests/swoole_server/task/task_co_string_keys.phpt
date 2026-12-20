@@ -39,6 +39,12 @@ foreach ([false, true] as $enableCoroutine) {
                 ['slow', 'fast'],
                 ['' => 'foo', PHP_INT_MAX => 'bar'],
             ];
+            // Force the waiter map to grow while the first result is still outstanding.
+            $batch = ['first' => 'slow'];
+            for ($i = 1; $i <= 128; ++$i) {
+                $batch['key-' . $i] = 'value-' . $i;
+            }
+            $cases[] = $batch;
             foreach ($cases as $tasks) {
                 $before  = $tasks;
                 $results = $server->taskCo($tasks, 5);

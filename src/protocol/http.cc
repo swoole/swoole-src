@@ -1341,61 +1341,47 @@ int Request::get_chunked_body_length() {
     }
 }
 
-std::string Request::get_header(const char *name) const {
-    size_t name_len = strlen(name);
-    char *p = buffer_->str + url_offset_ + url_length_ + 10;
-    char *pe = buffer_->str + header_length_;
+void detail::find_headers(const Request &request, std::initializer_list<HeaderField *> fields) {
+    if (request.header_length_ <= request.request_line_length_) {
+        return;
+    }
 
-    const char *buffer = nullptr;
-    char *colon = nullptr;
-
-    int state = 0;
-    int i = 0;
-
-    bool is_error_header_name = false;
-
-    for (; p < pe; p++) {
-        switch (state) {
-        case 0:
-            if (SW_STR_ISTARTS_WITH(p, pe - p, "\r\n")) {
-                i = 0;
-                is_error_header_name = false;
-                break;
-            }
-
-            if (!is_error_header_name && swoole_str_istarts_with(p, pe - p, name, name_len)) {
-                colon = p + name_len;
-                if (colon[0] != ':' || i > 1) {
-                    is_error_header_name = true;
-                    break;
-                }
-
-                p += name_len;
-                state = 1;
-            }
-
-            i++;
+    const char *end = request.buffer_->str + request.header_length_;
+    const char *p = request.buffer_->str + request.request_line_length_;
+    const char *line_end = swoole_strnstr(p, end - p, SW_STRL("\r\n"));
+    size_t remaining = fields.size();
+    while (line_end) {
+        p = line_end + 2;
+        line_end = swoole_strnstr(p, end - p, SW_STRL("\r\n"));
+        if (!line_end || line_end == p) {
             break;
-        case 1:
-            if (*p == '\r' || *p == '\n') {
-                return {};
+        }
+        const char *colon = static_cast<const char *>(memchr(p, ':', line_end - p));
+        if (!colon) {
+            continue;
+        }
+        for (auto *field : fields) {
+            if (field->value || !swoole_strcaseeq(p, colon - p, field->name, field->name_length)) {
+                continue;
             }
-            if (*p != ' ' && *p != '\t') {
-                buffer = p;
-                state = 2;
+            const char *value = colon + 1;
+            while (value < line_end && (*value == ' ' || *value == '\t')) {
+                ++value;
             }
-            break;
-        case 2:
-            if (SW_STR_ISTARTS_WITH(p, pe - p, "\r\n")) {
-                return {buffer, rtrim_ows(buffer, static_cast<size_t>(p - buffer))};
+            field->value = value;
+            field->value_length = rtrim_ows(value, line_end - value);
+            if (--remaining == 0) {
+                return;
             }
-            break;
-        default:
             break;
         }
     }
+}
 
-    return {};
+std::string Request::get_header(const char *name) const {
+    detail::HeaderField field(name);
+    detail::find_headers(*this, {&field});
+    return field.str();
 }
 
 int get_method(const char *method_str, size_t method_len) {
@@ -1429,7 +1415,7 @@ int dispatch_request(Server *serv, const Protocol *proto, Socket *_socket, const
 static void protocol_status_error(Socket *socket, const Connection *conn) {
     swoole_error_log(SW_LOG_WARNING,
                      SW_ERROR_PROTOCOL_ERROR,
-                     "unexpected protocol status of session#%ld<%s:%d>",
+                     "unexpected protocol status of session#%" PRId64 "<%s:%d>",
                      conn->session_id,
                      conn->info.get_addr(),
                      conn->info.get_port());

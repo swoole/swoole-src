@@ -777,15 +777,18 @@ TEST(client, connect_refuse) {
 
 TEST(client, bind) {
     Client cli(SW_SOCK_TCP, false);
-    ASSERT_EQ(cli.bind("127.0.0.1", 9999), SW_OK);
-    ASSERT_EQ(cli.bind("192.0.0.1", 9999), SW_ERR);
+    ASSERT_EQ(cli.bind("192.0.2.1", 0), SW_ERR);
     ASSERT_ERREQ(EADDRNOTAVAIL);
-    ASSERT_EQ(cli.bind("127.0.0.1", 80), SW_ERR);
-    if (swoole::test::is_github_ci()) {
-        ASSERT_ERREQ(EINVAL);
-    } else {
-        ASSERT_ERREQ(EACCES);
-    }
+
+    ASSERT_EQ(cli.bind(TEST_HOST, 0), SW_OK) << swoole_strerror(swoole_get_last_error());
+    auto *socket = cli.get_socket();
+    ASSERT_EQ(socket->get_name(), SW_OK);
+    ASSERT_STREQ(socket->get_addr(), TEST_HOST);
+    ASSERT_GT(socket->get_port(), 0);
+
+    // Rebind the same socket without depending on permission to bind a privileged port.
+    ASSERT_EQ(cli.bind(TEST_HOST, socket->get_port()), SW_ERR);
+    ASSERT_ERREQ(EINVAL);
 }
 
 // DNS 报文头部结构

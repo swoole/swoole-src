@@ -135,6 +135,10 @@ foreach ([SWOOLE_BASE => 'Asia/Shanghai', SWOOLE_PROCESS => 'America/New_York'] 
                 ['GET', '/asset.txt', "If-Match:\r\nX-Test: value\r\n", 200, '0123456789'],
                 ['GET', '/asset.txt', "If-None-Match:\r\nIf-Modified-Since: {$date}\r\n", 304, ''],
                 ['GET', '/asset.txt', "If-Range: \t\r\nRange: bytes=0-1\r\n", 206, '01'],
+                ['GET', '/asset.txt', "If-None-Match: \t\r\nIf-None-Match: *\r\nRange: bytes=2-3\r\n", 206, '23'],
+                ['GET', '/asset.txt', "rAnGe:\tbytes=0-1 \t\r\nRange: bytes=2-3\r\nIf-Range: {$etag}\r\n", 206, '01'],
+                ['HEAD', '/asset.txt', "Range: bytes=0-1\r\niF-NoNe-MaTcH: {$etag}\r\n", 304, ''],
+                ['GET', '/asset.txt', 'Cookie: id=' . str_repeat('x', 4096) . "\r\nIf-Match: *\r\nRange: bytes=-2\r\n", 206, '89'],
             ] as [$method, $path, $headers, $status, $expectedBody]) {
                 $socket = new Swoole\Coroutine\Client(SWOOLE_SOCK_TCP);
                 Assert::true($socket->connect('127.0.0.1', $pm->getFreePort(), 3));

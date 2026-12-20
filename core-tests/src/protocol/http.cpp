@@ -250,6 +250,22 @@ TEST(http_request, empty_header_value_stops_at_line_end) {
     }
 }
 
+TEST(http_request, header_lookup_uses_complete_field_names_and_first_value) {
+    swoole::String buffer("GET /   HTTP/1.1\r\nrAnGe:\tbytes=0-1 \t\r\nRange: bytes=2-3\r\n"
+                          "X-If-Match: *\r\nCookie: If-Match: *\r\nIf-Range: \t\r\nIf-Range: other\r\n\r");
+    swoole::http_server::Request request;
+    request.buffer_ = &buffer;
+    ASSERT_EQ(request.get_protocol(), SW_OK);
+    ASSERT_EQ(request.get_header_length(), SW_ERR);
+    EXPECT_TRUE(request.get_header("Range").empty());
+
+    buffer.append(SW_STRL("\nGET /next HTTP/1.1\r\nIf-Match: *\r\n\r\n"));
+    ASSERT_EQ(request.get_header_length(), SW_OK);
+    EXPECT_EQ(request.get_header("Range"), "bytes=0-1");
+    EXPECT_TRUE(request.get_header("If-Range").empty());
+    EXPECT_TRUE(request.get_header("If-Match").empty());
+}
+
 TEST(http_request, multipart_framing_growth_is_bounded_per_chunk) {
     for (const size_t chunk_size : {1u, 7u, 1024u}) {
         SCOPED_TRACE(chunk_size);

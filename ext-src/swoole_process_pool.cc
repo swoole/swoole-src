@@ -366,12 +366,17 @@ ProcessPool *sw_process_pool() {
 }
 
 static PHP_METHOD(swoole_process_pool, __construct) {
-    zval *zobject = ZEND_THIS;
     zend_long worker_num;
     zend_long ipc_type = SW_IPC_NONE;
     zend_long msgq_key = 0;
     zend_bool enable_coroutine = false;
 
+    if (zend_parse_parameters_throw(ZEND_NUM_ARGS(), "l|llb", &worker_num, &ipc_type, &msgq_key, &enable_coroutine) ==
+        FAILURE) {
+        RETURN_FALSE;
+    }
+
+    zval *zobject = ZEND_THIS;
     // only cli env
     if (!SWOOLE_G(cli)) {
         swoole_set_last_error(SW_ERROR_OPERATION_NOT_SUPPORT);
@@ -398,11 +403,6 @@ static PHP_METHOD(swoole_process_pool, __construct) {
         RETURN_FALSE;
     }
 #endif
-
-    if (zend_parse_parameters_throw(ZEND_NUM_ARGS(), "l|llb", &worker_num, &ipc_type, &msgq_key, &enable_coroutine) ==
-        FAILURE) {
-        RETURN_FALSE;
-    }
 
     auto pp = process_pool_fetch_object(ZEND_THIS);
     if (pp->pool) {
@@ -501,17 +501,17 @@ static PHP_METHOD(swoole_process_pool, on) {
     size_t l_name;
     zval *zfn;
 
+    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 2, 2)
+    Z_PARAM_STRING(name, l_name)
+    Z_PARAM_ZVAL(zfn);
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     ProcessPool *pool = process_pool_get_and_check_pool(ZEND_THIS);
 
     if (pool->started) {
         php_swoole_fatal_error(E_WARNING, "process pool is started. unable to register event callback function");
         RETURN_FALSE;
     }
-
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 2, 2)
-    Z_PARAM_STRING(name, l_name)
-    Z_PARAM_ZVAL(zfn);
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     ProcessPoolObject *pp = process_pool_fetch_object(ZEND_THIS);
 
@@ -557,13 +557,13 @@ static PHP_METHOD(swoole_process_pool, listen) {
     zend_long port = 0;
     zend_long backlog = 2048;
 
-    auto pool = process_pool_get_and_check_pool(ZEND_THIS);
-    if (pool->started) {
-        php_swoole_fatal_error(E_WARNING, "process pool is started. unable to listen");
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "s|ll", &host, &l_host, &port, &backlog) == FAILURE) {
         RETURN_FALSE;
     }
 
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "s|ll", &host, &l_host, &port, &backlog) == FAILURE) {
+    auto pool = process_pool_get_and_check_pool(ZEND_THIS);
+    if (pool->started) {
+        php_swoole_fatal_error(E_WARNING, "process pool is started. unable to listen");
         RETURN_FALSE;
     }
 
@@ -609,6 +609,15 @@ static PHP_METHOD(swoole_process_pool, write) {
 }
 
 static PHP_METHOD(swoole_process_pool, sendMessage) {
+    char *message;
+    size_t l_message;
+    zend_long worker_id;
+
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+    Z_PARAM_STRING(message, l_message)
+    Z_PARAM_LONG(worker_id)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     ProcessPool *pool = process_pool_get_and_check_pool(ZEND_THIS);
     if (!pool->started) {
         php_swoole_fatal_error(E_WARNING, "process pool is not started.");
@@ -619,15 +628,6 @@ static PHP_METHOD(swoole_process_pool, sendMessage) {
             E_WARNING, "unsupported ipc type[%d], sendMessage requires SWOOLE_IPC_UNIXSOCK", pool->ipc_mode);
         RETURN_FALSE;
     }
-
-    char *message;
-    size_t l_message;
-    zend_long worker_id;
-
-    ZEND_PARSE_PARAMETERS_START(2, 2)
-    Z_PARAM_STRING(message, l_message)
-    Z_PARAM_LONG(worker_id)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     if (worker_id < 0 || !pool->is_worker_id_valid(worker_id)) {
         php_swoole_fatal_error(E_WARNING, "invalid worker_id[" ZEND_LONG_FMT "]", worker_id);
@@ -734,18 +734,18 @@ static PHP_METHOD(swoole_process_pool, detach) {
 }
 
 static PHP_METHOD(swoole_process_pool, getProcess) {
-    long worker_id = -1;
-
-    if (current_pool == nullptr) {
-        RETURN_FALSE;
-    }
+    zend_long worker_id = -1;
 
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "|l", &worker_id) == FAILURE) {
         RETURN_FALSE;
     }
 
+    if (current_pool == nullptr) {
+        RETURN_FALSE;
+    }
+
     if (worker_id >= current_pool->worker_num) {
-        php_swoole_error(E_WARNING, "invalid worker_id[%ld]", worker_id);
+        php_swoole_error(E_WARNING, "invalid worker_id[" ZEND_LONG_FMT "]", worker_id);
         RETURN_FALSE;
     } else if (worker_id < 0) {
         worker_id = swoole_get_worker_id();

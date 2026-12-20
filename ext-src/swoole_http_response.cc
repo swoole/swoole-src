@@ -20,6 +20,8 @@
 #include "swoole_util.h"
 #include "swoole_coroutine_api.h"
 
+#include <algorithm>
+
 BEGIN_EXTERN_C()
 #include "stubs/php_swoole_http_response_arginfo.h"
 END_EXTERN_C()
@@ -580,11 +582,12 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
 #endif
         if (!(header_flags & HTTP_HEADER_CONTENT_LENGTH)) {
             constexpr size_t prefix_length = sizeof("Content-Length: ") - 1;
-            char result[prefix_length + 3 * sizeof(long) + 2];
-            memcpy(result, "Content-Length: ", prefix_length);
-            int convert_result = swoole_itoa(result + prefix_length, length);
-            memcpy(result + prefix_length + convert_result, "\r\n", 2);
-            http_buffer->append(result, prefix_length + convert_result + 2);
+            char result[prefix_length + MAX_LENGTH_OF_LONG + 2];
+            char *end = result + sizeof(result) - 2;
+            char *start = zend_print_ulong_to_buf(end, length) - prefix_length;
+            memcpy(start, "Content-Length: ", prefix_length);
+            memcpy(end, SW_CRLF, 2);
+            http_buffer->append(start, end + 2 - start);
         }
     }
 
@@ -674,6 +677,27 @@ void php_brotli_free(void *opaque, void *address) {
 #endif
 
 #ifdef SW_HAVE_COMPRESSION
+int HttpContext::get_compression_level() const {
+    // Keep the 6.3 codec limits without changing the level shared by successive negotiations.
+    switch (compression_method) {
+#ifdef SW_HAVE_BROTLI
+    case HTTP_COMPRESS_BR:
+        return std::min(compression_level, BROTLI_MAX_QUALITY);
+#endif
+#ifdef SW_HAVE_ZLIB
+    case HTTP_COMPRESS_GZIP:
+    case HTTP_COMPRESS_DEFLATE:
+        return compression_level == Z_NO_COMPRESSION ? Z_BEST_SPEED : std::min(compression_level, Z_BEST_COMPRESSION);
+#endif
+#ifdef SW_HAVE_ZSTD
+    case HTTP_COMPRESS_ZSTD:
+        return std::min(compression_level, ZSTD_maxCLevel());
+#endif
+    default:
+        return compression_level;
+    }
+}
+
 bool HttpContext::compress(const char *data, size_t length) {
 #ifdef SW_HAVE_ZLIB
     int encoding;
@@ -682,6 +706,9 @@ bool HttpContext::compress(const char *data, size_t length) {
     if (!accept_compression || length < compression_min_length) {
         return false;
     }
+
+    // Keep the configured level intact across repeated encoding negotiation.
+    const int level = get_compression_level();
 
     if (false) {
         return false;
@@ -696,12 +723,6 @@ bool HttpContext::compress(const char *data, size_t length) {
 #endif
 #ifdef SW_HAVE_BROTLI
     else if (compression_method == HTTP_COMPRESS_BR) {
-        if (compression_level < BROTLI_MIN_QUALITY) {
-            compression_level = BROTLI_MIN_QUALITY;
-        } else if (compression_level > BROTLI_MAX_QUALITY) {
-            compression_level = BROTLI_MAX_QUALITY;
-        }
-
         size_t memory_size = BrotliEncoderMaxCompressedSize(length);
         zlib_buffer = std::make_shared<String>(memory_size);
 
@@ -710,7 +731,7 @@ bool HttpContext::compress(const char *data, size_t length) {
         size_t encoded_size = zlib_buffer->size;
         auto *encoded_buffer = reinterpret_cast<uint8_t *>(zlib_buffer->str);
 
-        if (BROTLI_TRUE != BrotliEncoderCompress(compression_level,
+        if (BROTLI_TRUE != BrotliEncoderCompress(level,
                                                  BROTLI_DEFAULT_WINDOW,
                                                  BROTLI_DEFAULT_MODE,
                                                  input_size,
@@ -728,17 +749,10 @@ bool HttpContext::compress(const char *data, size_t length) {
 #endif
 #ifdef SW_HAVE_ZSTD
     else if (compression_method == HTTP_COMPRESS_ZSTD) {
-        int zstd_compress_level = compression_level;
-        int zstd_max_level = ZSTD_maxCLevel();
-        int zstd_min_level = ZSTD_minCLevel();
-        zstd_compress_level = (zstd_compress_level > zstd_max_level)
-                                  ? zstd_max_level
-                                  : (zstd_compress_level < zstd_min_level ? zstd_min_level : zstd_compress_level);
-
         size_t compress_size = ZSTD_compressBound(length);
         zlib_buffer = std::make_shared<String>(compress_size);
         size_t zstd_compress_result =
-            ZSTD_compress((void *) zlib_buffer->str, compress_size, (void *) data, length, zstd_compress_level);
+            ZSTD_compress((void *) zlib_buffer->str, compress_size, (void *) data, length, level);
 
         if (ZSTD_isError(zstd_compress_result)) {
             swoole_warning("ZSTD_compress() failed, Error: [%s]", ZSTD_getErrorName(zstd_compress_result));
@@ -755,14 +769,6 @@ bool HttpContext::compress(const char *data, size_t length) {
         return false;
     }
 #ifdef SW_HAVE_ZLIB
-    if (compression_level < Z_NO_COMPRESSION) {
-        compression_level = Z_DEFAULT_COMPRESSION;
-    } else if (compression_level == Z_NO_COMPRESSION) {
-        compression_level = Z_BEST_SPEED;
-    } else if (compression_level > Z_BEST_COMPRESSION) {
-        compression_level = Z_BEST_COMPRESSION;
-    }
-
     size_t memory_size = ((size_t) ((double) length * (double) 1.015)) + 10 + 8 + 4 + 1;
     zlib_buffer = std::make_shared<String>(memory_size);
 
@@ -771,8 +777,7 @@ bool HttpContext::compress(const char *data, size_t length) {
     zstream.zalloc = php_zlib_alloc;
     zstream.zfree = php_zlib_free;
 
-    int status =
-        deflateInit2(&zstream, compression_level, Z_DEFLATED, encoding, SW_ZLIB_DEF_MEM_LEVEL, Z_DEFAULT_STRATEGY);
+    int status = deflateInit2(&zstream, level, Z_DEFLATED, encoding, SW_ZLIB_DEF_MEM_LEVEL, Z_DEFAULT_STRATEGY);
     if (status != Z_OK) {
         swoole_warning("deflateInit2() failed, Error: [%d]", status);
         return false;
@@ -819,17 +824,17 @@ static PHP_METHOD(swoole_http_response, isWritable) {
 }
 
 static PHP_METHOD(swoole_http_response, end) {
-    HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        RETURN_FALSE;
-    }
-
     zend_string *sdata = nullptr;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_STR_OR_NULL(sdata)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        RETURN_FALSE;
+    }
 
     if (ctx->onAfterResponse) {
         ctx->onAfterResponse(ctx);
@@ -842,7 +847,7 @@ static PHP_METHOD(swoole_http_response, end) {
     ctx->end(sdata, return_value);
 }
 
-bool HttpContext::send_file(zend_string *file, off_t offset, size_t length, bool delete_file) {
+bool HttpContext::send_file(zend_string *file, int64_t offset, size_t length, bool delete_file) {
     ON_SCOPE_EXIT {
         if (delete_file) {
             swoole_coroutine_unlink(file->val);
@@ -1120,15 +1125,20 @@ bool HttpContext::set_header(const char *k, size_t klen, const std::string &v, b
     return set_header(k, klen, ztmp.ptr(), format);
 }
 
+// The header array is written in place, so it must stay uniquely referenced. A replaced value may run a user
+// destructor, which is deferred until the update is complete by holding an extra reference to it.
+static zend::Variable http_response_hold_header(zval *zheader, const char *key, size_t len) {
+    zval *old = zend_symtable_str_find(Z_ARRVAL_P(zheader), key, len);
+    return old ? zend::Variable(old) : zend::Variable();
+}
+
 bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool format) {
     if (UNEXPECTED(klen > SW_HTTP_HEADER_KEY_SIZE - 1)) {
         php_swoole_error(E_WARNING, "header key is too long");
         return false;
     }
 
-    // Replacing a user-assigned value can run its destructor inside array_set().
-    zend::Variable owned_header(zend::object_array(&response.zobject, response_properties.header));
-    zval *zheader = owned_header.ptr();
+    zval *zheader = zend::object_array(&response.zobject, response_properties.header);
     if (format) {
         memcpy(sw_tg_buffer()->str, k, klen);
         sw_tg_buffer()->str[klen] = '\0';
@@ -1139,6 +1149,7 @@ bool HttpContext::set_header(const char *k, size_t klen, zval *zvalue, bool form
         }
         k = sw_tg_buffer()->str;
     }
+    auto replaced = http_response_hold_header(zheader, k, klen);
     zend::array_set(zheader, k, klen, zvalue);
     return true;
 }
@@ -1148,8 +1159,10 @@ bool HttpContext::set_header(zend_string *key, zval *value) {
         php_swoole_error(E_WARNING, "header key is too long");
         return false;
     }
-    zend::Variable owned_header(zend::object_array(&response.zobject, response_properties.header));
-    zend::array_set(owned_header.ptr(), key, value);
+    zval *zheader = zend::object_array(&response.zobject, response_properties.header);
+    zval *old = zend_hash_find(Z_ARRVAL_P(zheader), key);
+    zend::Variable replaced = old ? zend::Variable(old) : zend::Variable();
+    zend::array_set(zheader, key, value);
     return true;
 }
 
@@ -1202,16 +1215,6 @@ static PHP_METHOD(swoole_http_response, sendHttp2File) {
 }
 
 static PHP_METHOD(swoole_http_response, sendfile) {
-    HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        RETURN_FALSE;
-    }
-
-    if (ctx->send_chunked) {
-        php_swoole_fatal_error(E_WARNING, "can't use sendfile when HTTP chunk is enabled");
-        RETURN_FALSE;
-    }
-
     zend_string *file = nullptr;
     zend_object *descriptor = nullptr;
     zend_long offset = 0;
@@ -1225,6 +1228,16 @@ static PHP_METHOD(swoole_http_response, sendfile) {
     Z_PARAM_LONG(length)
     Z_PARAM_BOOL(delete_file)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        RETURN_FALSE;
+    }
+
+    if (ctx->send_chunked) {
+        php_swoole_fatal_error(E_WARNING, "can't use sendfile when HTTP chunk is enabled");
+        RETURN_FALSE;
+    }
 
     if (descriptor) {
         if (ZEND_NUM_ARGS() > 1) {
@@ -1252,8 +1265,8 @@ static PHP_METHOD(swoole_http_response, sendfile) {
         RETURN_FALSE;
     }
 
-    struct stat file_stat;
-    if (stat(file->val, &file_stat) < 0) {
+    swoole::FileStatus file_stat;
+    if (sw_stat(file->val, &file_stat) < 0) {
         php_swoole_sys_error(E_WARNING, "stat(%s) failed", file->val);
         RETURN_FALSE;
     }
@@ -1394,16 +1407,6 @@ static PHP_METHOD(swoole_http_response, status) {
 }
 
 static PHP_METHOD(swoole_http_response, disconnect) {
-    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        swoole_set_last_error(SW_ERROR_SESSION_CLOSED);
-        RETURN_FALSE;
-    }
-    if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
-        php_swoole_fatal_error(E_WARNING, "fd[%ld] is not a websocket conncetion", ctx->fd);
-        RETURN_FALSE;
-    }
-
     zend_long code = WebSocket::CLOSE_NORMAL;
     zend_string *reason = zend_empty_string;
     zend_long flags = WebSocket::FLAG_FIN;
@@ -1413,6 +1416,16 @@ static PHP_METHOD(swoole_http_response, disconnect) {
     Z_PARAM_LONG(code)
     Z_PARAM_STR(reason)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        swoole_set_last_error(SW_ERROR_SESSION_CLOSED);
+        RETURN_FALSE;
+    }
+    if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
+        php_swoole_fatal_error(E_WARNING, "fd[%" PRId64 "] is not a websocket conncetion", ctx->fd);
+        RETURN_FALSE;
+    }
 
     String *http_buffer = ctx->get_write_buffer();
 
@@ -1470,11 +1483,12 @@ static PHP_METHOD(swoole_http_response, trailer) {
         php_swoole_error(E_WARNING, "trailer key is too long");
         RETURN_FALSE;
     }
-    zend::Variable owned_trailer(zend::object_array(&ctx->response.zobject, response_properties.trailer));
-    zval *ztrailer = owned_trailer.ptr();
+    zval *ztrailer = zend::object_array(&ctx->response.zobject, response_properties.trailer);
     memcpy(key_buf, k, klen);
     key_buf[klen] = '\0';
     swoole_strtolower(key_buf, klen);
+    // keep the replaced value alive until the update completes
+    zend::Variable old_value(http_response_hold_header(ztrailer, key_buf, klen));
     if (UNEXPECTED(!v)) {
         zend::array_set(ztrailer, key_buf, klen, nullptr);
     } else {
@@ -1485,17 +1499,17 @@ static PHP_METHOD(swoole_http_response, trailer) {
 }
 
 static PHP_METHOD(swoole_http_response, ping) {
-    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        RETURN_FALSE;
-    }
-
     zend_string *zdata = zend_empty_string;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_STR(zdata)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        RETURN_FALSE;
+    }
 
     if (ctx->http2) {
         RETURN_BOOL(swoole_http2_server_ping(ctx));
@@ -1515,15 +1529,6 @@ static PHP_METHOD(swoole_http_response, ping) {
 }
 
 static PHP_METHOD(swoole_http_response, goaway) {
-    HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        RETURN_FALSE;
-    }
-    if (UNEXPECTED(!ctx->http2)) {
-        php_swoole_fatal_error(E_WARNING, "fd[%ld] is not a HTTP2 conncetion", ctx->fd);
-        RETURN_FALSE;
-    }
-
     zend_long error_code = SW_HTTP2_ERROR_NO_ERROR;
     zend_string *debug_data = nullptr;
 
@@ -1532,6 +1537,15 @@ static PHP_METHOD(swoole_http_response, goaway) {
     Z_PARAM_LONG(error_code)
     Z_PARAM_STR_OR_NULL(debug_data)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        RETURN_FALSE;
+    }
+    if (UNEXPECTED(!ctx->http2)) {
+        php_swoole_fatal_error(E_WARNING, "fd[%" PRId64 "] is not a HTTP2 conncetion", ctx->fd);
+        RETURN_FALSE;
+    }
 
     RETURN_BOOL(swoole_http2_server_goaway(ctx, error_code, debug_data));
 }
@@ -1549,16 +1563,6 @@ static PHP_METHOD(swoole_http_response, upgrade) {
 }
 
 static PHP_METHOD(swoole_http_response, push) {
-    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        swoole_set_last_error(SW_ERROR_SESSION_CLOSED);
-        RETURN_FALSE;
-    }
-    if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
-        php_swoole_fatal_error(E_WARNING, "fd[%ld] is not a websocket conncetion", ctx->fd);
-        RETURN_FALSE;
-    }
-
     zval *zdata;
     zend_long opcode = WebSocket::OPCODE_TEXT;
     zval *zflags = nullptr;
@@ -1570,6 +1574,16 @@ static PHP_METHOD(swoole_http_response, push) {
     Z_PARAM_LONG(opcode)
     Z_PARAM_ZVAL_EX(zflags, 1, 0)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        swoole_set_last_error(SW_ERROR_SESSION_CLOSED);
+        RETURN_FALSE;
+    }
+    if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
+        php_swoole_fatal_error(E_WARNING, "fd[%" PRId64 "] is not a websocket conncetion", ctx->fd);
+        RETURN_FALSE;
+    }
 
     if (zflags != nullptr) {
         flags = zval_get_long(zflags);
@@ -1795,22 +1809,22 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
 }
 
 static PHP_METHOD(swoole_http_response, recv) {
-    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx)) {
-        swoole_set_last_error(SW_ERROR_SESSION_CLOSED);
-        RETURN_FALSE;
-    }
-    if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
-        php_swoole_fatal_error(E_WARNING, "fd[%ld] is not a websocket conncetion", ctx->fd);
-        RETURN_FALSE;
-    }
-
     double timeout = 0;
 
     ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = php_swoole_http_response_get_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx)) {
+        swoole_set_last_error(SW_ERROR_SESSION_CLOSED);
+        RETURN_FALSE;
+    }
+    if (UNEXPECTED(!ctx->is_co_socket() || !ctx->upgrade)) {
+        php_swoole_fatal_error(E_WARNING, "fd[%" PRId64 "] is not a websocket conncetion", ctx->fd);
+        RETURN_FALSE;
+    }
 
     WebSocket::recv_frame(ctx->websocket_settings,
                           ctx->websocket_compression,
@@ -1861,7 +1875,8 @@ static PHP_METHOD(swoole_http_response, create) {
         if (instanceof_function(Z_OBJCE_P(zobject), swoole_server_ce)) {
             serv = php_swoole_server_get_and_check_server(zobject);
             if (serv->get_connection_verify(fd) == nullptr) {
-                php_swoole_fatal_error(E_WARNING, "parameter $2 (%ld) must be valid connection session_id", (long) fd);
+                php_swoole_fatal_error(
+                    E_WARNING, "parameter $2 (" ZEND_LONG_FMT ") must be valid connection session_id", fd);
                 RETURN_FALSE;
             }
         } else
