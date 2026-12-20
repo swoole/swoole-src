@@ -177,6 +177,7 @@ class Client {
   public:
     /* request info */
     std::string host;
+    std::string authority;
     uint16_t port;
     uint8_t ssl;
     double connect_timeout = 0;
@@ -539,6 +540,14 @@ static sw_inline bool is_retryable_status(unsigned status) {
     return status == SW_HTTP_BAD_GATEWAY || status == SW_HTTP_SERVICE_UNAVAILABLE;
 }
 
+static bool authority_has_port(const char *host, size_t len) {
+    if (len > 0 && host[0] == '[') {
+        const auto *closing = static_cast<const char *>(memchr(host, ']', len));
+        return closing != nullptr && static_cast<size_t>(closing - host) + 1 < len && closing[1] == ':';
+    }
+    return memchr(host, ':', len) != nullptr;
+}
+
 static int http_parser_on_header_field(llhttp_t *parser, const char *at, size_t length) {
     auto *http = static_cast<Client *>(parser->data);
     http->tmp_header_field_name = at;
@@ -765,6 +774,7 @@ Client::Client(const zval *zobject, SocketType socket_type, std::string &&host, 
     }
     this->port = port;
     this->ssl = ssl;
+    authority = format_http_authority(this->host, this->port, ssl);
     _zobject = *zobject;
     ZVAL_NULL(&zsocket);
 }
@@ -1481,43 +1491,30 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
 
     // ============ path & proxy ============
     // The proxy URI and the Host header must use the same validated value.
-    const char *request_host = str_host.get() ? str_host.val() : host.c_str();
-    const size_t request_host_len = str_host.get() ? str_host.len() : host.length();
+    const char *request_host = str_host.get() ? str_host.val() : authority.c_str();
+    const size_t request_host_len = str_host.get() ? str_host.len() : authority.length();
     if (!field_is_safe("request path", path.c_str(), path.length()) ||
         !field_is_safe("Host header", request_host, request_host_len)) {
         return false;
     }
     bool require_proxy_authentication = false;
     if (socket->http_proxy && !socket->ssl_is_enable()) {
-        const static char *pre = "http://";
-        size_t proxy_uri_len = path.length() + request_host_len + strlen(pre) + 10;
-        char *proxy_uri = (char *) emalloc(proxy_uri_len);
-        if (nullptr == memchr(request_host, ':', request_host_len)) {
-            proxy_uri_len = sw_snprintf(proxy_uri, proxy_uri_len, "%s%s:%u%s", pre, request_host, port, path.c_str());
-        } else {
-            proxy_uri_len = sw_snprintf(proxy_uri, proxy_uri_len, "%s%s%s", pre, request_host, path.c_str());
+        buffer->append({"http://", {request_host, request_host_len}});
+        // An explicit Host overrides the name but may omit the proxy destination port.
+        if (str_host.get() && port != 80 && !authority_has_port(request_host, request_host_len)) {
+            buffer->append(':');
+            buffer->append(port);
         }
-        buffer->append({{proxy_uri, proxy_uri_len}, " HTTP/1.1\r\n"});
-        if (!socket->http_proxy->password.empty()) {
-            require_proxy_authentication = true;
-        }
-        efree(proxy_uri);
-    } else {
-        buffer->append({path, " HTTP/1.1\r\n"});
+        require_proxy_authentication = !socket->http_proxy->password.empty();
     }
+    buffer->append({path, " HTTP/1.1\r\n"});
 
     // ============ headers ============
     char *key;
     uint32_t keylen;
     int keytype;
 
-    // Keep Host first. Only the implicit Host needs a non-default port appended.
-    if (!str_host.get() && port != (ssl ? 443 : 80)) {
-        const auto host_with_port = std_string::format("%s:%u", request_host, port);
-        add_headers(buffer, ZEND_STRL("Host"), host_with_port.c_str(), host_with_port.length());
-    } else {
-        add_headers(buffer, ZEND_STRL("Host"), request_host, request_host_len);
-    }
+    add_headers(buffer, ZEND_STRL("Host"), request_host, request_host_len);
 
     if (ZVAL_IS_ARRAY(zheaders)) {
         SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zheaders), key, keylen, keytype, zvalue) {
