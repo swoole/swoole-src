@@ -1836,13 +1836,18 @@ static PHP_METHOD(swoole_socket_coro, close) {
     if (UNEXPECTED(!sock->socket)) {
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "must call constructor first");
     }
-    bool closed = sock->socket->close();
-    if (closed && sock->socket->protocol.private_data_1) {
+    if (!sock->socket->close()) {
+        socket_coro_sync_properties(ZEND_THIS, sock);
+        RETURN_FALSE;
+    }
+    if (sock->socket->protocol.private_data_1) {
         sw_callable_free(sock->socket->protocol.private_data_1);
         sock->socket->protocol.private_data_1 = nullptr;
     }
-    socket_coro_sync_properties(ZEND_THIS, sock);
-    RETURN_BOOL(closed);
+    // Keep the PHP properties clean on success without resetting the last I/O error.
+    zend::object_update(ZEND_THIS, known_strings.ErrCode, 0);
+    zend::object_update(ZEND_THIS, known_strings.ErrMsg, "");
+    RETURN_TRUE;
 }
 
 static PHP_METHOD(swoole_socket_coro, getsockname) {
