@@ -1267,13 +1267,40 @@ static bool socket_ssl_check_fingerprint(SocketImpl *sock, php_stream_context *c
     return true;
 }
 
+static bool socket_ssl_set_peer_name(php_stream *stream, SocketImpl *sock) {
+#ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
+    auto *ssl = sock->get_ssl_context();
+    if (!sock->get_socket()->is_tcp() || !ssl->tls_host_name.empty()) {
+        return true;
+    }
+
+    // A plain TCP connection had no TLS context at connect time. PHP keeps the original, unresolved address.
+    const char *address = stream->orig_path;
+    if (address) {
+        if (const char *scheme = strstr(address, "://")) {
+            address = scheme + 3;
+        }
+        int port = 0;
+        zend::MemoryPtr<char> host(parse_ip_address_ex(address, strlen(address), &port, 0, nullptr));
+        if (host) {
+            ssl->tls_host_name = host.get();
+        }
+    }
+    if (ssl->verify_host == 1 && ssl->tls_host_name.empty()) {
+        sock->set_err(SW_ERROR_SSL_VERIFY_FAILED);
+        return false;
+    }
+#endif
+    return true;
+}
+
 static int socket_enable_crypto(php_stream *stream,
                                 SocketImpl *sock,
                                 php_stream_xport_crypto_param *cparam STREAMS_DC) {
     php_stream_context *context = PHP_STREAM_CONTEXT(stream);
     if (cparam->inputs.activate && !sock->ssl_is_available()) {
         sock->enable_ssl_encrypt();
-        if (!socket_ssl_set_options(sock, context, true)) {
+        if (!socket_ssl_set_options(sock, context, true) || !socket_ssl_set_peer_name(stream, sock)) {
             return -1;
         }
         if (!sock->ssl_handshake()) {
