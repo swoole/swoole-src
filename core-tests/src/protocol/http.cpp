@@ -148,6 +148,14 @@ TEST(http_proxy, pack_rejects_header_injection) {
     }
 }
 
+TEST(http_proxy, format_http_authority) {
+    EXPECT_EQ(swoole::format_http_authority("2001:db8::1", 443, true), "[2001:db8::1]");
+    EXPECT_EQ(swoole::format_http_authority("::ffff:192.0.2.1", 8443, true), "[::ffff:192.0.2.1]:8443");
+    EXPECT_EQ(swoole::format_http_authority("[::1]", 80, false), "[::1]");
+    EXPECT_EQ(swoole::format_http_authority("example.test", 443, false), "example.test:443");
+    EXPECT_EQ(swoole::format_http_authority("127.0.0.1", 80, true), "127.0.0.1:80");
+}
+
 TEST(http_proxy, pack_brackets_ipv6_hosts) {
     std::unique_ptr<HttpProxy> proxy(HttpProxy::create("127.0.0.1", 8080, "", ""));
     swoole::String buffer(SW_BUFFER_SIZE_STD);

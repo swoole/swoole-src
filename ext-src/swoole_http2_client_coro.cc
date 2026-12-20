@@ -234,6 +234,7 @@ class Client {
   public:
     SocketType socket_type;
     std::string host;
+    std::string authority;
     int port;
     bool open_ssl;
     double timeout = NetSocket::default_read_timeout;
@@ -268,6 +269,8 @@ class Client {
             _port = _ssl ? 443 : 80;
         }
         port = _port;
+        // A Unix socket path is not a valid HTTP authority.
+        authority = NetSocket::is_local(socket_type) ? "localhost" : format_http_authority(host, port, open_ssl);
         _zobject = *zobj;
         zobject = &_zobject;
         ZVAL_NULL(&zsocket);
@@ -1950,21 +1953,7 @@ ssize_t Client::build_header(zval *zrequest, SocketImpl *socket, String *&buffer
         ZEND_HASH_FOREACH_END();
     }
     if (!find_host) {
-        if (NetSocket::is_local(socket_type)) {
-            // A Unix socket path is not a valid HTTP authority.
-            headers.add(authority_index, ZEND_STRL(":authority"), ZEND_STRL("localhost"));
-        } else {
-            const bool include_port = port != (open_ssl ? 443 : 80);
-            const bool bracket_host = NetSocket::is_inet6(socket_type) && Address::verify_ip(AF_INET6, host);
-            if (include_port || bracket_host) {
-                auto authority = include_port
-                                     ? std_string::format(bracket_host ? "[%s]:%d" : "%s:%d", host.c_str(), port)
-                                     : "[" + host + "]";
-                headers.add(authority_index, ZEND_STRL(":authority"), authority.c_str(), authority.length());
-            } else {
-                headers.add(authority_index, ZEND_STRL(":authority"), host.c_str(), host.length());
-            }
-        }
+        headers.add(authority_index, ZEND_STRL(":authority"), authority.c_str(), authority.length());
     }
     // http cookies
     if (ZVAL_IS_ARRAY(zcookies)) {

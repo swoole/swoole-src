@@ -50,6 +50,7 @@ Coroutine\run(function () {
                 [null, "[::1]:{$server->port}"],
                 ['[::1]', '[::1]'],
                 ['[::1]:9000', '[::1]:9000'],
+                [null, "[::1]:{$server->port}"],
             ] as [$host, $expected]) {
                 $request = new Request();
                 if ($host !== null) {

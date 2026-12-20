@@ -177,6 +177,7 @@ class Client {
   public:
     /* request info */
     std::string host;
+    std::string authority;
     uint16_t port;
     uint8_t ssl;
     double connect_timeout = 0;
@@ -773,6 +774,7 @@ Client::Client(const zval *zobject, SocketType socket_type, std::string &&host, 
     }
     this->port = port;
     this->ssl = ssl;
+    authority = format_http_authority(this->host, this->port, ssl);
     _zobject = *zobject;
     ZVAL_NULL(&zsocket);
 }
@@ -1488,53 +1490,31 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
     }
 
     // ============ path & proxy ============
-    const bool use_http_proxy = socket->http_proxy && !socket->ssl_is_enable();
-    const char *host_str = str_host.get() ? str_host.val() : host.c_str();
-    const size_t host_len = str_host.get() ? str_host.len() : host.length();
+    // The proxy URI and the Host header must use the same validated value.
+    const char *request_host = str_host.get() ? str_host.val() : authority.c_str();
+    const size_t request_host_len = str_host.get() ? str_host.len() : authority.length();
     if (!field_is_safe("request path", path.c_str(), path.length()) ||
-        !field_is_safe("Host header", host_str, host_len)) {
+        !field_is_safe("Host header", request_host, request_host_len)) {
         return false;
     }
-    const bool bracket_host = !str_host.get() && NetSocket::is_inet6(socket_type) && Address::verify_ip(AF_INET6, host);
-    const bool host_include_port = !str_host.get() && (!ssl ? port != 80 : port != 443);
-    const bool proxy_include_port = use_http_proxy && (!str_host.get() || !authority_has_port(host_str, host_len));
-    char port_buf[16];
-    const size_t port_len =
-        (host_include_port || proxy_include_port) ? sw_snprintf(SW_STRS(port_buf), ":%u", (unsigned) port) : 0;
-
     bool require_proxy_authentication = false;
-    if (use_http_proxy) {
-        buffer->append({"http://",
-                        bracket_host ? "[" : "",
-                        {host_str, host_len},
-                        bracket_host ? "]" : "",
-                        {port_buf, proxy_include_port ? port_len : 0},
-                        path,
-                        " HTTP/1.1\r\n"});
-        if (!socket->http_proxy->password.empty()) {
-            require_proxy_authentication = true;
+    if (socket->http_proxy && !socket->ssl_is_enable()) {
+        buffer->append({"http://", {request_host, request_host_len}});
+        // An explicit Host overrides the name but may omit the proxy destination port.
+        if (str_host.get() && port != 80 && !authority_has_port(request_host, request_host_len)) {
+            buffer->append(':');
+            buffer->append(port);
         }
-    } else {
-        buffer->append({path, " HTTP/1.1\r\n"});
+        require_proxy_authentication = !socket->http_proxy->password.empty();
     }
+    buffer->append({path, " HTTP/1.1\r\n"});
 
     // ============ headers ============
     char *key;
     uint32_t keylen;
     int keytype;
 
-    // As much as possible to ensure that Host is the first header.
-    // See: http://tools.ietf.org/html/rfc7230#section-5.4
-    if (bracket_host || host_include_port) {
-        buffer->append({"Host: ",
-                        bracket_host ? "[" : "",
-                        {host_str, host_len},
-                        bracket_host ? "]" : "",
-                        {port_buf, host_include_port ? port_len : 0},
-                        SW_CRLF});
-    } else {
-        add_headers(buffer, ZEND_STRL("Host"), host_str, host_len);
-    }
+    add_headers(buffer, ZEND_STRL("Host"), request_host, request_host_len);
 
     if (ZVAL_IS_ARRAY(zheaders)) {
         SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zheaders), key, keylen, keytype, zvalue) {

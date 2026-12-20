@@ -54,7 +54,9 @@ Coroutine\run(function () {
 
         foreach ([
             [8123, null, '/proxy', 'http://[::1]:8123/proxy', '[::1]:8123'],
-            [80, null, '/default', 'http://[::1]:80/default', '[::1]'],
+            [80, null, '/default', 'http://[::1]/default', '[::1]'],
+            [80, '[::1]', '/explicit-default', 'http://[::1]/explicit-default', '[::1]'],
+            [80, '[::1]:80', '/explicit-80', 'http://[::1]:80/explicit-80', '[::1]:80'],
             [8123, '[::1]', '/explicit-host', 'http://[::1]:8123/explicit-host', '[::1]'],
             [8123, '[::1]:9000', '/explicit-port', 'http://[::1]:9000/explicit-port', '[::1]:9000'],
         ] as [$targetPort, $header, $path, $expectedTarget, $expectedHost]) {

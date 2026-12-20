@@ -113,6 +113,9 @@ struct multipart_parser;
 
 namespace swoole {
 class Server;
+
+std::string format_http_authority(const std::string &host, int port, bool ssl);
+
 namespace http_server {
 
 bool parse_decimal_u64(const char *p, const char *pe, uint64_t *out);

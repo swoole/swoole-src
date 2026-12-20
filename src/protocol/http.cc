@@ -84,7 +84,7 @@ static bool is_valid_proxy_host(const std::string &host) {
     return true;
 }
 
-static const std::string &format_proxy_host(const std::string &host, std::string &bracketed) {
+static const std::string &format_http_host(const std::string &host, std::string &bracketed) {
     if (host.find(':') != std::string::npos && network::Address::verify_ip(AF_INET6, host)) {
         bracketed.reserve(host.length() + 2);
         bracketed.push_back('[');
@@ -95,15 +95,25 @@ static const std::string &format_proxy_host(const std::string &host, std::string
     return host;
 }
 
+std::string format_http_authority(const std::string &host, int port, bool ssl) {
+    std::string bracketed;
+    const auto &name = format_http_host(host, bracketed);
+    if (port == (ssl ? 443 : 80)) {
+        return name;
+    }
+    return name + ":" + std::to_string(port);
+}
+
 size_t HttpProxy::pack(const String *send_buffer, const std::string &host_name) const {
-    if (!is_valid_proxy_host(target_host) || !is_valid_proxy_host(host_name)) {
+    const bool same_host = target_host == host_name;
+    if (!is_valid_proxy_host(target_host) || (!same_host && !is_valid_proxy_host(host_name))) {
         swoole_set_last_error(SW_ERROR_HTTP_PROXY_HANDSHAKE_FAILED);
         return 0;
     }
     std::string bracketed_target;
     std::string bracketed_host;
-    const std::string &formatted_target = format_proxy_host(target_host, bracketed_target);
-    const std::string &formatted_host = format_proxy_host(host_name, bracketed_host);
+    const std::string &formatted_target = format_http_host(target_host, bracketed_target);
+    const auto &formatted_host = same_host ? formatted_target : format_http_host(host_name, bracketed_host);
     std::string request = std_string::format(SW_HTTP_PROXY_FMT,
                                              (int) formatted_target.length(),
                                              formatted_target.c_str(),
