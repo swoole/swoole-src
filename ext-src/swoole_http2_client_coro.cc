@@ -1090,10 +1090,6 @@ ReturnCode Client::receive_frame(
             return SW_ERROR;
         }
     }
-    // Clear stale socket errors so an immediate recv() failure is not masked as an earlier timeout.
-    if (socket->errCode != 0) {
-        socket->set_err(0);
-    }
     const auto received = socket->recv_packet(timeout);
     if (received <= 0) {
         if (drain_timed_out) {
@@ -1101,8 +1097,10 @@ ReturnCode Client::receive_frame(
             update_error_properties(ETIMEDOUT, "HTTP/2 GOAWAY drain timed out");
             return SW_CLOSE;
         }
-        if (upload != 0 && socket->errCode == 0) {
-            socket->set_err(ECONNRESET);
+        // EOF leaves errCode unchanged. Preserve protocol errors that also return zero.
+        const bool eof = received == 0 && socket->get_socket()->recv_eof;
+        if (eof || (upload != 0 && socket->errCode == 0)) {
+            socket->set_err(upload != 0 ? ECONNRESET : 0);
         }
         io_error();
         const bool keep_draining =

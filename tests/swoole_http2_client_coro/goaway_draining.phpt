@@ -173,7 +173,7 @@ Coroutine\run(function () {
     Assert::same($peer->recv(1, 2), '');
     $peer->close();
 
-    // Short recv() timeouts while draining keep the connection open, including across fragmented frames.
+    // A short recv() or read() timeout must allow a fragmented response to resume while draining.
     $client->set(['read_timeout' => 2.0]);
     [$peer, $allowed] = startDrainingPoll($client, $listener, 'poll drain');
     Assert::true($client->isStreamExist($allowed));
@@ -181,7 +181,7 @@ Coroutine\run(function () {
     $body = 'fragmented draining body';
     $data = http2_test_frame(0, 1, $allowed, $body);
     sendFrames($peer, http2_test_frame(1, 4, $allowed, "\x88") . substr($data, 0, 12));
-    Assert::false($client->recv(0.03));
+    Assert::false($client->read(0.03));
     Assert::true($client->connected);
     Assert::same($client->errCode, SOCKET_ETIMEDOUT);
     sendFrames($peer, substr($data, 12));
