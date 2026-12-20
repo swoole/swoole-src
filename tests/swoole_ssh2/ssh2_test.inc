@@ -51,3 +51,25 @@ function ssh2t_tempnam($escape = false)
     $fn = TEST_SSH2_TEMPDIR . '/php-ssh2-test-' . uniqid();
     return $escape ? escapeshellarg($fn) : $fn;
 }
+
+function ssh2t_disconnect_during_wait($session, $stalled, $release, callable $operation)
+{
+    $pending = true;
+    $disconnected = new Swoole\Coroutine\Channel(1);
+    go(static function () use ($session, $stalled, $release, $disconnected, &$pending): void {
+        $ok = false;
+        if ($stalled->pop(5) === true) {
+            Co::sleep(0.02);
+            $ok = $pending && ssh2_disconnect($session);
+        }
+        $release->push(true);
+        $disconnected->push($ok);
+    });
+
+    $result = $operation();
+    $pending = false;
+    if ($disconnected->pop(10) !== true) {
+        throw new RuntimeException('Expected ssh2_disconnect() to succeed while the operation was pending.');
+    }
+    return $result;
+}

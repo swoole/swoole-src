@@ -778,6 +778,10 @@ PHP_FUNCTION(ssh2_auth_password) {
         int kbd_ok = 0;
         if (strstr(userauthlist, "keyboard-interactive") != NULL) {
             kbd_ok = (libssh2_userauth_keyboard_interactive(session, username->val, &kbd_callback) == 0);
+            if (!php_ssh2_session_is_open(Z_RES_P(zsession))) {
+                php_error_docref(NULL, E_WARNING, "Authentication failed for %s using password", username->val);
+                RETURN_FALSE;
+            }
         }
 
         (*session_data)->kbd_password = NULL;
@@ -797,6 +801,18 @@ PHP_FUNCTION(ssh2_auth_password) {
     RETURN_TRUE;
 }
 /* }}} */
+
+static void php_ssh2_auth_pubkey_error(zend_resource *session_rsrc, const char *username) {
+    char *message = nullptr;
+    if (php_ssh2_session_is_open(session_rsrc)) {
+        libssh2_session_last_error(static_cast<LIBSSH2_SESSION *>(session_rsrc->ptr), &message, nullptr, 0);
+    }
+    if (message) {
+        php_error_docref(NULL, E_WARNING, "Authentication failed for %s using public key: %s", username, message);
+    } else {
+        php_error_docref(NULL, E_WARNING, "Authentication failed for %s using public key", username);
+    }
+}
 
 /* {{{ proto bool ssh2_auth_pubkey_file(resource session, string username, string pubkeyfile, string privkeyfile[,
  * string passphrase]) Authenticate using a public key
@@ -845,10 +861,7 @@ PHP_FUNCTION(ssh2_auth_pubkey_file) {
     /* TODO: Support passphrase callback */
     if (libssh2_userauth_publickey_fromfile_ex(
             session, ZSTR_VAL(username), ZSTR_LEN(username), ZSTR_VAL(pubkey), ZSTR_VAL(privkey), passphrase_ptr)) {
-        char *buf;
-        int len;
-        libssh2_session_last_error(session, &buf, &len, 0);
-        php_error_docref(NULL, E_WARNING, "Authentication failed for %s using public key: %s", ZSTR_VAL(username), buf);
+        php_ssh2_auth_pubkey_error(Z_RES_P(zsession), ZSTR_VAL(username));
         RETURN_FALSE;
     }
 
@@ -881,10 +894,7 @@ PHP_FUNCTION(ssh2_auth_pubkey) {
                                               ZSTR_VAL(privkey),
                                               ZSTR_LEN(privkey),
                                               passphrase_ptr)) {
-        char *buf;
-        int len;
-        libssh2_session_last_error(session, &buf, &len, 0);
-        php_error_docref(NULL, E_WARNING, "Authentication failed for %s using public key: %s", ZSTR_VAL(username), buf);
+        php_ssh2_auth_pubkey_error(Z_RES_P(zsession), ZSTR_VAL(username));
         RETURN_FALSE;
     }
 
@@ -1297,6 +1307,9 @@ PHP_FUNCTION(ssh2_auth_agent) {
 
     /* check what authentication methods are available */
     userauthlist = libssh2_userauth_list(session, username, username_len);
+    if (!php_ssh2_session_is_open(Z_RES_P(zsession))) {
+        RETURN_FALSE;
+    }
 
     if (userauthlist != NULL && strstr(userauthlist, "publickey") == NULL) {
         php_error_docref(NULL, E_WARNING, "\"publickey\" authentication is not supported");
@@ -1312,36 +1325,45 @@ PHP_FUNCTION(ssh2_auth_agent) {
     }
 
     if (libssh2_agent_connect(agent)) {
-        php_error_docref(NULL, E_WARNING, "Failure connecting to ssh-agent");
         libssh2_agent_free(agent);
+        php_error_docref(NULL, E_WARNING, "Failure connecting to ssh-agent");
         RETURN_FALSE;
     }
 
     if (libssh2_agent_list_identities(agent)) {
-        php_error_docref(NULL, E_WARNING, "Failure requesting identities to ssh-agent");
         libssh2_agent_disconnect(agent);
         libssh2_agent_free(agent);
+        php_error_docref(NULL, E_WARNING, "Failure requesting identities to ssh-agent");
         RETURN_FALSE;
     }
+
+    auto session_data = (php_ssh2_session_data **) libssh2_session_abstract(session);
 
     while (1) {
         rc = libssh2_agent_get_identity(agent, &identity, prev_identity);
 
         if (rc == 1) {
-            php_error_docref(NULL, E_WARNING, "Couldn't continue authentication");
             libssh2_agent_disconnect(agent);
             libssh2_agent_free(agent);
+            php_error_docref(NULL, E_WARNING, "Couldn't continue authentication");
             RETURN_FALSE;
         }
 
         if (rc < 0) {
-            php_error_docref(NULL, E_WARNING, "Failure obtaining identity from ssh-agent support");
             libssh2_agent_disconnect(agent);
             libssh2_agent_free(agent);
+            php_error_docref(NULL, E_WARNING, "Failure obtaining identity from ssh-agent support");
             RETURN_FALSE;
         }
 
-        if (!libssh2_agent_userauth(agent, username, identity)) {
+        (*session_data)->agent = agent;
+        rc = libssh2_agent_userauth(agent, username, identity);
+        if (!php_ssh2_session_is_open(Z_RES_P(zsession))) {
+            RETURN_FALSE;
+        }
+        (*session_data)->agent = NULL;
+
+        if (!rc) {
             libssh2_agent_disconnect(agent);
             libssh2_agent_free(agent);
             RETURN_TRUE;
@@ -1378,6 +1400,12 @@ static void php_ssh2_session_dtor(zend_resource *rsrc) {
 
     // Blocking mode retries libssh2's EAGAIN internally. The timeout makes that retry finite, and a
     // successful free invalidates the session, so its state is deliberately not restored.
+#ifdef PHP_SSH2_AGENT_AUTH
+    if (session_data->agent) {
+        libssh2_agent_free(session_data->agent);
+        session_data->agent = NULL;
+    }
+#endif
     libssh2_session_set_timeout(session, PHP_SSH2_SESSION_FREE_TIMEOUT_MS);
     libssh2_session_set_blocking(session, 1);
     int rc = libssh2_session_free(session);
