@@ -342,8 +342,11 @@ int Socket::connect_sync(const Address &sa) {
  */
 void Socket::clean() const {
     char buf[2048];
-    while (::recv(fd, buf, sizeof(buf), MSG_DONTWAIT) > 0) {
-    };
+    ssize_t n;
+    do {
+        n = ::recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+    } while (n > 0);
+    track_recv_result(n, sizeof(buf));
 }
 
 /**
@@ -477,7 +480,7 @@ ssize_t Socket::recvfrom(char *buf, size_t len, int flags, sockaddr *addr, sockl
         }
         break;
     }
-    return n;
+    return track_recv_result(n, len, flags);
 }
 
 ssize_t Socket::recvfrom_sync(char *buf, size_t len, int flags, Address *sa) {
@@ -1126,7 +1129,7 @@ ssize_t Socket::recv(void *_buf, size_t _n, int _flags) {
                 }
             }
         } else {
-            total_bytes = ::recv(fd, static_cast<char *>(_buf), _n, _flags);
+            total_bytes = track_recv_result(::recv(fd, static_cast<char *>(_buf), _n, _flags), _n, _flags);
         }
     } while (total_bytes < 0 && (sw_errno() == EINTR && !dont_restart));
 
@@ -1135,10 +1138,6 @@ ssize_t Socket::recv(void *_buf, size_t _n, int _flags) {
         if (recv_timer) {
             last_received_time = time<std::chrono::milliseconds>(true);
         }
-    }
-
-    if (is_stream() && _n > 0 && total_bytes == 0) {
-        recv_eof = 1;
     }
 
     // The POLLHUP event is triggered, but Socket::recv returns EAGAIN
@@ -1219,6 +1218,7 @@ ssize_t Socket::readv(IOVector *io_vector) {
             retval = ssl_readv(io_vector);
         } else {
             retval = ::sw_readv(fd, io_vector->get_iterator(), io_vector->get_remain_count());
+            track_recv_result(retval, io_vector->get_iterator(), io_vector->get_remain_count());
             io_vector->update_iterator(retval);
         }
     } while (retval < 0 && sw_errno() == EINTR);
@@ -1254,7 +1254,7 @@ ssize_t Socket::peek(void *_buf, size_t _n, int _flags) const {
 
     swoole_trace_log(SW_TRACE_SOCKET, "peek %ld/%ld bytes, errno=%d", retval, _n, sw_errno());
 
-    return retval;
+    return track_recv_result(retval, _n, _flags);
 }
 
 int Socket::catch_error(const int err) {
@@ -1774,18 +1774,16 @@ bool Socket::ssl_shutdown() {
     if (SSL_in_init(ssl)) {
         return false;
     }
-    /**
-     * If the peer close first, local should be set to quiet mode and do not send any data,
-     * otherwise the peer will send RST segment.
-     */
-    if (ssl_quiet_shutdown) {
+    // After EOF the peer may already be gone, so avoid writing close_notify.
+    const int mode = SSL_get_shutdown(ssl);
+    const bool quiet = ssl_quiet_shutdown || recv_eof || (mode & SSL_RECEIVED_SHUTDOWN);
+    if (quiet) {
         SSL_set_quiet_shutdown(ssl, 1);
     }
 
     // Without SSL_SENT_SHUTDOWN, SSL_shutdown() sends close_notify so that the peer can tell a complete close from a
     // truncated stream. SSL_RECEIVED_SHUTDOWN keeps it from waiting for the peer's reply.
-    int mode = SSL_get_shutdown(ssl);
-    SSL_set_shutdown(ssl, mode | SSL_RECEIVED_SHUTDOWN | (ssl_quiet_shutdown ? SSL_SENT_SHUTDOWN : 0));
+    SSL_set_shutdown(ssl, mode | SSL_RECEIVED_SHUTDOWN | (quiet ? SSL_SENT_SHUTDOWN : 0));
 
     int n = SSL_shutdown(ssl);
     ssl_closed_ = 1;
@@ -1855,14 +1853,14 @@ ssize_t Socket::ssl_recv(void *_buf, size_t _n) {
 
     const int n = SSL_read(ssl, _buf, _n);
     if (n >= 0) {
-        return n;
+        return track_recv_result(n, _n);
     }
     const int error = SSL_get_error(ssl, n);
     if (ssl_handle_io_error(this, error)) {
         return SW_ERR;
     }
     if (error == SSL_ERROR_SYSCALL) {
-        return sw_errno() == 0 ? 0 : SW_ERR;
+        return sw_errno() == 0 ? track_recv_result(0, _n) : SW_ERR;
     }
     return n;
 }

@@ -125,11 +125,12 @@ ssize_t IocpSocket::iocp_recv(void *_buf, size_t _n) {
         // The completion carries this read's error, even after a concurrent write updates errCode.
         set_err(errno);
     }
-    return retval;
+    return socket->track_recv_result(retval, _n);
 }
 
 ssize_t IocpSocket::iocp_readv(const struct iovec *iovec, int count) {
-    return Iocp::readv(socket->get_fd(), iovec, count, socket->read_timeout);
+    const ssize_t n = Iocp::readv(socket->get_fd(), iovec, count, socket->read_timeout);
+    return socket->track_recv_result(n, iovec, count);
 }
 
 ssize_t IocpSocket::iocp_writev(const struct iovec *iovec, int count) {
@@ -145,7 +146,8 @@ ssize_t IocpSocket::read(void *_buf, size_t _n) {
         return -1;
     }
     IoBinding binding(this, SW_EVENT_READ);
-    return check_completion_result(Iocp::read(socket->get_fd(), _buf, _n, socket->read_timeout));
+    const ssize_t n = Iocp::read(socket->get_fd(), _buf, _n, socket->read_timeout);
+    return check_completion_result(socket->track_recv_result(n, _n));
 }
 
 ssize_t IocpSocket::write(const void *_buf, size_t _n) {
@@ -161,7 +163,8 @@ ssize_t IocpSocket::recvmsg(msghdr *msg, int flags) {
         return -1;
     }
     IoBinding binding(this, SW_EVENT_READ);
-    return check_completion_result(Iocp::recvmsg(socket->get_fd(), msg, flags, socket->read_timeout));
+    const ssize_t n = Iocp::recvmsg(socket->get_fd(), msg, flags, socket->read_timeout);
+    return check_completion_result(socket->track_recvmsg_result(n, msg, flags));
 }
 
 ssize_t IocpSocket::sendmsg(const msghdr *msg, int flags) {
@@ -177,7 +180,8 @@ ssize_t IocpSocket::recvfrom(void *_buf, size_t _n, sockaddr *_addr, socklen_t *
         return -1;
     }
     IoBinding binding(this, SW_EVENT_READ);
-    return check_completion_result(Iocp::recvfrom(socket->get_fd(), _buf, _n, _addr, _socklen, socket->read_timeout));
+    const ssize_t n = Iocp::recvfrom(socket->get_fd(), _buf, _n, _addr, _socklen, socket->read_timeout);
+    return check_completion_result(socket->track_recv_result(n, _n));
 }
 
 ssize_t IocpSocket::sendto(const std::string &host, int port, const void *_buf, size_t _n) {
@@ -246,7 +250,8 @@ ssize_t IocpSocket::recv_all(void *_buf, size_t _n) {
                 return -1;
             }
             IoBinding binding(this, SW_EVENT_READ);
-            return check_completion_result(Iocp::recv(socket->get_fd(), buf, length, 0, remaining));
+            const ssize_t n = Iocp::recv(socket->get_fd(), buf, length, 0, remaining);
+            return check_completion_result(socket->track_recv_result(n, length));
         });
 }
 
@@ -467,7 +472,7 @@ bool IocpSocket::ssl_bio_prepare() {
     return true;
 }
 
-bool IocpSocket::ssl_bio_perform(int rc, const char *fn) {
+bool IocpSocket::ssl_bio_perform(int rc, const char *fn, size_t read_length) {
     // Capture the error before draining the BIO, which can yield to another TLS operation.
     const int error = SSL_get_error(socket->ssl, rc);
     const int system_error = error == SSL_ERROR_SYSCALL ? sw_errno() : 0;
@@ -485,6 +490,7 @@ bool IocpSocket::ssl_bio_perform(int rc, const char *fn) {
         check_completion_result(-1);
         return false;
     } else if (error == SSL_ERROR_ZERO_RETURN) {
+        socket->track_recv_result(0, read_length);
         swoole_debug("%s(fd=%d) return zero value", fn, socket->get_fd());
         set_err(SW_ERROR_SSL_RESET);
         return false;
@@ -583,7 +589,7 @@ ssize_t IocpSocket::ssl_recv(void *_buf, size_t _n) {
         if (n > 0) {
             return ssl_bio_prepare() ? n : -1;
         }
-        if (!ssl_bio_perform(n, "ssl_recv")) {
+        if (!ssl_bio_perform(n, "ssl_recv", _n)) {
             return -1;
         }
     }

@@ -1218,7 +1218,7 @@ ssize_t Socket::recvmsg(struct msghdr *msg, int flags) {
     do {
         retval = ::recvmsg(sock_fd, msg, flags);
     } while (retval < 0 && retry_io(SW_EVENT_READ, timer));
-    return retval;
+    return socket->track_recvmsg_result(retval, msg, flags);
 #endif
 }
 
@@ -1590,7 +1590,7 @@ ssize_t Socket::recvfrom(void *_buf, size_t _n, sockaddr *_addr, socklen_t *_soc
         retval = ::recvfrom(sock_fd, static_cast<char *>(_buf), _n, 0, _addr, _socklen);
         swoole_trace_log(SW_TRACE_SOCKET, "recvfrom %ld/%ld bytes, errno=%d", retval, _n, errno);
     } while (retval < 0 && (sw_errno() == EINTR || retry_io(SW_EVENT_READ, timer)));
-    return retval;
+    return socket->track_recv_result(retval, _n);
 }
 
 ssize_t Socket::recv_packet_with_length_protocol() {
