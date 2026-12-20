@@ -17,7 +17,7 @@ rejectTypes(new Http\Cookie(), [
 ]);
 rejectTypes(new Http\Request(), ['parse']);
 $response = new Http\Response();
-rejectTypes($response, ['end', 'sendfile', 'disconnect', 'ping', 'goaway', 'recv']);
+rejectTypes($response, ['end', 'sendfile', 'disconnect', 'ping', 'goaway', 'reset', 'recv']);
 rejectTypes($response, ['push'], ['data', []]);
 
 $server = new Swoole\Coroutine\Http\Server('127.0.0.1', 0);
