@@ -75,20 +75,15 @@ char *MessageBus::move_packet() {
 }
 
 String *MessageBus::get_packet_buffer() {
-    String *packet_buffer = nullptr;
-
-    auto iter = packet_pool_.find(buffer_->info.msg_id);
+    const auto &info = buffer_->info;
+    auto iter = packet_pool_.find(info.msg_id);
     if (iter == packet_pool_.end()) {
         if (!buffer_->is_begin()) {
             return nullptr;
         }
-        packet_buffer = make_string(buffer_->info.len, allocator_);
-        packet_pool_.emplace(buffer_->info.msg_id, std::shared_ptr<String>(packet_buffer));
-    } else {
-        packet_buffer = iter->second.get();
+        iter = packet_pool_.emplace(info.msg_id, std::make_unique<String>(info.len, allocator_)).first;
     }
-
-    return packet_buffer;
+    return iter->second.get();
 }
 
 ssize_t MessageBus::read_peeked_chunk(Socket *sock, String *packet_buffer) {

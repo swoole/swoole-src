@@ -97,6 +97,29 @@ TEST(message_bus, chunk_budget_preserves_partial_packet) {
     }
 }
 
+TEST(message_bus, moved_payload_survives_packet_removal) {
+    UnixSocket pipe(false, SOCK_DGRAM);
+    ASSERT_TRUE(pipe.ready());
+    MessageBus bus;
+    bus.set_always_chunked_transfer();
+    bus.set_id_generator([] { return 1; });
+    bus.alloc_buffer();
+
+    SendData data{};
+    data.data = "packet";
+    data.info.len = strlen(data.data);
+    ASSERT_TRUE(bus.write(pipe.get_socket(true), &data));
+    ASSERT_GT(bus.read(pipe.get_socket(false)), 0);
+    auto packet = bus.get_packet();
+    std::unique_ptr<char, decltype(sw_std_allocator()->free)> payload(bus.move_packet(), sw_std_allocator()->free);
+    ASSERT_NE(payload, nullptr);
+    EXPECT_EQ(payload.get(), packet.data);
+    EXPECT_EQ(bus.move_packet(), nullptr);
+    bus.pop();
+    EXPECT_TRUE(bus.empty());
+    EXPECT_EQ(std::string(payload.get(), packet.length), data.data);
+}
+
 TEST(message_bus, interleaved_chunks_survive_packet_pool_growth) {
     constexpr uint64_t count = 2049;
     for (bool buffered : {false, true}) {
