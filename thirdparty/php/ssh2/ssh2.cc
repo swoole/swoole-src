@@ -90,6 +90,7 @@ static void php_ssh2_session_data_free(php_ssh2_session_data *data) {
     php_ssh2_callback_free(data->debug_cb);
     php_ssh2_callback_free(data->macerror_cb);
     php_ssh2_callback_free(data->disconnect_cb);
+    delete data->sftp_handles;
     efree(data);
 }
 
@@ -1389,6 +1390,10 @@ static void php_ssh2_session_dtor(zend_resource *rsrc) {
     php_ssh2_session_data **data = (php_ssh2_session_data **) libssh2_session_abstract(session);
     php_ssh2_session_data *session_data = *data;
 
+    // Unclosed SFTP handles are not freed by libssh2_session_free(). Close them while the connection can still
+    // confirm it, and release what remains locally after the shutdown.
+    ssh2_sftp_handles_release(session);
+
     ssh2_release_call(session, [&]() {
         return libssh2_session_disconnect_ex(
             session, SSH_DISCONNECT_BY_APPLICATION, "swoole_ssh2 (https://github.com/swoole/swoole-src)", "");
@@ -1408,6 +1413,7 @@ static void php_ssh2_session_dtor(zend_resource *rsrc) {
 #endif
     libssh2_session_set_timeout(session, PHP_SSH2_SESSION_FREE_TIMEOUT_MS);
     libssh2_session_set_blocking(session, 1);
+    ssh2_sftp_handles_release(session);
     int rc = libssh2_session_free(session);
     if (rc != 0) {
         // The surviving session still holds session_data as its abstract pointer.

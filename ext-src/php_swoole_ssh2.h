@@ -3,6 +3,9 @@
 #include "php_swoole_cxx.h"
 #include "php_swoole_ssh2_def.h"
 
+#include <unordered_map>
+#include <vector>
+
 #include <libssh2.h>
 #include <libssh2_sftp.h>
 #include <libssh2_publickey.h>
@@ -19,6 +22,10 @@ typedef struct _php_ssh2_session_data {
     zval *disconnect_cb;
 
     SocketImpl *socket;
+
+    /* SFTP handles libssh2 still owns, mapped to their SFTP session. They are released before the session is freed
+     * because libssh2_sftp_shutdown() and libssh2_session_free() do not free them. */
+    std::unordered_map<LIBSSH2_SFTP_HANDLE *, LIBSSH2_SFTP *> *sftp_handles;
 
     /* Keyboard-interactive password for the in-flight auth attempt. This lives
      * on the session so concurrent coroutines cannot overwrite callback state. */
@@ -73,15 +80,30 @@ struct php_ssh2_poll_state {
     }
 };
 
+// libssh2 keeps the state of an in-flight request on the session and cannot discard it. After an interrupted
+// request, the next call of the same type would consume the stale reply, so such a call opts in to abandoning
+// the session. Everything else leaves the session usable after a timeout or cancellation.
+static inline void ssh2_abandon_session(SocketImpl *socket) {
+    const int err = socket->errCode;
+    socket->shutdown(SHUT_RDWR);
+    socket->set_err(err);
+}
+
 static inline int ssh2_async_call(LIBSSH2_SESSION *session,
                                   const std::function<int(void)> &fn,
                                   double timeout = 0,
                                   bool *timeout_event = nullptr,
-                                  php_ssh2_poll_state *poll_state = nullptr) {
+                                  php_ssh2_poll_state *poll_state = nullptr,
+                                  bool abandon_on_failure = false) {
     auto socket = ssh2_get_socket(session);
 
     if (timeout_event) {
         *timeout_event = false;
+    }
+
+    // An abandoned session has no usable connection left.
+    if (!socket->is_connected()) {
+        return LIBSSH2_ERROR_SOCKET_NONE;
     }
 
     socket->check_bound_co(SW_EVENT_READ);
@@ -91,6 +113,10 @@ static inline int ssh2_async_call(LIBSSH2_SESSION *session,
     while (1) {
         rc = fn();
         if (rc == LIBSSH2_ERROR_EAGAIN) {
+            // A shut-down socket stays readable, which would spin on EAGAIN.
+            if (!socket->is_connected()) {
+                return LIBSSH2_ERROR_SOCKET_NONE;
+            }
             const auto event = ssh2_get_event_type(session);
             if (poll_state) {
                 poll_state->co = swoole::Coroutine::get_current();
@@ -109,6 +135,9 @@ static inline int ssh2_async_call(LIBSSH2_SESSION *session,
                 if (timeout_event) {
                     *timeout_event = socket->is_timedout();
                 }
+                if (abandon_on_failure) {
+                    ssh2_abandon_session(socket);
+                }
                 return LIBSSH2_ERROR_SOCKET_NONE;
             }
             continue;
@@ -119,8 +148,14 @@ static inline int ssh2_async_call(LIBSSH2_SESSION *session,
 }
 
 template <typename T>
-static inline T *ssh2_async_call_ex(LIBSSH2_SESSION *session, const std::function<T *(void)> &fn) {
+static inline T *ssh2_async_call_ex(LIBSSH2_SESSION *session,
+                                    const std::function<T *(void)> &fn,
+                                    bool abandon_on_failure = false) {
     auto socket = ssh2_get_socket(session);
+
+    if (!socket->is_connected()) {
+        return nullptr;
+    }
 
     socket->check_bound_co(SW_EVENT_READ);
     socket->check_bound_co(SW_EVENT_WRITE);
@@ -131,10 +166,16 @@ static inline T *ssh2_async_call_ex(LIBSSH2_SESSION *session, const std::functio
         if (handle) {
             return handle;
         }
-        if (libssh2_session_last_errno(session) == LIBSSH2_ERROR_EAGAIN && socket->poll(ssh2_get_event_type(session))) {
-            // A retry can return NULL without setting an error, so clear the EAGAIN first as libssh2's own wait does
-            libssh2_session_set_last_error(session, LIBSSH2_ERROR_NONE, NULL);
-            continue;
+        if (libssh2_session_last_errno(session) == LIBSSH2_ERROR_EAGAIN && socket->is_connected()) {
+            if (socket->poll(ssh2_get_event_type(session))) {
+                // A retry can return NULL without setting an error, so clear the EAGAIN first as libssh2's own wait
+                // does
+                libssh2_session_set_last_error(session, LIBSSH2_ERROR_NONE, NULL);
+                continue;
+            }
+            if (abandon_on_failure) {
+                ssh2_abandon_session(socket);
+            }
         }
         break;
     }
@@ -144,7 +185,8 @@ static inline T *ssh2_async_call_ex(LIBSSH2_SESSION *session, const std::functio
 static inline int ssh2_release_call(LIBSSH2_SESSION *session, const std::function<int(void)> &fn, double timeout = 0) {
     auto socket = ssh2_get_socket(session);
 
-    if (socket->has_bound()) {
+    // A disconnected socket cannot be waited on, so run the call once and let libssh2 fail locally.
+    if (socket->has_bound() || !socket->is_connected()) {
         return fn();
     }
     if (swoole_coroutine_is_in()) {
@@ -179,4 +221,61 @@ static inline int ssh2_release_call(LIBSSH2_SESSION *session, const std::functio
 
 static inline int ssh2_release_channel(LIBSSH2_SESSION *session, LIBSSH2_CHANNEL *channel, double timeout = 0) {
     return ssh2_release_call(session, [&]() { return libssh2_channel_free(channel); }, timeout);
+}
+
+static inline void ssh2_sftp_handle_track(LIBSSH2_SESSION *session, LIBSSH2_SFTP_HANDLE *handle, LIBSSH2_SFTP *sftp) {
+    auto data = *(php_ssh2_session_data **) libssh2_session_abstract(session);
+    if (!data->sftp_handles) {
+        data->sftp_handles = new std::unordered_map<LIBSSH2_SFTP_HANDLE *, LIBSSH2_SFTP *>();
+    }
+    (*data->sftp_handles)[handle] = sftp;
+}
+
+/**
+ * Close an SFTP handle. libssh2 frees the handle on every result except an unfinished request, so only that case
+ * keeps it tracked for the later release. Returns the libssh2 result.
+ */
+static inline int ssh2_sftp_handle_close(LIBSSH2_SESSION *session, LIBSSH2_SFTP_HANDLE *handle, bool release = false) {
+    bool freed = false;
+    const auto fn = [&]() {
+        int rc = libssh2_sftp_close_handle(handle);
+        freed = rc != LIBSSH2_ERROR_EAGAIN && rc != LIBSSH2_ERROR_TIMEOUT;
+        return rc;
+    };
+    int rc = release ? ssh2_release_call(session, fn) : ssh2_async_call(session, fn, 0, nullptr, nullptr, true);
+    if (freed) {
+        auto data = *(php_ssh2_session_data **) libssh2_session_abstract(session);
+        if (data->sftp_handles) {
+            data->sftp_handles->erase(handle);
+        }
+    }
+    return rc;
+}
+
+/**
+ * Release the handles that were never closed, or whose close did not finish, for one SFTP session or for all of them.
+ */
+static inline void ssh2_sftp_handles_release(LIBSSH2_SESSION *session, LIBSSH2_SFTP *sftp = nullptr) {
+    auto data = *(php_ssh2_session_data **) libssh2_session_abstract(session);
+    if (!data->sftp_handles) {
+        return;
+    }
+
+    std::vector<LIBSSH2_SFTP_HANDLE *> handles;
+    for (const auto &item : *data->sftp_handles) {
+        if (!sftp || item.second == sftp) {
+            handles.push_back(item.first);
+        }
+    }
+    for (auto handle : handles) {
+        // A concurrent close may have released it while this loop yielded.
+        if (!data->sftp_handles->count(handle)) {
+            continue;
+        }
+        // An unresponsive peer would stall every remaining handle, so leave them to the local release after shutdown.
+        if (ssh2_sftp_handle_close(session, handle, true) != 0 && data->sftp_handles->count(handle) &&
+            ssh2_get_socket(session)->is_connected()) {
+            break;
+        }
+    }
 }
