@@ -19,7 +19,9 @@
 
 #include "swoole_coroutine.h"
 
+#include <array>
 #include <memory>
+#include <type_traits>
 #include <utility>
 
 namespace swoole {
@@ -105,7 +107,8 @@ class ChannelBase {
 template <typename T>
 class ChannelImpl : public ChannelBase {
   public:
-    explicit ChannelImpl(size_t _capacity = 1) : ChannelBase(_capacity), data_queue(new T[capacity]) {
+    explicit ChannelImpl(size_t _capacity = 1)
+        : ChannelBase(_capacity), data_queue(inline_slot && capacity == 1 ? nullptr : new T[capacity]) {
         if ((capacity & (capacity - 1)) == 0) {
             mask_ = capacity - 1;
         }
@@ -142,7 +145,7 @@ class ChannelImpl : public ChannelBase {
             error_ = ERROR_TIMEOUT;
             return false;
         }
-        data_queue[tail_] = std::move(data);
+        slot(tail_) = std::move(data);
         tail_ = next(tail_);
         count_++;
         swoole_trace_log(SW_TRACE_CHANNEL, "push data to channel, count=%ld", length());
@@ -166,7 +169,7 @@ class ChannelImpl : public ChannelBase {
         if (sw_unlikely(count_ == 0)) {
             return false;
         }
-        *data = std::move(data_queue[head_]);
+        *data = std::move(slot(head_));
         head_ = next(head_);
         count_--;
         return true;
@@ -177,6 +180,14 @@ class ChannelImpl : public ChannelBase {
         return mask_ ? (offset + 1) & mask_ : (++offset == capacity ? 0 : offset);
     }
 
+    // Keep small trivial values (including pointers and PHP zvals) in the channel for capacity one.
+    static constexpr bool inline_slot = std::is_trivial<T>::value && sizeof(T) <= 16;
+
+    T &slot(size_t offset) {
+        return inline_slot && !data_queue ? single_[0] : data_queue[offset];
+    }
+
+    std::array<T, inline_slot ? 1 : 0> single_{};
     std::unique_ptr<T[]> data_queue;
     size_t head_ = 0;
     size_t tail_ = 0;

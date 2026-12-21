@@ -59,6 +59,25 @@ TEST(coroutine_channel, close_detaches_waiter_before_reentrant_cancel) {
     });
 }
 
+TEST(coroutine_channel, single_slot_moves_with_channel) {
+    ChannelImpl<int> source(1);
+    ASSERT_TRUE(source.push_data(42));
+    auto target = std::move(source);
+    int value = 0;
+    ASSERT_TRUE(target.pop_data(&value));
+    EXPECT_EQ(value, 42);
+    ASSERT_TRUE(target.push_data(43));
+    ASSERT_TRUE(target.pop_data(&value));
+    EXPECT_EQ(value, 43);
+
+    ChannelImpl<std::unique_ptr<int>> owning(1);
+    ASSERT_TRUE(owning.push_data(std::make_unique<int>(44)));
+    std::unique_ptr<int> result;
+    ASSERT_TRUE(owning.pop_data(&result));
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(*result, 44);
+}
+
 TEST(coroutine_channel, direct_push_pop_data_boundaries) {
     for (auto capacity : {1, 2, 3, 4, 8, 16, 17}) {
         ChannelImpl<int> chan(capacity);
