@@ -71,7 +71,7 @@ static const zend_function_entry swoole_channel_coro_methods[] =
 // clang-format on
 
 static ChannelObject *channel_coro_fetch_object(zend_object *obj) {
-    return reinterpret_cast<ChannelObject *>(reinterpret_cast<char *>(obj) - XtOffsetOf(ChannelObject, std));
+    return reinterpret_cast<ChannelObject *>(reinterpret_cast<char *>(obj) - offsetof(ChannelObject, std));
 }
 
 static PHPChannel *channel_coro_get_ptr(const zval *zobject) {
