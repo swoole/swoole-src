@@ -587,4 +587,6 @@ Callable::~Callable() {
 uint32_t Callable::refcount() const {
     return zval_refcount_p(&zfn);
 }
+
+SW_THREAD_LOCAL std::unique_ptr<swoole::ObjectPool<Callable>> DeferredCallback::pool;
 }  // namespace zend

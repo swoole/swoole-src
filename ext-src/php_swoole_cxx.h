@@ -19,6 +19,7 @@
 #include "php_swoole_private.h"
 #include "php_swoole_coroutine.h"
 
+#include "swoole_memory.h"
 #include "swoole_socket_impl.h"
 #include "swoole_protocol.h"
 #include "swoole_util.h"
@@ -934,6 +935,38 @@ class Callable {
 
     bool call(uint32_t argc, zval *argv, zval *retval) {
         return sw_zend_call_function_ex(&zfn, &fcc, argc, argv, retval) == SUCCESS;
+    }
+};
+
+// Co::defer and Event::defer transfer ownership to the queue until execution or discard.
+class DeferredCallback {
+    static SW_THREAD_LOCAL std::unique_ptr<swoole::ObjectPool<Callable>> pool;
+
+  public:
+    static auto create(zval *callback) {
+        if (sw_unlikely(!pool)) {
+            pool = std::make_unique<swoole::ObjectPool<Callable>>();
+        }
+        auto fn = pool->make_unique(callback);
+        if (sw_unlikely(!fn->ready())) {
+            fn.reset();
+        }
+        return fn;
+    }
+
+    static void release(void *data) {
+        // A reactor destroyed after request shutdown can still discard its pending tasks.
+        if (pool) {
+            pool->destroy(static_cast<Callable *>(data));
+        }
+    }
+
+    static auto take(void *data) {
+        return std::unique_ptr<Callable, decltype(&release)>(static_cast<Callable *>(data), release);
+    }
+
+    static void shutdown() {
+        pool.reset();
     }
 };
 

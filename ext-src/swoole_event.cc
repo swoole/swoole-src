@@ -228,11 +228,10 @@ static int event_error_callback(Reactor *reactor, Event *event) {
 }
 
 static void event_defer_callback(void *data) {
-    auto *cb = static_cast<zend::Callable *>(data);
-    if (UNEXPECTED(!zend::function::call(cb, 0, nullptr, nullptr, php_swoole_is_enable_coroutine()))) {
+    auto cb = zend::DeferredCallback::take(data);
+    if (UNEXPECTED(!zend::function::call(cb.get(), 0, nullptr, nullptr, php_swoole_is_enable_coroutine()))) {
         php_swoole_error(E_WARNING, "%s::defer callback handler error", ZSTR_VAL(swoole_event_ce->name));
     }
-    delete cb;
 }
 
 static void event_cycle_callback(void *data) {
@@ -679,11 +678,12 @@ static PHP_FUNCTION(swoole_event_defer) {
         RETURN_FALSE;
     }
 
-    auto fn = sw_callable_create(zfn);
+    auto fn = zend::DeferredCallback::create(zfn);
     if (!fn) {
         RETURN_FALSE;
     }
-    swoole_event_defer(event_defer_callback, fn, sw_callable_free);
+    swoole_event_defer(event_defer_callback, fn.get(), zend::DeferredCallback::release);
+    fn.release();
 
     RETURN_TRUE;
 }

@@ -1544,6 +1544,8 @@ PHP_RSHUTDOWN_FUNCTION(swoole) {
 #ifndef _WIN32
     swoole_event_free();
 #endif
+    // Release callbacks left by suspended coroutines or an interrupted event loop while Zend is still active.
+    zend::DeferredCallback::shutdown();
 
     SWOOLE_G(req_status) = PHP_SWOOLE_RSHUTDOWN_END;
 
