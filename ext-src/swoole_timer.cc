@@ -233,29 +233,30 @@ static PHP_FUNCTION(swoole_timer_tick) {
 }
 
 static PHP_FUNCTION(swoole_timer_exists) {
-    if (UNEXPECTED(!swoole_timer_is_available())) {
-        RETURN_FALSE;
-    }
     zend_long id;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (UNEXPECTED(!swoole_timer_is_available())) {
+        RETURN_FALSE;
+    }
 
     auto *tnode = swoole_timer_get(id);
     RETURN_BOOL(tnode && !tnode->removed);
 }
 
 static PHP_FUNCTION(swoole_timer_info) {
-    if (UNEXPECTED(!swoole_timer_is_available())) {
-        RETURN_FALSE;
-    }
-
     zend_long id;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (UNEXPECTED(!swoole_timer_is_available())) {
+        RETURN_FALSE;
+    }
 
     auto *tnode = swoole_timer_get(id);
     if (UNEXPECTED(!tnode)) {
@@ -300,15 +301,15 @@ static PHP_FUNCTION(swoole_timer_list) {
 }
 
 static PHP_FUNCTION(swoole_timer_clear) {
+    zend_long id;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_LONG(id)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     if (UNEXPECTED(!SwooleTG.timer)) {
         RETURN_FALSE;
     } else {
-        zend_long id;
-
-        ZEND_PARSE_PARAMETERS_START(1, 1)
-        Z_PARAM_LONG(id)
-        ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
-
         TimerNode *tnode = swoole_timer_get(id);
         if (!tnode || tnode->type != TimerNode::TYPE_USER) {
             RETURN_FALSE;

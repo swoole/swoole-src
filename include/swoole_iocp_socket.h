@@ -29,7 +29,7 @@ class IocpSocket : public Socket {
     bool ssl_bio_write();
     bool ssl_bio_read();
     bool ssl_bio_prepare();
-    bool ssl_bio_perform(int rc, const char *fn);
+    bool ssl_bio_perform(int rc, const char *fn, size_t read_length = 0);
     ssize_t ssl_recv(void *_buf, size_t _n);
     ssize_t ssl_send(const void *_buf, size_t _n);
     ssize_t ssl_readv(network::IOVector *io_vector);

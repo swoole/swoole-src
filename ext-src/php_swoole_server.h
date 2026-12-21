@@ -63,7 +63,6 @@ enum php_swoole_server_port_callback_type {
 
 namespace swoole {
 struct ServerPortProperty;
-struct TaskCo;
 };  // namespace swoole
 
 zval *php_swoole_server_zval_ptr(swoole::Server *serv);
@@ -80,12 +79,24 @@ struct ServerPortProperty {
     zval *zsetting;
 };
 
+struct TaskCo {
+    struct Entry {
+        TaskCo *task;
+        TaskId id;
+    };
+
+    Coroutine *co;
+    Entry *list;
+    uint32_t count;
+    zval *result;
+};
+
 struct ServerProperty {
     std::vector<zval *> ports;
     std::vector<zval *> user_processes;
     zend::Callable *callbacks[PHP_SWOOLE_SERVER_CALLBACK_NUM];
     HashMapImpl<TaskId, zend::Callable *> task_callbacks;
-    HashMapImpl<TaskId, TaskCo *> task_coroutine_map;
+    HashMapImpl<TaskId, TaskCo::Entry *> task_coroutine_map;
     HashMapImpl<SessionId, std::list<Coroutine *> *> send_coroutine_map;
     std::vector<zend::Callable *> command_callbacks;
 
@@ -145,12 +156,6 @@ struct ServerObject {
     void copy_setting(zval *zsetting) const;
 };
 
-struct TaskCo {
-    Coroutine *co;
-    TaskId *list;
-    uint32_t count;
-    zval *result;
-};
 void register_admin_server_commands(Server *serv);
 }  // namespace swoole
 

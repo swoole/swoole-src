@@ -47,6 +47,14 @@ $pm->parentFunc = function () use ($pm) {
         send_request($cli, '/noend');
         Assert::true($cli->ping());
         $pm->wait();
+        // Register other sessions while writers on the original connection are suspended.
+        $others = [];
+        for ($i = 0; $i < 8; ++$i) {
+            $others[] = connect($pm);
+        }
+        foreach ($others as $other) {
+            $other->close();
+        }
         $responses = [];
         for ($n = 6; $n--;) {
             $response = $cli->recv(5);

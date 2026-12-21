@@ -14,11 +14,11 @@ namespace swoole {
 
 // Use only the common C++14 operations. Insertion may relocate every entry.
 #if SW_USE_FLAT_HASH_MAP
-template <class Key, class Value>
-using HashMapImpl = FlatHashMap<Key, Value>;
+template <class Key, class Value, class Hash = std::hash<Key>, class Equal = std::equal_to<Key>>
+using HashMapImpl = FlatHashMap<Key, Value, Hash, Equal>;
 #else
-template <class Key, class Value>
-using HashMapImpl = std::unordered_map<Key, Value>;
+template <class Key, class Value, class Hash = std::hash<Key>, class Equal = std::equal_to<Key>>
+using HashMapImpl = std::unordered_map<Key, Value, Hash, Equal>;
 #endif
 
 }  // namespace swoole

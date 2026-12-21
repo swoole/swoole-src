@@ -133,7 +133,7 @@ static bool table_marshal_values(const zval *zobject,
                 php_swoole_fatal_error(E_WARNING, "expected values must use column names");
                 return false;
             }
-            if (table->get_column(std::string(name, name_length)) == nullptr) {
+            if (table->get_column(name, name_length) == nullptr) {
                 php_swoole_fatal_error(E_WARNING, "column[%.*s] does not exist", (int) name_length, name);
                 return false;
             }
@@ -154,7 +154,7 @@ static bool table_marshal_values(const zval *zobject,
             continue;
         }
 
-        TableColumn *column = table->get_column(std::string(name, name_length));
+        TableColumn *column = table->get_column(name, name_length);
         if (column == nullptr) {
             continue;
         }
@@ -515,7 +515,7 @@ static PHP_METHOD(swoole_table, incr) {
         RETURN_FALSE;
     }
 
-    TableColumn *column = table->get_column(std::string(col, col_len));
+    TableColumn *column = table->get_column(col, col_len);
     if (column == nullptr) {
         php_swoole_fatal_error(E_WARNING, "column[%s] does not exist", col);
         RETURN_FALSE;
@@ -595,7 +595,7 @@ static PHP_METHOD(swoole_table, decr) {
         RETURN_FALSE;
     }
 
-    TableColumn *column = table->get_column(std::string(col, col_len));
+    TableColumn *column = table->get_column(col, col_len);
     if (column == nullptr) {
         php_swoole_fatal_error(E_WARNING, "column[%s] does not exist", col);
         RETURN_FALSE;
@@ -680,7 +680,7 @@ static PHP_METHOD(swoole_table, get) {
     if (!row) {
         RETVAL_FALSE;
     } else if (field) {
-        TableColumn *column = table->get_column(std::string(ZSTR_VAL(field), ZSTR_LEN(field)));
+        TableColumn *column = table->get_column(ZSTR_VAL(field), ZSTR_LEN(field));
         if (column) {
             table_data2value(column, row->data + column->index, return_value);
         } else {
@@ -712,7 +712,7 @@ static PHP_METHOD(swoole_table, getdel) {
 
     TableColumn *column = nullptr;
     if (field) {
-        column = table->get_column(std::string(ZSTR_VAL(field), ZSTR_LEN(field)));
+        column = table->get_column(ZSTR_VAL(field), ZSTR_LEN(field));
         if (column == nullptr) {
             RETURN_FALSE;
         }

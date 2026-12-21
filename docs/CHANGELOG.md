@@ -19,6 +19,14 @@
 - Set `http_compression_preferred` to a built-in method such as `SWOOLE_HTTP_COMPRESS_GZIP` to break ties between equally acceptable encodings. The default `SWOOLE_HTTP_COMPRESS_NONE` keeps the existing order (Brotli, gzip, deflate, Zstandard). Use `http_compression` to disable compression. HTTP/1.1 and HTTP/2 now evaluate all `Accept-Encoding` field lines together (#6461, #6540).
 - Preserve the configured `http_compression_level` during encoding negotiation. Levels above the selected codec's maximum now use its default. Gzip and deflate still use level 1 for a configured level of 0 (#6551).
 
+## 6.3.3 (unreleased)
+
+### Bug fixes
+
+- Prevent HTTP compression levels from wrapping to negative values or changing during compression. Levels above each codec's maximum still use its maximum, and gzip and deflate still map level 0 to 1 (#6551).
+- Combine repeated HTTP/1.1 and HTTP/2 `Accept-Encoding` fields so later fields preserve earlier quality values and explicit exclusions (#6461).
+- Connect to bracketed IPv6 literals in the bundled coroutine HTTP client while preserving the port and any explicit Host header (#6584).
+
 ## 6.3.1 (unreleased)
 
 ### Bug fixes

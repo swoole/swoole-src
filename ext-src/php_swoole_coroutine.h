@@ -44,7 +44,6 @@ SW_EXTERN_C_END
 
 namespace zend {
 struct Function;
-class Callable;
 }
 
 namespace swoole {
@@ -64,6 +63,7 @@ struct PHPContext {
     zend_object *exception;
     const zend_op *opline_before_exception;
     zend_output_globals *output_ptr;
+    uint32_t autoload_depth;
     /*
      * for var serialize/unserialize,
      * coroutine switching may occur in the __sleep/__wakeup magic method of the object
@@ -154,7 +154,7 @@ class PHPCoroutine {
     static void shutdown();
     static CoroutineId create(zend_fcall_info_cache *fci_cache, uint32_t argc, zval *argv, zval *callable);
     static PHPContext *create_context(const Args *args);
-    static void defer(zend::Callable *fn);
+    static bool defer(zval *callback);
     static void deadlock_check();
     static bool enable_hook(uint32_t flags);
     static bool disable_hook();
@@ -222,7 +222,7 @@ class PHPCoroutine {
     }
 
     static inline bool is_schedulable(PHPContext *ctx) {
-        return interrupt_thread_running && ctx->enable_scheduler &&
+        return interrupt_thread_running && ctx->enable_scheduler && ctx->autoload_depth == 0 &&
                (Timer::get_absolute_msec() - ctx->last_msec > MAX_EXEC_MSEC);
     }
 

@@ -381,6 +381,13 @@ TEST(timer, millisecond_conversions_and_overloads) {
     auto *seconds = swoole_timer_add(3000000.125, true, callback);
     ASSERT_NE(seconds, nullptr);
     EXPECT_EQ(seconds->interval, 3000000125LL);
+    // A socket deadline can have a fractional millisecond left after a partial read.
+    auto *fractional = swoole_timer_add(0.49975, true, callback);
+    ASSERT_NE(fractional, nullptr);
+    EXPECT_EQ(fractional->interval, 500);
+    auto *exact = swoole_timer_add(0.500, true, callback);
+    ASSERT_NE(exact, nullptr);
+    EXPECT_EQ(exact->interval, 500);
     EXPECT_EQ(swoole_timer_add(SW_TIMER_MAX_SEC, false, callback), nullptr);
     EXPECT_EQ(swoole_timer_add(NAN, false, callback), nullptr);
     auto *once = swoole_timer_get(swoole_timer_after(ms, callback));
@@ -473,6 +480,52 @@ TEST(timer, callback_copy_failure_preserves_existing_timers) {
     timer.select();
     EXPECT_EQ(timer.count(), 0);
     EXPECT_EQ(timer.get_next_msec(), -1);
+}
+
+TEST(timer, recycled_nodes_reset_state_and_release_callback_captures) {
+    Timer timer(true);
+    auto capture = std::make_shared<int>(0);
+    auto *node = timer.add(1, true, capture.get(), [capture](Timer *, TimerNode *) { ++*capture; });
+    ASSERT_NE(node, nullptr);
+    const auto id = node->id;
+    node->exec_msec = 0;
+    timer.update(node);
+    timer.select();
+    EXPECT_EQ(node->exec_count, 1u);
+    ASSERT_TRUE(timer.remove(node));
+    EXPECT_EQ(capture.use_count(), 1);
+
+    auto *next = timer.add(60000, false, nullptr, [](Timer *, TimerNode *) {});
+    ASSERT_NE(next, nullptr);
+    EXPECT_EQ(timer.get(id), nullptr);
+    EXPECT_NE(next->id, id);
+    EXPECT_EQ(next->exec_count, 0u);
+    EXPECT_EQ(next->interval, 0);
+    EXPECT_EQ(next->data, nullptr);
+    EXPECT_FALSE(next->removed);
+    EXPECT_TRUE(timer.remove(next));
+}
+
+TEST(timer, burst_expiry_and_cancellation_release_each_node_once) {
+    Timer timer(true);
+    auto called = std::make_shared<size_t>(0);
+    for (size_t round = 0; round < 3; ++round) {
+        std::vector<TimerNode *> nodes;
+        for (size_t i = 0; i < 4096; ++i) {
+            auto *node = timer.add(60000, false, nullptr, [called](Timer *, TimerNode *) { ++*called; });
+            ASSERT_NE(node, nullptr);
+            node->exec_msec = 0;
+            timer.update(node);
+            nodes.push_back(node);
+        }
+        for (size_t i = 0; i < nodes.size(); i += 2) {
+            ASSERT_TRUE(timer.remove(nodes[i]));
+        }
+        timer.select();
+        EXPECT_EQ(timer.count(), 0u);
+        EXPECT_EQ(*called, (round + 1) * nodes.size() / 2);
+        EXPECT_EQ(called.use_count(), 1);
+    }
 }
 
 TEST(timer, sys) {

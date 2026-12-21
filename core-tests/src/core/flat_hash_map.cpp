@@ -73,6 +73,7 @@ TEST(flat_hash_map, inline_and_growth) {
     }
     map.clear();
     EXPECT_EQ(map.begin(), map.end());
+    EXPECT_EQ(view.begin(), view.end());
     map.insert({42, 1});
     map.rehash(0);
     EXPECT_EQ(map.capacity(), 1u);

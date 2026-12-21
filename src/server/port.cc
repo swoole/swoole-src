@@ -112,15 +112,8 @@ int ListenPort::ssl_server_sni_callback(SSL *ssl, int *al, void *arg) {
 }
 
 #ifdef SW_SUPPORT_DTLS
-dtls::Session *ListenPort::create_dtls_session(Socket *sock) const {
-    std::unique_ptr<dtls::Session> session(new dtls::Session(sock, ssl_context));
-    if (!session->init()) {
-        return nullptr;
-    }
-    // Session::init() creates SSL directly. Bind the same listener metadata as
-    // ssl_create() before DTLSv1_listen()/SSL_accept() can invoke SNI callbacks.
-    if (SSL_set_ex_data(sock->ssl, swoole_ssl_get_ex_port_index(), const_cast<ListenPort *>(this)) == 0) {
-        swoole_warning("SSL_set_ex_data() failed");
+dtls::Session *ListenPort::register_dtls_session(Socket *sock, std::unique_ptr<dtls::Session> session) const {
+    if (!session->attach(sock)) {
         return nullptr;
     }
     std::lock_guard<std::mutex> guard(dtls_sessions_mutex);

@@ -288,7 +288,7 @@ class FlatHashMap {
 
     size_t skip_empty(size_t i) const {
         if (!ctrl_) {
-            return size_ ? i : capacity_;
+            return i;
         }
         while (i < capacity_ && ctrl_[i] < 0) {
             i += swiss::first_bit(~Group(ctrl_ + i).available());
@@ -597,10 +597,10 @@ class FlatHashMap {
     }
 
     iterator begin() {
-        return iterator(this, skip_empty(0));
+        return iterator(this, empty() ? capacity_ : skip_empty(0));
     }
     const_iterator begin() const {
-        return const_iterator(this, skip_empty(0));
+        return const_iterator(this, empty() ? capacity_ : skip_empty(0));
     }
     iterator end() {
         return iterator(this, capacity_);

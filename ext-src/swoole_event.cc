@@ -228,11 +228,10 @@ static int event_error_callback(Reactor *reactor, Event *event) {
 }
 
 static void event_defer_callback(void *data) {
-    auto *cb = static_cast<zend::Callable *>(data);
-    if (UNEXPECTED(!zend::function::call(cb, 0, nullptr, nullptr, php_swoole_is_enable_coroutine()))) {
+    auto cb = zend::DeferredCallback::take(data);
+    if (UNEXPECTED(!zend::function::call(cb.get(), 0, nullptr, nullptr, php_swoole_is_enable_coroutine()))) {
         php_swoole_error(E_WARNING, "%s::defer callback handler error", ZSTR_VAL(swoole_event_ce->name));
     }
-    delete cb;
 }
 
 static void event_cycle_callback(void *data) {
@@ -438,6 +437,7 @@ php_socket *php_swoole_convert_to_socket(swSocketFd sock) {
 static void event_init_user_handlers() {
     auto *reactor = sw_reactor();
     if (sw_unlikely(!reactor->isset_handler(SW_FD_USER, SW_EVENT_READ))) {
+        event_socket_map.reserve(SW_CORE_MAP_INIT_SIZE);
         reactor->set_handler(SW_FD_USER, SW_EVENT_READ, event_readable_callback);
         reactor->set_handler(SW_FD_USER, SW_EVENT_WRITE, event_writable_callback);
         reactor->set_handler(SW_FD_USER, SW_EVENT_ERROR, event_error_callback);
@@ -678,11 +678,12 @@ static PHP_FUNCTION(swoole_event_defer) {
         RETURN_FALSE;
     }
 
-    auto fn = sw_callable_create(zfn);
+    auto fn = zend::DeferredCallback::create(zfn);
     if (!fn) {
         RETURN_FALSE;
     }
-    swoole_event_defer(event_defer_callback, fn, sw_callable_free);
+    swoole_event_defer(event_defer_callback, fn.get(), zend::DeferredCallback::release);
+    fn.release();
 
     RETURN_TRUE;
 }

@@ -45,6 +45,46 @@ docker compose up -d
 ./bin/core_tests --gtest_list_tests
 ```
 
+### Testing the hash map backends
+
+Use `swoole::HashMapImpl` from [swoole_hash_map_impl.h](../include/swoole_hash_map_impl.h)
+for indexes that support both backends. The defaults live in
+[swoole_config.h](../include/swoole_config.h).
+
+| C++ build setting | What it exercises |
+|---|---|
+| Default | Swoole's C++14 Swiss table with 1024 entries reserved for selected long-lived indexes |
+| `-DSW_USE_FLAT_HASH_MAP=0` | The same callers using `std::unordered_map` |
+| `-DSW_CORE_MAP_INIT_SIZE=4` | Growth during small Event, Task and HTTP/2 workloads, as in the macOS PHPT job |
+
+The initial size is a reservation. Tables can grow past it. Changing the backend
+changes the layout of C++ classes. Use a clean build for each configuration and
+compile the core, extension and any C++ consumers with the same settings.
+
+From the build directory, run the focused core tests.
+
+```shell
+./bin/core-tests --gtest_filter='flat_hash_map.*:reactor.core_maps_*:message_bus.*:lru_cache.*:table.column_index_*'
+```
+
+The `flat_hash_map.*` tests exercise the standalone implementation even in a
+standard-library build. Run these PHPTs against each extension to cover callers.
+
+| Behavior | PHPT paths relative to `tests/` |
+|---|---|
+| Column name length and contents | `swoole_table/column_name_bytes.phpt` |
+| Client stream cleanup on GOAWAY | `swoole_http2_client_coro/goaway_many_streams.phpt` |
+| Descriptor deletion and reuse | `swoole_event/registry_growth.phpt` |
+| Reentrant task callbacks | `swoole_server/task/task_callback_growth.phpt` |
+| Session and stream lifetime across suspension | `swoole_http2_server/session_stream_growth.phpt`, `swoole_http2_server_coro/concurrent_writes.phpt` |
+| Iterator snapshots and deadlock traces | `swoole_coroutine/iterator.phpt`, `swoole_coroutine/all_asleep.phpt`, `swoole_coroutine/list_constructor_ownership.phpt`, `swoole_timer/list_constructor_ownership.phpt` |
+
+Insertion can relocate every entry. When a callback, destructor or coroutine
+switch can modify the map, retain an independently owned object or look up the
+key again before using the entry. Compare unordered results by ID and keep each
+ID paired with its data. Continue to check ordering where the API promises it,
+such as the input order of [task batch results](task-batch-results.md).
+
 ## ext-src White-box Tests (ext-tests)
 
 White-box tests for the basic C++ helpers in `ext-src/` (the `zend::` wrappers,

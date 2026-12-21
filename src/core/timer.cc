@@ -32,8 +32,8 @@ TimerDestructor Timer::set_user_destructor(TimerDestructor destructor) {
     return previous;
 }
 
-Timer::Timer(bool manually_trigger) {
-    heap_.reserve(16);
+Timer::Timer(bool manually_trigger) : map(SW_CORE_MAP_INIT_SIZE) {
+    heap_.reserve(SW_CORE_MAP_INIT_SIZE);
     _current_id = -1;
     next_msec_ = -1;
     _next_id = 1;
@@ -58,7 +58,7 @@ void Timer::release_node(TimerNode *tnode) {
     if (tnode->type == TimerNode::TYPE_USER) {
         user_timer_destructor(tnode);
     }
-    delete tnode;
+    node_pool_.destroy(tnode);
 }
 
 void Timer::init_with_reactor(Reactor *reactor) {
@@ -182,7 +182,7 @@ TimerNode *Timer::add(int64_t _msec, bool persistent, void *data, const TimerCal
         return nullptr;
     }
 
-    auto tnode = std::make_unique<TimerNode>();
+    auto tnode = node_pool_.make_unique();
     tnode->id = _next_id++;
     tnode->data = data;
     tnode->type = TimerNode::TYPE_KERNEL;

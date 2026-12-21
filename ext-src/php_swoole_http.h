@@ -20,6 +20,7 @@
 
 #include "swoole_simd.h"
 
+#include "swoole_hash_map_impl.h"
 #include "swoole_http.h"
 #include "swoole_http2.h"
 #include "swoole_llhttp.h"
@@ -433,7 +434,7 @@ class Stream {
 class Session : public std::enable_shared_from_this<Session> {
   public:
     SessionId fd;
-    std::unordered_map<uint32_t, std::shared_ptr<Stream>> streams;
+    HashMapImpl<uint32_t, std::shared_ptr<Stream>> streams;
 
     nghttp2_hd_inflater *inflater = nullptr;
     nghttp2_hd_deflater *deflater = nullptr;

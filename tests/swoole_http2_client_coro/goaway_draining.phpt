@@ -56,6 +56,21 @@ function checkRefused(Client $client, int $stream): void
     Assert::false($client->isStreamExist($stream));
 }
 
+function startDrainingPoll(Client $client, Socket $listener, string $message): array
+{
+    $peer = connectPeer($client, $listener);
+    $allowed = $client->send(new Request());
+    $refused = $client->send(new Request());
+    Assert::same(readFrame($peer, 1)[0], $allowed);
+    Assert::same(readFrame($peer, 1)[0], $refused);
+    sendFrames($peer, goaway($allowed, $message));
+    checkRefused($client, $refused);
+    Assert::false($client->recv(0.03));
+    Assert::true($client->connected);
+    Assert::same($client->errCode, SOCKET_ETIMEDOUT);
+    return [$peer, $allowed];
+}
+
 Coroutine\run(function () {
     $listener = new Socket(AF_INET, SOCK_STREAM, 0);
     Assert::true($listener->bind('127.0.0.1', 0) && $listener->listen());
@@ -158,22 +173,81 @@ Coroutine\run(function () {
     Assert::same($peer->recv(1, 2), '');
     $peer->close();
 
-    // The drain deadline applies both to an indefinite recv() and to an idle client.
-    $client->set(['read_timeout' => 0.15]);
+    // A short recv() or read() timeout must allow a fragmented response to resume while draining.
+    $client->set(['read_timeout' => 2.0]);
+    [$peer, $allowed] = startDrainingPoll($client, $listener, 'poll drain');
+    Assert::true($client->isStreamExist($allowed));
+    Assert::same($client->serverLastStreamId, $allowed);
+    $body = 'fragmented draining body';
+    $data = http2_test_frame(0, 1, $allowed, $body);
+    sendFrames($peer, http2_test_frame(1, 4, $allowed, "\x88") . substr($data, 0, 12));
+    Assert::false($client->read(0.03));
+    Assert::true($client->connected);
+    Assert::same($client->errCode, SOCKET_ETIMEDOUT);
+    sendFrames($peer, substr($data, 12));
+    $response = $client->recv(2);
+    Assert::true($response instanceof Response);
+    Assert::same($response->streamId, $allowed);
+    Assert::same($response->statusCode, 200);
+    Assert::same($response->data, $body);
+    Assert::false($client->connected);
+    Assert::same($client->errCode, SWOOLE_HTTP2_ERROR_NO_ERROR);
+    Assert::same($client->errMsg, 'poll drain');
+    Assert::false($client->recv(2));
+    Assert::same($client->errCode, SWOOLE_HTTP2_ERROR_NO_ERROR);
+    Assert::same($client->errMsg, 'poll drain');
+    Assert::same($peer->recv(1, 2), '');
+    $peer->close();
+
+    // Peer EOF or TCP reset between polls still closes a draining connection immediately.
+    foreach ([false, true] as $reset) {
+        [$peer] = startDrainingPoll($client, $listener, 'peer drop');
+        if ($reset) {
+            Assert::true($peer->setOption(SOL_SOCKET, SO_LINGER, ['l_onoff' => 1, 'l_linger' => 0]));
+        }
+        $peer->close();
+        if ($reset) {
+            Coroutine::sleep(0.05);
+        }
+        Assert::false($client->recv(2));
+        Assert::false($client->connected);
+        Assert::same($client->errCode, $reset ? SOCKET_ECONNRESET : 0);
+    }
+
+    // A draining upload credit timeout closes before waking a queued reader on read_lock.
+    $client->set(['read_timeout' => 2.0, 'write_timeout' => 0.08]);
+    $peer = connectPeer($client, $listener);
+    $upload = $client->send($request);
+    $refused = $client->send(new Request());
+    Assert::same(readFrame($peer, 1)[0], $upload);
+    Assert::same(readFrame($peer, 1)[0], $refused);
+    sendFrames($peer, http2_test_frame(4, 0, 0, pack('nN', 4, 0)) . goaway($upload, 'upload timeout'));
+    checkRefused($client, $refused);
+    Assert::same(readFrame($peer, 4), [0, 1, '']);
+    $writerDone = new Coroutine\Channel(1);
+    Coroutine::create(function () use ($client, $upload, $writerDone) {
+        $written = $client->write($upload, 'body', true);
+        $writerDone->push([$written, $client->errCode]);
+    });
+    Assert::false($client->recv(2));
+    Assert::same($writerDone->pop(2), [false, SOCKET_ETIMEDOUT]);
+    Assert::false($client->connected);
+    Assert::same($client->errCode, SOCKET_ETIMEDOUT);
+    Assert::same($peer->recv(1, 2), '');
+    $peer->close();
+
+    // The drain deadline applies both to an indefinite recv() and to an idle client,
+    // even after earlier short recv() polls timed out.
+    $client->set(['read_timeout' => 0.2, 'write_timeout' => 2.0]);
     foreach ([true, false] as $waiting) {
-        $peer = connectPeer($client, $listener);
-        $allowed = $client->send(new Request());
-        $refused = $client->send(new Request());
-        Assert::same(readFrame($peer, 1)[0], $allowed);
-        Assert::same(readFrame($peer, 1)[0], $refused);
-        sendFrames($peer, goaway($allowed, 'waiting'));
-        checkRefused($client, $refused);
+        [$peer, $allowed] = startDrainingPoll($client, $listener, 'waiting');
         if (!$waiting) {
             Coroutine::sleep(0.3);
         }
         Assert::false($client->recv(-1));
         Assert::false($client->connected);
         Assert::same($client->errCode, SOCKET_ETIMEDOUT);
+        Assert::same($client->errMsg, 'HTTP/2 GOAWAY drain timed out');
         Assert::same($client->serverLastStreamId, $allowed);
         Assert::same($peer->recv(1, 2), '');
         $peer->close();
