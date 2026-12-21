@@ -1,0 +1,105 @@
+name: Verify recvmsg
+on:
+  push:
+    branches: [feat/recvmsg-6446]
+permissions:
+  contents: read
+env:
+  PHPT: 1
+  REPORT_EXIT_STATUS: 1
+  NO_INTERACTION: 1
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, php: '8.4', sockets: true }
+          - { os: ubuntu-latest, php: '8.6', sockets: true }
+          - { os: macos-latest, php: '8.4', sockets: true }
+          - { os: ubuntu-latest, php: '8.3', sockets: false }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl, sockets
+          coverage: none
+      - name: Build extension and test UDP
+        run: |
+          if [ "$(uname)" = Darwin ]; then
+            jobs=$(sysctl -n hw.logicalcpu)
+            export CPPFLAGS="-I$(brew --prefix pcre2)/include"
+          else
+            jobs=$(nproc)
+          fi
+          export SWOOLE_BUILD_JOBS=$jobs SWOOLE_TEST_JOBS=$jobs
+          export CMAKE_BUILD_PARALLEL_LEVEL=$jobs PHP_COMPILER_JOBS=$jobs CARGO_BUILD_JOBS=$jobs
+          export MAKEFLAGS="-j$jobs" MFLAGS="-j$jobs"
+          phpize
+          ./configure ${{ matrix.sockets && '--enable-sockets' || '--disable-sockets' }} CXXFLAGS="-O0 -g0"
+          make -j"$jobs"
+          export CMAKE_BUILD_PARALLEL_LEVEL=1 PHP_COMPILER_JOBS=1 CARGO_BUILD_JOBS=1
+          export SWOOLE_BUILD_JOBS=1 MAKEFLAGS=-j1 MFLAGS=-j1
+          if [ "${{ matrix.sockets }}" = false ]; then
+            php -n tests/run-tests -P -q -j"$SWOOLE_TEST_JOBS" -n -d extension=curl -d "extension=$PWD/modules/swoole.so" --show-diff \
+              tests/swoole_socket_coro/recvmsg*.phpt tests/swoole_socket_coro/recvfrom_empty_datagram.phpt
+            exit
+          fi
+          php tests/run-tests -P -q -j"$SWOOLE_TEST_JOBS" -d "extension=$PWD/modules/swoole.so" --show-diff \
+            tests/swoole_socket_coro/recvmsg*.phpt tests/swoole_runtime/sockets/recvmsg.phpt \
+            tests/swoole_socket_coro/recvfrom_empty_datagram.phpt tests/swoole_runtime/sockets/recvfrom_empty_datagram_comparison.phpt
+          if [ "$(uname)" = Linux ]; then
+            composer --working-dir=tests/include/lib dump-autoload --no-plugins --no-scripts
+            php tests/run-tests -P -q -j"$SWOOLE_TEST_JOBS" -d "extension=$PWD/modules/swoole.so" --show-diff \
+              tests/swoole_channel_coro/{buffered,lifetime,waiter_removal}.phpt \
+              tests/swoole_event/{defer_callable,defer_lifetime}.phpt \
+              tests/swoole_http_server/{create_request_compression_level,compression_level_unsigned,compression_preferred}.phpt \
+              tests/swoole_http_server_coro/compression_level_unsigned.phpt
+          fi
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Configure runner concurrency
+        shell: powershell
+        run: |
+          $jobs = [Environment]::ProcessorCount
+          "SWOOLE_BUILD_JOBS=$jobs" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "SWOOLE_TEST_JOBS=$jobs" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          extensions: curl,ffi,openssl,pdo,sockets
+        env:
+          phpts: ts
+      - uses: actions/cache@v6
+        with:
+          path: |
+            C:\tools\phpdev\deps
+            C:\tools\phpdev\php-*-devel-*-*
+          key: php84-${{ runner.os }}-ts-v3
+      - uses: ./.github/workflows/winext
+        with:
+          ext-path: .
+          tools-path: C:\tools\phpdev
+          conf-args: --enable-swoole-curl --enable-swoole-thread --enable-php-sockets
+          staging-deps: '1'
+          deps: openssl,libcurl,libssh2,zlib,nghttp2,libzstd,brotli
+      - name: Exercise IOCP
+        shell: powershell
+        run: |
+          $env:CMAKE_BUILD_PARALLEL_LEVEL = $env:PHP_COMPILER_JOBS = $env:CARGO_BUILD_JOBS = $env:SWOOLE_BUILD_JOBS = '1'
+          $env:CL = $env:_CL_ = '/MP1'
+          $env:MAKEFLAGS = $env:MFLAGS = ''
+          $tests = @('tests\swoole_socket_coro\recvmsg*.phpt', 'tests\swoole_runtime\sockets\recvmsg.phpt',
+            'tests\swoole_socket_coro\recvfrom_empty_datagram.phpt', 'tests\swoole_runtime\sockets\recvfrom_empty_datagram_comparison.phpt')
+          & .github\workflows\windows-phpt.ps1 -Path $tests -TimeoutSeconds 20
