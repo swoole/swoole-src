@@ -55,7 +55,10 @@ jobs:
             tests/swoole_socket_coro/recvfrom_empty_datagram.phpt tests/swoole_runtime/sockets/recvfrom_empty_datagram_comparison.phpt
           if [ "$(uname)" = Linux ]; then
             composer --working-dir=tests/include/lib dump-autoload --no-plugins --no-scripts
-            php tests/run-tests -P -q -j"$SWOOLE_TEST_JOBS" -d "extension=$PWD/modules/swoole.so" --show-diff \
+            mkdir -p "$RUNNER_TEMP/swoole-ini"
+            echo "extension=$PWD/modules/swoole.so" > "$RUNNER_TEMP/swoole-ini/99-swoole.ini"
+            export PHP_INI_SCAN_DIR="${PHP_INI_SCAN_DIR:-}:$RUNNER_TEMP/swoole-ini"
+            php tests/run-tests -P -q -j"$SWOOLE_TEST_JOBS" --show-diff \
               tests/swoole_channel_coro/{buffered,lifetime,waiter_removal}.phpt \
               tests/swoole_event/{defer_callable,defer_lifetime}.phpt \
               tests/swoole_http_server/{create_request_compression_level,compression_level_unsigned,compression_preferred}.phpt \
