@@ -437,12 +437,12 @@ static PHP_METHOD(swoole_http_server_coro, handle) {
     size_t pattern_len;
     zval *zfn;
 
-    HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
-
     ZEND_PARSE_PARAMETERS_START(2, 2)
     Z_PARAM_STRING(pattern, pattern_len)
     Z_PARAM_ZVAL(zfn)
     ZEND_PARSE_PARAMETERS_END();
+
+    HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
 
     std::string key(pattern, pattern_len);
     RETURN_BOOL(hs->set_handler(key, zfn));
@@ -695,13 +695,13 @@ static PHP_METHOD(swoole_http_server_coro, flushHttp2Queue) {
 }
 
 static PHP_METHOD(swoole_http_server_coro, onAccept) {
-    HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
     zval *zconn;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_OBJECT(zconn)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_NULL());
 
+    HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
     Coroutine *co = Coroutine::get_current();
     SocketImpl *sock = php_swoole_get_socket(zconn);
     sock->set_buffer_allocator(sw_zend_string_allocator());

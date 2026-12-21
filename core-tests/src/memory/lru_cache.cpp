@@ -150,3 +150,29 @@ TEST(lru_cache, growth_and_churn_preserve_list_iterators) {
     cache.clear();
     EXPECT_EQ(hot.use_count(), 1);
 }
+
+TEST(lru_cache, keys_belong_to_the_cache_after_copy_and_move) {
+    LRUCache<int> original(2);
+    auto value = make_shared<int>(42);
+    const string key(80, 'a');
+    string input = key;
+    original.set(input, value);
+    input.assign(80, 'b');
+    original.set("other", value);
+    ASSERT_EQ(original.get(key), value);
+    EXPECT_EQ(original.get(input), nullptr);
+
+    auto copy = original;
+    LRUCache<int> assigned(1);
+    assigned.set("old", value);
+    assigned = original;
+    original.clear();
+    auto moved = std::move(copy);
+    for (auto *cache : {&moved, &assigned}) {
+        cache->set("new", value);
+        EXPECT_EQ(cache->get("other"), nullptr);
+        EXPECT_EQ(cache->get(key), value);
+        cache->del(key);
+        EXPECT_EQ(cache->get(key), nullptr);
+    }
+}

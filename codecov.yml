@@ -13,3 +13,12 @@ coverage:
   range: 60..80
   round: down
   precision: 2
+  status:
+    project:
+      default:
+        target: auto
+        threshold: 0.1%
+    patch:
+      default:
+        target: auto
+        threshold: 0.1%

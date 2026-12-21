@@ -339,15 +339,17 @@ static PHP_METHOD(swoole_http_cookie, __construct) {
 
 template <HttpCookie *(HttpCookie::*Setter)(zend_string *)>
 static inline void http_cookie_with_string(INTERNAL_FUNCTION_PARAMETERS) {
+    zend_string *value;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_STR(value)
+    ZEND_PARSE_PARAMETERS_END();
+
     HttpCookie *cookie = php_swoole_http_get_cooke_safety(ZEND_THIS);
     if (UNEXPECTED(!cookie)) {
         zend_throw_error(nullptr, "Swoole\\Http\\Cookie is not initialized");
         RETURN_THROWS();
     }
-    zend_string *value;
-    ZEND_PARSE_PARAMETERS_START(1, 1)
-    Z_PARAM_STR(value)
-    ZEND_PARSE_PARAMETERS_END();
 
     (cookie->*Setter)(value);
     RETURN_ZVAL(ZEND_THIS, 1, 0);
@@ -355,16 +357,18 @@ static inline void http_cookie_with_string(INTERNAL_FUNCTION_PARAMETERS) {
 
 template <HttpCookie *(HttpCookie::*Setter)(zend_bool)>
 static inline void http_cookie_with_bool(INTERNAL_FUNCTION_PARAMETERS) {
+    zend_bool value = false;
+
+    ZEND_PARSE_PARAMETERS_START(0, 1)
+    Z_PARAM_OPTIONAL
+    Z_PARAM_BOOL(value)
+    ZEND_PARSE_PARAMETERS_END();
+
     HttpCookie *cookie = php_swoole_http_get_cooke_safety(ZEND_THIS);
     if (UNEXPECTED(!cookie)) {
         zend_throw_error(nullptr, "Swoole\\Http\\Cookie is not initialized");
         RETURN_THROWS();
     }
-    zend_bool value = false;
-    ZEND_PARSE_PARAMETERS_START(0, 1)
-    Z_PARAM_OPTIONAL
-    Z_PARAM_BOOL(value)
-    ZEND_PARSE_PARAMETERS_END();
 
     (cookie->*Setter)(value);
     RETURN_ZVAL(ZEND_THIS, 1, 0);
@@ -380,16 +384,17 @@ static PHP_METHOD(swoole_http_cookie, withValue) {
 
 static PHP_METHOD(swoole_http_cookie, withExpires) {
     zend_long expires = 0;
-    HttpCookie *cookie = php_swoole_http_get_cooke_safety(ZEND_THIS);
-    if (UNEXPECTED(!cookie)) {
-        zend_throw_error(nullptr, "Swoole\\Http\\Cookie is not initialized");
-        RETURN_THROWS();
-    }
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(expires)
     ZEND_PARSE_PARAMETERS_END();
+
+    HttpCookie *cookie = php_swoole_http_get_cooke_safety(ZEND_THIS);
+    if (UNEXPECTED(!cookie)) {
+        zend_throw_error(nullptr, "Swoole\\Http\\Cookie is not initialized");
+        RETURN_THROWS();
+    }
 
     cookie->withExpires(expires);
     RETURN_ZVAL(ZEND_THIS, 1, 0);

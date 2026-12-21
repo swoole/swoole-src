@@ -414,12 +414,7 @@ static ssize_t socket_stdio_read(php_stream *stream, char *buf, size_t count) {
     if (!abstract) {
         return -1;
     }
-    abstract->stream.timeout_event = 0;
-    auto result = socket_read(stream, buf, count);
-    if (stream->abstract) {
-        abstract->stream.timeout_event = result < 0 && abstract->socket->is_timedout();
-    }
-    return result;
+    return socket_read(stream, buf, count);
 }
 
 static ssize_t socket_stdio_write(php_stream *stream, const char *buf, size_t count) {
@@ -433,12 +428,7 @@ static ssize_t socket_stdio_write(php_stream *stream, const char *buf, size_t co
     if (!abstract) {
         return -1;
     }
-    abstract->stream.timeout_event = 0;
-    auto result = socket_write(stream, buf, count);
-    if (stream->abstract) {
-        abstract->stream.timeout_event = abstract->is_blocking() && abstract->socket->is_timedout();
-    }
-    return result;
+    return socket_write(stream, buf, count);
 }
 
 static int socket_stdio_set_option(php_stream *stream, int option, int value, void *ptrparam) {
@@ -721,12 +711,11 @@ static ssize_t socket_write(php_stream *stream, const char *buf, size_t count) {
         return didwrite;
     }
 
+    // A blocking send_all() may time out after writing part of the buffer.
+    abstract->stream.timeout_event = (didwrite < 0 || (size_t) didwrite < count) && sock->is_timedout();
     // Preserve positive partial counts so PHP can retry the unwritten remainder.
     if (didwrite < 0) {
-        const bool timed_out = sock->is_timedout();
-        abstract->stream.timeout_event = timed_out;
-
-        if (!timed_out) {
+        if (!abstract->stream.timeout_event) {
             if (sock->get_socket()->catch_write_error(sock->errCode) == SW_WAIT) {
                 didwrite = 0;
             } else {
@@ -779,11 +768,13 @@ static ssize_t socket_read(php_stream *stream, char *buf, size_t count) {
         return nr_bytes;
     }
 
+    // Stream metadata describes this read even when the socket retains an earlier error.
+    abstract->stream.timeout_event = nr_bytes < 0 && sock->is_timedout();
     if (nr_bytes > 0) {
         php_stream_notify_progress_increment(PHP_STREAM_CONTEXT(stream), nr_bytes, 0);
     }
 
-    if (nr_bytes < 0 && !sock->is_timedout()) {
+    if (nr_bytes < 0 && !abstract->stream.timeout_event) {
         if (sock->get_socket()->catch_read_error(sock->errCode) == SW_WAIT) {
             nr_bytes = 0;
         } else {
@@ -1250,13 +1241,40 @@ static bool socket_ssl_check_fingerprint(SocketImpl *sock, php_stream_context *c
     return true;
 }
 
+static bool socket_ssl_set_peer_name(php_stream *stream, SocketImpl *sock) {
+#ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
+    auto *ssl = sock->get_ssl_context();
+    if (!sock->get_socket()->is_tcp() || !ssl->tls_host_name.empty()) {
+        return true;
+    }
+
+    // A plain TCP connection had no TLS context at connect time. PHP keeps the original, unresolved address.
+    const char *address = stream->orig_path;
+    if (address) {
+        if (const char *scheme = strstr(address, "://")) {
+            address = scheme + 3;
+        }
+        int port = 0;
+        zend::MemoryPtr<char> host(parse_ip_address_ex(address, strlen(address), &port, 0, nullptr));
+        if (host) {
+            ssl->tls_host_name = host.get();
+        }
+    }
+    if (ssl->verify_host == 1 && ssl->tls_host_name.empty()) {
+        sock->set_err(SW_ERROR_SSL_VERIFY_FAILED);
+        return false;
+    }
+#endif
+    return true;
+}
+
 static int socket_enable_crypto(php_stream *stream,
                                 SocketImpl *sock,
                                 php_stream_xport_crypto_param *cparam STREAMS_DC) {
     php_stream_context *context = PHP_STREAM_CONTEXT(stream);
     if (cparam->inputs.activate && !sock->ssl_is_available()) {
         sock->enable_ssl_encrypt();
-        if (!socket_ssl_set_options(sock, context, true)) {
+        if (!socket_ssl_set_options(sock, context, true) || !socket_ssl_set_peer_name(stream, sock)) {
             return -1;
         }
         if (!sock->ssl_handshake()) {
@@ -1402,7 +1420,12 @@ static int socket_set_option(php_stream *stream, int option, int value, void *pt
         abstract->set_blocking(value != 0);
         break;
     case PHP_STREAM_OPTION_XPORT_API: {
-        return socket_xport_api(stream, sock, (php_stream_xport_param *) ptrparam STREAMS_CC);
+        auto *param = static_cast<php_stream_xport_param *>(ptrparam);
+        int rc = socket_xport_api(stream, sock, param STREAMS_CC);
+        if (stream->abstract == abstract && (param->op == STREAM_XPORT_OP_SEND || param->op == STREAM_XPORT_OP_RECV)) {
+            abstract->stream.timeout_event = param->outputs.returncode < 0 && sock->is_timedout();
+        }
+        return rc;
     }
     case PHP_STREAM_OPTION_META_DATA_API: {
         SSL *ssl = sock->get_ssl();
@@ -1447,7 +1470,7 @@ static int socket_set_option(php_stream *stream, int option, int value, void *pt
             add_assoc_string(&tmp, "cipher_version", SSL_CIPHER_get_version(cipher));
             add_assoc_zval((zval *) ptrparam, "crypto", &tmp);
         }
-        add_assoc_bool((zval *) ptrparam, "timed_out", sock->is_timedout());
+        add_assoc_bool((zval *) ptrparam, "timed_out", abstract->stream.timeout_event);
         add_assoc_bool((zval *) ptrparam, "eof", stream->eof);
         add_assoc_bool((zval *) ptrparam, "blocked", abstract->is_blocking());
         break;
@@ -2234,16 +2257,17 @@ bool PHPCoroutine::disable_hook() {
 }
 
 static PHP_METHOD(swoole_runtime, enableCoroutine) {
-    if (!SWOOLE_G(cli)) {
-        php_swoole_fatal_error(E_ERROR, "must be used in PHP CLI mode");
-        RETURN_FALSE;
-    }
     zend_long flags = PHPCoroutine::HOOK_ALL;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(flags)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (!SWOOLE_G(cli)) {
+        php_swoole_fatal_error(E_ERROR, "must be used in PHP CLI mode");
+        RETURN_FALSE;
+    }
 
     PHPCoroutine::set_hook_flags(flags);
     RETURN_BOOL(PHPCoroutine::enable_hook(flags));
@@ -2254,15 +2278,16 @@ static PHP_METHOD(swoole_runtime, getHookFlags) {
 }
 
 static PHP_METHOD(swoole_runtime, setHookFlags) {
-    if (!SWOOLE_G(cli)) {
-        php_swoole_fatal_error(E_ERROR, "must be used in PHP CLI mode");
-        RETURN_FALSE;
-    }
     zend_long flags = PHPCoroutine::HOOK_ALL;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(flags)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (!SWOOLE_G(cli)) {
+        php_swoole_fatal_error(E_ERROR, "must be used in PHP CLI mode");
+        RETURN_FALSE;
+    }
 
     PHPCoroutine::set_hook_flags(flags);
     RETURN_BOOL(PHPCoroutine::enable_hook(flags));
@@ -2491,8 +2516,6 @@ static int stream_array_emulate_read_fd_set(zval *stream_array) {
 }
 
 static PHP_FUNCTION(swoole_stream_select) {
-    Coroutine::get_current_safe();
-
     zval *r_array, *w_array, *e_array;
     zend_long sec, usec = 0;
     zend_bool secnull;
@@ -2507,6 +2530,8 @@ static PHP_FUNCTION(swoole_stream_select) {
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG_OR_NULL(usec, usecnull)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Coroutine::get_current_safe();
 
     if (secnull && !usecnull) {
         if (usec != 0) {

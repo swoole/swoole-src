@@ -50,7 +50,7 @@ struct SessionAddresses {
     zend::Variable client;
 };
 
-static SW_THREAD_LOCAL std::unordered_map<SessionId, SessionAddresses> session_addresses;
+static SW_THREAD_LOCAL std::unordered_map<SessionId, SessionAddresses> session_addresses{SW_CORE_MAP_INIT_SIZE};
 
 static bool http_context_send_data(HttpContext *ctx, const char *data, size_t length);
 static bool http_context_sendfile(

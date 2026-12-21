@@ -241,6 +241,14 @@ static int coro_exit_handler(zend_execute_data *execute_data) {
 #else
 SW_EXTERN_C_BEGIN
 PHP_FUNCTION(swoole_exit) {
+    zend_string *message = NULL;
+    zend_long status = 0;
+
+    ZEND_PARSE_PARAMETERS_START(0, 1)
+    Z_PARAM_OPTIONAL
+    Z_PARAM_STR_OR_LONG(message, status)
+    ZEND_PARSE_PARAMETERS_END();
+
     zend_long flags = 0;
     if (Coroutine::get_current()) {
         flags |= SW_EXIT_IN_COROUTINE;
@@ -251,14 +259,6 @@ PHP_FUNCTION(swoole_exit) {
         flags |= SW_EXIT_IN_SERVER;
     }
 #endif
-
-    zend_string *message = NULL;
-    zend_long status = 0;
-
-    ZEND_PARSE_PARAMETERS_START(0, 1)
-    Z_PARAM_OPTIONAL
-    Z_PARAM_STR_OR_LONG(message, status)
-    ZEND_PARSE_PARAMETERS_END();
 
     if (flags) {
         zend_object *obj =
@@ -303,6 +303,7 @@ static void coro_interrupt_function(zend_execute_data *execute_data) {
 PHPContext *PHPCoroutine::create_context(const Args *args) {
     auto *ctx = static_cast<PHPContext *>(emalloc(sizeof(PHPContext)));
     ctx->output_ptr = nullptr;
+    ctx->autoload_depth = 0;
     ctx->serialize_lock = 0;
     ctx->serialize = {};
     ctx->unserialize = {};
@@ -897,8 +898,7 @@ CoroutineId PHPCoroutine::create(zend_fcall_info_cache *fci_cache, uint32_t argc
 }
 
 static void coroutine_defer_callback(void *data) {
-    // The task owns the callable once it starts, so it is released even if zend_bailout() is not reached.
-    std::unique_ptr<zend::Callable> cb(static_cast<zend::Callable *>(data));
+    auto cb = zend::DeferredCallback::take(data);
     PHPContext *ctx = PHPCoroutine::get_context();
     bool has_retval = Z_TYPE(ctx->return_value) != IS_UNDEF;
     if (UNEXPECTED(!cb->call(has_retval ? 1 : 0, has_retval ? &ctx->return_value : nullptr, nullptr))) {
@@ -916,8 +916,15 @@ static void coroutine_defer_callback(void *data) {
     }
 }
 
-void PHPCoroutine::defer(zend::Callable *fn) {
-    swoole_coroutine_defer(coroutine_defer_callback, fn, sw_callable_free);
+bool PHPCoroutine::defer(zval *callback) {
+    auto *co = Coroutine::get_current_safe();
+    auto fn = zend::DeferredCallback::create(callback);
+    if (sw_unlikely(!fn)) {
+        return false;
+    }
+    co->defer(coroutine_defer_callback, fn.get(), zend::DeferredCallback::release);
+    fn.release();
+    return true;
 }
 
 void PHPCoroutine::fiber_context_init(PHPContext *ctx) {
@@ -1054,8 +1061,11 @@ static zend_class_entry *swoole_coroutine_autoload(zend_string *name, zend_strin
     std::queue<AutoloadContext *> queue_object;
     queue.queue = &queue_object;
 
+    PHPContext *ctx = PHPCoroutine::get_context();
     zend_hash_add_ptr(SWOOLE_G(in_autoload), lc_name, &queue);
+    ++ctx->autoload_depth;
     zend_class_entry *ce = swoole_hook_zend_autoload(name, lc_name);
+    --ctx->autoload_depth;
     zend_hash_del(SWOOLE_G(in_autoload), lc_name);
 
     AutoloadContext *pending_context = nullptr;
@@ -1186,12 +1196,9 @@ PHP_FUNCTION(swoole_coroutine_defer) {
     Z_PARAM_FUNC(fci, fci_cache)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    Coroutine::get_current_safe();
-    auto fn = sw_callable_create(&fci.function_name);
-    if (!fn) {
+    if (!PHPCoroutine::defer(&fci.function_name)) {
         RETURN_FALSE;
     }
-    PHPCoroutine::defer(fn);
 }
 
 static PHP_METHOD(swoole_coroutine, stats) {
@@ -1377,7 +1384,6 @@ static PHP_METHOD(swoole_coroutine, yield) {
 }
 
 static PHP_METHOD(swoole_coroutine, join) {
-    Coroutine *co = Coroutine::get_current_safe();
     zval *cid_array;
     double timeout = -1;
 
@@ -1386,6 +1392,8 @@ static PHP_METHOD(swoole_coroutine, join) {
     Z_PARAM_OPTIONAL
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Coroutine *co = Coroutine::get_current_safe();
 
     if (zend::array_count(cid_array) == 0) {
         swoole_set_last_error(SW_ERROR_INVALID_PARAMS);
@@ -1596,10 +1604,6 @@ static PHP_METHOD(swoole_coroutine, isCanceled) {
 }
 
 PHP_FUNCTION(swoole_test_kernel_coroutine) {
-    if (!PHPCoroutine::is_activated()) {
-        RETURN_FALSE;
-    }
-
     zend_long count = 100;
     double sleep_time = 1.0;
 
@@ -1608,6 +1612,10 @@ PHP_FUNCTION(swoole_test_kernel_coroutine) {
     Z_PARAM_LONG(count)
     Z_PARAM_DOUBLE(sleep_time)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (!PHPCoroutine::is_activated()) {
+        RETURN_FALSE;
+    }
 
     Coroutine::create([=](void *ptr) {
         SW_LOOP_N(count) {

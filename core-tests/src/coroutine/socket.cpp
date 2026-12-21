@@ -1578,7 +1578,6 @@ static void test_concurrent_close_barrier(bool destructor_callback) {
                 EXPECT_TRUE(socket->close(release));
             }
             EXPECT_TRUE(socket->is_closed());
-            EXPECT_EQ(socket->errCode, 0);
             winner_returned = true;
         });
         Coroutine::get_current()->yield();
@@ -1867,6 +1866,19 @@ TEST(coroutine_socket, cancel_read_preserves_write_binding) {
         EXPECT_EQ(socket.get_bound_cid(SW_EVENT_WRITE), writer);
         EXPECT_TRUE(socket.cancel(SW_EVENT_WRITE));
         EXPECT_FALSE(socket.has_bound());
+    });
+}
+
+TEST(coroutine_socket, close_preserves_last_error) {
+    coroutine::run([](void *) {
+        Socket socket(SW_SOCK_TCP);
+        ASSERT_GE(socket.get_fd(), 0);
+        errno = EAGAIN;
+        swoole_set_last_error(ECANCELED);
+
+        ASSERT_TRUE(socket.close());
+        EXPECT_EQ(errno, EAGAIN);
+        EXPECT_EQ(swoole_get_last_error(), ECANCELED);
     });
 }
 

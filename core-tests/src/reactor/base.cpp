@@ -18,6 +18,7 @@
 */
 
 #include "test_core.h"
+#include "swoole_coroutine.h"
 #include "swoole_reactor.h"
 #include "swoole_pipe.h"
 #include "swoole_signal.h"
@@ -44,6 +45,26 @@ static int reactor_destroy_count;
 
 static_assert(!std::is_copy_constructible<Reactor>::value, "A reactor must exclusively own its backend");
 static_assert(!std::is_copy_assignable<Reactor>::value, "A reactor must exclusively own its backend");
+
+TEST(reactor, core_maps_reserve_initial_capacity) {
+    Reactor reactor;
+    Timer timer(true);
+    const auto capacity = [](const auto &map) {
+#if SW_USE_FLAT_HASH_MAP
+        return map.capacity();
+#else
+        return map.bucket_count();
+#endif
+    };
+    EXPECT_GE(capacity(Coroutine::coroutines), SW_CORE_MAP_INIT_SIZE);
+    EXPECT_GE(capacity(reactor.get_sockets()), SW_CORE_MAP_INIT_SIZE);
+    const auto initial = capacity(timer.get_map());
+    EXPECT_GE(initial, SW_CORE_MAP_INIT_SIZE);
+    for (size_t i = 0; i < SW_CORE_MAP_INIT_SIZE; ++i) {
+        ASSERT_NE(timer.add(60000, false, nullptr, [](Timer *, TimerNode *) {}), nullptr);
+    }
+    EXPECT_EQ(capacity(timer.get_map()), initial);
+}
 
 #if defined(HAVE_EPOLL) || defined(HAVE_KQUEUE)
 TEST(reactor, native_descriptor_closes_on_exec) {

@@ -28,6 +28,8 @@
 #include "swoole_iocp.h"
 #endif
 
+#include <algorithm>
+
 namespace swoole {
 namespace coroutine {
 
@@ -35,12 +37,11 @@ struct Socket::CloseState {
     struct Waiter {
         CoroutineId cid;
         // Suppress a deferred notification if the caller has already left the wait.
-        bool waiting = true;
-        // Used by close waiters only: the owner's attempt has finished, successfully or otherwise.
-        // I/O unbinding alone must never complete a close waiter.
+        bool waiting;
+        // For close_waiters, the owner's attempt finished; for io_waiters, the original binding cleared.
         bool completed = false;
         int error = 0;
-        explicit Waiter(Coroutine *co) : cid(co ? co->get_cid() : -1) {}
+        explicit Waiter(Coroutine *co) : cid(co ? co->get_cid() : -1), waiting(co != nullptr) {}
     };
     bool closing = false;
     // Only this suspension may be resumed after a non-coroutine caller pumps native completions.
@@ -64,7 +65,9 @@ struct Socket::CloseState {
     }
 
     static void resume_later(std::vector<std::shared_ptr<Waiter>> waiters) {
-        if (waiters.empty()) {
+        if (std::none_of(waiters.begin(), waiters.end(), [](const std::shared_ptr<Waiter> &waiter) {
+                return waiter->waiting && waiter->cid > 0;
+            })) {
             return;
         }
         // No Socket/CloseState pointer escapes: a caller can destroy the socket before this task runs.
@@ -88,29 +91,50 @@ void Socket::notify_io_waiters() {
     // resumed code can complete close() and destroy this CloseState without invalidating the task.
     std::vector<std::shared_ptr<CloseState::Waiter>> waiters;
     waiters.swap(close_state_->io_waiters);
+    for (const auto &waiter : waiters) {
+        waiter->completed = true;
+    }
     CloseState::resume_later(std::move(waiters));
 }
 
 bool Socket::wait_for_pending_io() {
+    return wait_for_pending_io_impl(nullptr);
+}
+
+bool Socket::wait_for_pending_io_impl(int (*pump)()) {
     if (!has_bound()) {
         return true;
     }
     auto *co = Coroutine::get_current();
-    if (!co) {
+    if ((!co && !pump) || !swoole_event_is_available() || sw_reactor()->terminated) {
         set_err(SW_ERROR_CO_CANNOT_CANCEL);
         return false;
     }
     if (!close_state_) {
         close_state_ = std::make_shared<CloseState>();
     }
+    auto state = close_state_;
     auto waiter = std::make_shared<CloseState::Waiter>(co);
-    close_state_->io_waiters.push_back(waiter);
-    // The owner must retain its receiver, PHP stream and buffers until native completions have
-    // finished. No cancellation callback is installed; an explicit early resume rechecks the binding.
-    do {
-        co->yield();
-    } while (has_bound());
-    waiter->waiting = false;
+    state->io_waiters.push_back(waiter);
+    if (co) {
+        // The owner must retain its receiver, PHP stream and buffers until native completions have
+        // finished. No cancellation callback is installed; an explicit early resume rechecks completion.
+        do {
+            co->yield();
+        } while (!waiter->completed);
+        waiter->waiting = false;
+        return true;
+    }
+    // A completion can resume code that immediately reuses or destroys this socket.
+    while (!waiter->completed && !state->socket_destroyed) {
+        const int error = !swoole_event_is_available() || sw_reactor()->terminated ? SW_ERROR_CO_CANNOT_CANCEL : pump();
+        if (error && !waiter->completed && !state->socket_destroyed) {
+            auto &waiters = state->io_waiters;
+            waiters.erase(std::remove(waiters.begin(), waiters.end(), waiter), waiters.end());
+            set_err(error);
+            return false;
+        }
+    }
     return true;
 }
 
@@ -820,6 +844,16 @@ bool Socket::check_liveness() {
     return true;
 }
 
+// Only set errCode on I/O failure. A failed wait supplies its own error (e.g. timeout or cancellation).
+bool Socket::retry_io(EventType event, TimerController &timer, const void **buf, size_t len) {
+    const int error = sw_errno();
+    if (socket->catch_error(error) != SW_WAIT) {
+        set_err(error);
+        return false;
+    }
+    return timer.start() && wait_event(event, buf, len);
+}
+
 ssize_t Socket::peek(void *_buf, size_t _n, int flags) {
     if (sw_unlikely(!is_available(SW_EVENT_READ))) {
         return -1;
@@ -828,12 +862,11 @@ ssize_t Socket::peek(void *_buf, size_t _n, int flags) {
     TimerController timer(&read_timer, socket->read_timeout, this, timer_callback);
     do {
         retval = socket->peek(_buf, _n, flags);
-    } while (retval < 0 && !(flags & MSG_DONTWAIT) && socket->catch_read_error(errno) == SW_WAIT && timer.start() &&
-             wait_event(SW_EVENT_READ));
-    if (retval < 0 && (flags & MSG_DONTWAIT)) {
-        set_err(sw_errno());
-    }
-    check_return_value(retval);
+        if (retval < 0 && (flags & MSG_DONTWAIT)) {
+            set_err(sw_errno());
+            return retval;
+        }
+    } while (retval < 0 && retry_io(SW_EVENT_READ, timer));
     return retval;
 }
 
@@ -861,8 +894,7 @@ ssize_t Socket::recv(void *_buf, size_t _n) {
     TimerController timer(&read_timer, socket->read_timeout, this, timer_callback);
     do {
         retval = socket->recv(_buf, _n, 0);
-    } while (retval < 0 && socket->catch_read_error(errno) == SW_WAIT && timer.start() && wait_event(SW_EVENT_READ));
-    check_return_value(retval);
+    } while (retval < 0 && retry_io(SW_EVENT_READ, timer));
     return retval;
 }
 
@@ -874,9 +906,7 @@ ssize_t Socket::send(const void *_buf, size_t _n) {
     TimerController timer(&write_timer, socket->write_timeout, this, timer_callback);
     do {
         retval = socket->send(_buf, _n, 0);
-    } while (retval < 0 && socket->catch_write_error(errno) == SW_WAIT && timer.start() &&
-             wait_event(SW_EVENT_WRITE, &_buf, _n));
-    check_return_value(retval);
+    } while (retval < 0 && retry_io(SW_EVENT_WRITE, timer, &_buf, _n));
     return retval;
 }
 
@@ -888,8 +918,7 @@ ssize_t Socket::read(void *_buf, size_t _n) {
     TimerController timer(&read_timer, socket->read_timeout, this, timer_callback);
     do {
         retval = socket->read(_buf, _n);
-    } while (retval < 0 && socket->catch_read_error(errno) == SW_WAIT && timer.start() && wait_event(SW_EVENT_READ));
-    check_return_value(retval);
+    } while (retval < 0 && retry_io(SW_EVENT_READ, timer));
     return retval;
 }
 
@@ -963,9 +992,7 @@ ssize_t Socket::write(const void *_buf, size_t _n) {
     TimerController timer(&write_timer, socket->write_timeout, this, timer_callback);
     do {
         retval = socket->write((void *) _buf, _n);
-    } while (retval < 0 && socket->catch_write_error(errno) == SW_WAIT && timer.start() &&
-             wait_event(SW_EVENT_WRITE, &_buf, _n));
-    check_return_value(retval);
+    } while (retval < 0 && retry_io(SW_EVENT_WRITE, timer, &_buf, _n));
     return retval;
 }
 
@@ -977,9 +1004,7 @@ ssize_t Socket::readv(network::IOVector *io_vector) {
     TimerController timer(&read_timer, socket->read_timeout, this, timer_callback);
     do {
         retval = socket->readv(io_vector);
-    } while (retval < 0 && socket->catch_read_error(errno) == SW_WAIT && timer.start() && wait_event(SW_EVENT_READ));
-    check_return_value(retval);
-
+    } while (retval < 0 && retry_io(SW_EVENT_READ, timer));
     return retval;
 }
 
@@ -1023,8 +1048,8 @@ ssize_t Socket::readv_all(network::IOVector *io_vector) {
     };
 
     recv_barrier = &barrier;
-    if (timer.start() && wait_event(SW_EVENT_READ)) {
-        check_return_value(retval);
+    if (timer.start() && wait_event(SW_EVENT_READ) && retval < 0) {
+        set_err(sw_errno());
     }
     recv_barrier = nullptr;
 
@@ -1039,9 +1064,7 @@ ssize_t Socket::writev(network::IOVector *io_vector) {
     TimerController timer(&write_timer, socket->write_timeout, this, timer_callback);
     do {
         retval = socket->writev(io_vector);
-    } while (retval < 0 && socket->catch_write_error(errno) == SW_WAIT && timer.start() && wait_event(SW_EVENT_WRITE));
-    check_return_value(retval);
-
+    } while (retval < 0 && retry_io(SW_EVENT_WRITE, timer));
     return retval;
 }
 
@@ -1064,7 +1087,7 @@ ssize_t Socket::writev_all(network::IOVector *io_vector) {
             }
             retval = writev(io_vector);
             if (retval <= 0) {
-                if (errCode == 0) {
+                if (retval == 0) {
                     set_err(ECONNRESET);
                 }
                 break;
@@ -1112,8 +1135,8 @@ ssize_t Socket::writev_all(network::IOVector *io_vector) {
     };
 
     send_barrier = &barrier;
-    if (timer.start() && wait_event(SW_EVENT_WRITE)) {
-        check_return_value(retval);
+    if (timer.start() && wait_event(SW_EVENT_WRITE) && retval < 0) {
+        set_err(sw_errno());
     }
     send_barrier = nullptr;
 
@@ -1151,8 +1174,8 @@ ssize_t Socket::recv_all(void *_buf, size_t _n) {
     };
 
     recv_barrier = &barrier;
-    if (timer.start() && wait_event(SW_EVENT_READ)) {
-        check_return_value(retval);
+    if (timer.start() && wait_event(SW_EVENT_READ) && retval < 0) {
+        set_err(sw_errno());
     }
     recv_barrier = nullptr;
 
@@ -1195,8 +1218,8 @@ ssize_t Socket::send_all(const void *_buf, size_t _n) {
     };
 
     send_barrier = &barrier;
-    if (timer.start() && wait_event(SW_EVENT_WRITE)) {
-        check_return_value(retval);
+    if (timer.start() && wait_event(SW_EVENT_WRITE) && retval < 0) {
+        set_err(sw_errno());
     }
     send_barrier = nullptr;
 
@@ -1210,18 +1233,17 @@ ssize_t Socket::recvmsg(struct msghdr *msg, int flags) {
     if (sw_unlikely(!is_available(SW_EVENT_READ))) {
         return -1;
     }
+#ifdef _WIN32
+    set_err(ENOSYS);
+    return -1;
+#else
     ssize_t retval;
     TimerController timer(&read_timer, socket->read_timeout, this, timer_callback);
     do {
-#ifdef _WIN32
-        retval = -1;
-        errno = ENOSYS;
-#else
         retval = ::recvmsg(sock_fd, msg, flags);
+    } while (retval < 0 && retry_io(SW_EVENT_READ, timer));
+    return socket->track_recvmsg_result(retval, msg, flags);
 #endif
-    } while (retval < 0 && socket->catch_read_error(errno) == SW_WAIT && timer.start() && wait_event(SW_EVENT_READ));
-    check_return_value(retval);
-    return retval;
 }
 
 /**
@@ -1231,18 +1253,17 @@ ssize_t Socket::sendmsg(const struct msghdr *msg, int flags) {
     if (sw_unlikely(!is_available(SW_EVENT_WRITE))) {
         return -1;
     }
+#ifdef _WIN32
+    set_err(ENOSYS);
+    return -1;
+#else
     ssize_t retval;
     TimerController timer(&write_timer, socket->write_timeout, this, timer_callback);
     do {
-#ifdef _WIN32
-        retval = -1;
-        errno = ENOSYS;
-#else
         retval = ::sendmsg(sock_fd, msg, flags);
-#endif
-    } while (retval < 0 && socket->catch_write_error(errno) == SW_WAIT && timer.start() && wait_event(SW_EVENT_WRITE));
-    check_return_value(retval);
+    } while (retval < 0 && retry_io(SW_EVENT_WRITE, timer));
     return retval;
+#endif
 }
 
 bool Socket::bind(const sockaddr *sa, socklen_t len) {
@@ -1567,10 +1588,7 @@ ssize_t Socket::sendto(const std::string &host, int port, const void *_buf, size
     do {
         retval = socket->sendto(addr, _buf, _n, 0);
         swoole_trace_log(SW_TRACE_SOCKET, "sendto %ld/%ld bytes, errno=%d", retval, _n, errno);
-    } while (retval < 0 && (errno == EINTR || (socket->catch_write_error(errno) == SW_WAIT && timer.start() &&
-                                               wait_event(SW_EVENT_WRITE, &_buf, _n))));
-    check_return_value(retval);
-
+    } while (retval < 0 && (sw_errno() == EINTR || retry_io(SW_EVENT_WRITE, timer, &_buf, _n)));
     return retval;
 }
 
@@ -1595,10 +1613,8 @@ ssize_t Socket::recvfrom(void *_buf, size_t _n, sockaddr *_addr, socklen_t *_soc
     do {
         retval = ::recvfrom(sock_fd, static_cast<char *>(_buf), _n, 0, _addr, _socklen);
         swoole_trace_log(SW_TRACE_SOCKET, "recvfrom %ld/%ld bytes, errno=%d", retval, _n, errno);
-    } while (retval < 0 && ((errno == EINTR) || (socket->catch_read_error(errno) == SW_WAIT && timer.start() &&
-                                                 wait_event(SW_EVENT_READ))));
-    check_return_value(retval);
-    return retval;
+    } while (retval < 0 && (sw_errno() == EINTR || retry_io(SW_EVENT_READ, timer)));
+    return socket->track_recv_result(retval, _n);
 }
 
 ssize_t Socket::recv_packet_with_length_protocol() {
@@ -1824,18 +1840,21 @@ bool Socket::cancel(const EventType event) {
         resolve_state_ = previous_state;
         return false;
     }
-    if (event == SW_EVENT_READ) {
-        set_err(ECANCELED);
-        read_co->resume();
-        return true;
-    } else if (event == SW_EVENT_WRITE) {
-        set_err(ECANCELED);
-        write_co->resume();
-        return true;
-    } else {
+    if (event != SW_EVENT_READ && event != SW_EVENT_WRITE) {
         set_err(EINVAL);
         return false;
     }
+    if (sw_unlikely(!swoole_event_is_available())) {
+        set_err(SW_ERROR_CO_CANNOT_CANCEL);
+        return false;
+    }
+    set_err(ECANCELED);
+    if (event == SW_EVENT_READ) {
+        read_co->resume();
+    } else {
+        write_co->resume();
+    }
+    return true;
 }
 
 // A close request owns the whole cancellation/release sequence. Other callers join its barrier.
@@ -1959,9 +1978,7 @@ bool Socket::close_impl(const std::function<void(Socket *)> &before_release) {
     if (state) {
         state->finish(EBADF);
     }
-    if (!state || !state->socket_destroyed) {
-        set_err(0);
-    }
+    // A successful cleanup close must not clear the error from the failed I/O operation.
     return true;
 }
 
@@ -2006,7 +2023,11 @@ bool Socket::TimerController::start() {
         enabled = true;
         if (timeout > 0) {
             *timer_pp = swoole_timer_add(timeout, false, callback, socket_);
-            return *timer_pp != nullptr;
+            if (sw_unlikely(!*timer_pp)) {
+                socket_->set_err();
+                return false;
+            }
+            return true;
         }
         *timer_pp = reinterpret_cast<TimerNode *>(-1);
     }

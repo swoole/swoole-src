@@ -18,6 +18,7 @@
 #include "swoole_simd.h"
 #include "swoole_util.h"
 
+#include <algorithm>
 #include <cassert>
 
 using std::unordered_map;
@@ -26,10 +27,9 @@ namespace swoole {
 using namespace network;
 
 static int ReactorThread_onPipeWrite(Reactor *reactor, Event *ev);
-static int ReactorThread_onRead(Reactor *reactor, Event *ev);
 static void ReactorThread_resume_data_receiving(Timer *timer, TimerNode *tnode);
 
-static inline ReturnCode ReactorThread_verify_ssl_state(Reactor *reactor, ListenPort *port, Socket *_socket) {
+ReturnCode Server::advance_ssl_handshake(Reactor *reactor, ListenPort *port, Socket *_socket) {
     auto serv = static_cast<Server *>(reactor->ptr);
     if (!_socket->ssl || _socket->ssl_state == SW_SSL_STATE_READY) {
         return SW_CONTINUE;
@@ -103,11 +103,40 @@ int64_t Server::get_datagram_dispatch_key(const Address &peer) {
     return simd::hash_crc32c(peer.get_unix_path(), peer.get_unix_path_length());
 }
 
+#ifdef SW_SUPPORT_DTLS
+static bool dtls_same_peer(const Address &a, const Address &b) {
+    if (a.addr.ss.sa_family != b.addr.ss.sa_family) {
+        return false;
+    }
+    if (a.addr.ss.sa_family == AF_INET) {
+        return a.addr.inet_v4.sin_port == b.addr.inet_v4.sin_port &&
+               a.addr.inet_v4.sin_addr.s_addr == b.addr.inet_v4.sin_addr.s_addr;
+    }
+    return a.addr.inet_v6.sin6_port == b.addr.inet_v6.sin6_port &&
+           a.addr.inet_v6.sin6_scope_id == b.addr.inet_v6.sin6_scope_id &&
+           memcmp(&a.addr.inet_v6.sin6_addr, &b.addr.inet_v6.sin6_addr, sizeof(in6_addr)) == 0;
+}
+#endif
+
 int Server::on_packet_received(Reactor *reactor, Event *event) {
     const int fd = event->fd;
     auto *serv = static_cast<Server *>(reactor->ptr);
     auto *listener = serv->get_connection(fd);
     auto *socket = listener->socket;
+#ifdef SW_SUPPORT_DTLS
+    auto *port = static_cast<ListenPort *>(listener->object);
+    const bool is_dtls = port->is_dtls();
+    // The listener owns each session until handoff. Collect fragments queued before connect()
+    // without touching the session after its owning reactor takes over.
+    std::vector<dtls::Session *> pending;
+    size_t received = 0;
+    size_t next = 0;
+    ON_SCOPE_EXIT {
+        for (auto *session : pending) {
+            serv->dispatch_connection(reactor, session->socket, port, fd);
+        }
+    };
+#endif
     SendData task{};
     task.info.server_fd = fd;
     task.info.reactor_id = SwooleTG.id;
@@ -122,30 +151,44 @@ int Server::on_packet_received(Reactor *reactor, Event *event) {
         auto &peer = packet->socket_addr;
         peer.type = packet->socket_type = listener->socket_type;
         const auto length = socket->recvfrom(packet->data, buffer->size - sizeof(*packet), 0, &peer);
-        if (length < 0) {
-            if (errno == EAGAIN) {
-                return SW_OK;
-            }
-            swoole_sys_warning("recvfrom(%d) failed", fd);
+        if (length < 0 && sw_errno() != EAGAIN) {
+            swoole_sys_warning("recvfrom(%d) failed", socket->fd);
             return SW_ERR;
         }
 
-        auto *port = static_cast<ListenPort *>(listener->object);
-        // Empty datagrams are valid, but an empty DTLS packet cannot start a session.
-        if (sw_unlikely(length == 0) && (!serv->enable_empty_packet || port->is_dtls())) {
+#ifdef SW_SUPPORT_DTLS
+        if (is_dtls) {
+            if (length > 0) {
+                auto it = std::find_if(pending.begin(), pending.end(), [&](const dtls::Session *session) {
+                    return dtls_same_peer(session->socket->info, peer);
+                });
+                if (it != pending.end()) {
+                    (*it)->append(packet->data, length);
+                } else if (auto session = dtls::Session::listen(*port, peer, packet->data, length)) {
+                    auto *accepted = serv->accept_dtls_socket(port, &peer, std::move(session));
+                    if (!accepted) {
+                        return SW_ERR;
+                    }
+                    pending.push_back(accepted);
+                }
+            }
+            // Between bind() and connect() a new UDP socket can receive another peer's ClientHello.
+            // Drain these sockets through the same loop before handing them to their owning reactors.
+            if (length < 0 || (socket == listener->socket && ++received >= SW_ACCEPT_MAX_COUNT)) {
+                if (next == pending.size()) {
+                    return SW_OK;
+                }
+                socket = pending[next++]->socket;
+            }
             continue;
         }
-#ifdef SW_SUPPORT_DTLS
-        if (port->is_dtls()) {
-            auto *client = serv->accept_dtls_socket(port, &peer, packet->data, length);
-            if (!client) {
-                return SW_ERR;
-            }
-            serv->dispatch_connection(reactor, client, port, port->get_fd());
+#endif
+        if (length < 0) {
             return SW_OK;
         }
-#endif
-
+        if (sw_unlikely(length == 0) && !serv->enable_empty_packet) {
+            continue;
+        }
         task.info.fd = get_datagram_dispatch_key(peer);
         packet->length = length;
         task.info.len = sizeof(*packet) + length;
@@ -736,10 +779,10 @@ void Server::init_reactor(Reactor *reactor) {
     // Write
     reactor->set_handler(SW_FD_SESSION, SW_EVENT_WRITE, on_connection_write);
     // Read
-    reactor->set_handler(SW_FD_SESSION, SW_EVENT_READ, ReactorThread_onRead);
+    reactor->set_handler(SW_FD_SESSION, SW_EVENT_READ, on_connection_read);
 }
 
-static int ReactorThread_onRead(Reactor *reactor, Event *event) {
+int Server::on_connection_read(Reactor *reactor, Event *event) {
     auto *serv = static_cast<Server *>(reactor->ptr);
     Connection *conn = serv->get_connection(event->fd);
     /**
@@ -777,13 +820,9 @@ static int ReactorThread_onRead(Reactor *reactor, Event *event) {
         }
         buffer->length = length;
         session->append(buffer);
-        if (!session->listened && !session->listen()) {
-            serv->abort_connection(reactor, port, event->socket);
-            return SW_OK;
-        }
     }
 #endif
-    ReturnCode code = ReactorThread_verify_ssl_state(reactor, port, event->socket);
+    ReturnCode code = advance_ssl_handshake(reactor, port, event->socket);
     switch (code) {
     case SW_ERROR:
         serv->abort_connection(reactor, port, event->socket);

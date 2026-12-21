@@ -54,7 +54,6 @@ static zend_object_handlers swoole_socket_coro_exception_handlers;
 
 struct SocketObject {
     SocketImpl *socket;
-    zval zstream;
     zend_object std;
 };
 
@@ -162,15 +161,6 @@ static void socket_coro_free_object(zend_object *object) {
             auto *callback = sock->socket->protocol.private_data_1;
             sock->socket->protocol.private_data_1 = nullptr;
             sw_callable_free(callback);
-        }
-        if (!Z_ISUNDEF(sock->zstream)) {
-#ifdef _WIN32
-            if (SwooleTG.iocp && GC_REFCOUNT(Z_RES(sock->zstream)) == 1) {
-                SwooleTG.iocp->forget_socket(sock->socket->get_fd());
-            }
-#endif
-            sock->socket->move_fd();
-            zval_ptr_dtor(&sock->zstream);
         }
         delete sock->socket;
     }
@@ -763,8 +753,16 @@ void php_swoole_socket_coro_minit(int module_number) {
 }
 
 static sw_inline void socket_coro_sync_properties(const zval *zobject, const SocketObject *sock) {
-    zend::object_update(zobject, known_strings.ErrCode, sw_socket_public_error(sock->socket->errCode));
-    zend::object_update(zobject, known_strings.ErrMsg, sock->socket->errMsg);
+    const int code = sw_socket_public_error(sock->socket->errCode);
+    const char *message = sock->socket->errMsg;
+#ifdef _WIN32
+    // set_err(code, message) points errMsg at errString. Only translate the default system message.
+    if (code != sock->socket->errCode && message != sock->socket->errString.c_str()) {
+        message = sw_win32_strerror(code);
+    }
+#endif
+    zend::object_update(zobject, known_strings.ErrCode, code);
+    zend::object_update(zobject, known_strings.ErrMsg, message);
 }
 
 static void sw_inline socket_coro_init(const zval *zobject, const SocketObject *sock) {
@@ -776,14 +774,26 @@ static void sw_inline socket_coro_init(const zval *zobject, const SocketObject *
     zend::object_update(zobject, known_strings.Protocol, sock->socket->get_sock_protocol());
 }
 
-SW_API zend_object *php_swoole_dup_socket(swSocketFd fd, swSocketType type) {
-    php_swoole_check_reactor();
+static zend_object *socket_coro_dup(swSocketFd fd, swSocketType type) {
     swSocketFd new_fd = sw_dup(fd);
     if (new_fd == SW_BAD_SOCKET) {
         php_swoole_sys_error(E_WARNING, "dup(%d) failed", (int) fd);
         return nullptr;
     }
+#ifdef _WIN32
+    if (SwooleTG.iocp && !swoole::Iocp::associate_duplicate(fd, new_fd)) {
+        int error = errno;
+        sw_close_socket(new_fd);
+        php_swoole_error_ex(E_WARNING, error, "failed to associate duplicate socket with IOCP");
+        return nullptr;
+    }
+#endif
     return php_swoole_create_socket_from_fd(new_fd, type);
+}
+
+SW_API zend_object *php_swoole_dup_socket(swSocketFd fd, swSocketType type) {
+    php_swoole_check_reactor();
+    return socket_coro_dup(fd, type);
 }
 
 SW_API zend_object *php_swoole_create_socket(swSocketType type) {
@@ -1821,41 +1831,23 @@ static PHP_METHOD(swoole_socket_coro, shutdown) {
 }
 
 static PHP_METHOD(swoole_socket_coro, close) {
-    // Unlike ordinary I/O, close must join an in-progress close even if its release callback
-    // has already detached the descriptor. Let the native close barrier decide the result.
+    // Let the native close barrier join any in-progress close.
     auto *sock = socket_coro_fetch_object(Z_OBJ_P(ZEND_THIS));
     if (UNEXPECTED(!sock->socket)) {
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "must call constructor first");
     }
-    bool closed;
-    if (!Z_ISUNDEF(sock->zstream)) {
-        closed = sock->socket->close([sock](CoSocket *closing) {
-            php_stream *stream = nullptr;
-            php_stream_from_zval_no_verify(stream, &sock->zstream);
-#ifdef _WIN32
-            if (stream && SwooleTG.iocp) {
-                SwooleTG.iocp->forget_socket(closing->get_fd());
-            }
-#endif
-            // The PHP stream owns this descriptor. Detach it only after native I/O has drained,
-            // then let stream destruction release it once, inside the same close barrier.
-            closing->move_fd();
-            if (stream) {
-                php_stream_free(stream,
-                                PHP_STREAM_FREE_KEEP_RSRC | PHP_STREAM_FREE_CLOSE |
-                                    (stream->is_persistent ? PHP_STREAM_FREE_CLOSE_PERSISTENT : 0));
-            }
-            ZVAL_UNDEF(&sock->zstream);
-        });
-    } else {
-        closed = sock->socket->close();
+    if (!sock->socket->close()) {
+        socket_coro_sync_properties(ZEND_THIS, sock);
+        RETURN_FALSE;
     }
-    if (closed && sock->socket->protocol.private_data_1) {
+    if (sock->socket->protocol.private_data_1) {
         sw_callable_free(sock->socket->protocol.private_data_1);
         sock->socket->protocol.private_data_1 = nullptr;
     }
-    socket_coro_sync_properties(ZEND_THIS, sock);
-    RETURN_BOOL(closed);
+    // Keep the PHP properties clean on success without resetting the last I/O error.
+    zend::object_update(ZEND_THIS, known_strings.ErrCode, 0);
+    zend::object_update(ZEND_THIS, known_strings.ErrMsg, "");
+    RETURN_TRUE;
 }
 
 static PHP_METHOD(swoole_socket_coro, getsockname) {
@@ -2176,7 +2168,6 @@ static PHP_METHOD(swoole_socket_coro, setOption) {
 }
 
 static PHP_METHOD(swoole_socket_coro, cancel) {
-    swoole_get_socket_coro(sock, ZEND_THIS);
     zend_long event = SW_EVENT_READ;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -2184,17 +2175,18 @@ static PHP_METHOD(swoole_socket_coro, cancel) {
     Z_PARAM_LONG(event)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    swoole_get_socket_coro(sock, ZEND_THIS);
     RETURN_BOOL(sock->socket->cancel(event == SW_EVENT_READ ? SW_EVENT_READ : SW_EVENT_WRITE));
 }
 
 static PHP_METHOD(swoole_socket_coro, setProtocol) {
-    swoole_get_socket_coro(sock, ZEND_THIS);
     zval *zset;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_ARRAY(zset)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    swoole_get_socket_coro(sock, ZEND_THIS);
     RETURN_BOOL(php_swoole_socket_set_protocol(sock->socket, zset));
 }
 
@@ -2226,7 +2218,6 @@ static PHP_METHOD(swoole_socket_coro, import) {
         RETURN_FALSE;
     }
 
-    swSocketType type = SW_SOCK_TCP;
     swSocketFd socket_fd;
 
     if (php_stream_cast(stream, PHP_STREAM_AS_SOCKETD, (void **) &socket_fd, 1)) {
@@ -2258,30 +2249,13 @@ static PHP_METHOD(swoole_socket_coro, import) {
     }
 #endif
 
-    type = swoole::network::Socket::convert_to_type(sock_domain, sock_type);
-
-    /* determine blocking mode */
-#ifdef _WIN32
-    // Windows: use ioctlsocket to check non-blocking mode
-    u_long mode = 0;
-    ioctlsocket(socket_fd, FIONBIO, &mode);
-    int t = (mode == 0) ? 0 : O_NONBLOCK;
-#else
-    int t = fcntl(socket_fd, F_GETFL);
-#endif
-    if (t < 0) {
-        php_swoole_sys_error(E_WARNING, "fcntl(F_GETFL) failed");
-        RETURN_FALSE;
-    }
-    zend_object *object = php_swoole_create_socket_from_fd(socket_fd, type);
+    auto type = swoole::network::Socket::convert_to_type(sock_domain, sock_type);
+    zend_object *object = socket_coro_dup(socket_fd, type);
     if (object == nullptr) {
         RETURN_FALSE;
     }
-    SocketObject *sock = socket_coro_fetch_object(object);
-
-    ZVAL_COPY(&sock->zstream, zstream);
+    // The descriptors close independently but still consume the same receive queue.
     php_stream_set_option(stream, PHP_STREAM_OPTION_READ_BUFFER, PHP_STREAM_BUFFER_NONE, NULL);
-    sock->socket->get_socket()->nonblock = (t & O_NONBLOCK);
 
     RETURN_OBJ(object);
 }

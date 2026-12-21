@@ -44,7 +44,8 @@ using HttpContext = swoole::http::Context;
 using Http2Stream = Http2::Stream;
 using Http2Session = Http2::Session;
 
-static SW_THREAD_LOCAL std::unordered_map<SessionId, std::shared_ptr<Http2Session>> http2_sessions;
+static SW_THREAD_LOCAL swoole::HashMapImpl<SessionId, std::shared_ptr<Http2Session>> http2_sessions{
+    SW_CORE_MAP_INIT_SIZE};
 
 static bool http2_server_respond(HttpContext *ctx, const String *body, const Http2::WriteOperation &operation);
 static bool http2_server_send_range_file(HttpContext *ctx,
@@ -226,18 +227,19 @@ class Http2WriteLock {
   public:
     bool lock(SocketImpl *socket, const std::shared_ptr<Http2Session> &session, double deadline = 0) {
         CoroutineId cid = Coroutine::get_current_cid();
+        // The argument may refer to a map slot. Other connections can grow the map while push() yields.
         session_ = session;
         socket_ = socket;
-        const double timeout = session->write_timeout;
+        const double timeout = session_->write_timeout;
         deadline_ =
             deadline > 0 ? deadline : http2_server_now() + (timeout > 0 ? timeout : SW_SOCKET_DEFAULT_WRITE_TIMEOUT);
-        if (session->terminating) {
+        if (session_->terminating) {
             return false;
         }
-        if (session->write_owner == cid) {
+        if (session_->write_owner == cid) {
             return true;
         }
-        if (cid == session->reader_cid) {
+        if (cid == session_->reader_cid) {
             queued_ = true;
             return true;
         }
@@ -245,13 +247,13 @@ class Http2WriteLock {
         if (remaining <= 0) {
             return http2_server_write_timed_out(session_);
         }
-        if (!session->write_lock->push(nullptr, remaining)) {
-            if (session->write_lock->get_error() == swoole::coroutine::Channel::ERROR_TIMEOUT) {
+        if (!session_->write_lock->push(nullptr, remaining)) {
+            if (session_->write_lock->get_error() == swoole::coroutine::Channel::ERROR_TIMEOUT) {
                 return http2_server_write_timed_out(session_);
             }
             return false;
         }
-        session->write_owner = cid;
+        session_->write_owner = cid;
         owned_ = true;
         return true;
     }
@@ -1236,7 +1238,8 @@ bool Http2Stream::send_frame(const char *frame,
         if (sw_unlikely(deadline > 0 && http2_server_now() >= deadline)) {
             auto iter = http2_sessions.find(ctx->fd);
             if (iter != http2_sessions.end()) {
-                return http2_server_write_timed_out(iter->second);
+                auto session = iter->second;
+                return http2_server_write_timed_out(session);
             }
             swoole_set_last_error(SW_ERROR_CO_TIMEDOUT);
             return false;
@@ -2865,6 +2868,18 @@ std::shared_ptr<Http2Session> swoole_http2_server_session_new(SessionId fd) {
     return session;
 }
 
+// Repeatedly taking begin() can rescan the same empty slots. Destructors can also reenter PHP,
+// so keep only IDs across removals.
+template <typename Map>
+static auto http2_snapshot_ids(const Map &map) {
+    std::vector<typename Map::key_type> ids;
+    ids.reserve(map.size());
+    for (const auto &entry : map) {
+        ids.push_back(entry.first);
+    }
+    return ids;
+}
+
 void swoole_http2_server_session_free(SessionId session_id) {
     auto iter = http2_sessions.find(session_id);
     if (iter == http2_sessions.end()) {
@@ -2876,14 +2891,23 @@ void swoole_http2_server_session_free(SessionId session_id) {
         // A coroutine session borrows default_ctx from its request/response objects; an async session owns it.
         session->default_ctx = nullptr;
     }
-    while (!session->streams.empty()) {
-        session->remove_stream(session->streams.begin()->first);
+    if (!session->streams.empty()) {
+        for (auto id : http2_snapshot_ids(session->streams)) {
+            session->remove_stream(id);
+        }
+        // Stream destruction may have closed the session or reused its descriptor.
+        iter = http2_sessions.find(session_id);
+        if (iter == http2_sessions.end() || iter->second != session) {
+            return;
+        }
     }
     http2_sessions.erase(iter);
 }
 
 void swoole_http2_server_release_sessions() {
     while (!http2_sessions.empty()) {
-        swoole_http2_server_session_free(http2_sessions.begin()->first);
+        for (auto id : http2_snapshot_ids(http2_sessions)) {
+            swoole_http2_server_session_free(id);
+        }
     }
 }

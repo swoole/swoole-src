@@ -19,6 +19,7 @@
 #include "swoole_hash_map_impl.h"
 
 #include <ctime>
+#include <functional>
 #include <list>
 #include <memory>
 #include <string>
@@ -33,13 +34,28 @@ class LRUCache {
     typedef std::pair<time_t, std::shared_ptr<T>> cache_node_t;
     typedef std::list<std::pair<std::string, cache_node_t>> cache_list_t;
 
-    HashMapImpl<std::string, typename cache_list_t::iterator> cache_map;
+    // List nodes own the keys and stay at the same address across splice().
+    // The index can relocate these references without copying the strings.
+    using Key = std::reference_wrapper<const std::string>;
     cache_list_t cache_list;
+    HashMapImpl<Key, typename cache_list_t::iterator, std::hash<std::string>, std::equal_to<std::string>> cache_map;
     size_t cache_capacity;
 
   public:
-    explicit LRUCache(size_t capacity) {
-        cache_capacity = capacity;
+    explicit LRUCache(size_t capacity) : cache_capacity(capacity) {}
+
+    LRUCache(const LRUCache &other) : cache_list(other.cache_list), cache_capacity(other.cache_capacity) {
+        cache_map.reserve(cache_list.size());
+        for (auto it = cache_list.begin(); it != cache_list.end(); ++it) {
+            cache_map.emplace(std::cref(it->first), it);
+        }
+    }
+
+    LRUCache(LRUCache &&) = default;
+    LRUCache &operator=(LRUCache &&) = default;
+
+    LRUCache &operator=(const LRUCache &other) {
+        return *this = LRUCache(other);
     }
 
     std::shared_ptr<T> get(const std::string &key) {
@@ -75,13 +91,17 @@ class LRUCache {
 
         size_t size = cache_list.size();
         if (size == cache_capacity && size > 0) {
-            auto del = cache_list.back();
-            cache_map.erase(del.first);
+            cache_map.erase(cache_list.back().first);
             cache_list.pop_back();
         }
 
         cache_list.emplace_front(key, cache_node_t{expire_time, val});
-        cache_map[key] = cache_list.begin();
+        try {
+            cache_map.emplace(std::cref(cache_list.front().first), cache_list.begin());
+        } catch (...) {
+            cache_list.pop_front();
+            throw;
+        }
     }
 
     void del(const std::string &key) {
@@ -90,13 +110,14 @@ class LRUCache {
             return;
         }
 
-        cache_list.erase(iter->second);
+        auto node = iter->second;
         cache_map.erase(iter);
+        cache_list.erase(node);
     }
 
     void clear() {
-        cache_list.clear();
         cache_map.clear();
+        cache_list.clear();
     }
 };
 }  // namespace swoole

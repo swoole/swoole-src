@@ -278,7 +278,7 @@ struct Socket {
     uchar recv_paused : 1;
     uchar event_hup : 1;
     // A positive-length stream receive observed EOF; independent of event registration and close requests.
-    uchar recv_eof : 1;
+    mutable uchar recv_eof : 1;
     /**
      * The default setting is false, meaning that system calls interrupted by signals will be automatically retried. If
      * set to true, the call will not be retried but will immediately return -1, setting errno to EINTR. In this case,
@@ -417,6 +417,34 @@ struct Socket {
     int sendfile_async(const std::shared_ptr<File> &file, int64_t offset, size_t length);
     int sendfile_sync(const char *filename, int64_t offset, size_t length);
     ssize_t sendfile(const File &fp, int64_t *offset, size_t length);
+
+    // Record the underlying read before a caller combines partial reads or maps a hangup to zero.
+    ssize_t track_recv_result(ssize_t n, size_t requested, int flags = 0) const {
+        if (sw_unlikely(n == 0) && requested > 0 && is_stream()) {
+#ifdef MSG_ERRQUEUE
+            if (flags & MSG_ERRQUEUE) {
+                return n;
+            }
+#endif
+            recv_eof = 1;
+        }
+        return n;
+    }
+
+    ssize_t track_recv_result(ssize_t n, const iovec *iov, size_t count, int flags = 0) const {
+        if (sw_unlikely(n == 0)) {
+            for (size_t i = 0; i < count; i++) {
+                if (iov[i].iov_len > 0) {
+                    return track_recv_result(n, iov[i].iov_len, flags);
+                }
+            }
+        }
+        return n;
+    }
+
+    ssize_t track_recvmsg_result(ssize_t n, const msghdr *msg, int flags) const {
+        return n == 0 ? track_recv_result(n, msg->msg_iov, msg->msg_iovlen, flags) : n;
+    }
 
     ssize_t recv(void *_buf, size_t _n, int _flags);
     ssize_t send(const void *_buf, size_t _n, int _flags);
@@ -635,9 +663,9 @@ struct Socket {
 
     ssize_t read(void *_buf, size_t _len) const {
 #ifdef _WIN32
-        return ::recv(fd, static_cast<char *>(_buf), _len, 0);
+        return track_recv_result(::recv(fd, static_cast<char *>(_buf), _len, 0), _len);
 #else
-        return ::read(fd, _buf, _len);
+        return track_recv_result(::read(fd, _buf, _len), _len);
 #endif
     }
 

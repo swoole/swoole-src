@@ -1293,17 +1293,17 @@ static PHP_METHOD(swoole_http_request, create) {
 }
 
 static PHP_METHOD(swoole_http_request, parse) {
-    HttpContext *ctx = http_request_get_and_check_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx) || ctx->completed) {
-        RETURN_FALSE;
-    }
-
     char *str;
     size_t l_str;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_STRING(str, l_str)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = http_request_get_and_check_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx) || ctx->completed) {
+        RETURN_FALSE;
+    }
 
     if (Z_TYPE(ctx->request.zdata) != IS_STRING) {
         ZVAL_STRINGL(&ctx->request.zdata, str, l_str);
