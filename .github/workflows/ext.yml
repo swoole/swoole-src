@@ -69,8 +69,9 @@ jobs:
         if: matrix.php-version == '8.4'
         run: ./configure --enable-sockets --enable-mysqlnd --enable-swoole-curl --enable-debug-log &&
           make clean && make -j"$SWOOLE_BUILD_JOBS"
+      # Debug logging writes TRACE lines to stdout, including during PHPT SKIPIF checks.
       - name: Build with native cURL and c-ares
-        run: ./configure --enable-sockets --enable-mysqlnd --enable-swoole-curl --enable-cares --enable-debug-log &&
+        run: ./configure --enable-sockets --enable-mysqlnd --enable-swoole-curl --enable-cares &&
           make clean && make -j"$SWOOLE_BUILD_JOBS"
       - name: Test native hook compatibility
         run: |
