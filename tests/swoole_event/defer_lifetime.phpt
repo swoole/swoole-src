@@ -36,7 +36,9 @@ for ($batch = 0; $batch < 2; ++$batch) {
 }
 
 Event::defer(static function () use (&$pending) {
-    $callback = static function () { echo "UNEXPECTED\n"; };
+    // PHP 8.6 can cache closures without captures. Track a distinct callback owned by the queue.
+    $message = "UNEXPECTED\n";
+    $callback = static function () use ($message) { echo $message; };
     $pending = WeakReference::create($callback);
     Event::defer($callback);
     Event::exit();
