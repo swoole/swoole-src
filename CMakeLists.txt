@@ -240,8 +240,6 @@ set(ext_src_list  ${ext_cxx_files}
         thirdparty/php/sockets/sockaddr_conv.cc
         thirdparty/php/standard/proc_open.cc
         thirdparty/php/standard/var_decoder.cc
-        ${PHP_PDO_DIR}/pdo_odbc/odbc_driver.c
-        ${PHP_PDO_DIR}/pdo_odbc/odbc_stmt.c
         ${PHP_PDO_DIR}/pdo_pgsql/pgsql_driver.c
         ${PHP_PDO_DIR}/pdo_pgsql/pgsql_statement.c
         thirdparty/pdo_sqlite/sqlite_driver.c
@@ -264,15 +262,6 @@ if (PHP_VERSION_ID GREATER_EQUAL 80400)
         ${PHP_PDO_DIR}/pdo_pgsql/pgsql_sql_parser.c
         thirdparty/pdo_sqlite/sqlite_sql_parser.c)
 endif()
-if (PHP_VERSION_ID GREATER_EQUAL 80500)
-    set(PHP_FIREBIRD_DIR thirdparty/php85/pdo_firebird)
-else()
-    set(PHP_FIREBIRD_DIR thirdparty/php84/pdo_firebird)
-endif()
-list(APPEND ext_src_list
-    ${PHP_FIREBIRD_DIR}/firebird_driver.c
-    ${PHP_FIREBIRD_DIR}/firebird_statement.c
-    ${PHP_FIREBIRD_DIR}/pdo_firebird_utils.cpp)
 add_library(ext-swoole SHARED ${ext_src_list})
 set_target_properties(ext-swoole PROPERTIES PREFIX "")
 set_target_properties(ext-swoole PROPERTIES OUTPUT_NAME "swoole")
@@ -310,7 +299,7 @@ else()
     target_include_directories(ext-swoole PRIVATE ${LIBPQ_INCLUDE_DIRS})
 endif()
 
-target_link_libraries(ext-swoole swoole pq curl odbc ssh2 fbclient sqlite3)
+target_link_libraries(ext-swoole swoole pq curl ssh2 sqlite3)
 # The HTTP compression tests call the codecs directly to check the encoded bytes.
 if (SWOOLE_CONFIG_FILE MATCHES "define SW_HAVE_ZSTD 1")
     target_link_libraries(ext-swoole zstd)

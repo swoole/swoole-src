@@ -4,6 +4,8 @@ declare(strict_types=1);
 class PdoFirebirdTest
 {
     public static function skip() {
+        skip_if_win();
+        skip_if_extension_not_exist('pdo_firebird');
         try {
             $db = self::create();
         } catch (PDOException $e) {

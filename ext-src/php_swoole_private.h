@@ -297,17 +297,8 @@ void php_swoole_http2_client_coro_minit(int module_number);
 #ifdef SW_USE_PGSQL
 void php_swoole_pgsql_minit(int module_number);
 #endif
-#ifdef SW_USE_ODBC
-int php_swoole_odbc_minit(int module_id);
-#endif
-#ifdef SW_USE_ORACLE
-void php_swoole_oracle_minit(int module_number);
-#endif
 #ifdef SW_USE_SQLITE
 void php_swoole_sqlite_minit(int module_number);
-#endif
-#ifdef SW_USE_FIREBIRD
-void php_swoole_firebird_minit(int module_number);
 #endif
 // server
 #ifndef _WIN32
@@ -343,9 +334,6 @@ void php_swoole_tracer_minit(int module_number);
 void php_swoole_http_server_rinit();
 void php_swoole_coroutine_rinit();
 void php_swoole_runtime_rinit();
-#ifdef SW_USE_ORACLE
-void php_swoole_oracle_rinit();
-#endif
 void php_swoole_thread_rinit();
 void php_swoole_tracer_rinit();
 
@@ -394,14 +382,8 @@ void php_swoole_runtime_mshutdown();
 #ifdef SW_USE_PGSQL
 void php_swoole_pgsql_mshutdown();
 #endif
-#ifdef SW_USE_ORACLE
-void php_swoole_oracle_mshutdown();
-#endif
 #ifdef SW_USE_SQLITE
 void php_swoole_sqlite_mshutdown();
-#endif
-#ifdef SW_USE_FIREBIRD
-void php_swoole_firebird_mshutdown();
 #endif
 
 swSocketFd php_swoole_convert_to_fd(zval *zsocket);

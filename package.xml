@@ -330,6 +330,7 @@
             <file role="doc" name="docs/SUPPORTED.md" />
             <file role="doc" name="docs/TESTS.md" />
             <file role="doc" name="docs/WORKFLOW-PARAMETERS.md" />
+            <file role="doc" name="docs/async-client-runtime-hooks.md" />
             <file role="doc" name="docs/connection-concurrency.md" />
             <file role="src" name="docs/google-style.xml" />
             <file role="doc" name="docs/http-client-request-body.md" />
@@ -712,13 +713,10 @@
             <file role="src" name="ext-src/php_swoole_curl.h" />
             <file role="src" name="ext-src/php_swoole_cxx.cc" />
             <file role="src" name="ext-src/php_swoole_cxx.h" />
-            <file role="src" name="ext-src/php_swoole_firebird.h" />
             <file role="src" name="ext-src/php_swoole_ftp_def.h" />
             <file role="src" name="ext-src/php_swoole_http.h" />
             <file role="src" name="ext-src/php_swoole_http_server.h" />
             <file role="src" name="ext-src/php_swoole_library.h" />
-            <file role="src" name="ext-src/php_swoole_odbc.h" />
-            <file role="src" name="ext-src/php_swoole_oracle.h" />
             <file role="src" name="ext-src/php_swoole_pgsql.h" />
             <file role="src" name="ext-src/php_swoole_private.h" />
             <file role="src" name="ext-src/php_swoole_process.h" />
@@ -827,7 +825,6 @@
             <file role="src" name="ext-src/swoole_curl.cc" />
             <file role="src" name="ext-src/swoole_curl_interface.h" />
             <file role="src" name="ext-src/swoole_event.cc" />
-            <file role="src" name="ext-src/swoole_firebird.cc" />
             <file role="src" name="ext-src/swoole_http2_client_coro.cc" />
             <file role="src" name="ext-src/swoole_http2_server.cc" />
             <file role="src" name="ext-src/swoole_http_client_coro.cc" />
@@ -838,8 +835,6 @@
             <file role="src" name="ext-src/swoole_http_server_coro.cc" />
             <file role="src" name="ext-src/swoole_lock.cc" />
             <file role="src" name="ext-src/swoole_name_resolver.cc" />
-            <file role="src" name="ext-src/swoole_odbc.cc" />
-            <file role="src" name="ext-src/swoole_oracle.cc" />
             <file role="src" name="ext-src/swoole_pgsql.cc" />
             <file role="src" name="ext-src/swoole_process.cc" />
             <file role="src" name="ext-src/swoole_process_pool.cc" />
@@ -2694,7 +2689,9 @@
             <file role="test" name="tests/swoole_pdo_odbc/pdo_connect.phpt" />
             <file role="test" name="tests/swoole_pdo_odbc/query.phpt" />
             <file role="test" name="tests/swoole_pdo_odbc/race.phpt" />
+            <file role="test" name="tests/swoole_pdo_odbc/remote_pdo.phpt" />
             <file role="test" name="tests/swoole_pdo_odbc/server_info.phpt" />
+            <file role="test" name="tests/swoole_pdo_odbc/skipif.inc" />
             <file role="test" name="tests/swoole_pdo_odbc/sleep.phpt" />
             <file role="test" name="tests/swoole_pdo_odbc/transaction.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/bug41996.phpt" />
@@ -2727,7 +2724,6 @@
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_class_constants.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_debugdumpparams.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_fread_1.phpt" />
-            <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_phpinfo.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_quote1.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_stmt_getcolumnmeta.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_stream_1.phpt" />
@@ -2737,6 +2733,7 @@
             <file role="test" name="tests/swoole_pdo_oracle/pecl_bug_11345.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pecl_bug_6364.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/reexecute_cursor.phpt" />
+            <file role="test" name="tests/swoole_pdo_oracle/remote_pdo.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/transcation.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/transcation2.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/base.phpt" />
@@ -4092,12 +4089,6 @@
             <file role="src" name="thirdparty/nlohmann/json_fwd.hpp" />
             <file role="src" name="thirdparty/nlohmann/thirdparty/hedley/hedley.hpp" />
             <file role="src" name="thirdparty/nlohmann/thirdparty/hedley/hedley_undef.hpp" />
-            <file role="doc" name="thirdparty/pdo_oci/CREDITS" />
-            <file role="doc" name="thirdparty/pdo_oci/README.md" />
-            <file role="src" name="thirdparty/pdo_oci/oci_driver.c" />
-            <file role="src" name="thirdparty/pdo_oci/oci_statement.c" />
-            <file role="src" name="thirdparty/pdo_oci/pdo_oci.c" />
-            <file role="src" name="thirdparty/pdo_oci/php_pdo_oci_int.h" />
             <file role="src" name="thirdparty/pdo_sqlite/php_pdo_sqlite.h" />
             <file role="src" name="thirdparty/pdo_sqlite/php_pdo_sqlite_int.h" />
             <file role="src" name="thirdparty/pdo_sqlite/sqlite_driver.c" />
@@ -4129,9 +4120,6 @@
             <file role="src" name="thirdparty/php/streams/php_streams_int.h" />
             <file role="src" name="thirdparty/php/streams/plain_wrapper.c" />
             <file role="src" name="thirdparty/php/zend/zend_execute.c" />
-            <file role="src" name="thirdparty/php83/pdo_odbc/odbc_driver.c" />
-            <file role="src" name="thirdparty/php83/pdo_odbc/odbc_stmt.c" />
-            <file role="src" name="thirdparty/php83/pdo_odbc/php_pdo_odbc_int.h" />
             <file role="src" name="thirdparty/php83/pdo_pgsql/pgsql_driver.c" />
             <file role="src" name="thirdparty/php83/pdo_pgsql/pgsql_driver_arginfo.h" />
             <file role="src" name="thirdparty/php83/pdo_pgsql/pgsql_statement.c" />
@@ -4146,30 +4134,11 @@
             <file role="src" name="thirdparty/php84/ftp/ftp.h" />
             <file role="src" name="thirdparty/php84/ftp/php_ftp.c" />
             <file role="src" name="thirdparty/php84/ftp/php_ftp.h" />
-            <file role="doc" name="thirdparty/php84/pdo_firebird/CREDITS" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/firebird_driver.c" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/firebird_statement.c" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/pdo_firebird_utils.cpp" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/pdo_firebird_utils.h" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/php_pdo_firebird_int.h" />
-            <file role="src" name="thirdparty/php84/pdo_odbc/odbc_driver.c" />
-            <file role="src" name="thirdparty/php84/pdo_odbc/odbc_stmt.c" />
-            <file role="src" name="thirdparty/php84/pdo_odbc/php_pdo_odbc_int.h" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_driver.c" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_driver_arginfo.h" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_sql_parser.c" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_statement.c" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/php_pdo_pgsql_int.h" />
-            <file role="doc" name="thirdparty/php85/pdo_firebird/CREDITS" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/firebird_driver.c" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/firebird_statement.c" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/pdo_firebird_utils.cpp" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/pdo_firebird_utils.h" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/php_pdo_firebird_int.h" />
-            <file role="src" name="thirdparty/php85/pdo_odbc/odbc_driver.c" />
-            <file role="src" name="thirdparty/php85/pdo_odbc/odbc_stmt.c" />
-            <file role="src" name="thirdparty/php85/pdo_odbc/php_pdo_odbc.h" />
-            <file role="src" name="thirdparty/php85/pdo_odbc/php_pdo_odbc_int.h" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/pdo_pgsql_arginfo.h" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/pgsql_driver.c" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/pgsql_driver_arginfo.h" />
@@ -4220,10 +4189,7 @@
         <configureoption default="no" name="with-brotli-dir" prompt="specify brotli installation directory?"/>
         <configureoption default="no" name="enable-zstd" prompt="enable zstd support (requires zstd 1.4.0 or later)?"/>
         <configureoption default="no" name="enable-swoole-pgsql" prompt="enable PostgreSQL database support?"/>
-        <configureoption default="no" name="with-swoole-odbc" prompt="enable ODBC database support?"/>
-        <configureoption default="no" name="with-swoole-oracle" prompt="enable Oracle database support?"/>
         <configureoption default="no" name="enable-swoole-sqlite" prompt="enable Sqlite database support?"/>
-        <configureoption default="no" name="with-swoole-firebird" prompt="enable Firebird database support?"/>
         <configureoption default="no" name="enable-swoole-thread" prompt="enable swoole thread support (need php zts support)?"/>
         <configureoption default="no" name="enable-iouring" prompt="enable iouring for file async support?"/>
         <configureoption default="no" name="with-liburing-dir" prompt="specify liburing installation directory (requires liburing 2.8 or later)?"/>

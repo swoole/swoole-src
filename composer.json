@@ -53,23 +53,8 @@
         "description": "Enable PostgreSQL database support"
       },
       {
-        "name": "with-swoole-odbc",
-        "description": "Enable ODBC database support",
-        "needs-value": true
-      },
-      {
-        "name": "with-swoole-oracle",
-        "description": "Enable Oracle database support",
-        "needs-value": true
-      },
-      {
         "name": "enable-swoole-sqlite",
         "description": "Enable Sqlite database support"
-      },
-      {
-        "name": "with-swoole-firebird",
-        "description": "Enable Firebird database support",
-        "needs-value": true
       },
       {
         "name": "enable-swoole-thread",

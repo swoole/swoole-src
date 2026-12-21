@@ -1,7 +1,9 @@
 --TEST--
 swoole_pdo_odbc: freeing a statement does not block the event loop
 --SKIPIF--
-<?php require __DIR__ . '/../include/skipif.inc'; ?>
+<?php
+require __DIR__ . '/skipif.inc';
+?>
 --FILE--
 <?php
 

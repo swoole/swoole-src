@@ -209,12 +209,10 @@ third-party client libraries:
 
 - PostgreSQL coroutine client: `--enable-swoole-pgsql`
 - SQLite coroutine client: `--enable-swoole-sqlite`
-- ODBC coroutine client: `--enable-swoole-odbc`
-- Oracle coroutine client: enabled when Oracle client support is configured
-- Firebird coroutine client: `--with-swoole-firebird`
 
-Only the modules that are enabled and successfully linked during the Windows
-build are available at runtime.
+The ODBC, OCI and Firebird hooks now require a [RemotePDO worker](async-client-runtime-hooks.md).
+The default worker uses a Unix domain socket and Swoole HTTP server. Native Windows builds do not
+provide that server, so Swoole leaves these three drivers on their native PHP implementations.
 
 ### Other Optional Protocol Integrations
 

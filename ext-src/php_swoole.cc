@@ -293,8 +293,7 @@ static const zend_module_dep swoole_deps[] = {
 #ifdef SW_USE_CURL
     ZEND_MOD_REQUIRED("curl")
 #endif
-#if defined(SW_USE_PGSQL) || defined(SW_USE_ODBC) || defined(SW_USE_ORACLE) || defined(SW_USE_SQLITE) || \
-    defined(SW_USE_FIREBIRD)
+#if defined(SW_USE_PGSQL) || defined(SW_USE_SQLITE)
     ZEND_MOD_REQUIRED("pdo")
 #endif
 #ifdef SW_HAVE_FTP
@@ -1145,17 +1144,8 @@ PHP_MINIT_FUNCTION(swoole) {
 #ifdef SW_USE_PGSQL
     php_swoole_pgsql_minit(module_number);
 #endif
-#ifdef SW_USE_ODBC
-    php_swoole_odbc_minit(module_number);
-#endif
-#ifdef SW_USE_ORACLE
-    php_swoole_oracle_minit(module_number);
-#endif
 #ifdef SW_USE_SQLITE
     php_swoole_sqlite_minit(module_number);
-#endif
-#ifdef SW_USE_FIREBIRD
-    php_swoole_firebird_minit(module_number);
 #endif
 #ifdef SW_THREAD
     php_swoole_thread_minit(module_number);
@@ -1211,14 +1201,8 @@ PHP_MSHUTDOWN_FUNCTION(swoole) {
 #ifdef SW_USE_PGSQL
     php_swoole_pgsql_mshutdown();
 #endif
-#ifdef SW_USE_ORACLE
-    php_swoole_oracle_mshutdown();
-#endif
 #ifdef SW_USE_SQLITE
     php_swoole_sqlite_mshutdown();
-#endif
-#ifdef SW_USE_FIREBIRD
-    php_swoole_firebird_mshutdown();
 #endif
 #ifdef SW_HAVE_SSH2LIB
     php_swoole_ssh2_mshutdown();
@@ -1347,17 +1331,8 @@ PHP_MINFO_FUNCTION(swoole) {
     php_info_print_table_row(2, "postgresql(libpq) version", libpq_version);
     php_info_print_table_row(2, "coroutine_pgsql", "enabled");
 #endif
-#ifdef SW_USE_ODBC
-    php_info_print_table_row(2, "coroutine_odbc", "enabled");
-#endif
-#ifdef SW_USE_ORACLE
-    php_info_print_table_row(2, "coroutine_oracle", "enabled");
-#endif
 #ifdef SW_USE_SQLITE
     php_info_print_table_row(2, "coroutine_sqlite", "enabled");
-#endif
-#ifdef SW_USE_FIREBIRD
-    php_info_print_table_row(2, "coroutine_firebird", "enabled");
 #endif
 #ifdef SW_USE_IOURING
     php_info_print_table_row(2, "io_uring", "enabled");
@@ -1527,9 +1502,6 @@ PHP_RINIT_FUNCTION(swoole) {
 #endif
     php_swoole_coroutine_rinit();
     php_swoole_runtime_rinit();
-#ifdef SW_USE_ORACLE
-    php_swoole_oracle_rinit();
-#endif
 #ifdef SW_THREAD
     php_swoole_thread_rinit();
 #endif

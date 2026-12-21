@@ -32,6 +32,7 @@
 #include <unordered_map>
 
 BEGIN_EXTERN_C()
+#include "Zend/zend_weakrefs.h"
 #include "ext/standard/file.h"
 #include "stubs/php_swoole_runtime_arginfo.h"
 
@@ -39,21 +40,10 @@ BEGIN_EXTERN_C()
 extern void swoole_pgsql_set_blocking(bool blocking);
 #endif
 
-#ifdef SW_USE_ODBC
-extern void swoole_odbc_set_blocking(bool blocking);
-#endif
-
-#ifdef SW_USE_ORACLE
-extern void swoole_oracle_set_blocking(bool blocking);
-#endif
-
 #ifdef SW_USE_SQLITE
 extern void swoole_sqlite_set_blocking(bool blocking);
 #endif
 
-#ifdef SW_USE_FIREBIRD
-extern void swoole_firebird_set_blocking(bool blocking);
-#endif
 END_EXTERN_C()
 
 /* openssl */
@@ -317,6 +307,177 @@ static void free_arg_info(const zend_internal_function *function, HookArgInfo *a
     ZEND_RAW_FENTRY("swoole_hook_" #name, PHP_FN(swoole_user_func_handler), arg_info, 0)
 
 static int runtime_hook_flags = 0;
+
+// PDO is an internal class, so a class alias cannot redirect new PDO(). Keep the
+// original PDO object and weakly associate only opted-in connections with a proxy.
+// Other drivers and connections created before enabling hooks stay native.
+namespace remote_pdo {
+static constexpr uint32_t flags =
+    PHPCoroutine::HOOK_PDO_ODBC | PHPCoroutine::HOOK_PDO_ORACLE | PHPCoroutine::HOOK_PDO_FIREBIRD;
+static std::unordered_map<zend_function *, zif_handler> originals;
+static HashTable *connections;
+
+static const char *driver_class(zval *dsn) {
+    ZVAL_DEREF(dsn);
+    if (Z_TYPE_P(dsn) == IS_STRING) {
+        auto *name = Z_STR_P(dsn);
+        if ((runtime_hook_flags & PHPCoroutine::HOOK_PDO_ODBC) && zend_string_starts_with_literal(name, "odbc:")) {
+            return "pdo\\odbc";
+        }
+        if ((runtime_hook_flags & PHPCoroutine::HOOK_PDO_ORACLE) && zend_string_starts_with_literal(name, "oci:")) {
+            return "pdo\\oci";
+        }
+        if ((runtime_hook_flags & PHPCoroutine::HOOK_PDO_FIREBIRD) &&
+            zend_string_starts_with_literal(name, "firebird:")) {
+            return "pdo\\firebird";
+        }
+    }
+    return nullptr;
+}
+
+static ZEND_NAMED_FUNCTION(dispatch) {
+    auto *fn = EX(func);
+    auto it = originals.find(fn);
+    if (it == originals.end()) {
+        // A first-class callable can hold a copy of the internal function.
+        auto *ce = static_cast<zend_class_entry *>(zend_hash_str_find_ptr(EG(class_table), ZEND_STRL("pdo")));
+        fn = static_cast<zend_function *>(zend_hash_find_ptr_lc(&ce->function_table, fn->common.function_name));
+        it = originals.find(fn);
+        if (it == originals.end()) {
+            zend_throw_error(nullptr, "Could not resolve the original PDO method");
+            return;
+        }
+    }
+    auto original = it->second;
+    if (!sw_is_main_thread()) {
+        original(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+        return;
+    }
+    auto *object = getThis() ? Z_OBJ_P(getThis()) : nullptr;
+    auto *name = fn->common.function_name;
+    bool construct = (fn->common.fn_flags & ZEND_ACC_CTOR) != 0;
+    bool connect = (fn->common.fn_flags & ZEND_ACC_STATIC) != 0;
+    if (connections && object && (GC_FLAGS(object) & IS_OBJ_WEAKLY_REFERENCED)) {
+        auto *proxy = zend_hash_index_find(connections, zend_object_to_weakref_key(object));
+        if (proxy) {
+            if (construct) {
+                zend_throw_error(nullptr, "PDO object is already initialized");
+                return;
+            }
+            auto *method = static_cast<zend_function *>(zend_hash_find_ptr_lc(&Z_OBJCE_P(proxy)->function_table, name));
+            if (!method || method->common.scope != Z_OBJCE_P(proxy)) {
+                zend_throw_error(nullptr, "Unsupported RemotePDO method %s", ZSTR_VAL(name));
+                return;
+            }
+            zend_call_known_instance_method(
+                method, Z_OBJ_P(proxy), return_value, ZEND_NUM_ARGS(), ZEND_CALL_ARG(execute_data, 1));
+            return;
+        }
+    }
+    const char *driver = nullptr;
+    if ((construct || connect) && (runtime_hook_flags & flags) && ZEND_NUM_ARGS() && swoole_coroutine_is_in()) {
+        driver = driver_class(ZEND_CALL_ARG(execute_data, 1));
+    }
+    auto *scope = object ? object->ce : zend_get_called_scope(execute_data);
+    auto *specific =
+        driver ? static_cast<zend_class_entry *>(zend_hash_str_find_ptr(EG(class_table), driver, strlen(driver)))
+               : nullptr;
+    // User subclasses can inherit a mix of copied and overridden handlers. Keep the whole object native.
+    if (!driver || !scope || scope->type != ZEND_INTERNAL_CLASS || (scope != fn->common.scope && scope != specific)) {
+        original(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+        return;
+    }
+    zend::String proxy_name(R"(Swoole\Database\RemotePDO)");
+    auto *ce = zend_lookup_class(proxy_name.get());
+    if (!ce) {
+        if (!EG(exception)) {
+            zend_throw_error(nullptr, "The PDO runtime hook requires Swoole Library with RemotePDO support");
+        }
+        return;
+    }
+    zval proxy;
+    if (object_init_ex(&proxy, ce) != SUCCESS) {
+        return;
+    }
+    zend_call_known_instance_method(
+        ce->constructor, Z_OBJ(proxy), nullptr, ZEND_NUM_ARGS(), ZEND_CALL_ARG(execute_data, 1));
+    if (EG(exception)) {
+        zval_ptr_dtor(&proxy);
+        return;
+    }
+    if (connect) {
+        if (scope == fn->common.scope && specific && specific->type == ZEND_INTERNAL_CLASS &&
+            specific->parent == scope) {
+            scope = specific;
+        }
+        if (object_init_ex(return_value, scope) != SUCCESS) {
+            zval_ptr_dtor(&proxy);
+            return;
+        }
+        object = Z_OBJ_P(return_value);
+    }
+    if (!connections) {
+        connections = zend_new_array(4);
+    }
+    if (!zend_weakrefs_hash_add(connections, object, &proxy)) {
+        zval_ptr_dtor(&proxy);
+        zend_throw_error(nullptr, "Failed to bind RemotePDO connection");
+    }
+}
+
+static void hook_methods(zend_class_entry *ce, zend_class_entry *pdo) {
+    void *ptr;
+    ZEND_HASH_FOREACH_PTR(&ce->function_table, ptr) {
+        auto *fn = static_cast<zend_function *>(ptr);
+        // Only replace PDO's own methods. Keep driver-specific methods and driver discovery intact.
+        if (fn->common.scope != pdo || ((fn->common.fn_flags & ZEND_ACC_STATIC) &&
+                                        !zend_string_equals_literal(fn->common.function_name, "connect"))) {
+            continue;
+        }
+        originals.emplace(fn, fn->internal_function.handler);
+        fn->internal_function.handler = dispatch;
+    }
+    ZEND_HASH_FOREACH_END();
+}
+
+static void enable() {
+    if (!originals.empty()) {
+        return;
+    }
+    auto *pdo = static_cast<zend_class_entry *>(zend_hash_str_find_ptr(EG(class_table), ZEND_STRL("pdo")));
+    if (!pdo || pdo->type != ZEND_INTERNAL_CLASS) {
+        return;
+    }
+    hook_methods(pdo, pdo);
+#if PHP_VERSION_ID >= 80400
+    // Zend copies inherited internal methods into the classes returned by PDO::connect().
+    for (auto *name : {"pdo\\odbc", "pdo\\oci", "pdo\\firebird"}) {
+        auto *ce = static_cast<zend_class_entry *>(zend_hash_str_find_ptr(EG(class_table), name, strlen(name)));
+        if (ce && ce->type == ZEND_INTERNAL_CLASS && ce->parent == pdo) {
+            hook_methods(ce, pdo);
+        }
+    }
+#endif
+}
+
+// Existing connections retain their transport when hook flags change.
+static void shutdown() {
+    for (const auto &entry : originals) {
+        entry.first->internal_function.handler = entry.second;
+    }
+    originals.clear();
+    if (connections) {
+        zend_ulong key;
+        ZEND_HASH_FOREACH_NUM_KEY(connections, key) {
+            zend_weakrefs_hash_del(connections, zend_weakref_key_to_object(key));
+        }
+        ZEND_HASH_FOREACH_END();
+        zend_array_destroy(connections);
+        connections = nullptr;
+    }
+}
+}  // namespace remote_pdo
+
 static zend_array *hook_function_table = nullptr;
 static std::unordered_map<std::string, zend_class_entry *> child_class_entries;
 static zend::ConcurrencyHashMap<std::string, zif_handler> ori_func_handlers(nullptr);
@@ -481,18 +642,12 @@ void php_swoole_runtime_minit(int module_number) {
 #ifdef SW_USE_PGSQL
     zend::add_constant("SWOOLE_HOOK_PDO_PGSQL", PHPCoroutine::HOOK_PDO_PGSQL);
 #endif
-#ifdef SW_USE_ODBC
     zend::add_constant("SWOOLE_HOOK_PDO_ODBC", PHPCoroutine::HOOK_PDO_ODBC);
-#endif
-#ifdef SW_USE_ORACLE
     zend::add_constant("SWOOLE_HOOK_PDO_ORACLE", PHPCoroutine::HOOK_PDO_ORACLE);
-#endif
 #ifdef SW_USE_SQLITE
     zend::add_constant("SWOOLE_HOOK_PDO_SQLITE", PHPCoroutine::HOOK_PDO_SQLITE);
 #endif
-#ifdef SW_USE_FIREBIRD
     zend::add_constant("SWOOLE_HOOK_PDO_FIREBIRD", PHPCoroutine::HOOK_PDO_FIREBIRD);
-#endif
     zend::add_constant("SWOOLE_HOOK_NET_FUNCTION", PHPCoroutine::HOOK_NET_FUNCTION);
     zend::add_constant("SWOOLE_HOOK_MONGODB", PHPCoroutine::HOOK_MONGODB);
     zend::add_constant("SWOOLE_HOOK_ALL", PHPCoroutine::HOOK_ALL);
@@ -586,6 +741,7 @@ void php_swoole_runtime_rshutdown() {
     }
 
     PHPCoroutine::disable_hook();
+    remote_pdo::shutdown();
     ori_func_handlers.clear();
     ori_func_arg_infos.clear();
 
@@ -1916,28 +2072,6 @@ static void hook_pdo_driver(uint32_t flags) {
         }
     }
 #endif
-#ifdef SW_USE_ODBC
-    if (flags & PHPCoroutine::HOOK_PDO_ODBC) {
-        if (!(runtime_hook_flags & PHPCoroutine::HOOK_PDO_ODBC)) {
-            swoole_odbc_set_blocking(false);
-        }
-    } else {
-        if (runtime_hook_flags & PHPCoroutine::HOOK_PDO_ODBC) {
-            swoole_odbc_set_blocking(true);
-        }
-    }
-#endif
-#ifdef SW_USE_ORACLE
-    if (flags & PHPCoroutine::HOOK_PDO_ORACLE) {
-        if (!(runtime_hook_flags & PHPCoroutine::HOOK_PDO_ORACLE)) {
-            swoole_oracle_set_blocking(0);
-        }
-    } else {
-        if (runtime_hook_flags & PHPCoroutine::HOOK_PDO_ORACLE) {
-            swoole_oracle_set_blocking(1);
-        }
-    }
-#endif
 #ifdef SW_USE_SQLITE
     if (flags & PHPCoroutine::HOOK_PDO_SQLITE) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_PDO_SQLITE)) {
@@ -1946,17 +2080,6 @@ static void hook_pdo_driver(uint32_t flags) {
     } else {
         if (runtime_hook_flags & PHPCoroutine::HOOK_PDO_SQLITE) {
             swoole_sqlite_set_blocking(true);
-        }
-    }
-#endif
-#ifdef SW_USE_FIREBIRD
-    if (flags & PHPCoroutine::HOOK_PDO_FIREBIRD) {
-        if (!(runtime_hook_flags & PHPCoroutine::HOOK_PDO_FIREBIRD)) {
-            swoole_firebird_set_blocking(false);
-        }
-    } else {
-        if (runtime_hook_flags & PHPCoroutine::HOOK_PDO_FIREBIRD) {
-            swoole_firebird_set_blocking(true);
         }
     }
 #endif
@@ -2237,6 +2360,14 @@ bool PHPCoroutine::enable_hook(uint32_t flags) {
     hook_stream_factory(&flags);
     hook_stream_ops(flags);
     hook_pdo_driver(flags);
+#ifdef _WIN32
+    // The default RemoteObject server is only available on Unix.
+    flags &= ~remote_pdo::flags;
+#else
+    if (flags & remote_pdo::flags) {
+        remote_pdo::enable();
+    }
+#endif
     hook_all_func(flags);
     hook_mongodb(flags);
 
