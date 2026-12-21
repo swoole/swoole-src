@@ -44,7 +44,6 @@ SW_EXTERN_C_END
 
 namespace zend {
 struct Function;
-class Callable;
 }
 
 namespace swoole {
@@ -155,7 +154,7 @@ class PHPCoroutine {
     static void shutdown();
     static CoroutineId create(zend_fcall_info_cache *fci_cache, uint32_t argc, zval *argv, zval *callable);
     static PHPContext *create_context(const Args *args);
-    static void defer(zend::Callable *fn);
+    static bool defer(zval *callback);
     static void deadlock_check();
     static bool enable_hook(uint32_t flags);
     static bool disable_hook();

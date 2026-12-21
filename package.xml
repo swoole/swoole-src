@@ -1495,6 +1495,7 @@
             <file role="test" name="tests/swoole_coroutine/create_array_callable_yield.phpt" />
             <file role="test" name="tests/swoole_coroutine/current.phpt" />
             <file role="test" name="tests/swoole_coroutine/dead_lock.phpt" />
+            <file role="test" name="tests/swoole_coroutine/defer/callback_lifetime.phpt" />
             <file role="test" name="tests/swoole_coroutine/defer/defer.phpt" />
             <file role="test" name="tests/swoole_coroutine/defer/defer_close.phpt" />
             <file role="test" name="tests/swoole_coroutine/defer/defer_exception.phpt" />

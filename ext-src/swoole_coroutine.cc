@@ -24,6 +24,7 @@
 #include "swoole_signal.h"
 #include "swoole_async.h"
 #include "swoole_iouring.h"
+#include "swoole_memory.h"
 #ifdef _WIN32
 #include "swoole_iocp.h"
 #endif
@@ -75,6 +76,7 @@ SW_THREAD_LOCAL std::atomic_bool PHPCoroutine::interrupt_thread_running{false};
 extern void php_swoole_load_library();
 
 static SW_THREAD_LOCAL Coroutine::Map user_yield_coros;
+static SW_THREAD_LOCAL std::unique_ptr<swoole::ObjectPool<zend::Callable>> defer_pool;
 static SW_THREAD_LOCAL int default_error_reporting = E_ALL;
 static zend_function swoole_coroutine_internal_function;
 
@@ -487,6 +489,8 @@ void PHPCoroutine::shutdown() {
         options = nullptr;
     }
     free_main_context();
+    // Suspended coroutines can still hold PHP callbacks. Release them before Zend tears down the request.
+    defer_pool.reset();
 }
 
 // !!! [Danger Warning]
@@ -895,9 +899,14 @@ CoroutineId PHPCoroutine::create(zend_fcall_info_cache *fci_cache, uint32_t argc
     return Coroutine::create(main_func, (void *) &_args);
 }
 
+static void free_defer_callback(void *data) {
+    defer_pool->destroy(static_cast<zend::Callable *>(data));
+}
+
 static void coroutine_defer_callback(void *data) {
     // The task owns the callable once it starts, so it is released even if zend_bailout() is not reached.
-    std::unique_ptr<zend::Callable> cb(static_cast<zend::Callable *>(data));
+    std::unique_ptr<zend::Callable, decltype(&free_defer_callback)> cb(static_cast<zend::Callable *>(data),
+                                                                       free_defer_callback);
     PHPContext *ctx = PHPCoroutine::get_context();
     bool has_retval = Z_TYPE(ctx->return_value) != IS_UNDEF;
     if (UNEXPECTED(!cb->call(has_retval ? 1 : 0, has_retval ? &ctx->return_value : nullptr, nullptr))) {
@@ -915,8 +924,18 @@ static void coroutine_defer_callback(void *data) {
     }
 }
 
-void PHPCoroutine::defer(zend::Callable *fn) {
-    swoole_coroutine_defer(coroutine_defer_callback, fn, sw_callable_free);
+bool PHPCoroutine::defer(zval *callback) {
+    auto *co = Coroutine::get_current_safe();
+    if (sw_unlikely(!defer_pool)) {
+        defer_pool = std::make_unique<swoole::ObjectPool<zend::Callable>>();
+    }
+    auto fn = defer_pool->make_unique(callback);
+    if (sw_unlikely(!fn->ready())) {
+        return false;
+    }
+    co->defer(coroutine_defer_callback, fn.get(), free_defer_callback);
+    fn.release();
+    return true;
 }
 
 void PHPCoroutine::fiber_context_init(PHPContext *ctx) {
@@ -1184,12 +1203,9 @@ PHP_FUNCTION(swoole_coroutine_defer) {
     Z_PARAM_FUNC(fci, fci_cache)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    Coroutine::get_current_safe();
-    auto fn = sw_callable_create(&fci.function_name);
-    if (!fn) {
+    if (!PHPCoroutine::defer(&fci.function_name)) {
         RETURN_FALSE;
     }
-    PHPCoroutine::defer(fn);
 }
 
 static PHP_METHOD(swoole_coroutine, stats) {
