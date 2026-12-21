@@ -65,8 +65,35 @@ class ChannelBase {
 
     bool close();
 
-    bool wait_push(bool full, double timeout = -1);
-    bool wait_pop(bool empty, double timeout = -1);
+    bool wait_pop(bool empty, double timeout = -1) {
+        auto *co = Coroutine::get_current_safe();
+        if (sw_unlikely(closed && empty)) {
+            error_ = ERROR_CLOSED;
+            return false;
+        }
+        if (empty || consumer_queue.head) {
+            return wait(CONSUMER, co, timeout);
+        }
+        return true;
+    }
+
+    bool wait_push(bool full, double timeout = -1) {
+        auto *co = Coroutine::get_current_safe();
+        if (sw_unlikely(closed)) {
+            error_ = ERROR_CLOSED;
+            return false;
+        }
+        if (full || producer_queue.head) {
+            if (!wait(PRODUCER, co, timeout)) {
+                return false;
+            }
+            if (sw_unlikely(closed)) {
+                error_ = ERROR_CLOSED;
+                return false;
+            }
+        }
+        return true;
+    }
 
     size_t consumer_num() const {
         return consumer_queue.count;
@@ -81,8 +108,17 @@ class ChannelBase {
     }
 
   protected:
-    void notify_consumer();
-    void notify_producer();
+    void notify_consumer() {
+        if (consumer_queue.head) {
+            notify(consumer_queue.head);
+        }
+    }
+
+    void notify_producer() {
+        if (producer_queue.head) {
+            notify(producer_queue.head);
+        }
+    }
 
     size_t capacity = 1;
     bool closed = false;
@@ -100,6 +136,7 @@ class ChannelBase {
     WaitQueue consumer_queue;
 
     bool wait(Opcode type, Coroutine *co, double timeout);
+    static void notify(Waiter *waiter);
     static void timer_callback(Timer *timer, TimerNode *tnode);
     static void log_discarded(const char *type, size_t count);
 };
@@ -118,11 +155,10 @@ class ChannelImpl : public ChannelBase {
         if (sw_unlikely(!wait_pop(is_empty(), timeout))) {
             return false;
         }
-        if (sw_unlikely(closed && is_empty())) {
-            error_ = ERROR_CLOSED;
-            return false;
-        }
         if (sw_unlikely(!pop_data(data))) {
+            if (closed) {
+                error_ = ERROR_CLOSED;
+            }
             return false;
         }
         notify_producer();

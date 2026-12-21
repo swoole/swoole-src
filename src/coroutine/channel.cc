@@ -132,48 +132,12 @@ bool ChannelBase::wait(Opcode type, Coroutine *co, double timeout) {
     return true;
 }
 
-bool ChannelBase::wait_pop(bool empty, double timeout) {
-    auto *co = Coroutine::get_current_safe();
-    if (sw_unlikely(closed && empty)) {
-        error_ = ERROR_CLOSED;
-        return false;
-    }
-    if (empty || consumer_queue.head) {
-        return wait(CONSUMER, co, timeout);
-    }
-    return true;
-}
-
-bool ChannelBase::wait_push(bool full, double timeout) {
-    auto *co = Coroutine::get_current_safe();
-    if (sw_unlikely(closed)) {
-        error_ = ERROR_CLOSED;
-        return false;
-    }
-    if (full || producer_queue.head) {
-        if (!wait(PRODUCER, co, timeout)) {
-            return false;
-        }
-        if (sw_unlikely(closed)) {
-            error_ = ERROR_CLOSED;
-            return false;
-        }
-    }
-    return true;
-}
-
-void ChannelBase::notify_consumer() {
-    if (auto *waiter = consumer_queue.head) {
-        swoole_trace_log(SW_TRACE_CHANNEL, "resume consumer cid=%" PRId64, waiter->co->get_cid());
-        waiter->resume();
-    }
-}
-
-void ChannelBase::notify_producer() {
-    if (auto *waiter = producer_queue.head) {
-        swoole_trace_log(SW_TRACE_CHANNEL, "resume producer cid=%" PRId64, waiter->co->get_cid());
-        waiter->resume();
-    }
+void ChannelBase::notify(Waiter *waiter) {
+    swoole_trace_log(SW_TRACE_CHANNEL,
+                     "resume %s cid=%" PRId64,
+                     waiter->type == PRODUCER ? "producer" : "consumer",
+                     waiter->co->get_cid());
+    waiter->resume();
 }
 
 bool ChannelBase::close() {

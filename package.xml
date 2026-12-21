@@ -1239,6 +1239,7 @@
             <file role="test" name="tests/swoole_channel_coro/basic.phpt" />
             <file role="test" name="tests/swoole_channel_coro/benchmark.phpt" />
             <file role="test" name="tests/swoole_channel_coro/blocking_timeout.phpt" />
+            <file role="test" name="tests/swoole_channel_coro/buffered.phpt" />
             <file role="test" name="tests/swoole_channel_coro/bug_1947.phpt" />
             <file role="test" name="tests/swoole_channel_coro/bug_clear_timer.phpt" />
             <file role="test" name="tests/swoole_channel_coro/chan_select_timeout.phpt" />
