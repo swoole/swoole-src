@@ -129,6 +129,7 @@ jobs:
             'tests\swoole_http_server\create_request_multipart_limits.phpt',
             'tests\swoole_http_server_coro\sendfile_object.phpt',
             'tests\swoole_http_server_coro\websocket_compression.phpt',
+            'tests\swoole_runtime\sockets\recvmsg.phpt',
             'tests\swoole_runtime\stream_select\duplicate_entries.phpt',
             'tests\swoole_process\process_manager_readiness.phpt',
             'tests\swoole_process\process_manager_timeout.phpt',
@@ -311,7 +312,7 @@ jobs:
         timeout-minutes: 2
         shell: powershell
         run: |
-          & .github\workflows\windows-phpt.ps1 -Path tests\swoole_socket_coro -Offset 48 -Count 16 -TimeoutSeconds 12
+          & .github\workflows\windows-phpt.ps1 -Path tests\swoole_socket_coro -Offset 48 -Count 20 -TimeoutSeconds 12
 
       - name: Run Windows thread tests
         id: thread

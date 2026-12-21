@@ -16,8 +16,14 @@
  +----------------------------------------------------------------------+
  */
 
+// Match ext-sockets on Darwin. The SDK selects its IPv6 ancillary API before the first socket header.
+#if defined(__APPLE__) && !defined(__APPLE_USE_RFC_2292) && !defined(__APPLE_USE_RFC_3542)
+#define __APPLE_USE_RFC_3542 1
+#endif
+
 #include "php_swoole_cxx.h"
 #include "php_swoole_thread.h"
+#include "php_swoole_socket_message.h"
 
 #include "swoole_string.h"
 #include "swoole_socket.h"
@@ -42,6 +48,7 @@ bool sw_has_ext_sockets = false;
 using swoole::HttpProxy;
 using swoole::PacketLength;
 using swoole::Protocol;
+using swoole::SocketMessage;
 using swoole::Socks5Proxy;
 using swoole::network::Address;
 using zend::known_strings;
@@ -79,6 +86,8 @@ static PHP_METHOD(swoole_socket_coro, recvPacket);
 static PHP_METHOD(swoole_socket_coro, recvLine);
 static PHP_METHOD(swoole_socket_coro, recvWithBuffer);
 static PHP_METHOD(swoole_socket_coro, recvfrom);
+static PHP_METHOD(swoole_socket_coro, recvmsg);
+PHP_FUNCTION(swoole_socket_recvmsg);
 static PHP_METHOD(swoole_socket_coro, sendto);
 static PHP_METHOD(swoole_socket_coro, getOption);
 static PHP_METHOD(swoole_socket_coro, setOption);
@@ -118,6 +127,7 @@ static const zend_function_entry swoole_socket_coro_methods[] =
     PHP_ME(swoole_socket_coro, sendFile,       arginfo_class_Swoole_Coroutine_Socket_sendFile,       ZEND_ACC_PUBLIC)
     PHP_ME(swoole_socket_coro, sendAll,        arginfo_class_Swoole_Coroutine_Socket_sendAll,        ZEND_ACC_PUBLIC)
     PHP_ME(swoole_socket_coro, recvfrom,       arginfo_class_Swoole_Coroutine_Socket_recvfrom,       ZEND_ACC_PUBLIC)
+    PHP_ME(swoole_socket_coro, recvmsg,        arginfo_class_Swoole_Coroutine_Socket_recvmsg,        ZEND_ACC_PUBLIC)
     PHP_ME(swoole_socket_coro, sendto,         arginfo_class_Swoole_Coroutine_Socket_sendto,         ZEND_ACC_PUBLIC)
     PHP_ME(swoole_socket_coro, getOption,      arginfo_class_Swoole_Coroutine_Socket_getOption,      ZEND_ACC_PUBLIC)
     PHP_ME(swoole_socket_coro, setProtocol,    arginfo_class_Swoole_Coroutine_Socket_setProtocol,    ZEND_ACC_PUBLIC)
@@ -749,6 +759,46 @@ void php_swoole_socket_coro_minit(int module_number) {
 #endif
 #ifdef TCP_INFO
     zend::add_constant("TCP_INFO", TCP_INFO);
+#endif
+    // Some ext-sockets versions already register a subset of these native options.
+    auto add_option = [](const char *name, zend_long value) {
+        if (!zend_hash_str_exists(EG(zend_constants), name, strlen(name))) {
+            zend::add_constant(name, value);
+        }
+    };
+#ifdef _WIN32
+    // The sockets hooks share the same zero flag as standalone Windows builds (see swoole_win32.h).
+    add_option("MSG_DONTWAIT", MSG_DONTWAIT);
+#endif
+#ifdef IP_PKTINFO
+    add_option("IP_PKTINFO", IP_PKTINFO);
+#endif
+#ifdef IP_RECVDSTADDR
+    add_option("IP_RECVDSTADDR", IP_RECVDSTADDR);
+#endif
+#ifdef IP_ORIGDSTADDR
+    add_option("IP_ORIGDSTADDR", IP_ORIGDSTADDR);
+#endif
+#ifdef IP_RECVORIGDSTADDR
+    add_option("IP_RECVORIGDSTADDR", IP_RECVORIGDSTADDR);
+#endif
+#ifdef IP_TRANSPARENT
+    add_option("IP_TRANSPARENT", IP_TRANSPARENT);
+#endif
+#ifdef IPV6_PKTINFO
+    add_option("IPV6_PKTINFO", IPV6_PKTINFO);
+#endif
+#ifdef IPV6_RECVPKTINFO
+    add_option("IPV6_RECVPKTINFO", IPV6_RECVPKTINFO);
+#endif
+#ifdef IPV6_ORIGDSTADDR
+    add_option("IPV6_ORIGDSTADDR", IPV6_ORIGDSTADDR);
+#endif
+#ifdef IPV6_RECVORIGDSTADDR
+    add_option("IPV6_RECVORIGDSTADDR", IPV6_RECVORIGDSTADDR);
+#endif
+#ifdef IPV6_TRANSPARENT
+    add_option("IPV6_TRANSPARENT", IPV6_TRANSPARENT);
 #endif
 }
 
@@ -1787,6 +1837,77 @@ static PHP_METHOD(swoole_socket_coro, recvfrom) {
         buf.truncate(bytes);
         RETURN_STR(buf.detach());
     }
+}
+
+static void receive_message(
+    zval *object, zval *message, zend_long flags, double timeout, SocketMessage::Format format, zval *return_value) {
+    swoole_get_socket_coro(sock, object);
+    auto *socket = sock->socket;
+    // SCM_RIGHTS requires explicit descriptor ownership. Do not receive it as opaque binary data.
+    if (!socket->get_socket()->is_udp() || socket->has_ssl()) {
+        php_swoole_socket_set_error_properties(object, EOPNOTSUPP);
+        RETURN_FALSE;
+    }
+
+    if (flags < INT_MIN || flags > INT_MAX) {
+        zend_argument_value_error(format == SocketMessage::Format::Sockets ? 3 : 2, "must fit in a native int");
+        RETURN_THROWS();
+    }
+#ifdef _WIN32
+    if (flags & ~MSG_PEEK) {
+        php_swoole_socket_set_error_properties(object, EOPNOTSUPP);
+        RETURN_FALSE;
+    }
+#endif
+    SocketMessage datagram(format);
+    if (!datagram.prepare(message, socket->get_type())) {
+        RETURN_FALSE;
+    }
+
+    ssize_t n;
+    {
+        SocketImpl::TimeoutSetter ts(socket, timeout, SW_TIMEOUT_READ);
+        n = socket->recvmsg(datagram.header(), static_cast<int>(flags));
+    }
+    socket_coro_sync_properties(object, sock);
+    if (n < 0) {
+        RETURN_FALSE;
+    }
+    datagram.publish(message, static_cast<size_t>(n));
+    RETURN_LONG(n);
+}
+
+static PHP_METHOD(swoole_socket_coro, recvmsg) {
+    zval *message;
+    zend_long flags = 0;
+    double timeout = 0;
+
+    ZEND_PARSE_PARAMETERS_START(1, 3)
+    Z_PARAM_ARRAY_EX(message, 0, 1)
+    Z_PARAM_OPTIONAL
+    Z_PARAM_LONG(flags)
+    Z_PARAM_DOUBLE(timeout)
+    ZEND_PARSE_PARAMETERS_END();
+
+    receive_message(ZEND_THIS, message, flags, timeout, SocketMessage::Format::Swoole, return_value);
+}
+
+PHP_FUNCTION(swoole_socket_recvmsg) {
+    if (!swoole_coroutine_is_in()) {
+        php_swoole_call_original_handler(ZEND_STRL("socket_recvmsg"), INTERNAL_FUNCTION_PARAM_PASSTHRU);
+        return;
+    }
+
+    zval *object, *message;
+    zend_long flags = 0;
+    ZEND_PARSE_PARAMETERS_START(2, 3)
+    Z_PARAM_OBJECT_OF_CLASS(object, swoole_socket_coro_ce)
+    Z_PARAM_ARRAY_EX(message, 0, 1)
+    Z_PARAM_OPTIONAL
+    Z_PARAM_LONG(flags)
+    ZEND_PARSE_PARAMETERS_END();
+
+    receive_message(object, message, flags, 0, SocketMessage::Format::Sockets, return_value);
 }
 
 static PHP_METHOD(swoole_socket_coro, sendto) {

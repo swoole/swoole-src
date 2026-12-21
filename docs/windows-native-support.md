@@ -74,6 +74,9 @@ The coroutine runtime is supported on native Windows:
 - `Swoole\Coroutine\System`
 - `Swoole\Coroutine\Socket`
 
+For IPv4 and IPv6 UDP, [`Socket::recvmsg()`](socket-recvmsg.md) uses overlapped
+`WSARecvMsg` and IOCP to receive payloads and control messages.
+
 `Swoole\Coroutine\System` is limited by the absence of POSIX process and signal
 features. File, sleep, DNS, and other Windows-compatible coroutine operations
 are the intended supported surface.

@@ -126,6 +126,8 @@ bool Address::assign(SocketType _type, const std::string &_host, int _port, bool
             }
         }
     } else if (Socket::is_inet6(_type)) {
+        // Literal addresses have no flow label or scope. Winsock validates both fields on sendto().
+        addr.inet_v6 = {};
         addr.inet_v6.sin6_family = AF_INET6;
         addr.inet_v6.sin6_port = htons(_port);
         len = sizeof(addr.inet_v6);

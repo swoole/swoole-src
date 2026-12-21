@@ -340,6 +340,7 @@
             <file role="doc" name="docs/server-commands.md" />
             <file role="doc" name="docs/server-events.md" />
             <file role="doc" name="docs/server-sending.md" />
+            <file role="doc" name="docs/socket-recvmsg.md" />
             <file role="doc" name="docs/sponsors.md" />
             <file role="src" name="docs/swoole-logo.svg" />
             <file role="doc" name="docs/task-batch-results.md" />
@@ -723,6 +724,7 @@
             <file role="src" name="ext-src/php_swoole_process.h" />
             <file role="src" name="ext-src/php_swoole_sendfile.h" />
             <file role="src" name="ext-src/php_swoole_server.h" />
+            <file role="src" name="ext-src/php_swoole_socket_message.h" />
             <file role="src" name="ext-src/php_swoole_sqlite.h" />
             <file role="src" name="ext-src/php_swoole_ssh2.h" />
             <file role="src" name="ext-src/php_swoole_ssh2_def.h" />
@@ -3094,6 +3096,7 @@
             <file role="test" name="tests/swoole_runtime/sockets/recv_empty_datagram_comparison.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/recv_eof_comparison.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/recvfrom_empty_datagram_comparison.phpt" />
+            <file role="test" name="tests/swoole_runtime/sockets/recvmsg.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/socketpair.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/socketpair_close_comparison.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/socketpair_shutdown_comparison.phpt" />
@@ -3578,6 +3581,10 @@
             <file role="test" name="tests/swoole_socket_coro/recv_timeout.phpt" />
             <file role="test" name="tests/swoole_socket_coro/recv_with_buffer.phpt" />
             <file role="test" name="tests/swoole_socket_coro/recvfrom_empty_datagram.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvmsg.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvmsg_control.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvmsg_ipv6.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvmsg_wait.phpt" />
             <file role="test" name="tests/swoole_socket_coro/reuse.phpt" />
             <file role="test" name="tests/swoole_socket_coro/reuse_2.phpt" />
             <file role="test" name="tests/swoole_socket_coro/sendfile.phpt" />

@@ -86,6 +86,7 @@ static PHP_FUNCTION(swoole_time_sleep_until);
 static PHP_FUNCTION(swoole_stream_select);
 static PHP_FUNCTION(swoole_stream_socket_pair);
 static PHP_FUNCTION(swoole_user_func_handler);
+PHP_FUNCTION(swoole_socket_recvmsg);
 #if defined(HAVE_PUTENV) && defined(SW_THREAD)
 static PHP_FUNCTION(swoole_putenv);
 #endif
@@ -2021,6 +2022,7 @@ static void hook_all_func(uint32_t flags) {
             SW_HOOK_WITH_PHP_FUNC(socket_recv);
             SW_HOOK_WITH_PHP_FUNC(socket_sendto);
             SW_HOOK_WITH_PHP_FUNC(socket_recvfrom);
+            SW_HOOK_FUNC(socket_recvmsg);
             SW_HOOK_WITH_PHP_FUNC(socket_bind);
             SW_HOOK_WITH_PHP_FUNC(socket_listen);
             SW_HOOK_WITH_PHP_FUNC(socket_accept);
@@ -2053,6 +2055,7 @@ static void hook_all_func(uint32_t flags) {
             SW_UNHOOK_FUNC(socket_recv);
             SW_UNHOOK_FUNC(socket_sendto);
             SW_UNHOOK_FUNC(socket_recvfrom);
+            SW_UNHOOK_FUNC(socket_recvmsg);
             SW_UNHOOK_FUNC(socket_bind);
             SW_UNHOOK_FUNC(socket_listen);
             SW_UNHOOK_FUNC(socket_accept);

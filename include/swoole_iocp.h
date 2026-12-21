@@ -71,7 +71,7 @@ struct IocpEvent {
 
     sockaddr *addr = nullptr;
     socklen_t *addrlen = nullptr;
-    socklen_t *msg_namelen = nullptr;
+    WSAMSG *recv_message = nullptr;
     int addrlen_int = 0;
 
     IocpEvent(IocpOpcode opcode_, swSocketFd fd_);
