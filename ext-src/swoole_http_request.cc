@@ -678,6 +678,10 @@ static int multipart_body_on_header_value(multipart_parser *p, const char *at, s
             zval_ptr_dtor(&tmp_array);
             return ret;
         }
+        if (Z_TYPE_P(zform_name) != IS_STRING) {
+            zval_ptr_dtor(&tmp_array);
+            return -1;
+        }
 
         if (Z_STRLEN_P(zform_name) >= SW_HTTP_FORM_KEYLEN) {
             swoole_warning("form_name[%s] is too large", Z_STRVAL_P(zform_name));
@@ -685,8 +689,8 @@ static int multipart_body_on_header_value(multipart_parser *p, const char *at, s
             return -1;
         }
 
-        swoole_strlcpy(value_buf, Z_STRVAL_P(zform_name), sizeof(value_buf));
-        value_len = Z_STRLEN_P(zform_name);
+        // A URL-decoded %00 ends the C string early; the PHP string must be as long as the copied bytes.
+        value_len = swoole_strlcpy(value_buf, Z_STRVAL_P(zform_name), sizeof(value_buf));
         char *tmp = http_trim_double_quote(value_buf, &value_len);
 
         zval *zfilename;
@@ -697,6 +701,10 @@ static int multipart_body_on_header_value(multipart_parser *p, const char *at, s
         }
         // upload file
         else {
+            if (Z_TYPE_P(zfilename) != IS_STRING) {
+                zval_ptr_dtor(&tmp_array);
+                return -1;
+            }
             if (Z_STRLEN_P(zfilename) >= SW_HTTP_FORM_KEYLEN) {
                 swoole_warning("filename[%s] is too large", Z_STRVAL_P(zfilename));
                 zval_ptr_dtor(&tmp_array);
@@ -717,8 +725,7 @@ static int multipart_body_on_header_value(multipart_parser *p, const char *at, s
             add_assoc_string(z_multipart_header, "tmp_name", (char *) "");
             add_assoc_long(z_multipart_header, "size", 0);
 
-            swoole_strlcpy(value_buf, Z_STRVAL_P(zfilename), sizeof(value_buf));
-            value_len = Z_STRLEN_P(zfilename);
+            value_len = swoole_strlcpy(value_buf, Z_STRVAL_P(zfilename), sizeof(value_buf));
             tmp = http_trim_double_quote(value_buf, &value_len);
 
             add_assoc_stringl(z_multipart_header, "name", tmp, value_len);
