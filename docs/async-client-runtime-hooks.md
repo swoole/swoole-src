@@ -28,6 +28,27 @@ blocking network operations to the AIO thread pool. These clients do not need a 
 | cURL | The native hook drives libcurl's multi interface through socket and timer callbacks. |
 | PostgreSQL (PDO_PGSQL) | Swoole waits on the libpq socket to flush queries and read results in nonblocking mode. |
 
+## MongoDB cursor reads
+
+Enable `SWOOLE_HOOK_MONGODB` explicitly before loading `MongoDB\Client`. The hook proxies the high-level
+client to a RemoteObject worker. Direct calls to `MongoDB\Driver\Manager` remain synchronous.
+
+For ordinary `Collection::find()` and finite `Collection::aggregate()` queries with the default type map,
+the worker sends the first document by itself. If iteration continues, each request retrieves up to 128
+documents or 256 KiB of BSON. A larger document travels alone, subject to the transport's message limit.
+These limits apply between the worker and the application. MongoDB's `batchSize` independently controls
+how the driver fetches documents from the database. One worker request may issue several `getMore` calls.
+
+The application decodes each document locally on demand. This preserves BSON types such as `ObjectId`
+and `UTCDateTime`. Field reads are local, and changing a returned document only changes the local copy.
+Use `foreach` for bounded memory. Calling `toArray()` still materializes the entire result. Keep the cursor
+in one coroutine and release it when finished, especially after breaking out of a loop early.
+
+Install the MongoDB PHP extension with `MongoDB\BSON\Document` support and the `mongodb/mongodb` Composer
+package in both processes. Restart existing RemoteObject workers after upgrading. Clients without local
+BSON decoding support, older workers, custom type maps or codecs supplied at query time, tailable
+cursors and change streams keep the existing remote iteration behavior.
+
 ## RemotePDO in 6.4
 
 Remove the old ODBC, Oracle and Firebird build options when upgrading. Install the corresponding
