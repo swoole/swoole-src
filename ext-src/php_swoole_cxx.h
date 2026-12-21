@@ -943,6 +943,7 @@ class DeferredCallback {
     static SW_THREAD_LOCAL std::unique_ptr<swoole::ObjectPool<Callable>> pool;
 
   public:
+    // Return an owning handle to a pooled callable, or an empty handle for an invalid callback.
     static auto create(zval *callback) {
         if (sw_unlikely(!pool)) {
             pool = std::make_unique<swoole::ObjectPool<Callable>>();
@@ -954,6 +955,7 @@ class DeferredCallback {
         return fn;
     }
 
+    // Discard a queued callback without invoking it. A late discard after shutdown is a no-op.
     static void release(void *data) {
         // A reactor destroyed after request shutdown can still discard its pending tasks.
         if (pool) {
@@ -961,10 +963,12 @@ class DeferredCallback {
         }
     }
 
+    // Adopt a callback released to the queue so it is returned to the pool when execution ends.
     static auto take(void *data) {
         return std::unique_ptr<Callable, decltype(&release)>(static_cast<Callable *>(data), release);
     }
 
+    // Destroy the request pool and all pending callbacks. The next request creates its pool lazily.
     static void shutdown() {
         pool.reset();
     }
