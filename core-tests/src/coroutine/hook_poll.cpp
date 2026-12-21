@@ -95,6 +95,86 @@ TEST(coroutine_hook, poll_empty_set_waits_cooperatively) {
     });
 }
 
+TEST(coroutine_hook, poll_cancel_and_reuse) {
+    UnixSocket pair(true, SOCK_STREAM);
+    coroutine::run([&](void *) {
+        const auto fd = pair.get_socket(true)->fd;
+        // Two entries force the reactor path even when single-fd poll uses io_uring.
+        pollfd fds[] = {{fd, POLLIN, POLLOUT}, {fd, POLLIN, POLLOUT}};
+        const auto cid = Coroutine::create([&](void *) {
+            EXPECT_EQ(swoole_coroutine_poll(fds, 2, -1), -1);
+            EXPECT_EQ(errno, ECANCELED);
+        });
+        auto *co = Coroutine::get_by_cid(cid);
+        ASSERT_NE(co, nullptr);
+        ASSERT_TRUE(co->cancel());
+        EXPECT_EQ(Coroutine::get_by_cid(cid), nullptr);
+        EXPECT_FALSE(sw_reactor()->exists(fd));
+        EXPECT_EQ(fds[0].revents, 0);
+        EXPECT_EQ(fds[1].revents, 0);
+
+        swoole_event_defer([&](void *) { EXPECT_EQ(::send(pair.get_socket(false)->fd, "x", 1, 0), 1); }, nullptr);
+        ASSERT_EQ(swoole_coroutine_poll(fds, 2, 100), 2);
+        EXPECT_EQ(fds[0].revents, POLLIN);
+        EXPECT_EQ(fds[1].revents, POLLIN);
+    });
+}
+
+TEST(coroutine_system, socket_poll_interrupted_before_deferred_resume) {
+    UnixSocket pair(true, SOCK_STREAM);
+    coroutine::run([&](void *) {
+        const auto fd = pair.get_socket(true)->fd;
+        auto *reactor = sw_reactor();
+        for (bool cancel : {true, false}) {
+            std::unordered_map<swSocketFd, swoole::coroutine::PollSocket> fds;
+            fds.emplace(fd, swoole::coroutine::PollSocket(SW_EVENT_READ, nullptr));
+            const auto cid = Coroutine::create([&](void *) {
+                EXPECT_FALSE(swoole::coroutine::System::socket_poll(fds, 1));
+                EXPECT_EQ(errno, cancel ? ECANCELED : ETIMEDOUT);
+            });
+            auto *co = Coroutine::get_by_cid(cid);
+            ASSERT_NE(co, nullptr);
+            // Dispatch readiness without draining the deferred queue, then interrupt this wait.
+            Event event{};
+            event.fd = fd;
+            event.socket = reactor->get_socket(fd);
+            ASSERT_NE(event.socket, nullptr);
+            ASSERT_EQ(reactor->get_handler(SW_FD_CO_POLL, SW_EVENT_READ)(reactor, &event), SW_OK);
+            if (cancel) {
+                ASSERT_TRUE(co->cancel());
+            } else {
+                co->resume_on_timeout();
+            }
+            EXPECT_EQ(Coroutine::get_by_cid(cid), nullptr);
+            EXPECT_FALSE(reactor->exists(fd));
+            EXPECT_EQ(fds.at(fd).socket, nullptr);
+            EXPECT_EQ(fds.at(fd).revents, 0);
+
+            // The previous deferred callback must neither resume this wait nor remove its watcher.
+            EXPECT_FALSE(swoole::coroutine::System::socket_poll(fds, 0.005));
+            EXPECT_EQ(errno, ETIMEDOUT);
+            EXPECT_FALSE(reactor->exists(fd));
+        }
+    });
+}
+
+TEST(coroutine_system, socket_poll_explicit_resume_is_not_readiness) {
+    UnixSocket pair(true, SOCK_STREAM);
+    coroutine::run([&](void *) {
+        const auto fd = pair.get_socket(true)->fd;
+        const auto cid = Coroutine::create([&](void *) {
+            std::unordered_map<swSocketFd, swoole::coroutine::PollSocket> fds;
+            fds.emplace(fd, swoole::coroutine::PollSocket(SW_EVENT_READ, nullptr));
+            EXPECT_FALSE(swoole::coroutine::System::socket_poll(fds, 1));
+            EXPECT_EQ(errno, ECANCELED);
+        });
+        auto *co = Coroutine::get_by_cid(cid);
+        ASSERT_NE(co, nullptr);
+        co->resume();
+        EXPECT_FALSE(sw_reactor()->exists(fd));
+    });
+}
+
 TEST(coroutine_hook, poll_invalid_descriptor_matches_native) {
     UnixSocket pair(true, SOCK_STREAM);
     coroutine::run([&](void *) {
