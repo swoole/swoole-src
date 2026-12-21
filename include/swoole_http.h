@@ -114,8 +114,10 @@ class Server;
 namespace http_server {
 //-----------------------------------------------------------------
 // Internal request provenance, carried only by reactor-to-worker dispatch.
+// SW_SERVER_EVENT_RECV_DATA shares ext_flags with WebSocket frames (opcode << 8 | flags, see websocket::FLAGS_ALL).
+// The bit must stay outside those flags: a queued frame must never look like a preprocessed upload.
 enum HttpExtFlags {
-    SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED = 1u << 0,
+    SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED = 1u << 7,
 };
 
 enum ChunkState {
@@ -212,6 +214,13 @@ int dispatch_request(Server *serv, const Protocol *proto, network::Socket *socke
 bool parse_multipart_boundary(
     const char *at, size_t length, size_t offset, char **out_boundary_str, int *out_boundary_len);
 void parse_cookie(const char *at, size_t length, const ParseCookieCallback &cb);
+
+// Methods whose body the worker parses as multipart. The reactor pre-processes uploads only for these:
+// the worker is the only owner of the generated temporary files.
+static inline bool method_has_multipart_body(int method) {
+    return method == SW_HTTP_POST || method == SW_HTTP_PUT || method == SW_HTTP_DELETE || method == SW_HTTP_PATCH ||
+           method == SW_HTTP_QUERY;
+}
 
 ssize_t get_package_length(const Protocol *protocol, network::Socket *conn, PacketLength *pl);
 uint8_t get_package_length_size(network::Socket *conn);

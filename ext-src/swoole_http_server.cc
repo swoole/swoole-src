@@ -77,6 +77,10 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
     if (conn->websocket_status >= WebSocket::STATUS_ACTIVE) {
         return swoole_websocket_onMessage(serv, req);
     }
+    // The reactor framed this data as WebSocket; once the connection is closing it must not be parsed as HTTP.
+    if (conn->http_upgrade) {
+        return SW_OK;
+    }
 
     if (conn->http2_stream) {
         return swoole_http2_server_onReceive(serv, conn, req);

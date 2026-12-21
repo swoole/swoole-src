@@ -23,6 +23,10 @@
 #include "swoole_redis.h"
 #include "swoole_ssl.h"
 
+static_assert((swoole::http_server::SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED & swoole::websocket::FLAGS_ALL) == 0 &&
+                  swoole::http_server::SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED < (1u << 8),
+              "the upload flag must not collide with WebSocket ext_flags");
+
 using swoole::http_server::Request;
 using swoole::network::Address;
 using swoole::network::Socket;
@@ -570,7 +574,7 @@ _parse:
                          request->keep_alive,
                          request->chunked);
         if (request->form_data_) {
-            if (serv->upload_max_filesize > 0 &&
+            if (serv->upload_max_filesize > 0 && http_server::method_has_multipart_body(request->method) &&
                 request->header_length_ + request->content_length_ > request->max_length_) {
                 const bool send_continue = buffer->length == request->header_length_ && request->has_expect_header();
                 if (!request->init_multipart_parser(serv)) {
