@@ -58,7 +58,7 @@ void Timer::release_node(TimerNode *tnode) {
     if (tnode->type == TimerNode::TYPE_USER) {
         user_timer_destructor(tnode);
     }
-    delete tnode;
+    node_pool_.destroy(tnode);
 }
 
 void Timer::init_with_reactor(Reactor *reactor) {
@@ -182,7 +182,7 @@ TimerNode *Timer::add(int64_t _msec, bool persistent, void *data, const TimerCal
         return nullptr;
     }
 
-    auto tnode = std::make_unique<TimerNode>();
+    auto tnode = node_pool_.make_unique();
     tnode->id = _next_id++;
     tnode->data = data;
     tnode->type = TimerNode::TYPE_KERNEL;

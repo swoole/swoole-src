@@ -18,6 +18,7 @@
 #pragma once
 
 #include "swoole_hash_map_impl.h"
+#include "swoole_memory.h"
 #include "swoole_reactor.h"
 #include "swoole_util.h"
 
@@ -58,6 +59,7 @@ class Timer {
     };
     /*--------------signal timer--------------*/
     Reactor *reactor_ = nullptr;
+    ObjectPool<TimerNode> node_pool_;
     // Updating a deadline changes only heap order, not the set of registered timers.
     mutable std::vector<HeapEntry> heap_;
     HashMapImpl<TimerId, TimerNode *> map;
