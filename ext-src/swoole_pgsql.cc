@@ -139,38 +139,6 @@ static PGresult *swoole_pgsql_get_result(PGconn *conn) {
     return nullptr;
 }
 
-// PQexec() ends a COPY the caller abandoned and drops unread results before it starts the next
-// command. PQsend*() refuse instead ("another command is already in progress"), which would leave
-// the connection unusable after a COPY that failed half way.
-static void swoole_pgsql_exec_start(PGconn *conn) {
-    if (PQtransactionStatus(conn) != PQTRANS_ACTIVE) {
-        return;
-    }
-    PGresult *result;
-    // A busy connection belongs to a command that is still running: leave it to fail as before.
-    while (!PQisBusy(conn) && (result = PQgetResult(conn))) {
-        ExecStatusType status = PQresultStatus(result);
-        PQclear(result);
-        if (status == PGRES_COPY_IN) {
-            if (swoole_pgsql_put_copy_end(conn, "COPY terminated by new PQexec") < 0) {
-                return;
-            }
-        } else if (status == PGRES_COPY_OUT || status == PGRES_COPY_BOTH) {
-            char *buffer;
-            int length;
-            while ((length = swoole_pgsql_get_copy_data(conn, &buffer, 0)) > 0) {
-                PQfreemem(buffer);
-            }
-            if (length != -1) {
-                return;
-            }
-        }
-        if (!swoole_pgsql_blocking && !swoole_pgsql_wait_result(conn)) {
-            return;
-        }
-    }
-}
-
 static PGresult *swoole_pgsql_get_result_after_send(PGconn *conn, int send_ret) {
     if (send_ret == 0) {
         return nullptr;
@@ -267,7 +235,6 @@ PGconn *swoole_pgsql_connectdb(const char *conninfo) {
 PGresult *swoole_pgsql_prepare(
     PGconn *conn, const char *stmt_name, const char *query, int n_params, const Oid *param_types) {
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendPrepare(conn=%p, stmt_name='%s')", conn, stmt_name);
-    swoole_pgsql_exec_start(conn);
     return swoole_pgsql_get_result_after_send(conn, PQsendPrepare(conn, stmt_name, query, n_params, param_types));
 }
 
@@ -279,7 +246,6 @@ PGresult *swoole_pgsql_exec_prepared(PGconn *conn,
                                      const int *param_formats,
                                      int result_format) {
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQueryPrepared(conn=%p, stmt_name='%s')", conn, stmt_name);
-    swoole_pgsql_exec_start(conn);
     return swoole_pgsql_get_result_after_send(
         conn,
         PQsendQueryPrepared(conn, stmt_name, n_params, param_values, param_lengths, param_formats, result_format));
@@ -287,7 +253,6 @@ PGresult *swoole_pgsql_exec_prepared(PGconn *conn,
 
 PGresult *swoole_pgsql_exec(PGconn *conn, const char *query) {
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQuery(conn=%p, query='%s')", conn, query);
-    swoole_pgsql_exec_start(conn);
     return swoole_pgsql_get_result_after_send(conn, PQsendQuery(conn, query));
 }
 
@@ -300,7 +265,6 @@ PGresult *swoole_pgsql_exec_params(PGconn *conn,
                                    const int *param_formats,
                                    int result_format) {
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQueryParams(conn=%p, command='%s')", conn, command);
-    swoole_pgsql_exec_start(conn);
     return swoole_pgsql_get_result_after_send(
         conn,
         PQsendQueryParams(
@@ -392,6 +356,38 @@ bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh) {
         if (PQresultStatus(result) != PGRES_COMMAND_OK) {
             pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(result));
             success = false;
+        }
+        PQclear(result);
+    }
+}
+
+// Only the COPY caller knows that it gave the transfer up, so it ends it here: left open, the connection
+// refuses every later command and a later COPY spins on PQgetResult(). The server's reply is dropped
+// to keep the caller's own error or pending exception.
+void php_swoole_pgsql_copy_abort(pdo_dbh_t *dbh, bool copy_in) {
+    PGconn *conn = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data)->server;
+    if (copy_in) {
+        if (swoole_pgsql_put_copy_end(conn, "COPY aborted by the client") != 1) {
+            return;
+        }
+    } else {
+        char *buffer;
+        int length;
+        while ((length = swoole_pgsql_get_copy_data(conn, &buffer, 0)) > 0) {
+            PQfreemem(buffer);
+        }
+        if (length != -1) {
+            return;
+        }
+    }
+    for (;;) {
+        if (pgsql_io_errors.count(conn) ||
+            (!swoole_pgsql_blocking && Coroutine::get_current() && !swoole_pgsql_wait_result(conn))) {
+            return;
+        }
+        PGresult *result = PQgetResult(conn);
+        if (!result) {
+            return;
         }
         PQclear(result);
     }

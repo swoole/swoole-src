@@ -1,5 +1,5 @@
 --TEST--
-swoole_pdo_pgsql: the next command ends a COPY that failed half way, like PQexec()
+swoole_pdo_pgsql: a COPY that failed half way is ended, later commands work
 --SKIPIF--
 <?php
 require __DIR__ . '/../include/skipif.inc';
@@ -17,14 +17,13 @@ Co\run(function () {
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
     $pdo->exec('CREATE TEMPORARY TABLE copy_abandoned (v text)');
 
-    // The second row cannot be converted, so the COPY is left open by the driver.
+    // The second row cannot be converted.
     try {
         @$pdo->pgsqlCopyFromArray('copy_abandoned', ['kept?', new stdClass()]);
     } catch (Error $e) {
         echo $e->getMessage(), PHP_EOL;
     }
 
-    // Without the hook PQexec() terminates that COPY before sending the next command.
     var_dump($pdo->query('SELECT 1')->fetchColumn());
     // The abandoned COPY was aborted, not committed.
     var_dump($pdo->query('SELECT count(*) FROM copy_abandoned')->fetchColumn());
