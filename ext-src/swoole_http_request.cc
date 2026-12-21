@@ -738,6 +738,9 @@ static int multipart_body_process_header(multipart_parser *p) {
         if (!(zform_name = zend::array_get(parameters.ptr(), known_strings.Name))) {
             return ret;
         }
+        if (Z_TYPE_P(zform_name) != IS_STRING) {
+            return -1;
+        }
 
         if (Z_STRLEN_P(zform_name) >= SW_HTTP_FORM_KEYLEN) {
             swoole_warning("form_name[%s] is too large", Z_STRVAL_P(zform_name));
@@ -745,8 +748,8 @@ static int multipart_body_process_header(multipart_parser *p) {
             return ret;
         }
 
-        swoole_strlcpy(value_buf, Z_STRVAL_P(zform_name), sizeof(value_buf));
-        value_len = Z_STRLEN_P(zform_name);
+        // A URL-decoded %00 ends the C string early; the PHP string must be as long as the copied bytes.
+        value_len = swoole_strlcpy(value_buf, Z_STRVAL_P(zform_name), sizeof(value_buf));
         char *tmp = http_trim_double_quote(value_buf, &value_len);
 
         ctx->multipart->field_name = zend_string_init(tmp, value_len, false);
@@ -754,6 +757,9 @@ static int multipart_body_process_header(multipart_parser *p) {
         zval *zfilename = zend::array_get(parameters.ptr(), known_strings.Filename);
         // Upload file
         if (zfilename) {
+            if (Z_TYPE_P(zfilename) != IS_STRING) {
+                return -1;
+            }
             if (Z_STRLEN_P(zfilename) >= SW_HTTP_FORM_KEYLEN) {
                 swoole_warning("filename[%s] is too large", Z_STRVAL_P(zfilename));
                 ret = -1;
@@ -776,8 +782,7 @@ static int multipart_body_process_header(multipart_parser *p) {
             zend::array_set(z_multipart_header, known_strings.TmpName, (char *) "");
             zend::array_set(z_multipart_header, known_strings.Size, 0);
 
-            swoole_strlcpy(value_buf, Z_STRVAL_P(zfilename), sizeof(value_buf));
-            value_len = Z_STRLEN_P(zfilename);
+            value_len = swoole_strlcpy(value_buf, Z_STRVAL_P(zfilename), sizeof(value_buf));
             tmp = http_trim_double_quote(value_buf, &value_len);
 
             zend::array_set(z_multipart_header, known_strings.Name, tmp, value_len);

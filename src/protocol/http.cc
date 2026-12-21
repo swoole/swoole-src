@@ -714,6 +714,10 @@ bool parse_multipart_boundary(
             return false;
         }
     }
+    // RFC 2046 section 5.1.1: a boundary is 1 to 70 characters
+    if (boundary_len > BOUNDARY_MAX_LEN) {
+        return false;
+    }
     *out_boundary_str = boundary_str;
     *out_boundary_len = boundary_len;
 

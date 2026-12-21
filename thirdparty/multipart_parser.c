@@ -5,6 +5,7 @@
 
 #include "multipart_parser.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -99,7 +100,10 @@ enum state {
 multipart_parser *multipart_parser_init(const char *boundary,
                                         size_t boundary_length,
                                         const multipart_parser_settings *settings) {
-    multipart_parser *p = calloc(sizeof(multipart_parser) + boundary_length + boundary_length + 9 + 4, sizeof(char));
+    if (boundary_length == 0 || boundary_length > SIZE_MAX / 2) {
+        return NULL;
+    }
+    multipart_parser *p = calloc(sizeof(multipart_parser) + boundary_length + 2 + 1, sizeof(char));
     if (!p) {
         return NULL;
     }

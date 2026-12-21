@@ -2513,6 +2513,12 @@ TEST(http_server, parse_multipart_boundary) {
         EXPECT_EQ(std::string(boundary_str, boundary_len), "----WebKitFormBoundaryX");
     }
 
+    // RFC 2046: at most 70 characters
+    for (size_t len : {70, 71, 254, 255}) {
+        std::string input = "Content-Type: multipart/form-data; boundary=" + std::string(len, 'A');
+        ASSERT_EQ(parse_multipart_boundary(input.c_str(), input.length(), 30, &boundary_str, &boundary_len), len <= 70);
+    }
+
     // 测试空 boundary
     {
         const char *input = "Content-Type: multipart/form-data; boundary=";

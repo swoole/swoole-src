@@ -152,7 +152,7 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
     ctx->headers[impl->current_header_name] = std::string(at, length);
 
     if ((parser->method == HTTP_POST || parser->method == HTTP_PUT || parser->method == HTTP_DELETE ||
-         parser->method == HTTP_PATCH) &&
+         parser->method == HTTP_PATCH || parser->method == HTTP_QUERY) &&
         SW_STRCASEEQ(impl->current_header_name.c_str(), impl->current_header_name.length(), "content-type")) {
         ctx->post_form_urlencoded = false;
         impl->destroy_multipart_parser();
