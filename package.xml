@@ -272,6 +272,7 @@
             <file role="src" name="core-tests/src/memory/fixed_pool.cpp" />
             <file role="src" name="core-tests/src/memory/global_memory.cpp" />
             <file role="src" name="core-tests/src/memory/lru_cache.cpp" />
+            <file role="src" name="core-tests/src/memory/object_pool.cpp" />
             <file role="src" name="core-tests/src/memory/ringbuffer.cpp" />
             <file role="src" name="core-tests/src/memory/table.cpp" />
             <file role="src" name="core-tests/src/network/address.cpp" />
