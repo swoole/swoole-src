@@ -3650,6 +3650,9 @@
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_seek.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_stat_cache.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_stream_errors.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_metadata.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_metadata_release.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_metadata_time_range.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_release.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_session_ownership.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_shell.phpt" />

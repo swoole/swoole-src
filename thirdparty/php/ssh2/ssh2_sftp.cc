@@ -688,10 +688,16 @@ static int php_ssh2_sftp_metadata(
     switch (option) {
     case PHP_STREAM_META_TOUCH: {
         struct utimbuf *newtime = (struct utimbuf *) value;
+        const auto atime = newtime ? newtime->actime : time(NULL);
+        const auto mtime = newtime ? newtime->modtime : atime;
+        // SFTP v3 serializes both times as unsigned 32-bit seconds.
+        if (static_cast<uint64_t>(atime) > UINT32_MAX || static_cast<uint64_t>(mtime) > UINT32_MAX) {
+            return 0;
+        }
         attrs.flags = LIBSSH2_SFTP_ATTR_ACMODTIME;
         // SFTP v3 can't ask the server to use its current time
-        attrs.atime = newtime ? newtime->actime : time(NULL);
-        attrs.mtime = newtime ? newtime->modtime : attrs.atime;
+        attrs.atime = atime;
+        attrs.mtime = mtime;
         break;
     }
     case PHP_STREAM_META_OWNER:
