@@ -240,7 +240,7 @@ class Multi {
         if (co) {
             Coroutine::set_socket_bound_cid(co->get_cid());
             swoole_fatal_error(SW_ERROR_CO_HAS_BEEN_BOUND,
-                               "This cURL handle is currently executing in coroutine#%ld, cannot be operated",
+                               "This cURL handle is currently executing in coroutine#%" PRId64 ", cannot be operated",
                                co->get_cid());
             return nullptr;
         }

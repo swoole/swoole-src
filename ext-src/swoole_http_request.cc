@@ -452,7 +452,7 @@ void HttpContext::destroy_multipart_parser() {
 bool HttpContext::get_multipart_boundary(
     const char *at, size_t length, size_t offset, char **out_boundary_str, int *out_boundary_len) {
     if (!http_server::parse_multipart_boundary(at, length, offset, out_boundary_str, out_boundary_len)) {
-        swoole_warning("boundary of multipart/form-data not found, fd:%ld", fd);
+        swoole_warning("boundary of multipart/form-data not found, fd:%" PRId64, fd);
         /* make it same with protocol error */
         parser.error = HPE_INVALID_HEADER_TOKEN;
         return false;
@@ -607,7 +607,7 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
         Connection *conn = serv->get_connection_verify_no_ssl(ctx->fd);
         ListenPort *port = conn ? serv->get_port_by_server_fd(conn->server_fd) : nullptr;
         if (!port) {
-            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_CLOSED, "session[%ld] is closed", ctx->fd);
+            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_CLOSED, "session[%" PRId64 "] is closed", ctx->fd);
             return -1;
         }
         if (port->open_websocket_protocol) {
@@ -637,7 +637,7 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
     }
 #ifdef SW_HAVE_COMPRESSION
     else if (key == known_strings.AcceptEncoding && ctx->enable_compression) {
-        ctx->set_compression_method(at, length);
+        ctx->set_compression_method(at, length, /* append */ true);
     }
 #endif
 _add_header:
@@ -738,6 +738,9 @@ static int multipart_body_process_header(multipart_parser *p) {
         if (!(zform_name = zend::array_get(parameters.ptr(), known_strings.Name))) {
             return ret;
         }
+        if (Z_TYPE_P(zform_name) != IS_STRING) {
+            return -1;
+        }
 
         if (Z_STRLEN_P(zform_name) >= SW_HTTP_FORM_KEYLEN) {
             swoole_warning("form_name[%s] is too large", Z_STRVAL_P(zform_name));
@@ -745,8 +748,8 @@ static int multipart_body_process_header(multipart_parser *p) {
             return ret;
         }
 
-        swoole_strlcpy(value_buf, Z_STRVAL_P(zform_name), sizeof(value_buf));
-        value_len = Z_STRLEN_P(zform_name);
+        // A URL-decoded %00 ends the C string early; the PHP string must be as long as the copied bytes.
+        value_len = swoole_strlcpy(value_buf, Z_STRVAL_P(zform_name), sizeof(value_buf));
         char *tmp = http_trim_double_quote(value_buf, &value_len);
 
         ctx->multipart->field_name = zend_string_init(tmp, value_len, false);
@@ -754,6 +757,9 @@ static int multipart_body_process_header(multipart_parser *p) {
         zval *zfilename = zend::array_get(parameters.ptr(), known_strings.Filename);
         // Upload file
         if (zfilename) {
+            if (Z_TYPE_P(zfilename) != IS_STRING) {
+                return -1;
+            }
             if (Z_STRLEN_P(zfilename) >= SW_HTTP_FORM_KEYLEN) {
                 swoole_warning("filename[%s] is too large", Z_STRVAL_P(zfilename));
                 ret = -1;
@@ -776,8 +782,7 @@ static int multipart_body_process_header(multipart_parser *p) {
             zend::array_set(z_multipart_header, known_strings.TmpName, (char *) "");
             zend::array_set(z_multipart_header, known_strings.Size, 0);
 
-            swoole_strlcpy(value_buf, Z_STRVAL_P(zfilename), sizeof(value_buf));
-            value_len = Z_STRLEN_P(zfilename);
+            value_len = swoole_strlcpy(value_buf, Z_STRVAL_P(zfilename), sizeof(value_buf));
             tmp = http_trim_double_quote(value_buf, &value_len);
 
             zend::array_set(z_multipart_header, known_strings.Name, tmp, value_len);
@@ -1090,25 +1095,27 @@ static int http_compression_quality(const char *value, size_t length) {
     return quality;
 }
 
-void HttpContext::set_compression_method(const char *accept_encoding, size_t length) {
+void HttpContext::set_compression_method(const char *accept_encoding, size_t length, bool append) {
+    // RFC 9110 section 5.2: repeated Accept-Encoding lines form one comma-separated list.
+    if (!append) {
+        encoding_quality = {};
+    }
     struct Coding {
         const char *name;
         int method;
-        int quality;
+        int16_t &quality;
     } codings[] = {
 #ifdef SW_HAVE_BROTLI
-        {"br", HTTP_COMPRESS_BR, -1},
+        {"br", HTTP_COMPRESS_BR, encoding_quality.br},
 #endif
 #ifdef SW_HAVE_ZLIB
-        {"gzip", HTTP_COMPRESS_GZIP, -1},
-        {"deflate", HTTP_COMPRESS_DEFLATE, -1},
+        {"gzip", HTTP_COMPRESS_GZIP, encoding_quality.gzip},
+        {"deflate", HTTP_COMPRESS_DEFLATE, encoding_quality.deflate},
 #endif
 #ifdef SW_HAVE_ZSTD
-        {"zstd", HTTP_COMPRESS_ZSTD, -1},
+        {"zstd", HTTP_COMPRESS_ZSTD, encoding_quality.zstd},
 #endif
     };
-    int wildcard = 0;
-    int identity = 0;
     const char *end = accept_encoding + length;
     for (const char *item = accept_encoding; item < end;) {
         const char *comma = static_cast<const char *>(memchr(item, ',', end - item));
@@ -1135,9 +1142,9 @@ void HttpContext::set_compression_method(const char *accept_encoding, size_t len
                           : 0;
         }
         if (SW_STRCASEEQ(item, name_end - item, "*")) {
-            wildcard = quality;
+            encoding_quality.wildcard = quality;
         } else if (SW_STRCASEEQ(item, name_end - item, "identity")) {
-            identity = quality;
+            encoding_quality.identity = quality;
         } else {
             for (auto &coding : codings) {
                 if (swoole_strcaseeq(item, name_end - item, coding.name, strlen(coding.name))) {
@@ -1150,11 +1157,11 @@ void HttpContext::set_compression_method(const char *accept_encoding, size_t len
     }
 
     // Explicit exclusions override '*'. Preserve the existing server preference for equal weights.
-    int best_quality = identity;
+    int best_quality = encoding_quality.identity;
     accept_compression = 0;
     compression_method = HTTP_COMPRESS_NONE;
     for (const auto &coding : codings) {
-        const int quality = coding.quality >= 0 ? coding.quality : wildcard;
+        const int quality = coding.quality >= 0 ? coding.quality : encoding_quality.wildcard;
         if (quality > best_quality) {
             best_quality = quality;
             accept_compression = 1;
@@ -1266,7 +1273,7 @@ static PHP_METHOD(swoole_http_request, create) {
             else if (SW_STRCASEEQ(key, keylen, "enable_compression")) {
                 ctx->enable_compression = zval_is_true(zvalue);
             } else if (SW_STRCASEEQ(key, keylen, "compression_level")) {
-                ctx->compression_level = zval_get_long(zvalue);
+                ctx->compression_level = php_swoole_http_normalize_compression_level(zval_get_long(zvalue));
             }
 #endif
 #ifdef SW_HAVE_ZLIB
@@ -1290,17 +1297,17 @@ static PHP_METHOD(swoole_http_request, create) {
 }
 
 static PHP_METHOD(swoole_http_request, parse) {
-    HttpContext *ctx = http_request_get_and_check_context(ZEND_THIS);
-    if (UNEXPECTED(!ctx) || ctx->completed) {
-        RETURN_FALSE;
-    }
-
     char *str;
     size_t l_str;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_STRING(str, l_str)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    HttpContext *ctx = http_request_get_and_check_context(ZEND_THIS);
+    if (UNEXPECTED(!ctx) || ctx->completed) {
+        RETURN_FALSE;
+    }
 
     if (Z_TYPE(ctx->request.zdata) != IS_STRING) {
         ZVAL_STRINGL(&ctx->request.zdata, str, l_str);

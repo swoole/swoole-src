@@ -134,6 +134,11 @@ class ReactorIocp final : public ReactorImpl {
         return SW_OK;
     }
 
+    static int handle_poll_timeout(int timeout_msec) {
+        constexpr int interval_msec = 10;
+        return timeout_msec < 0 ? interval_msec : std::min(timeout_msec, interval_msec);
+    }
+
     bool has_wait_handles() const {
         for (const auto &kv : states_) {
             if (!kv.second.socket_poll) {
@@ -187,11 +192,13 @@ class ReactorIocp final : public ReactorImpl {
             if (state.socket_poll || !state.socket || state.socket->removed) {
                 continue;
             }
-            handles.push_back(state.wait_handle);
-            fds.push_back(kv.first);
             if (handles.size() == MAXIMUM_WAIT_OBJECTS) {
+                // Handles outside this wait set are checked by dispatch_ready_handles() on the next iteration.
+                timeout_msec = handle_poll_timeout(timeout_msec);
                 break;
             }
+            handles.push_back(state.wait_handle);
+            fds.push_back(kv.first);
         }
 
         if (handles.empty()) {
@@ -305,24 +312,7 @@ class ReactorIocp final : public ReactorImpl {
     }
 
     int add(Socket *socket, int events) override {
-        if (reactor_->_exists(socket)) {
-            swoole_error_log(
-                SW_LOG_WARNING,
-                SW_ERROR_EVENT_ADD_FAILED,
-                "[Reactor#%d] failed to add events[fd=%d, fd_type=%d, events=%d], the socket#%d is already exists",
-                reactor_->id,
-                socket->fd,
-                socket->fd_type,
-                events,
-                socket->fd);
-            swoole_print_backtrace_on_error();
-            return SW_ERR;
-        }
-
-        if (reactor_->get_event_num() == static_cast<size_t>(max_events_)) {
-            swoole_error_log(
-                SW_LOG_WARNING, SW_ERROR_EVENT_ADD_FAILED, "too many sockets, the max events is %d", max_events_);
-            swoole_print_backtrace_on_error();
+        if (!check_add(socket, events, max_events_)) {
             return SW_ERR;
         }
 
@@ -353,17 +343,7 @@ class ReactorIocp final : public ReactorImpl {
     }
 
     int set(Socket *socket, int events) override {
-        if (!reactor_->_exists(socket)) {
-            swoole_error_log(
-                SW_LOG_WARNING,
-                SW_ERROR_SOCKET_NOT_EXISTS,
-                "[Reactor#%d] failed to set events[fd=%d, fd_type=%d, events=%d], the socket#%d has already been removed",
-                reactor_->id,
-                socket->fd,
-                socket->fd_type,
-                events,
-                socket->fd);
-            swoole_print_backtrace_on_error();
+        if (!check_set(socket, events)) {
             return SW_ERR;
         }
 
@@ -387,28 +367,7 @@ class ReactorIocp final : public ReactorImpl {
     }
 
     int del(Socket *socket) override {
-        if (socket->removed) {
-            swoole_error_log(
-                SW_LOG_WARNING,
-                SW_ERROR_SOCKET_NOT_EXISTS,
-                "[Reactor#%d] failed to delete events[fd=%d, fd_type=%d], the socket#%d has already been removed",
-                reactor_->id,
-                socket->fd,
-                socket->fd_type,
-                socket->fd);
-            swoole_print_backtrace_on_error();
-            return SW_ERR;
-        }
-
-        if (!reactor_->_exists(socket)) {
-            swoole_error_log(SW_LOG_WARNING,
-                             SW_ERROR_SOCKET_NOT_EXISTS,
-                             "[Reactor#%d] failed to delete events[fd=%d, fd_type=%d], the socket#%d is not exists",
-                             reactor_->id,
-                             socket->fd,
-                             socket->fd_type,
-                             socket->fd);
-            swoole_print_backtrace_on_error();
+        if (!check_del(socket)) {
             return SW_ERR;
         }
 
@@ -444,8 +403,8 @@ class ReactorIocp final : public ReactorImpl {
                 break;
             } else if (SwooleTG.iocp && SwooleTG.iocp->get_task_num() > 0) {
                 int timeout = reactor_->get_timeout_msec();
-                if (has_wait_handles() && (timeout < 0 || timeout > 10)) {
-                    timeout = 10;
+                if (has_wait_handles()) {
+                    timeout = handle_poll_timeout(timeout);
                 }
                 ret = SwooleTG.iocp->wait(timeout);
             } else if (has_wait_handles()) {

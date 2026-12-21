@@ -21,6 +21,7 @@
 #include "swoole_file.h"
 #include "swoole_pipe.h"
 #include "swoole_reactor.h"
+#include "swoole_signal.h"
 #include "swoole_timer.h"
 #include "swoole_util.h"
 
@@ -435,6 +436,42 @@ TEST(socket, connect_bad_port) {
 }
 
 #ifndef _WIN32
+TEST(socket, wait_event_interrupted_deadline) {
+    using namespace std::chrono;
+    UnixSocket sockets(false, SOCK_STREAM);
+    ASSERT_TRUE(sockets.ready());
+    auto *reader = sockets.get_socket(false);
+    EXPECT_EQ(reader->wait_event(0, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(errno, EAGAIN);
+
+    SignalGuard guard({SIGUSR1}, [](int) {});
+    const auto waiter = pthread_self();
+    thread writer([&]() {
+        // Keep interrupting poll beyond the deadline, then wake any waiter that restarted the full timeout.
+        for (int i = 0; i < 12; i++) {
+            std::this_thread::sleep_for(milliseconds(20));
+            EXPECT_EQ(pthread_kill(waiter, SIGUSR1), 0);
+        }
+        EXPECT_EQ(sockets.write("x", 1), 1);
+    });
+
+    reader->dont_restart = true;
+    EXPECT_EQ(reader->wait_event(-1, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(errno, EINTR);
+    EXPECT_EQ(swoole_get_last_error(), EINTR);
+
+    reader->dont_restart = false;
+    const auto start = steady_clock::now();
+    EXPECT_EQ(reader->wait_event(120, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(errno, EAGAIN);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_SOCKET_POLL_TIMEOUT);
+    EXPECT_GE(steady_clock::now() - start, milliseconds(120));
+
+    EXPECT_EQ(reader->wait_event(-1, SW_EVENT_READ), SW_OK);
+    writer.join();
+    EXPECT_EQ(reader->wait_event(0, SW_EVENT_READ), SW_OK);
+}
+
 TEST(socket, recv_sync_waitall_deadline) {
     int pairs[2];
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pairs), 0);
@@ -497,6 +534,34 @@ TEST(socket, fail) {
 
     sock->move_fd();
     sock->free();
+}
+
+TEST(socket, ssl_io_waits_for_the_handshake_direction) {
+    std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> context(SSL_CTX_new(TLS_method()), SSL_CTX_free);
+    ASSERT_NE(context, nullptr);
+    for (bool reading : {true, false}) {
+        SCOPED_TRACE(reading);
+        std::unique_ptr<SSL, decltype(&SSL_free)> ssl(SSL_new(context.get()), SSL_free);
+        ASSERT_NE(ssl, nullptr);
+        BIO *transport = nullptr;
+        BIO *peer = nullptr;
+        // One byte stalls the ClientHello. With enough space the client waits for the server reply.
+        ASSERT_EQ(BIO_new_bio_pair(&transport, reading ? 1 : 65536, &peer, 0), 1);
+        std::unique_ptr<BIO, decltype(&BIO_free)> peer_guard(peer, BIO_free);
+        SSL_set_bio(ssl.get(), transport, transport);
+        SSL_set_connect_state(ssl.get());
+
+        network::Socket socket{};
+        socket.ssl = ssl.get();
+        socket.ssl_want_read = reading;
+        socket.ssl_want_write = !reading;
+        char byte = 'x';
+        const auto n = reading ? socket.ssl_recv(&byte, 1) : socket.ssl_send(&byte, 1);
+        EXPECT_EQ(n, SW_ERR);
+        EXPECT_EQ(sw_errno(), EAGAIN);
+        EXPECT_EQ(socket.ssl_want_read, !reading);
+        EXPECT_EQ(socket.ssl_want_write, reading);
+    }
 }
 
 TEST(socket, ssl_fail) {

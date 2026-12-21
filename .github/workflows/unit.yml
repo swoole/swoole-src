@@ -100,7 +100,8 @@ jobs:
           export MAKEFLAGS=-j$jobs MFLAGS=-j$jobs
           phpize
           export PCRE2_INCLUDE_DIR="/opt/homebrew/opt/pcre2/include"
-          export CPPFLAGS="${CPPFLAGS} -I${PCRE2_INCLUDE_DIR}"
+          # Exercise map growth with the small Event, Task and HTTP/2 fixtures.
+          export CPPFLAGS="${CPPFLAGS} -I${PCRE2_INCLUDE_DIR} -DSW_CORE_MAP_INIT_SIZE=4"
           export CFLAGS="${CFLAGS} -I${PCRE2_INCLUDE_DIR}"
           ./configure CPPFLAGS="${CPPFLAGS}" --enable-sockets --enable-mysqlnd --enable-swoole-curl --enable-cares --enable-zstd
           make -j"$jobs"

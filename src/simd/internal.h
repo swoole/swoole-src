@@ -24,6 +24,9 @@ namespace detail {
 
 size_t http_find_header_end_scalar(const char *data, size_t length);
 
+constexpr size_t websocket_mask_min_128 = 128;
+constexpr size_t websocket_mask_min_256 = 256;
+
 enum class MaskBackend { Scalar, Vector128, Vector256 };
 
 struct MaskCapabilities {
@@ -32,9 +35,9 @@ struct MaskCapabilities {
 };
 
 constexpr MaskBackend websocket_select_mask_backend(size_t length, MaskCapabilities available) {
-    return length >= 256 && available.vector256   ? MaskBackend::Vector256
-           : length >= 128 && available.vector128 ? MaskBackend::Vector128
-                                                  : MaskBackend::Scalar;
+    return length >= websocket_mask_min_256 && available.vector256   ? MaskBackend::Vector256
+           : length >= websocket_mask_min_128 && available.vector128 ? MaskBackend::Vector128
+                                                                     : MaskBackend::Scalar;
 }
 
 }  // namespace detail

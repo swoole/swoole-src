@@ -27,9 +27,21 @@ jobs:
         run: sudo apt update -y && sudo apt install -y libcurl4-openssl-dev libc-ares-dev
       - name: phpize
         run: phpize
-      - name: build1
-        run: ./configure &&
-          make clean && make -j$(nproc)
+      - name: Build and test the standard hash map backend
+        run: |
+          jobs=$(nproc)
+          export SWOOLE_BUILD_JOBS="$jobs" SWOOLE_TEST_JOBS="$jobs"
+          export CMAKE_BUILD_PARALLEL_LEVEL="$jobs" PHP_COMPILER_JOBS="$jobs" CARGO_BUILD_JOBS="$jobs"
+          export MAKEFLAGS="-j$jobs" MFLAGS="-j$jobs"
+          ./configure CXXFLAGS="-O2 -g -DSW_USE_FLAT_HASH_MAP=0"
+          make clean
+          make -j"$jobs"
+          export CMAKE_BUILD_PARALLEL_LEVEL=1 PHP_COMPILER_JOBS=1 CARGO_BUILD_JOBS=1
+          export MAKEFLAGS=-j1 MFLAGS=-j1 SWOOLE_BUILD_JOBS=1
+          PHPT=1 REPORT_EXIT_STATUS=1 php -n tests/run-tests -q -j"$SWOOLE_TEST_JOBS" -n \
+            -d extension=curl -d "extension=$PWD/modules/swoole.so" \
+            tests/swoole_coroutine/list_constructor_ownership.phpt \
+            tests/swoole_timer/list_constructor_ownership.phpt
       - name: build2
         run: ./configure --enable-sockets &&
           make clean && make -j$(nproc)

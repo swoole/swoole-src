@@ -17,6 +17,7 @@
 
 #include "swoole_protocol.h"
 
+#include <initializer_list>
 #include <unordered_map>
 #include <vector>
 
@@ -112,13 +113,17 @@ struct multipart_parser;
 
 namespace swoole {
 class Server;
+
+std::string format_http_authority(const std::string &host, int port, bool ssl);
+
 namespace http_server {
 
 bool parse_decimal_u64(const char *p, const char *pe, uint64_t *out);
 //-----------------------------------------------------------------
-// SW_SERVER_EVENT_RECV_DATA shares ext_flags with WebSocket frames; connection state selects the interpretation.
+// SW_SERVER_EVENT_RECV_DATA shares ext_flags with WebSocket frames (opcode << 8 | flags, see websocket::FLAGS_ALL).
+// The bit must stay outside those flags: a queued frame must never look like a preprocessed upload.
 enum {
-    SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED = 1u << 0,
+    SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED = 1u << 7,
 };
 
 struct MultipartHeader {
@@ -236,6 +241,13 @@ bool parse_multipart_boundary(
     const char *at, size_t length, size_t offset, char **out_boundary_str, int *out_boundary_len);
 bool parse_cookie(const char *at, size_t length, const ParseCookieCallback &cb);
 
+// Methods whose body the worker parses as multipart. The reactor pre-processes uploads only for these:
+// the worker is the only owner of the generated temporary files.
+static inline bool method_has_multipart_body(int method) {
+    return method == SW_HTTP_POST || method == SW_HTTP_PUT || method == SW_HTTP_DELETE || method == SW_HTTP_PATCH ||
+           method == SW_HTTP_QUERY;
+}
+
 // RFC 9110 section 5.6.3: optional whitespace is only SP and HTAB
 static inline size_t rtrim_ows(const char *str, size_t len) {
     while (len > 0 && (str[len - 1] == ' ' || str[len - 1] == '\t')) {
@@ -243,6 +255,24 @@ static inline size_t rtrim_ows(const char *str, size_t len) {
     }
     return len;
 }
+
+namespace detail {
+// Values borrow the request buffer. A non-null pointer also records an empty first occurrence.
+struct HeaderField {
+    const char *name;
+    size_t name_length;
+    const char *value = nullptr;
+    size_t value_length = 0;
+
+    explicit HeaderField(const char *name) : name(name), name_length(strlen(name)) {}
+
+    std::string str() const {
+        return value ? std::string(value, value_length) : std::string{};
+    }
+};
+
+void find_headers(const Request &request, std::initializer_list<HeaderField *> fields);
+}  // namespace detail
 
 ssize_t get_package_length(const Protocol *protocol, network::Socket *conn, PacketLength *pl);
 uint8_t get_package_length_size(network::Socket *conn);

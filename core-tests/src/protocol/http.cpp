@@ -148,6 +148,39 @@ TEST(http_proxy, pack_rejects_header_injection) {
     }
 }
 
+TEST(http_proxy, format_http_authority) {
+    EXPECT_EQ(swoole::format_http_authority("2001:db8::1", 443, true), "[2001:db8::1]");
+    EXPECT_EQ(swoole::format_http_authority("::ffff:192.0.2.1", 8443, true), "[::ffff:192.0.2.1]:8443");
+    EXPECT_EQ(swoole::format_http_authority("[::1]", 80, false), "[::1]");
+    EXPECT_EQ(swoole::format_http_authority("example.test", 443, false), "example.test:443");
+    EXPECT_EQ(swoole::format_http_authority("127.0.0.1", 80, true), "127.0.0.1:80");
+}
+
+TEST(http_proxy, pack_brackets_ipv6_hosts) {
+    std::unique_ptr<HttpProxy> proxy(HttpProxy::create("127.0.0.1", 8080, "", ""));
+    swoole::String buffer(SW_BUFFER_SIZE_STD);
+    proxy->target_port = 443;
+
+    proxy->target_host = "::1";
+    size_t n = proxy->pack(&buffer, "::1");
+    ASSERT_GT(n, 0u);
+    ASSERT_EQ(std::string(buffer.str, n).find("CONNECT [::1]:443 HTTP/1.1\r\nHost: [::1]:443\r\n"), 0u);
+
+    n = proxy->pack(&buffer, "example.test");
+    ASSERT_GT(n, 0u);
+    ASSERT_EQ(std::string(buffer.str, n).find("CONNECT [::1]:443 HTTP/1.1\r\nHost: example.test:443\r\n"), 0u);
+
+    proxy->target_host = "example.test";
+    n = proxy->pack(&buffer, "::1");
+    ASSERT_GT(n, 0u);
+    ASSERT_EQ(std::string(buffer.str, n).find("CONNECT example.test:443 HTTP/1.1\r\nHost: [::1]:443\r\n"), 0u);
+
+    proxy->target_host = "[::1]";
+    n = proxy->pack(&buffer, "[::1]");
+    ASSERT_GT(n, 0u);
+    ASSERT_EQ(std::string(buffer.str, n).find("CONNECT [::1]:443 HTTP/1.1\r\nHost: [::1]:443\r\n"), 0u);
+}
+
 TEST(http_proxy, pack_keeps_long_credentials_and_never_truncates) {
     const std::string user(300, 'u');
     const std::string pwd(400, 'p');
@@ -248,6 +281,22 @@ TEST(http_request, empty_header_value_stops_at_line_end) {
         EXPECT_EQ(request.get_header("range"), "bytes=0-1");
         EXPECT_TRUE(request.get_header("If-Match").empty());
     }
+}
+
+TEST(http_request, header_lookup_uses_complete_field_names_and_first_value) {
+    swoole::String buffer("GET /   HTTP/1.1\r\nrAnGe:\tbytes=0-1 \t\r\nRange: bytes=2-3\r\n"
+                          "X-If-Match: *\r\nCookie: If-Match: *\r\nIf-Range: \t\r\nIf-Range: other\r\n\r");
+    swoole::http_server::Request request;
+    request.buffer_ = &buffer;
+    ASSERT_EQ(request.get_protocol(), SW_OK);
+    ASSERT_EQ(request.get_header_length(), SW_ERR);
+    EXPECT_TRUE(request.get_header("Range").empty());
+
+    buffer.append(SW_STRL("\nGET /next HTTP/1.1\r\nIf-Match: *\r\n\r\n"));
+    ASSERT_EQ(request.get_header_length(), SW_OK);
+    EXPECT_EQ(request.get_header("Range"), "bytes=0-1");
+    EXPECT_TRUE(request.get_header("If-Range").empty());
+    EXPECT_TRUE(request.get_header("If-Match").empty());
 }
 
 TEST(http_request, multipart_framing_growth_is_bounded_per_chunk) {

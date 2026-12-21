@@ -23,6 +23,10 @@
 #include "swoole_redis.h"
 #include "swoole_ssl.h"
 
+static_assert((swoole::http_server::SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED & swoole::websocket::FLAGS_ALL) == 0 &&
+                  swoole::http_server::SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED < (1u << 8),
+              "the upload flag must not collide with WebSocket ext_flags");
+
 using swoole::http_server::Request;
 using swoole::network::Address;
 using swoole::network::Socket;
@@ -112,15 +116,8 @@ int ListenPort::ssl_server_sni_callback(SSL *ssl, int *al, void *arg) {
 }
 
 #ifdef SW_SUPPORT_DTLS
-dtls::Session *ListenPort::create_dtls_session(Socket *sock) const {
-    std::unique_ptr<dtls::Session> session(new dtls::Session(sock, ssl_context));
-    if (!session->init()) {
-        return nullptr;
-    }
-    // Session::init() creates SSL directly. Bind the same listener metadata as
-    // ssl_create() before DTLSv1_listen()/SSL_accept() can invoke SNI callbacks.
-    if (SSL_set_ex_data(sock->ssl, swoole_ssl_get_ex_port_index(), const_cast<ListenPort *>(this)) == 0) {
-        swoole_warning("SSL_set_ex_data() failed");
+dtls::Session *ListenPort::register_dtls_session(Socket *sock, std::unique_ptr<dtls::Session> session) const {
+    if (!session->attach(sock)) {
         return nullptr;
     }
     std::lock_guard<std::mutex> guard(dtls_sessions_mutex);
@@ -479,12 +476,63 @@ int ListenPort::readable_callback_length(Reactor *reactor, ListenPort *port, Eve
     return SW_OK;
 }
 
-#define CLIENT_INFO_FMT " from session#%ld on %s:%d"
+#define CLIENT_INFO_FMT " from session#%" PRId64 " on %s:%d"
 #define CLIENT_INFO_ARGS conn->session_id, port->host.c_str(), port->port
 
-/**
- * For Http Protocol
- */
+enum class HttpBodyStatus { READY, NEED_MORE, BAD_REQUEST, TOO_LARGE };
+
+static HttpBodyStatus check_http_body(const ListenPort *port, const Connection *conn, Request *request) {
+    auto *buffer = request->buffer_;
+    const auto max_length = port->protocol.package_max_length;
+    if (request->chunked) {
+        if (request->get_chunked_body_length() >= 0) {
+            swoole_trace_log(
+                SW_TRACE_SERVER, "received chunked eof, real content-length=%" PRIu64, request->content_length_);
+            return HttpBodyStatus::READY;
+        }
+        if (request->too_large) {
+            return HttpBodyStatus::TOO_LARGE;
+        }
+        if (request->excepted) {
+            swoole_error_log(SW_LOG_TRACE,
+                             SW_ERROR_HTTP_INVALID_PROTOCOL,
+                             "Bad Request: protocol error when parse chunked length" CLIENT_INFO_FMT,
+                             CLIENT_INFO_ARGS);
+            return HttpBodyStatus::BAD_REQUEST;
+        }
+        if (buffer->length >= max_length) {
+            swoole_error_log(SW_LOG_WARNING,
+                             SW_ERROR_HTTP_INVALID_PROTOCOL,
+                             "Request Entity Too Large: the chunked request length (%zu) has reached the "
+                             "package_max_length(%u)" CLIENT_INFO_FMT,
+                             buffer->length,
+                             max_length,
+                             CLIENT_INFO_ARGS);
+            return HttpBodyStatus::TOO_LARGE;
+        }
+        return HttpBodyStatus::NEED_MORE;
+    }
+
+    // Check before adding the declared length, which can span the entire uint64_t range.
+    if (request->header_length_ > max_length || request->content_length_ > max_length - request->header_length_) {
+        swoole_error_log(SW_LOG_WARNING,
+                         SW_ERROR_HTTP_INVALID_PROTOCOL,
+                         "Request Entity Too Large: header-length (%u) + content-length (%" PRIu64
+                         ") is greater than the package_max_length(%u)" CLIENT_INFO_FMT,
+                         request->header_length_,
+                         request->content_length_,
+                         max_length,
+                         CLIENT_INFO_ARGS);
+        return HttpBodyStatus::TOO_LARGE;
+    }
+
+    const size_t length = request->header_length_ + request->content_length_;
+    if (length > buffer->size) {
+        buffer->extend(length);
+    }
+    return buffer->length < length ? HttpBodyStatus::NEED_MORE : HttpBodyStatus::READY;
+}
+
 int ListenPort::readable_callback_http(Reactor *reactor, ListenPort *port, Event *event) {
     Socket *_socket = event->socket;
     auto *conn = static_cast<Connection *>(_socket->object);
@@ -505,14 +553,11 @@ int ListenPort::readable_callback_http(Reactor *reactor, ListenPort *port, Event
         return readable_callback_length(reactor, port, event);
     }
 
-    Request *request = nullptr;
     Protocol *protocol = &port->protocol;
-
-    if (conn->object == nullptr) {
+    auto *request = static_cast<Request *>(conn->object);
+    if (!request) {
         request = new Request();
         conn->object = request;
-    } else {
-        request = static_cast<Request *>(conn->object);
     }
 
     if (!request->buffer_) {
@@ -520,7 +565,20 @@ int ListenPort::readable_callback_http(Reactor *reactor, ListenPort *port, Event
     }
 
     String *buffer = request->buffer_;
-    auto close_reason = ConnectionCloseReason::SOCKET_EVENT;
+    const auto close_request = [&](ConnectionCloseReason reason) {
+        port->destroy_http_request(conn);
+        if (reason == ConnectionCloseReason::SOCKET_EVENT) {
+            reason = _socket->recv_eof   ? ConnectionCloseReason::PEER_EOF
+                     : conn->close_errno ? ConnectionCloseReason::IO_ERROR
+                                         : ConnectionCloseReason::SOCKET_EVENT;
+        }
+        serv->request_close(reactor, conn, reason);
+        return SW_OK;
+    };
+    const auto reject = [&](const char *packet, size_t length) {
+        _socket->send(packet, length, 0);
+        return close_request(ConnectionCloseReason::PROTOCOL_ERROR);
+    };
 
 _recv_data:
     ssize_t n = _socket->recv(buffer->str + buffer->length, buffer->size - buffer->length, 0);
@@ -531,37 +589,14 @@ _recv_data:
             return SW_OK;
         case SW_CLOSE:
             conn->close_errno = errno;
-            goto _close_fd;
+            return close_request(ConnectionCloseReason::SOCKET_EVENT);
         default:
             return SW_OK;
         }
     }
 
     if (n == 0) {
-        if (false) {
-        _bad_request:
-            close_reason = ConnectionCloseReason::PROTOCOL_ERROR;
-            _socket->send(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET), 0);
-        }
-        if (false) {
-        _too_large:
-            close_reason = ConnectionCloseReason::PROTOCOL_ERROR;
-            _socket->send(SW_STRL(SW_HTTP_REQUEST_ENTITY_TOO_LARGE_PACKET), 0);
-        }
-        if (false) {
-        _unavailable:
-            close_reason = ConnectionCloseReason::PROTOCOL_ERROR;
-            _socket->send(SW_STRL(SW_HTTP_SERVICE_UNAVAILABLE_PACKET), 0);
-        }
-    _close_fd:
-        port->destroy_http_request(conn);
-        if (close_reason == ConnectionCloseReason::SOCKET_EVENT) {
-            close_reason = _socket->recv_eof   ? ConnectionCloseReason::PEER_EOF
-                           : conn->close_errno ? ConnectionCloseReason::IO_ERROR
-                                               : ConnectionCloseReason::SOCKET_EVENT;
-        }
-        serv->request_close(reactor, conn, close_reason);
-        return SW_OK;
+        return close_request(ConnectionCloseReason::SOCKET_EVENT);
     }
 
     buffer->length += n;
@@ -575,7 +610,7 @@ _parse:
                          SW_ERROR_HTTP_INVALID_PROTOCOL,
                          "Bad Request: unknown protocol" CLIENT_INFO_FMT,
                          CLIENT_INFO_ARGS);
-        goto _bad_request;
+        return reject(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));
     }
 
     if (request->method > SW_HTTP_PRI) {
@@ -583,19 +618,18 @@ _parse:
                          SW_ERROR_HTTP_INVALID_PROTOCOL,
                          "Bad Request: unknown HTTP method" CLIENT_INFO_FMT,
                          CLIENT_INFO_ARGS);
-        goto _bad_request;
+        return reject(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));
     } else if (request->method == SW_HTTP_PRI) {
         if (sw_unlikely(!port->open_http2_protocol)) {
             swoole_error_log(SW_LOG_TRACE,
                              SW_ERROR_HTTP_INVALID_PROTOCOL,
                              "Bad Request: can not handle HTTP2 request" CLIENT_INFO_FMT,
                              CLIENT_INFO_ARGS);
-            goto _bad_request;
+            return reject(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));
         }
         conn->http2_stream = 1;
         if (http2::send_setting_frame(reactor, _socket) < 0) {
-            close_reason = ConnectionCloseReason::IO_ERROR;
-            goto _close_fd;
+            return close_request(ConnectionCloseReason::IO_ERROR);
         }
         if (buffer->length == sizeof(SW_HTTP2_PRI_STRING) - 1) {
             port->destroy_http_request(conn);
@@ -608,21 +642,17 @@ _parse:
         return readable_callback_length(reactor, port, event);
     }
 
-    // http header is not the end
-    if (request->header_length_ == 0) {
-        if (request->get_header_length() < 0) {
-            if (buffer->size == buffer->length) {
-                swoole_error_log(SW_LOG_TRACE,
-                                 SW_ERROR_HTTP_INVALID_PROTOCOL,
-                                 "Bad Request: request header size is too large" CLIENT_INFO_FMT,
-                                 CLIENT_INFO_ARGS);
-                goto _bad_request;
-            }
-            goto _recv_data;
+    if (request->header_length_ == 0 && request->get_header_length() < 0) {
+        if (buffer->size == buffer->length) {
+            swoole_error_log(SW_LOG_TRACE,
+                             SW_ERROR_HTTP_INVALID_PROTOCOL,
+                             "Bad Request: request header size is too large" CLIENT_INFO_FMT,
+                             CLIENT_INFO_ARGS);
+            return reject(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));
         }
+        goto _recv_data;
     }
 
-    // parse http header and got http body length
     if (!request->header_parsed) {
         request->parse_header_info();
         if (request->excepted) {
@@ -630,7 +660,7 @@ _parse:
                              SW_ERROR_HTTP_INVALID_PROTOCOL,
                              "Bad Request: invalid Transfer-Encoding or Content-Length" CLIENT_INFO_FMT,
                              CLIENT_INFO_ARGS);
-            goto _bad_request;
+            return reject(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));
         }
         request->max_length_ = protocol->package_max_length;
         swoole_trace_log(SW_TRACE_SERVER,
@@ -639,11 +669,11 @@ _parse:
                          request->keep_alive,
                          request->chunked);
         if (request->form_data_) {
-            if (serv->upload_max_filesize > 0 &&
+            if (serv->upload_max_filesize > 0 && http_server::method_has_multipart_body(request->method) &&
                 request->header_length_ + request->content_length_ > request->max_length_) {
                 const bool send_continue = buffer->length == request->header_length_ && request->has_expect_header();
                 if (!request->init_multipart_parser(serv)) {
-                    goto _bad_request;
+                    return reject(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));
                 }
                 request->upload_preprocessed = 1;
                 if (send_continue) {
@@ -660,17 +690,17 @@ _parse:
 
     if (request->form_data_) {
         if (!request->parse_multipart_data(buffer)) {
-            goto _bad_request;
+            return reject(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));
         }
         if (request->too_large) {
-            goto _too_large;
+            return reject(SW_STRL(SW_HTTP_REQUEST_ENTITY_TOO_LARGE_PACKET));
         }
         if (request->unavailable) {
-            goto _unavailable;
+            return reject(SW_STRL(SW_HTTP_SERVICE_UNAVAILABLE_PACKET));
         }
         if (!request->tried_to_dispatch) {
             if (request->form_data_->multipart_body_length_ >= request->content_length_) {
-                goto _bad_request;
+                return reject(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));
             }
             return SW_OK;
         }
@@ -678,98 +708,18 @@ _parse:
         buffer = request->buffer_;
     }
 
-    // content length (equal to 0) or (field not found but not chunked)
-    if (!request->tried_to_dispatch) {
-        request->tried_to_dispatch = 1;
-        if (request->content_length_ == 0 && !request->chunked) {
-            buffer->offset = request->header_length_;
-            // send static file content directly in the reactor thread
-            if (!serv->enable_static_handler || !serv->select_static_handler(request, conn)) {
-                // dynamic request, dispatch to worker
-                dispatch_data.info.len = request->header_length_;
-                dispatch_data.data = buffer->str;
-                if (http_server::dispatch_request(serv, protocol, _socket, &dispatch_data) < 0) {
-                    goto _close_fd;
-                }
-            }
-            if (!conn->active || _socket->removed) {
-                return SW_OK;
-            }
-            if (buffer->length > request->header_length_) {
-                // http pipeline, multi requests, parse the next one
-                buffer->reduce(request->header_length_);
-                request->clean();
-                goto _parse;
-            } else {
-                port->destroy_http_request(conn);
-                buffer->clear();
-                return SW_OK;
-            }
-        }
-    }
-
-    size_t request_length;
-    if (request->chunked) {
-        /* unknown length, should find chunked eof */
-        if (request->get_chunked_body_length() < 0) {
-            if (request->too_large) {
-                goto _too_large;
-            }
-            if (request->excepted) {
-                swoole_error_log(SW_LOG_TRACE,
-                                 SW_ERROR_HTTP_INVALID_PROTOCOL,
-                                 "Bad Request: protocol error when parse chunked length" CLIENT_INFO_FMT,
-                                 CLIENT_INFO_ARGS);
-                goto _bad_request;
-            }
-            if (buffer->length >= protocol->package_max_length) {
-                swoole_error_log(SW_LOG_WARNING,
-                                 SW_ERROR_HTTP_INVALID_PROTOCOL,
-                                 "Request Entity Too Large: the chunked request length (%zu) has reached the "
-                                 "package_max_length(%u)" CLIENT_INFO_FMT,
-                                 buffer->length,
-                                 protocol->package_max_length,
-                                 CLIENT_INFO_ARGS);
-                goto _too_large;
-            }
+    const bool header_only = !request->tried_to_dispatch && request->content_length_ == 0 && !request->chunked;
+    request->tried_to_dispatch = 1;
+    if (!header_only) {
+        switch (check_http_body(port, conn, request)) {
+        case HttpBodyStatus::BAD_REQUEST:
+            return reject(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));
+        case HttpBodyStatus::TOO_LARGE:
+            return reject(SW_STRL(SW_HTTP_REQUEST_ENTITY_TOO_LARGE_PACKET));
+        case HttpBodyStatus::NEED_MORE:
             if (buffer->length == request->header_length_ && request->has_expect_header()) {
                 _socket->send(SW_STRL(SW_HTTP_100_CONTINUE_PACKET), 0);
-            }
-            if (buffer->length == buffer->size) {
-                // The limit check above guarantees that the new size is larger.
-                buffer->extend(SW_MIN(buffer->size + SW_BUFFER_SIZE_BIG, (size_t) protocol->package_max_length));
-            }
-            goto _recv_data;
-        } else {
-            request_length = request->header_length_ + request->content_length_;
-        }
-        swoole_trace_log(
-            SW_TRACE_SERVER, "received chunked eof, real content-length=%" PRIu64, request->content_length_);
-    } else {
-        if (request->header_length_ > protocol->package_max_length ||
-            request->content_length_ > protocol->package_max_length - request->header_length_) {
-            swoole_error_log(SW_LOG_WARNING,
-                             SW_ERROR_HTTP_INVALID_PROTOCOL,
-                             "Request Entity Too Large: header-length (%u) + content-length (%" PRIu64
-                             ") is greater than the "
-                             "package_max_length(%u)" CLIENT_INFO_FMT,
-                             request->header_length_,
-                             request->content_length_,
-                             protocol->package_max_length,
-                             CLIENT_INFO_ARGS);
-            goto _too_large;
-        }
-        request_length = request->header_length_ + request->content_length_;
-
-        if (request_length > buffer->size) {
-            buffer->extend(request_length);
-        }
-
-        if (buffer->length < request_length) {
-            // Expect: 100-continue
-            if (buffer->length == request->header_length_ && request->has_expect_header()) {
-                _socket->send(SW_STRL(SW_HTTP_100_CONTINUE_PACKET), 0);
-            } else {
+            } else if (!request->chunked) {
                 swoole_trace_log(SW_TRACE_SERVER,
                                  "PostWait: request->content_length=%" PRIu64
                                  ", buffer->length=%zu, request->header_length=%d\n",
@@ -777,42 +727,54 @@ _parse:
                                  buffer->length,
                                  request->header_length_);
             }
+            if (request->chunked && buffer->length == buffer->size) {
+                buffer->extend(SW_MIN(buffer->size + SW_BUFFER_SIZE_BIG, (size_t) protocol->package_max_length));
+            }
             goto _recv_data;
+        case HttpBodyStatus::READY:
+            break;
         }
     }
 
+    // BASE may dispatch inline and close the connection. Save the length and upload paths before dispatch.
+    const size_t request_length = request->header_length_ + request->content_length_;
     buffer->offset = request_length;
-    dispatch_data.data = buffer->str;
-    dispatch_data.info.len = request_length;
-    dispatch_data.info.ext_flags = request->upload_preprocessed ? http_server::SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED : 0;
-
-    // dispatch_request() may run the worker inline in BASE mode and destroy request.
-    std::vector<std::string> upload_tmpfile_paths;
-    if (request->form_data_) {
-        upload_tmpfile_paths = std::move(request->form_data_->upload_tmpfile_paths_);
-    }
-    if (http_server::dispatch_request(serv, protocol, _socket, &dispatch_data) < 0) {
-        for (const auto &tmpfile : upload_tmpfile_paths) {
-            unlink(tmpfile.c_str());
+    const bool served = header_only && serv->enable_static_handler && serv->select_static_handler(request, conn);
+    if (!served) {
+        dispatch_data.data = buffer->str;
+        dispatch_data.info.len = request_length;
+        std::vector<std::string> upload_tmpfile_paths;
+        if (!header_only) {
+            dispatch_data.info.ext_flags =
+                request->upload_preprocessed ? http_server::SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED : 0;
+            if (request->form_data_) {
+                upload_tmpfile_paths = std::move(request->form_data_->upload_tmpfile_paths_);
+            }
         }
-        goto _close_fd;
-    }
-
-    if (conn->active && !_socket->removed) {
-        if (buffer->length > request_length) {
-            buffer->reduce(request_length);
-            request->clean();
-            goto _parse;
-        }
-        port->destroy_http_request(conn);
-        if (_socket->recv_buffer && _socket->recv_buffer->size > SW_BUFFER_SIZE_BIG * 2) {
-            delete _socket->recv_buffer;
-            _socket->recv_buffer = nullptr;
-        } else {
-            buffer->clear();
+        if (http_server::dispatch_request(serv, protocol, _socket, &dispatch_data) < 0) {
+            for (const auto &tmpfile : upload_tmpfile_paths) {
+                unlink(tmpfile.c_str());
+            }
+            return close_request(ConnectionCloseReason::SOCKET_EVENT);
         }
     }
 
+    if (!conn->active || _socket->removed) {
+        return SW_OK;
+    }
+    if (buffer->length > request_length) {
+        buffer->reduce(request_length);
+        request->clean();
+        goto _parse;
+    }
+
+    port->destroy_http_request(conn);
+    if (!header_only && _socket->recv_buffer && _socket->recv_buffer->size > SW_BUFFER_SIZE_BIG * 2) {
+        delete _socket->recv_buffer;
+        _socket->recv_buffer = nullptr;
+    } else {
+        buffer->clear();
+    }
     return SW_OK;
 }
 

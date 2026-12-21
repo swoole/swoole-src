@@ -67,6 +67,8 @@ class Logger {
     int log_rotation = SW_LOG_ROTATION_SINGLE;
 
     void reopen_without_lock();
+    void rotate_if_needed();
+    void write_line(const char *line, size_t length);
 
   public:
     bool open(const char *logfile);

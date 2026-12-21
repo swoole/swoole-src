@@ -859,6 +859,39 @@ TEST(http_server, node_websocket_client_2) {
     unlink(TEST_LOG_FILE);
 }
 
+TEST(http_server, wrapper_request_callback_belongs_to_each_server) {
+    std::string path;
+    auto first = http_server::listen("127.0.0.1:0", [&path](Context &ctx) { path = ctx.request_path; });
+    ASSERT_NE(first, nullptr);
+    ON_SCOPE_EXIT {
+        first->destroy();
+    };
+
+    auto second_path = std::make_shared<std::string>();
+    std::weak_ptr<std::string> captured = second_path;
+    auto second = http_server::listen("127.0.0.1:0", [second_path](Context &ctx) { *second_path = ctx.request_path; });
+    ASSERT_NE(second, nullptr);
+    second_path.reset();
+    EXPECT_FALSE(captured.expired());
+    second->destroy();
+    second.reset();
+    EXPECT_TRUE(captured.expired());
+
+    // Drive the first listener's parser without starting two server loops in the same process.
+    auto *session = first->get_session(1);
+    session->id = 1;
+    session->fd = first->get_primary_port()->get_fd();
+    auto *conn = first->get_connection(session->fd);
+    conn->active = 1;
+    conn->session_id = session->id;
+    RecvData request{};
+    request.info.fd = session->id;
+    request.data = "GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    request.info.len = strlen(request.data);
+    ASSERT_EQ(first->onReceive(first.get(), &request), SW_OK);
+    EXPECT_EQ(path, "/first");
+}
+
 TEST(http_server, wrapper_empty_response_keep_alive) {
     std::thread client_thread;
     auto server = http_server::listen("127.0.0.1:0", [](Context &ctx) {
@@ -2478,6 +2511,12 @@ TEST(http_server, parse_multipart_boundary) {
 
         ASSERT_TRUE(parse_multipart_boundary(input, length, offset, &boundary_str, &boundary_len));
         EXPECT_EQ(std::string(boundary_str, boundary_len), "----WebKitFormBoundaryX");
+    }
+
+    // RFC 2046: at most 70 characters
+    for (size_t len : {70, 71, 254, 255}) {
+        std::string input = "Content-Type: multipart/form-data; boundary=" + std::string(len, 'A');
+        ASSERT_EQ(parse_multipart_boundary(input.c_str(), input.length(), 30, &boundary_str, &boundary_len), len <= 70);
     }
 
     // 测试空 boundary

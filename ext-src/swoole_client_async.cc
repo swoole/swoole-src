@@ -279,7 +279,7 @@ static Client *php_swoole_client_async_new(zval *zobject, int port) {
         return nullptr;
     }
 
-    long type = Z_LVAL_P(ztype);
+    auto type = Z_LVAL_P(ztype);
     int client_type = php_swoole_client_get_type(type);
     if (Socket::is_tcp(static_cast<SocketType>(client_type)) && !Address::verify_port(port, true)) {
         php_swoole_fatal_error(E_WARNING, "The port is invalid");

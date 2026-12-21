@@ -673,14 +673,14 @@ ssize_t Iouring::writev(int fd, const struct iovec *iovec, int count, double tim
     return execute(&event);
 }
 
-ssize_t Iouring::sendfile(int out_fd, int in_fd, off_t *offset, size_t size, double timeout) {
+ssize_t Iouring::sendfile(int out_fd, int in_fd, int64_t *offset, size_t size, double timeout) {
     if (size == 0) {
         errno = 0;
         return 0;
     }
 
 #ifndef MSG_SPLICE_PAGES
-    const auto splice = [timeout](int source, off_t source_offset, int destination, size_t length) {
+    const auto splice = [timeout](int source, int64_t source_offset, int destination, size_t length) {
         // Each splice has independent submission and completion state.
         INIT_EVENT(IORING_OP_SPLICE);
         event.set_timeout(timeout);
@@ -702,12 +702,12 @@ ssize_t Iouring::sendfile(int out_fd, int in_fd, off_t *offset, size_t size, dou
     size_t total_sent = 0;
     size_t pending = 0;
     int error = 0;
-    const off_t current_offset = offset ? *offset : 0;
+    const int64_t current_offset = offset ? *offset : 0;
 
     while (total_sent < size && error == 0) {
         const size_t to_send = std::min(size - total_sent, static_cast<size_t>(pipe_size));
         const ssize_t loaded =
-            splice(in_fd, offset ? current_offset + static_cast<off_t>(total_sent) : -1, pipe_fds[1], to_send);
+            splice(in_fd, offset ? current_offset + static_cast<int64_t>(total_sent) : -1, pipe_fds[1], to_send);
         if (loaded <= 0) {
             error = loaded < 0 ? errno : 0;
             break;
@@ -744,7 +744,7 @@ ssize_t Iouring::sendfile(int out_fd, int in_fd, off_t *offset, size_t size, dou
         *offset += total_sent;
     } else if (pending > 0) {
         // For a seekable input, leave the file position at the first unsent byte.
-        ::lseek(in_fd, -static_cast<off_t>(pending), SEEK_CUR);
+        ::lseek(in_fd, -static_cast<int64_t>(pending), SEEK_CUR);
     }
 
     // Report progress even on a later error. EOF leaves errno clear.
@@ -845,7 +845,7 @@ int Iouring::fdatasync(int fd) {
 }
 
 #ifdef HAVE_IOURING_FTRUNCATE
-int Iouring::ftruncate(int fd, off_t length) {
+int Iouring::ftruncate(int fd, int64_t length) {
     INIT_EVENT(IORING_OP_FTRUNCATE);
     io_uring_prep_ftruncate(&event.data, fd, length);
     return static_cast<int>(execute(&event));

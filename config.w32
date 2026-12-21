@@ -350,7 +350,9 @@ if (PHP_SWOOLE != "no") {
 
 	// Add zstd and brotli libraries AFTER all other libraries (especially libcurl)
 	// to ensure proper link order: consumers first, dependencies last
-	CHECK_LIB("libzstd.lib", "swoole", null);
+	if (!CHECK_LIB("libzstd_a.lib;libzstd.lib", "swoole", null)) {
+		ERROR("Swoole requires the zstd library");
+	}
 	CHECK_LIB("brotlienc.lib", "swoole", null);
 	CHECK_LIB("brotlidec.lib", "swoole", null);
 	CHECK_LIB("brotlicommon.lib", "swoole", null);

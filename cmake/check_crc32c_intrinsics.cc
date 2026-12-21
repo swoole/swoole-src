@@ -22,7 +22,12 @@ int main() {
 #include <asm/hwcap.h>
 #include <sys/auxv.h>
 
-__attribute__((target("arch=armv8-a+crc"))) static uint32_t check_crc32c() {
+#ifdef __clang__
+__attribute__((target("crc")))
+#else
+__attribute__((target("+crc")))
+#endif
+static uint32_t check_crc32c() {
     return __crc32cb(__crc32cd(0, 1), 1);
 }
 

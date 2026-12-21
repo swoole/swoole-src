@@ -311,6 +311,51 @@ TEST(ZendRuntime, CallableCallsAFunction) {
     EXPECT_NE(cb.ptr()->function_handler, nullptr);
 }
 
+TEST(ZendRuntime, DeferredCallbackTakesOwnershipUntilExecutionEnds) {
+    ZvalGuard name, arg, retval;
+    make_string(name.ptr(), "strlen");
+    make_string(arg.ptr(), "swoole");
+    const uint32_t before = zval_refcount(name.ptr());
+
+    {
+        auto queued = zend::DeferredCallback::create(name.ptr());
+        ASSERT_NE(queued, nullptr);
+        auto running = zend::DeferredCallback::take(queued.release());
+        EXPECT_EQ(zval_refcount(name.ptr()), before + 1);
+        ASSERT_TRUE(running->call(1, arg.ptr(), retval.ptr()));
+        ASSERT_EQ(Z_TYPE_P(retval.ptr()), IS_LONG);
+        EXPECT_EQ(Z_LVAL_P(retval.ptr()), 6);
+    }
+    EXPECT_EQ(zval_refcount(name.ptr()), before);
+    zend::DeferredCallback::shutdown();
+}
+
+TEST(ZendRuntime, DeferredCallbackShutdownReclaimsPendingCallbacks) {
+    ZvalGuard name;
+    make_string(name.ptr(), "strlen");
+    const uint32_t before = zval_refcount(name.ptr());
+
+    auto *pending = zend::DeferredCallback::create(name.ptr()).release();
+    auto *discarded = zend::DeferredCallback::create(name.ptr()).release();
+    EXPECT_EQ(zval_refcount(name.ptr()), before + 2);
+    zend::DeferredCallback::release(discarded);
+    EXPECT_EQ(zval_refcount(name.ptr()), before + 1);
+
+    zend::DeferredCallback::shutdown();
+    EXPECT_EQ(zval_refcount(name.ptr()), before);
+    // A reactor can discard its queue after the request has already destroyed the pool.
+    zend::DeferredCallback::release(pending);
+    zend::DeferredCallback::shutdown();
+    EXPECT_EQ(zval_refcount(name.ptr()), before);
+
+    auto next = zend::DeferredCallback::create(name.ptr());
+    ASSERT_NE(next, nullptr);
+    EXPECT_EQ(zval_refcount(name.ptr()), before + 1);
+    next.reset();
+    EXPECT_EQ(zval_refcount(name.ptr()), before);
+    zend::DeferredCallback::shutdown();
+}
+
 TEST(ZendRuntime, CallableDupAndCopyFunctionShareTheFunctionValue) {
     ZvalGuard name;
     make_string(name.ptr(), "strtoupper");

@@ -45,7 +45,8 @@ static zend_class_entry *swoole_http_server_coro_ce;
 static zend_object_handlers swoole_http_server_coro_handlers;
 
 static bool http_context_send_data(HttpContext *ctx, const char *data, size_t length);
-static bool http_context_sendfile(HttpContext *ctx, zend_string *file, off_t offset, size_t length, bool &delete_file);
+static bool http_context_sendfile(
+    HttpContext *ctx, zend_string *file, int64_t offset, size_t length, bool &delete_file);
 static bool http_context_disconnect(HttpContext *ctx);
 
 static void http2_server_onRequest(const std::shared_ptr<Http2Session> &session,
@@ -77,7 +78,7 @@ class HttpServer {
 
     char *upload_tmp_dir;
 #ifdef SW_HAVE_COMPRESSION
-    uint8_t compression_level;
+    int compression_level;
     uint32_t compression_min_length;
     std::shared_ptr<std::unordered_set<std::string>> compression_types = nullptr;
 #endif
@@ -301,7 +302,7 @@ static bool http_context_send_data(HttpContext *ctx, const char *data, size_t le
     return ctx->get_co_socket()->send_all(data, length) == (ssize_t) length;
 }
 
-static bool http_context_sendfile(HttpContext *ctx, zend_string *file, off_t offset, size_t length, bool &) {
+static bool http_context_sendfile(HttpContext *ctx, zend_string *file, int64_t offset, size_t length, bool &) {
     return ctx->get_co_socket()->sendfile(file->val, offset, length);
 }
 
@@ -434,12 +435,12 @@ static PHP_METHOD(swoole_http_server_coro, handle) {
     size_t pattern_len;
     zval *zfn;
 
-    HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
-
     ZEND_PARSE_PARAMETERS_START(2, 2)
     Z_PARAM_STRING(pattern, pattern_len)
     Z_PARAM_ZVAL(zfn)
     ZEND_PARSE_PARAMETERS_END();
+
+    HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
 
     std::string key(pattern, pattern_len);
     RETURN_BOOL(hs->set_handler(key, zfn));
@@ -516,13 +517,7 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
     }
     if (swoole::get_setting(vht, "http_compression_level", ztmp) ||
         swoole::get_setting(vht, "compression_level", ztmp) || swoole::get_setting(vht, "http_gzip_level", ztmp)) {
-        zend_long level = zend::setting::get_long(ztmp);
-        if (level > UINT8_MAX) {
-            level = UINT8_MAX;
-        } else if (level < 0) {
-            level = 0;
-        }
-        hs->compression_level = level;
+        hs->compression_level = php_swoole_http_normalize_compression_level(zend::setting::get_long(ztmp));
     }
     if (swoole::get_setting(vht, "http_compression_min_length", ztmp) ||
         swoole::get_setting(vht, "compression_min_length", ztmp)) {
@@ -605,7 +600,7 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
         if (conn) {
             zval zsocket;
             php_swoole_init_socket_object(&zsocket, conn);
-            long cid = PHPCoroutine::create(&fci_cache, 1, &zsocket, nullptr);
+            const auto cid = PHPCoroutine::create(&fci_cache, 1, &zsocket, nullptr);
             zval_dtor(&zsocket);
             if (cid < 0) {
                 goto _wait_1s;
@@ -688,13 +683,13 @@ static PHP_METHOD(swoole_http_server_coro, flushHttp2Queue) {
 }
 
 static PHP_METHOD(swoole_http_server_coro, onAccept) {
-    HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
     zval *zconn;
 
     ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 1)
     Z_PARAM_OBJECT(zconn)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_NULL());
 
+    HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
     Coroutine *co = Coroutine::get_current();
     SocketImpl *sock = php_swoole_get_socket(zconn);
     sock->set_buffer_allocator(sw_zend_string_allocator());
@@ -887,6 +882,9 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
 }
 
 static PHP_METHOD(swoole_http_server_coro, shutdown) {
+    // cancel() resumes other coroutines synchronously; start() may return and release the last
+    // reference to the server, so keep it alive until the client list has been processed.
+    zend::Variable self(ZEND_THIS);
     HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
     hs->running = false;
     hs->socket->cancel(SW_EVENT_READ);

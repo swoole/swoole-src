@@ -650,7 +650,7 @@ static void fatal_error(int code, const char *format, ...) {
 
     if (code == SW_ERROR_CO_HAS_BEEN_BOUND) {
         fprintf(stderr,
-                "\n [Coroutine-%ld] Stack trace:"
+                "\n [Coroutine-%" PRId64 "] Stack trace:"
                 "\n -------------------------------------------------------------------"
                 "\n",
                 Coroutine::get_socket_bound_cid());
@@ -1544,6 +1544,8 @@ PHP_RSHUTDOWN_FUNCTION(swoole) {
 #ifndef _WIN32
     swoole_event_free();
 #endif
+    // Release callbacks left by suspended coroutines or an interrupted event loop while Zend is still active.
+    zend::DeferredCallback::shutdown();
 
     SWOOLE_G(req_status) = PHP_SWOOLE_RSHUTDOWN_END;
 

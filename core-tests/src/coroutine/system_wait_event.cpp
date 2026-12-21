@@ -39,7 +39,7 @@ void expect_wait_error(swSocketFd fd, int events, double timeout, int error) {
 enum class InterruptReady { CANCEL, TIMEOUT };
 struct ReadyInterruption {
     ReactorHandler original;
-    long cid;
+    swoole::CoroutineId cid;
     InterruptReady interrupt;
     bool called = false;
 };
@@ -272,13 +272,16 @@ TEST(system_wait_event, backend_error_wakes_only_the_requested_direction) {
 #ifdef HAVE_EPOLL
 TEST(system_wait_event, failed_registration_preserves_errno_and_descriptor) {
     coroutine::run([](void *) {
-        auto pair = wait_event_pair();
-        ASSERT_NE(pair.second, nullptr);
-        const auto fd = pair.first->get_fd();
+        // A TCP connect may still own its writable registration while resuming this coroutine.
+        swoole::UnixSocket pair(true, SOCK_STREAM);
+        ASSERT_TRUE(pair.ready());
+        auto *socket = pair.get_socket(false);
+        const auto fd = socket->get_fd();
         auto *reactor = sw_reactor();
+        ASSERT_FALSE(reactor->exists(fd));
         epoll_event event{};
         event.events = EPOLLIN;
-        event.data.ptr = pair.first->get_socket();
+        event.data.ptr = socket;
         // An external registration is invisible to the reactor's bookkeeping.
         ASSERT_EQ(epoll_ctl(reactor->native_handle, EPOLL_CTL_ADD, fd, &event), 0);
         ON_SCOPE_EXIT {

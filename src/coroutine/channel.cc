@@ -25,25 +25,77 @@ ChannelBase::TimeoutMessage::~TimeoutMessage() {
     }
 }
 
-ChannelBase::~ChannelBase() {
-    if (sw_unlikely(!producer_queue.empty())) {
-        log_discarded("producers", producer_queue.size());
+// Each blocked operation owns its queue links on the suspended coroutine's stack.
+struct ChannelBase::Waiter : TimeoutMessage {
+    Waiter *prev = nullptr;
+    Waiter *next = nullptr;
+
+    Waiter(ChannelBase *channel, Opcode opcode, Coroutine *coroutine) : TimeoutMessage(channel, opcode, coroutine) {
+        auto &q = queue();
+        prev = q.tail;
+        if (prev) {
+            prev->next = this;
+        } else {
+            q.head = this;
+        }
+        q.tail = this;
+        ++q.count;
     }
-    if (sw_unlikely(!consumer_queue.empty())) {
-        log_discarded("consumers", consumer_queue.size());
+
+    ~Waiter() {
+        // Suspension can throw before a notification removes us.
+        if (chan) {
+            unlink();
+        }
+    }
+
+    bool resume() {
+        if (sw_unlikely(!chan)) {
+            // Reactor termination can suppress a previous resume after unlinking.
+            return false;
+        }
+        // The resumed coroutine may reenter the channel or destroy this waiter.
+        unlink();
+        co->resume();
+        return true;
+    }
+
+  private:
+    WaitQueue &queue() const {
+        return type == PRODUCER ? chan->producer_queue : chan->consumer_queue;
+    }
+
+    void unlink() {
+        auto &q = queue();
+        if (prev) {
+            prev->next = next;
+        } else {
+            q.head = next;
+        }
+        if (next) {
+            next->prev = prev;
+        } else {
+            q.tail = prev;
+        }
+        --q.count;
+        chan = nullptr;
+    }
+};
+
+ChannelBase::~ChannelBase() {
+    if (sw_unlikely(producer_num() != 0)) {
+        log_discarded("producers", producer_num());
+    }
+    if (sw_unlikely(consumer_num() != 0)) {
+        log_discarded("consumers", consumer_num());
     }
 }
 
 void ChannelBase::timer_callback(Timer *timer, TimerNode *tnode) {
-    auto *msg = static_cast<TimeoutMessage *>(tnode->data);
-    msg->error = true;
-    msg->timer = nullptr;
-    if (msg->type == CONSUMER) {
-        msg->chan->consumer_remove(msg->co);
-    } else {
-        msg->chan->producer_remove(msg->co);
-    }
-    msg->co->resume();
+    auto *waiter = static_cast<Waiter *>(tnode->data);
+    waiter->error = true;
+    waiter->timer = nullptr;
+    waiter->resume();
 }
 
 void ChannelBase::log_discarded(const char *type, size_t count) {
@@ -60,105 +112,32 @@ void ChannelBase::log_discarded(const char *type, size_t count) {
     }
 }
 
-void ChannelBase::yield(Opcode type) {
-    Coroutine *co = Coroutine::get_current_safe();
-    Coroutine::CancelFunc cancel_fn = [this, type](Coroutine *co) {
-        if (type == CONSUMER) {
-            consumer_remove(co);
-        } else {
-            producer_remove(co);
-        }
-        co->resume();
-        return true;
-    };
-    if (type == PRODUCER) {
-        producer_queue.push_back(co);
-        swoole_trace_log(SW_TRACE_CHANNEL, "producer cid=%ld", co->get_cid());
-    } else {
-        consumer_queue.push_back(co);
-        swoole_trace_log(SW_TRACE_CHANNEL, "consumer cid=%ld", co->get_cid());
+bool ChannelBase::wait(Opcode type, Coroutine *co, double timeout) {
+    Waiter waiter(this, type, co);
+    if (timeout > 0) {
+        waiter.timer = swoole_timer_add(timeout, false, timer_callback, &waiter);
     }
-    try {
-        co->yield(&cancel_fn);
-    } catch (...) {
-        // A failed suspension must not leave a waiter pointing into the unwound stack.
-        if (type == CONSUMER) {
-            consumer_remove(co);
-        } else {
-            producer_remove(co);
-        }
-        throw;
-    }
-}
+    Coroutine::CancelFunc cancel_fn = [&waiter](Coroutine *) { return waiter.resume(); };
+    swoole_trace_log(SW_TRACE_CHANNEL, "%s cid=%" PRId64, type == PRODUCER ? "producer" : "consumer", co->get_cid());
+    co->yield(&cancel_fn);
 
-bool ChannelBase::wait_pop(bool empty, double timeout) {
-    Coroutine *current_co = Coroutine::get_current_safe();
-    if (sw_unlikely(closed && empty)) {
-        error_ = ERROR_CLOSED;
+    if (sw_unlikely(co->is_canceled())) {
+        error_ = ERROR_CANCELED;
         return false;
     }
-    if (empty || !consumer_queue.empty()) {
-        TimeoutMessage msg(this, CONSUMER, current_co);
-        if (timeout > 0) {
-            msg.timer = swoole_timer_add(timeout, false, timer_callback, &msg);
-        }
-
-        yield(CONSUMER);
-
-        if (sw_unlikely(current_co->is_canceled())) {
-            error_ = ERROR_CANCELED;
-            return false;
-        }
-        if (sw_unlikely(msg.error)) {
-            error_ = ERROR_TIMEOUT;
-            return false;
-        }
+    if (sw_unlikely(waiter.error)) {
+        error_ = ERROR_TIMEOUT;
+        return false;
     }
     return true;
 }
 
-bool ChannelBase::wait_push(bool full, double timeout) {
-    Coroutine *current_co = Coroutine::get_current_safe();
-    if (sw_unlikely(closed)) {
-        error_ = ERROR_CLOSED;
-        return false;
-    }
-    if (full || !producer_queue.empty()) {
-        TimeoutMessage msg(this, PRODUCER, current_co);
-        if (timeout > 0) {
-            msg.timer = swoole_timer_add(timeout, false, timer_callback, &msg);
-        }
-
-        yield(PRODUCER);
-
-        if (sw_unlikely(current_co->is_canceled())) {
-            error_ = ERROR_CANCELED;
-            return false;
-        }
-        if (sw_unlikely(msg.error)) {
-            error_ = ERROR_TIMEOUT;
-            return false;
-        }
-        if (sw_unlikely(closed)) {
-            error_ = ERROR_CLOSED;
-            return false;
-        }
-    }
-    return true;
-}
-
-void ChannelBase::notify_consumer() {
-    if (!consumer_queue.empty()) {
-        Coroutine *co = pop_coroutine(CONSUMER);
-        co->resume();
-    }
-}
-
-void ChannelBase::notify_producer() {
-    if (!producer_queue.empty()) {
-        Coroutine *co = pop_coroutine(PRODUCER);
-        co->resume();
-    }
+void ChannelBase::notify(Waiter *waiter) {
+    swoole_trace_log(SW_TRACE_CHANNEL,
+                     "resume %s cid=%" PRId64,
+                     waiter->type == PRODUCER ? "producer" : "consumer",
+                     waiter->co->get_cid());
+    waiter->resume();
 }
 
 bool ChannelBase::close() {
@@ -167,13 +146,11 @@ bool ChannelBase::close() {
     }
     swoole_trace_log(SW_TRACE_CHANNEL, "channel closed");
     closed = true;
-    while (!producer_queue.empty()) {
-        Coroutine *co = pop_coroutine(PRODUCER);
-        co->resume();
+    while (producer_queue.head) {
+        notify_producer();
     }
-    while (!consumer_queue.empty()) {
-        Coroutine *co = pop_coroutine(CONSUMER);
-        co->resume();
+    while (consumer_queue.head) {
+        notify_consumer();
     }
     return true;
 }
