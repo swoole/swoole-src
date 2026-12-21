@@ -21,6 +21,16 @@
 #include "swoole_protocol.h"
 
 namespace swoole {
+bool Protocol::set_package_eof(const char *eof, size_t length) {
+    static_assert(SW_DATA_EOF_MAXLEN <= UINT8_MAX, "EOF length must fit in package_eof_len");
+    if (length == 0 || length > sizeof(package_eof)) {
+        return false;
+    }
+    memcpy(package_eof, eof, length);
+    package_eof_len = static_cast<uint8_t>(length);
+    return true;
+}
+
 #define proto_error(_sock, _error, _fmt, ...)                                                                          \
     do {                                                                                                               \
         network::Address _remote_addr;                                                                                 \
@@ -30,6 +40,10 @@ namespace swoole {
         swoole_error_log(                                                                                              \
             SW_LOG_WARNING, _error, _fmt "<%s:%d>", ##__VA_ARGS__, _remote_addr.get_addr(), _remote_addr.get_port());  \
     } while (0)
+
+static void log_oversized_eof_packet(network::Socket *socket, size_t length) {
+    proto_error(socket, SW_ERROR_PACKAGE_LENGTH_TOO_LARGE, "The received data packet is too large, length=%zu", length);
+}
 
 /**
  * return the package total length
@@ -68,22 +82,34 @@ ssize_t Protocol::default_length_func(const Protocol *protocol, network::Socket 
 int Protocol::recv_split_by_eof(network::Socket *socket, String *buffer) const {
     RecvData rdata{};
 
+    if (socket->is_recv_stopped()) {
+        return SW_OK;
+    }
     if (buffer->length < package_eof_len) {
+        if (sw_unlikely(buffer->length >= package_max_length)) {
+            log_oversized_eof_packet(socket, buffer->length);
+            return SW_CLOSE;
+        }
         return SW_CONTINUE;
     }
 
     size_t delivered_end = 0;
     bool delivery_failed = false;
     ssize_t n = buffer->split(package_eof, package_eof_len, [&](const char *data, size_t length) -> int {
+        if (sw_unlikely(length > package_max_length)) {
+            log_oversized_eof_packet(socket, length);
+            delivery_failed = true;
+            return false;
+        }
         rdata.info.len = length;
         rdata.data = data;
         // The buffer may be released by onPackage() if it closes the connection synchronously.
         delivered_end = data + length - buffer->str;
-        if (onPackage(this, socket, &rdata) < 0) {
+        if (onPackage(this, socket, &rdata) < 0 || socket->close_wait) {
             delivery_failed = true;
             return false;
         }
-        if (socket->removed) {
+        if (socket->is_recv_stopped()) {
             return false;
         }
         return true;
@@ -92,11 +118,8 @@ int Protocol::recv_split_by_eof(network::Socket *socket, String *buffer) const {
     if (delivery_failed) {
         return SW_CLOSE;
     }
-    if (socket->removed) {
+    if (socket->is_recv_stopped()) {
         // onPackage() paused receiving: drop the delivered packets so that a resumed read does not deliver them again.
-        if (socket->recv_buffer != buffer) {
-            return SW_CLOSE;
-        }
         if (delivered_end < buffer->length) {
             buffer->reduce(delivered_end);
             buffer->offset = 0;
@@ -108,18 +131,22 @@ int Protocol::recv_split_by_eof(network::Socket *socket, String *buffer) const {
     }
     if (n < 0) {
         return SW_CLOSE;
-    } else if (n == 0) {
-        return SW_CONTINUE;
-    } else if (n < (ssize_t) buffer->length) {
-        off_t offset;
-        buffer->reduce(n);
-        offset = buffer->length - package_eof_len;
-        buffer->offset = offset > 0 ? offset : 0;
-    } else {
-        buffer->clear();
+    }
+    if (n > 0) {
+        if (static_cast<size_t>(n) < buffer->length) {
+            buffer->reduce(n);
+            buffer->offset = buffer->length > package_eof_len ? buffer->length - package_eof_len : 0;
+        } else {
+            buffer->clear();
+        }
     }
 
-    if (socket->ssl) {
+    // Split leaves only the unfinished packet. It needs at least one more byte to reach EOF.
+    if (sw_unlikely(buffer->length >= package_max_length)) {
+        log_oversized_eof_packet(socket, buffer->length);
+        return SW_CLOSE;
+    }
+    if (n == 0 || socket->ssl) {
         return SW_CONTINUE;
     }
 
@@ -137,6 +164,9 @@ int Protocol::recv_with_length_protocol(network::Socket *socket, String *buffer)
     uint32_t recv_size = 0;
     ssize_t recv_n = 0;
 
+    if (socket->is_recv_stopped()) {
+        return SW_OK;
+    }
     // protocol error
     if (get_package_length_size && _package_length_size == 0) {
         return SW_ERR;
@@ -144,6 +174,9 @@ int Protocol::recv_with_length_protocol(network::Socket *socket, String *buffer)
 
     if (socket->skip_recv) {
         socket->skip_recv = 0;
+        if (socket->recv_wait && buffer->length >= static_cast<size_t>(buffer->offset)) {
+            goto _do_dispatch;
+        }
         goto _do_get_length;
     }
 
@@ -154,7 +187,7 @@ int Protocol::recv_with_length_protocol(network::Socket *socket, String *buffer)
     }
 
 _do_recv:
-    if (socket->removed) {
+    if (socket->is_recv_stopped()) {
         return SW_OK;
     }
     if (buffer->offset > 0) {
@@ -194,22 +227,23 @@ _do_recv:
         if (socket->recv_wait) {
             if (buffer->length >= (size_t) buffer->offset) {
             _do_dispatch:
+                if (socket->is_recv_stopped()) {
+                    socket->skip_recv = 1;
+                    return SW_OK;
+                }
                 rdata.info.len = buffer->offset;
                 rdata.data = buffer->str;
-                if (onPackage(this, socket, &rdata) < 0) {
+                if (onPackage(this, socket, &rdata) < 0 || socket->close_wait) {
                     return SW_ERR;
                 }
-                if (socket->removed) {
-                    // onPackage() paused or closed the connection. The packet was delivered, so a resumed read must
-                    // not see it as pending. The buffer is gone if the connection was closed synchronously.
-                    if (socket->recv_buffer == buffer) {
-                        socket->recv_wait = 0;
-                        if (buffer->length > (size_t) buffer->offset) {
-                            buffer->reduce(buffer->offset);
-                            socket->skip_recv = 1;
-                        } else {
-                            buffer->clear();
-                        }
+                if (socket->is_recv_stopped()) {
+                    // The owner is paused, not closed. Its receive buffer may be stored outside the Socket.
+                    socket->recv_wait = 0;
+                    if (buffer->length > (size_t) buffer->offset) {
+                        buffer->reduce(buffer->offset);
+                        socket->skip_recv = 1;
+                    } else {
+                        buffer->clear();
                     }
                     return SW_OK;
                 }
@@ -229,31 +263,38 @@ _do_recv:
         } else {
         _do_get_length:
             // TODO: support dynamic calculation of header buffer length (recv_size)
-            switch (resolve_package_length(socket, buffer->str, buffer->length, &package_length)) {
-            case PackageLengthStatus::MALFORMED:
-                // invalid package, close connection.
-                proto_error(socket,
-                            SW_ERROR_PACKAGE_MALFORMED_DATA,
-                            "received %zu bytes of malformed data, remote_addr=",
-                            buffer->length);
-                return SW_ERR;
-            case PackageLengthStatus::NEED_MORE:
-                if (buffer->length == recv_size) {
-                    swoole_error_log(SW_LOG_WARNING,
-                                     SW_ERROR_PACKAGE_LENGTH_NOT_FOUND,
-                                     "bad request, no length found in %zu bytes, remote_addr=",
-                                     buffer->length);
-                    return SW_ERR;
+            {
+                auto status = resolve_package_length(socket, buffer->str, buffer->length, &package_length);
+                // package_length_func closed the connection synchronously: the buffer is already released
+                if (socket->close_wait) {
+                    return SW_OK;
                 }
-                return SW_OK;
-            case PackageLengthStatus::TOO_LARGE:
-                proto_error(socket,
-                            SW_ERROR_PACKAGE_LENGTH_TOO_LARGE,
-                            "the received packet length %ld is too large, remote_addr=",
-                            package_length);
-                return SW_ERR;
-            case PackageLengthStatus::OK:
-                break;
+                switch (status) {
+                case PackageLengthStatus::MALFORMED:
+                    // invalid package, close connection.
+                    proto_error(socket,
+                                SW_ERROR_PACKAGE_MALFORMED_DATA,
+                                "received %zu bytes of malformed data, remote_addr=",
+                                buffer->length);
+                    return SW_ERR;
+                case PackageLengthStatus::NEED_MORE:
+                    if (buffer->length == recv_size) {
+                        swoole_error_log(SW_LOG_WARNING,
+                                         SW_ERROR_PACKAGE_LENGTH_NOT_FOUND,
+                                         "bad request, no length found in %zu bytes, remote_addr=",
+                                         buffer->length);
+                        return SW_ERR;
+                    }
+                    return SW_OK;
+                case PackageLengthStatus::TOO_LARGE:
+                    proto_error(socket,
+                                SW_ERROR_PACKAGE_LENGTH_TOO_LARGE,
+                                "the received packet length %ld is too large, remote_addr=",
+                                package_length);
+                    return SW_ERR;
+                case PackageLengthStatus::OK:
+                    break;
+                }
             }
             // get length success
             if (buffer->size < (size_t) package_length) {
@@ -274,6 +315,8 @@ _do_recv:
 
 PackageLengthStatus Protocol::resolve_package_length(
     network::Socket *socket, const char *buf, size_t len, ssize_t *package_length, uint32_t *header_len) const {
+    // A user callback may close the client and release this Protocol.
+    const auto max_length = package_max_length;
     PacketLength pl{buf, (uint32_t) len, 0};
     ssize_t length = get_package_length(this, socket, &pl);
     *package_length = length;
@@ -286,7 +329,7 @@ PackageLengthStatus Protocol::resolve_package_length(
         }
         return PackageLengthStatus::NEED_MORE;
     }
-    if ((size_t) length > package_max_length) {
+    if ((size_t) length > max_length) {
         return PackageLengthStatus::TOO_LARGE;
     }
     return PackageLengthStatus::OK;
@@ -311,13 +354,20 @@ int Protocol::recv_with_eof_protocol(network::Socket *socket, String *buffer) co
     size_t buf_size;
     RecvData rdata{};
 
+    if (socket->is_recv_stopped()) {
+        return SW_OK;
+    }
     // Packets left in the buffer by a paused connection are parsed without waiting for new data.
     if (socket->skip_recv) {
         socket->skip_recv = 0;
-        if (split_by_eof && buffer->length >= package_eof_len) {
-            return recv_split_by_eof(socket, buffer) == SW_CLOSE ? SW_ERR : SW_OK;
+        if (split_by_eof) {
+            const int result = recv_split_by_eof(socket, buffer);
+            if (result != SW_CONTINUE) {
+                return result == SW_CLOSE ? SW_ERR : SW_OK;
+            }
+        } else {
+            return SW_OK;
         }
-        return SW_OK;
     }
 
 _recv_data:
@@ -344,7 +394,7 @@ _recv_data:
     } else {
         buffer->length += n;
 
-        if (buffer->length < package_eof_len) {
+        if (buffer->length < package_eof_len && buffer->length < package_max_length) {
             return SW_OK;
         }
 
@@ -357,33 +407,25 @@ _recv_data:
             } else {
                 return SW_OK;
             }
-        } else if (memcmp(buffer->str + buffer->length - package_eof_len, package_eof, package_eof_len) == 0) {
+        } else if (buffer->length <= package_max_length && buffer->length >= package_eof_len &&
+                   memcmp(buffer->str + buffer->length - package_eof_len, package_eof, package_eof_len) == 0) {
             buffer->offset = buffer->length;
             rdata.info.len = buffer->length;
             rdata.data = buffer->str;
-            if (onPackage(this, socket, &rdata) < 0) {
+            if (onPackage(this, socket, &rdata) < 0 || socket->close_wait) {
                 return SW_ERR;
             }
-            if (socket->removed) {
-                // Paused or closed by onPackage(); the packet was delivered, do not deliver it again on resume.
-                if (socket->recv_buffer == buffer) {
-                    buffer->clear();
-                }
+            buffer->clear();
+            if (socket->is_recv_stopped()) {
+                // The packet was delivered; do not deliver it again on resume.
                 return SW_OK;
             }
-            buffer->clear();
             if (socket->ssl && SSL_pending(socket->ssl) > 0) {
                 goto _recv_data;
             }
             return SW_OK;
-        }
-
-        // over max length, will discard
-        if (buffer->length == package_max_length) {
-            proto_error(socket,
-                        SW_ERROR_PACKAGE_LENGTH_TOO_LARGE,
-                        "The received data packet is too large, length=%lu",
-                        (ulong_t) buffer->length);
+        } else if (sw_unlikely(buffer->length >= package_max_length)) {
+            log_oversized_eof_packet(socket, buffer->length);
             return SW_ERR;
         }
 

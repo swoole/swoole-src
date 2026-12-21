@@ -7,8 +7,10 @@ swoole_client_sync: long connection[6]
 require __DIR__ . '/../include/bootstrap.php';
 
 $pm = new ProcessManager;
+$returned = new Swoole\Atomic;
+$closed = new Swoole\Atomic;
 
-$pm->parentFunc = function () use ($pm) {
+$pm->parentFunc = function () use ($pm, $returned, $closed) {
 
     $client1 = new Swoole\Client(SWOOLE_SOCK_TCP | SWOOLE_KEEP | SWOOLE_SYNC);
     $r = @$client1->connect(TCP_SERVER_HOST, $pm->getFreePort(), 0.5);
@@ -17,7 +19,9 @@ $pm->parentFunc = function () use ($pm) {
     echo $client1->recv();
     $client1->close();
 
-    usleep(10000);
+    // Close the peer only after the first client has returned its connection to the pool.
+    $returned->wakeup();
+    Assert::true($closed->wait(5));
 
     $client2 = new Swoole\Client(SWOOLE_SOCK_TCP | SWOOLE_KEEP | SWOOLE_SYNC);
     /**
@@ -32,15 +36,22 @@ $pm->parentFunc = function () use ($pm) {
     $pm->kill();
 };
 
-$pm->childFunc = function () use ($pm) {
+$pm->childFunc = function () use ($pm, $returned, $closed) {
+    $first = true;
     $server = new Swoole\Server('127.0.0.1', $pm->getFreePort(), SWOOLE_BASE);
     $server->set(['worker_num' => 1, 'log_file' => '/dev/null']);
     $server->on('workerStart', function () use ($pm) {
         $pm->wakeup();
     });
-    $server->on('receive', function (Swoole\Server $serv, $fd, $tid, $data) {
+    $server->on('receive', function (Swoole\Server $serv, $fd, $tid, $data) use ($returned, $closed, &$first) {
         $serv->send($fd, "Swoole $data\n");
-        usleep(5000);
+        if ($first) {
+            $first = false;
+            Assert::true($returned->wait(5));
+            $serv->close($fd);
+            Swoole\Event::defer(fn () => $closed->wakeup());
+            return;
+        }
         $serv->close($fd);
     });
     $server->start();

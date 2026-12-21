@@ -6,7 +6,7 @@ swoole_runtime/file_lock: lock_sh_1
 --FILE--
 <?php
 require __DIR__ . '/../../include/bootstrap.php';
-const FILE = __DIR__ . '/test.data';
+define('FILE', tempnam(sys_get_temp_dir(), 'swoole-flock-'));
 \Swoole\Runtime::enableCoroutine();
 $startTime = microtime(true);
 go(function () {

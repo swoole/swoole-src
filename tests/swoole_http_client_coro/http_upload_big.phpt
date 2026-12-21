@@ -1,9 +1,7 @@
 --TEST--
 swoole_http_client_coro: upload a big file
 --SKIPIF--
-<?php require __DIR__ . '/../include/skipif.inc';
-skip_if_offline();
-?>
+<?php require __DIR__ . '/../include/skipif.inc'; ?>
 --FILE--
 <?php
 require __DIR__ . '/../include/bootstrap.php';
@@ -11,13 +9,14 @@ require __DIR__ . '/../include/bootstrap.php';
 use function Swoole\Coroutine\run;
 
 $pm = new ProcessManager;
+$file = tempnam(sys_get_temp_dir(), 'swoole-upload-');
 
-$pm->parentFunc = function () use ($pm) {
-    run(function () use ($pm) {
+$pm->parentFunc = function () use ($pm, $file) {
+    run(function () use ($pm, $file) {
         $cli = new Swoole\Coroutine\Http\Client('127.0.0.1', $pm->getFreePort());
         $content = str_repeat(get_safe_random(1024), 5 * 1024);
-        file_put_contents('/tmp/test.jpg', $content);
-        $cli->addFile('/tmp/test.jpg', 'test.jpg');
+        file_put_contents($file, $content);
+        $cli->addFile($file, 'test.jpg');
         $cli->setHeaders([
             'md5' => md5($content),
         ]);
@@ -27,7 +26,6 @@ $pm->parentFunc = function () use ($pm) {
         Assert::same($cli->statusCode, 200);
         Assert::eq($cli->body, 'success');
         $cli->close();
-        @unlink('/tmp/test.jpg');
         echo "DONE\n";
         $pm->kill();
     });
@@ -38,6 +36,7 @@ $pm->childFunc = function () use ($pm) {
 
     $http->set([
         'log_file' => '/dev/null',
+        'worker_num' => 1,
         'package_max_length' => 10 * 1024 * 1024,
     ]);
 
@@ -54,7 +53,11 @@ $pm->childFunc = function () use ($pm) {
 };
 
 $pm->childFirst();
-$pm->run();
+try {
+    $pm->run();
+} finally {
+    unlink($file);
+}
 ?>
 --EXPECT--
 DONE

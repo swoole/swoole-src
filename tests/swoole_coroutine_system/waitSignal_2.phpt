@@ -20,28 +20,25 @@ $pid = getmypid();
 $killer = new Process(function () use ($pid, $atomic) {
     $atomic->wait();
     echo "2\n";
-    switch_process();
     Process::kill($pid, SIGUSR1);
     $atomic->wait();
     echo "6\n";
-    switch_process();
-    Process::kill($pid, SIGUSR2);
     echo "8\n";
+    Process::kill($pid, SIGUSR2);
 });
 $killer->start();
 
 Coroutine\run(function () use ($atomic) {
-    Coroutine::sleep(0.001);
-    switch_process();
-    $atomic->wakeup();
     echo "1\n";
+    // Notify the sender only after waitSignal() has registered the listener and yielded.
+    Swoole\Event::defer(fn () => $atomic->wakeup());
     $list = [SIGUSR1, SIGUSR2, SIGIO];
     Assert::eq(System::waitSignal($list), SIGUSR1);
     echo "3\n";
     Assert::false(System::waitSignal($list, 0.01));
     echo "4\n";
-    $atomic->wakeup();
     echo "5\n";
+    Swoole\Event::defer(fn () => $atomic->wakeup());
     Assert::eq(System::waitSignal($list), SIGUSR2);
     echo "7\n";
     System::wait();

@@ -33,7 +33,9 @@
 #error "The version of liburing required must be greater than or equal to 2.8."
 #endif
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 #define DOUBLE_TO_TIMESPEC(seconds, ts)                                                                                \
     do {                                                                                                               \
@@ -53,21 +55,22 @@ using swoole::Coroutine;
 using swoole::coroutine::System;
 
 namespace swoole {
-//-------------------------------------------------------------------------------
-enum IouringEventFlag {
-    SW_URING_TIMEOUT = 1U << 0,
-};
-
 struct IouringEvent {
+    // Null only for synchronous cancel requests whose caller pumps CQEs without a coroutine.
     Coroutine *coroutine;
     io_uring_sqe data;
     ssize_t result;
     IouringTimeout timeout;
-    int flags;
+    bool has_timeout = false;
+    bool submitted = false;
+    bool completed = false;
+    bool request_done = false;
+    bool cancel_pending = false;
+    bool cancel_succeeded = false;
 
     void set_timeout(double seconds) {
         if (seconds > 0) {
-            flags |= SW_URING_TIMEOUT;
+            has_timeout = true;
             DOUBLE_TO_TIMESPEC(seconds, &timeout);
         }
     }
@@ -155,10 +158,15 @@ Iouring::Iouring(Reactor *_reactor) {
     });
 
     reactor->set_end_callback(Reactor::PRIORITY_IOURING_SUBMIT, [](Reactor *reactor) {
-        if (!SwooleTG.iouring) {
+        auto *iouring = SwooleTG.iouring;
+        if (sw_unlikely(!iouring)) {
             return;
         }
-        SwooleTG.iouring->submit(true);
+        iouring->submit(true);
+        if (!iouring->waiting_tasks.empty()) {
+            iouring->dispatch_waiting();
+            iouring->submit(true);
+        }
     });
 
     reactor->iouring_interrupt_handler = [this](Reactor *reactor) { wakeup(); };
@@ -187,20 +195,42 @@ bool Iouring::ready() const {
     return ring_socket && reactor->exists(ring_socket);
 }
 
+int Iouring::wait_for_completion() {
+    submit(true);
+    io_uring_cqe *cqe = nullptr;
+    int result;
+    do {
+        result = io_uring_wait_cqe(&ring, &cqe);
+    } while (result == -EINTR);
+    if (result < 0) {
+        errno = -result;
+        return SW_ERR;
+    }
+    // wakeup() consumes this CQE and any other ready CQEs, then resumes their owners.
+    wakeup();
+    return SW_OK;
+}
+
 void Iouring::yield(IouringEvent *event) {
     ++task_num;
+    if (event->data.opcode == IORING_OP_ASYNC_CANCEL) {
+        event->coroutine->yield();
+        return;
+    }
     Coroutine::CancelFunc cancel_fn = [event, this](Coroutine *) { return cancel(event); };
     event->coroutine->yield(&cancel_fn);
 }
 
 void Iouring::resume(IouringEvent *event) {
     --task_num;
-    event->coroutine->resume();
+    event->completed = true;
+    // Synchronous cancellation outside a coroutine owns its event on the caller's stack.
+    if (event->coroutine) {
+        event->coroutine->resume();
+    }
 }
 
 bool Iouring::wakeup() {
-    IouringEvent *waiting_task = nullptr;
-
     while (true) {
         auto count = io_uring_peek_batch_cqe(&ring, cqes, SW_IOURING_QUEUE_SIZE);
         if (count == 0) {
@@ -211,7 +241,7 @@ bool Iouring::wakeup() {
         SW_LOOP_N(count) {
             auto cqe = cqes[i];
             auto event = static_cast<IouringEvent *>(io_uring_cqe_get_data(cqe));
-            // The user data for the timeout request is -1, this event should be ignored.
+            // Linked timeout CQEs have their own sentinel and do not resume a coroutine.
             if (event == reinterpret_cast<void *>(TIMEOUT_EVENT)) {
                 swoole_trace(
                     "timeout, cqe.flags=%d, ceq.res=%d, error=`%s`", cqe->flags, cqe->res, strerror(-cqe->res));
@@ -219,6 +249,7 @@ bool Iouring::wakeup() {
             }
 
             event->result = cqe->res;
+            event->request_done = true;
             ready_events[ready_count++] = event;
 
             swoole_trace("opcode=%s, cqe.flags=%d, ceq.res=%d, error=`%s`",
@@ -235,27 +266,9 @@ bool Iouring::wakeup() {
          * by the operating system. This can achieve a relatively good balance. If the submission is made after resuming
          * the coroutine, the kernel may become idle.
          */
-        SW_LOOP_N(ready_count) {
-            if (get_sq_space_left() == 0 || is_empty_waiting_tasks()) {
-                break;
-            }
-            waiting_task = waiting_tasks.front();
-            waiting_tasks.pop();
-            dispatch(waiting_task);
-        }
+        dispatch_waiting();
 
         SW_LOOP_N(ready_count) {
-            auto event = ready_events[i];
-            if (event->result < 0) {
-                errno = -(event->result);
-                /**
-                 * After a timeout, iouring will set errno to `ECANCELED`, but in the async implementation,
-                 * the errno after a timeout is `ETIMEDOUT`.
-                 * To maintain compatibility, numerical conversion is necessary.
-                 */
-                errno = errno == ECANCELED ? ETIMEDOUT : errno;
-                event->result = -1;
-            }
             resume(ready_events[i]);
         }
     }
@@ -358,14 +371,11 @@ void Iouring::submit(bool immediately) {
          */
         int ret = io_uring_submit(&ring);
         if (ret < 0) {
-            /**
-             * Returned EAGAIN error, ignoring this error, will retry on the next submit.
-             */
-            if (-ret == EAGAIN) {
+            // EBUSY can require consuming CQEs before the kernel accepts more submissions.
+            // Leave SQEs queued and return to the reactor: it drains completions and retries
+            // submission in its end callback. Sleeping/retrying here would prevent that progress.
+            if (-ret == EAGAIN || -ret == EBUSY) {
                 return;
-            } else if (-ret == EBUSY) {
-                sw_usleep(10000);
-                continue;
             } else if (-ret == EINTR) {
                 continue;
             } else {
@@ -389,17 +399,61 @@ Iouring *Iouring::get_instance() {
 
 ssize_t Iouring::execute(IouringEvent *event) {
     auto iouring = get_instance();
-    iouring->dispatch(event);
+    TimerNode *queue_timeout = nullptr;
+    if (sw_unlikely(!iouring->waiting_tasks.empty() || !iouring->dispatch(event))) {
+        iouring->waiting_tasks.push_back(event);
+        if (event->has_timeout) {
+            // Count userspace queue time even if no CQE arrives to free a slot.
+            const double seconds = event->timeout.tv_sec + event->timeout.tv_nsec / double(SW_NUM_BILLION);
+            queue_timeout = swoole_timer_add(
+                seconds, false, [event](Timer *, TimerNode *) { event->coroutine->resume(); }, nullptr);
+        }
+    }
     iouring->yield(event);
+    if (queue_timeout) {
+        swoole_timer_del(queue_timeout);
+    }
+
+    bool outer_timeout = false;
+    if (sw_unlikely(!event->completed)) {
+        if (!event->submitted) {
+            iouring->remove_waiting(event);
+            --iouring->task_num;
+            errno = ETIMEDOUT;
+            return -1;
+        }
+
+        // A socket timer can wake the coroutine before its CQE. Keep the
+        // request and its caller's buffers alive until the kernel completes it.
+        // The original CQE can also wake us while waiting for the cancel CQE.
+        if (!event->request_done && !event->cancel_pending && event->data.opcode != IORING_OP_ASYNC_CANCEL) {
+            outer_timeout = true;
+            iouring->cancel(event);
+        }
+    }
+    while (sw_unlikely(!event->completed || event->cancel_pending)) {
+        event->coroutine->yield();
+    }
+
+    if (event->result < 0) {
+        const int error = static_cast<int>(-event->result);
+        const bool timed_out = outer_timeout || (event->has_timeout && !event->cancel_succeeded);
+        errno = error == ECANCELED && timed_out ? ETIMEDOUT : error;
+        return -1;
+    }
     return event->result;
 }
 
-void Iouring::dispatch(IouringEvent *event) {
+bool Iouring::dispatch(IouringEvent *event) {
+    // Reserve both SQEs before publishing a request with a linked timeout.
+    if (event->has_timeout && sw_unlikely(get_sq_space_left() < 2)) {
+        return false;
+    }
     io_uring_sqe *sqe = alloc_sqe();
     if (sw_unlikely(!sqe)) {
-        waiting_tasks.push(event);
-        return;
+        return false;
     }
+    event->submitted = true;
 
     swoole_trace("opcode=%s, timeout[tv_sec=%ld, tv_nsec=%ld]",
                  get_opcode_name((io_uring_op) event->data.opcode),
@@ -409,19 +463,31 @@ void Iouring::dispatch(IouringEvent *event) {
     memcpy(sqe, &event->data, sizeof(event->data));
     io_uring_sqe_set_data(sqe, (void *) event);
 
-    if (event->flags & SW_URING_TIMEOUT) {
+    if (event->has_timeout) {
         auto timeout_sqe = alloc_sqe();
-        if (sw_likely(timeout_sqe)) {
-            memset(timeout_sqe, 0, sizeof(*timeout_sqe));
-            io_uring_prep_link_timeout(timeout_sqe, reinterpret_cast<__kernel_timespec *>(&event->timeout), 0);
-            io_uring_sqe_set_data(timeout_sqe, reinterpret_cast<void *>(TIMEOUT_EVENT));
-            sqe->flags |= IOSQE_IO_LINK;
-        } else {
-            swoole_warning("timeout setting failed, the iouring queue[%d] is full", ring.ring_fd);
-        }
+        SW_ASSERT(timeout_sqe);
+        io_uring_prep_link_timeout(timeout_sqe, reinterpret_cast<__kernel_timespec *>(&event->timeout), 0);
+        io_uring_sqe_set_data(timeout_sqe, reinterpret_cast<void *>(TIMEOUT_EVENT));
+        sqe->flags |= IOSQE_IO_LINK;
     }
 
     submit(false);
+    return true;
+}
+
+void Iouring::dispatch_waiting() {
+    for (uint32_t available = get_sq_space_left(); available > 0 && !waiting_tasks.empty(); --available) {
+        if (!dispatch(waiting_tasks.front())) {
+            break;
+        }
+        waiting_tasks.pop_front();
+    }
+}
+
+void Iouring::remove_waiting(IouringEvent *event) {
+    auto task = std::find(waiting_tasks.begin(), waiting_tasks.end(), event);
+    SW_ASSERT(task != waiting_tasks.end());
+    waiting_tasks.erase(task);
 }
 
 #define INIT_EVENT(op)                                                                                                 \
@@ -435,9 +501,50 @@ int Iouring::open(const char *pathname, int flags, mode_t mode) {
 }
 
 bool Iouring::cancel(IouringEvent *prev_event) {
-    INIT_EVENT(IORING_OP_ASYNC_CANCEL);
-    io_uring_prep_cancel(&event.data, (void *) prev_event, 0);
-    return static_cast<int>(execute(&event)) == 0;
+    if (prev_event->request_done || prev_event->cancel_pending) {
+        return false;
+    }
+    if (!prev_event->submitted) {
+        remove_waiting(prev_event);
+        prev_event->result = -ECANCELED;
+        prev_event->cancel_succeeded = true;
+        resume(prev_event);
+        return true;
+    }
+
+    IouringEvent event{};
+    event.coroutine = Coroutine::get_current();
+    prev_event->cancel_pending = true;
+    io_uring_prep_cancel(&event.data, prev_event, 0);
+    bool canceled;
+    if (event.coroutine) {
+        canceled = execute(&event) == 0;
+    } else {
+        // close() may run from a non-coroutine reactor callback. Keep the cancel event on this
+        // stack until its CQE arrives, and resume PHP coroutines from the actual main context.
+        // A temporary C++ coroutine here would not own a PHP VM/Fiber context.
+        while (!dispatch(&event)) {
+            if (wait_for_completion() < 0) {
+                swoole_sys_error("failed to drain io_uring before synchronous cancellation");
+            }
+        }
+        // This path bypasses yield(), so account for its request here. resume() decrements it
+        // exactly once when the cancellation CQE is consumed, just as for coroutine-owned requests.
+        ++task_num;
+        while (!event.completed) {
+            if (wait_for_completion() < 0) {
+                swoole_sys_error("failed to complete synchronous io_uring cancellation");
+            }
+        }
+        canceled = event.result == 0;
+    }
+    // A pending cancellation still identifies the target by its address.
+    prev_event->cancel_succeeded = canceled;
+    prev_event->cancel_pending = false;
+    if (prev_event->completed && prev_event->coroutine != Coroutine::get_current()) {
+        prev_event->coroutine->resume();
+    }
+    return canceled;
 }
 
 int Iouring::socket(int domain, int type, int protocol, int flags) {
@@ -478,8 +585,9 @@ int Iouring::sleep(double seconds) {
 }
 
 int Iouring::sleep(int tv_sec, int tv_nsec, int flags) {
-    struct __kernel_timespec ts {
-        tv_sec, tv_nsec,
+    struct __kernel_timespec ts{
+        tv_sec,
+        tv_nsec,
     };
 
     INIT_EVENT(IORING_OP_TIMEOUT);
@@ -532,12 +640,23 @@ ssize_t Iouring::sendto(
 }
 
 ssize_t Iouring::recvfrom(int fd, void *_buf, size_t _n, sockaddr *_addr, socklen_t *_socklen, double timeout) {
-    auto rv = recv(fd, _buf, _n, MSG_PEEK, timeout);
-    if (rv > 0) {
-        return ::recvfrom(fd, _buf, _n, MSG_DONTWAIT, _addr, _socklen);
-    } else {
-        return rv;
+    if (sw_unlikely(_addr && !_socklen)) {
+        errno = EFAULT;
+        return -1;
     }
+
+    iovec iov = {_buf, _n};
+    msghdr message{};
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_name = _addr;
+    message.msg_namelen = _addr ? *_socklen : 0;
+
+    const ssize_t received = recvmsg(fd, &message, 0, timeout);
+    if (received >= 0 && _addr) {
+        *_socklen = message.msg_namelen;
+    }
+    return received;
 }
 
 ssize_t Iouring::readv(int fd, const struct iovec *iovec, int count, double timeout) {
@@ -554,17 +673,23 @@ ssize_t Iouring::writev(int fd, const struct iovec *iovec, int count, double tim
     return execute(&event);
 }
 
-ssize_t Iouring::sendfile(int out_fd, int in_fd, off_t *offset, size_t size, double timeout) {
+ssize_t Iouring::sendfile(int out_fd, int in_fd, int64_t *offset, size_t size, double timeout) {
     if (size == 0) {
+        errno = 0;
         return 0;
     }
 
-    INIT_EVENT(IORING_OP_SPLICE);
-    event.set_timeout(timeout);
-
 #ifndef MSG_SPLICE_PAGES
+    const auto splice = [timeout](int source, int64_t source_offset, int destination, size_t length) {
+        // Each splice has independent submission and completion state.
+        INIT_EVENT(IORING_OP_SPLICE);
+        event.set_timeout(timeout);
+        io_uring_prep_splice(&event.data, source, source_offset, destination, -1, length, 0);
+        return execute(&event);
+    };
+
     int pipe_fds[2];
-    if (pipe(pipe_fds) < 0) {
+    if (pipe2(pipe_fds, O_CLOEXEC) < 0) {
         return -1;
     }
 
@@ -575,60 +700,60 @@ ssize_t Iouring::sendfile(int out_fd, int in_fd, off_t *offset, size_t size, dou
     }
 
     size_t total_sent = 0;
-    off_t current_offset = offset ? *offset : 0;
+    size_t pending = 0;
+    int error = 0;
+    const int64_t current_offset = offset ? *offset : 0;
 
-    while (total_sent < size) {
-        size_t remaining = size - total_sent;
-        size_t to_send = std::min(remaining, (size_t) pipe_size);
-
-        event.data = {};
-        io_uring_prep_splice(
-            &event.data, in_fd, offset ? (current_offset + total_sent) : -1, pipe_fds[1], -1, to_send, 0);
-
-        ssize_t ret1 = execute(&event);
-        if (ret1 <= 0) {
-            if (total_sent > 0) {
-                break;
-            }
-            int saved_errno = errno;
-            close(pipe_fds[0]);
-            close(pipe_fds[1]);
-            errno = saved_errno;
-            return -1;
-        }
-
-        event.data = {};
-        io_uring_prep_splice(&event.data, pipe_fds[0], -1, out_fd, -1, ret1, 0);
-
-        ssize_t ret2 = execute(&event);
-        if (ret2 <= 0) {
-            if (total_sent > 0) {
-                break;
-            }
-            int saved_errno = errno;
-            close(pipe_fds[0]);
-            close(pipe_fds[1]);
-            errno = saved_errno;
-            return -1;
-        }
-
-        total_sent += ret2;
-
-        if (ret2 < ret1) {
+    while (total_sent < size && error == 0) {
+        const size_t to_send = std::min(size - total_sent, static_cast<size_t>(pipe_size));
+        const ssize_t loaded =
+            splice(in_fd, offset ? current_offset + static_cast<int64_t>(total_sent) : -1, pipe_fds[1], to_send);
+        if (loaded <= 0) {
+            error = loaded < 0 ? errno : 0;
             break;
         }
+
+        // Drain the whole batch before reading more from the file.
+        pending = loaded;
+        while (pending > 0) {
+            const ssize_t sent = splice(pipe_fds[0], -1, out_fd, pending);
+            if (sent < 0 && errno == EAGAIN) {
+                INIT_EVENT(IORING_OP_POLL_ADD);
+                io_uring_prep_poll_add(&event.data, out_fd, POLLOUT);
+                event.set_timeout(timeout);
+                const ssize_t ready = execute(&event);
+                if (ready > 0) {
+                    continue;
+                }
+                error = ready < 0 ? errno : EIO;
+                break;
+            }
+            if (sent <= 0) {
+                error = sent < 0 ? errno : EIO;
+                break;
+            }
+            pending -= sent;
+            total_sent += sent;
+        }
     }
 
-    close(pipe_fds[0]);
-    close(pipe_fds[1]);
+    ::close(pipe_fds[0]);
+    ::close(pipe_fds[1]);
 
-    if (total_sent > 0 && offset) {
+    if (offset) {
         *offset += total_sent;
+    } else if (pending > 0) {
+        // For a seekable input, leave the file position at the first unsent byte.
+        ::lseek(in_fd, -static_cast<int64_t>(pending), SEEK_CUR);
     }
 
-    return total_sent;
+    // Report progress even on a later error. EOF leaves errno clear.
+    errno = error;
+    return error != 0 && total_sent == 0 ? -1 : static_cast<ssize_t>(total_sent);
 
 #else
+    INIT_EVENT(IORING_OP_SENDMSG);
+    event.set_timeout(timeout);
     struct msghdr msg = {0};
     struct iovec iov = {0};
 
@@ -648,6 +773,9 @@ ssize_t Iouring::sendfile(int out_fd, int in_fd, off_t *offset, size_t size, dou
 
     if (ret > 0 && offset) {
         *offset += ret;
+    }
+    if (ret >= 0) {
+        errno = 0;
     }
 
     return ret;
@@ -717,7 +845,7 @@ int Iouring::fdatasync(int fd) {
 }
 
 #ifdef HAVE_IOURING_FTRUNCATE
-int Iouring::ftruncate(int fd, off_t length) {
+int Iouring::ftruncate(int fd, int64_t length) {
     INIT_EVENT(IORING_OP_FTRUNCATE);
     io_uring_prep_ftruncate(&event.data, fd, length);
     return static_cast<int>(execute(&event));
@@ -781,10 +909,18 @@ int Iouring::fstat(int fd, struct stat *statbuf) {
 }
 
 int Iouring::stat(const char *path, struct stat *statbuf) {
+    return stat_impl(path, statbuf, 0);
+}
+
+int Iouring::lstat(const char *path, struct stat *statbuf) {
+    return stat_impl(path, statbuf, AT_SYMLINK_NOFOLLOW);
+}
+
+int Iouring::stat_impl(const char *path, struct stat *statbuf, int flags) {
     struct statx statxbuf;
     INIT_EVENT(IORING_OP_FSTAT);
-    io_uring_prep_statx(
-        &event.data, AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, &statxbuf);
+    // stat() follows the final symlink; only lstat() requests metadata for the link itself.
+    io_uring_prep_statx(&event.data, AT_FDCWD, path, flags, STATX_BASIC_STATS | STATX_BTIME, &statxbuf);
 
     auto retval = execute(&event);
     if (retval == 0) {
@@ -817,17 +953,31 @@ pid_t Iouring::waitpid(pid_t _pid, int *stat_loc, int options, double timeout) {
         return ::sw_waitpid(_pid, stat_loc, options);
     }
 
+    // waitid() accepts flags such as WNOWAIT that waitpid() must reject.
+    constexpr unsigned int allowed_options = WUNTRACED | WCONTINUED | __WNOTHREAD | __WCLONE | __WALL;
+    if (sw_unlikely(static_cast<unsigned int>(options) & ~allowed_options)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (sw_unlikely(_pid == std::numeric_limits<pid_t>::min())) {
+        errno = ESRCH;
+        return -1;
+    }
+
     INIT_EVENT(IORING_OP_WAITID);
     siginfo_t info{};
-    idtype_t idtype = _pid > 0 ? P_PID : P_ALL;
-    id_t id = _pid > 0 ? _pid : 0;
-    options = options == 0 ? WEXITED : options;
-    io_uring_prep_waitid(&event.data, idtype, id, &info, options, 0);
+    // PID 0 selects the caller's process group; PID < -1 selects the given group.
+    const idtype_t idtype = _pid > 0 ? P_PID : (_pid == -1 ? P_ALL : P_PGID);
+    const id_t id = _pid > 0 ? _pid : (_pid < -1 ? -_pid : 0);
+    // waitpid() always reports termination, including when stop/continue reporting is requested.
+    io_uring_prep_waitid(&event.data, idtype, id, &info, options | WEXITED, 0);
 
     event.set_timeout(timeout);
     int rc = static_cast<int>(execute(&event));
     if (rc != -1) {
-        *stat_loc = siginfo_to_status(&info);
+        if (stat_loc) {
+            *stat_loc = siginfo_to_status(&info);
+        }
         return info.si_pid;
     }
     return rc;

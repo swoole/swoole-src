@@ -19,9 +19,9 @@
 #pragma once
 
 #include "php_swoole_cxx.h"
+#include "swoole_hash_map_impl.h"
 #include "swoole_server.h"
 
-#include <unordered_map>
 #include <list>
 #include <vector>
 
@@ -84,10 +84,21 @@ struct ServerProperty {
     std::vector<zval *> ports;
     std::vector<zval *> user_processes;
     zend::Callable *callbacks[PHP_SWOOLE_SERVER_CALLBACK_NUM];
-    std::unordered_map<TaskId, zend::Callable *> task_callbacks;
-    std::unordered_map<TaskId, TaskCo *> task_coroutine_map;
-    std::unordered_map<SessionId, std::list<Coroutine *> *> send_coroutine_map;
+    HashMapImpl<TaskId, zend::Callable *> task_callbacks;
+    HashMapImpl<TaskId, TaskCo *> task_coroutine_map;
+    HashMapImpl<SessionId, std::list<Coroutine *> *> send_coroutine_map;
     std::vector<zend::Callable *> command_callbacks;
+
+    // Detach before releasing the callable. A captured object's destructor can submit more tasks.
+    zend::Callable *take_task_callback(TaskId task_id) {
+        auto it = task_callbacks.find(task_id);
+        if (it == task_callbacks.end()) {
+            return nullptr;
+        }
+        auto *callback = it->second;
+        task_callbacks.erase(it);
+        return callback;
+    }
 };
 
 struct ServerObject {
@@ -148,6 +159,7 @@ zend::Callable *php_swoole_server_get_callback(swServer *serv, int server_fd, in
 void php_swoole_server_before_start(swServer *serv, zval *zobject);
 bool php_swoole_server_isset_callback(swServer *serv, swoole::ListenPort *port, int event_type);
 bool php_swoole_server_send_yield(swServer *serv, swoole::SessionId session_id, zend_string *sdata);
+bool php_swoole_server_wait_send_buffer(swServer *serv, swoole::SessionId session_id, double timeout = -1);
 void php_swoole_get_recv_data(swServer *serv, zval *zdata, swoole::RecvData *req);
 void php_swoole_server_onConnect(swServer *, swoole::DataHead *);
 int php_swoole_server_onReceive(swServer *, swoole::RecvData *);

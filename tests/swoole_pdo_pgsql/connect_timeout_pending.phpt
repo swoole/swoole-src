@@ -4,6 +4,7 @@ swoole_pdo_pgsql: connect timeout while TCP connection is pending
 <?php
 require __DIR__ . '/../include/skipif.inc';
 skip_if_not_linux();
+skip_if_extension_not_exist('pdo_pgsql');
 ?>
 --FILE--
 <?php
@@ -41,7 +42,8 @@ $connect = static function (): void {
     } catch (PDOException $exception) {
         $elapsed = microtime(true) - $start;
         Assert::same($exception->errorInfo[0], '08006');
-        Assert::greaterThanEq($elapsed, 1);
+        // libpq and reactor timers round to milliseconds; allow timer granularity at the boundary.
+        Assert::greaterThanEq($elapsed, 0.95);
         Assert::lessThan($elapsed, 3);
         echo "timeout\n";
     }

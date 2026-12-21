@@ -15,16 +15,389 @@
 */
 
 #include "swoole_server.h"
+#include "swoole_util.h"
+
+#include <dirent.h>
+#include <algorithm>
+#include <cmath>
+#include <deque>
 
 namespace swoole {
 using network::Socket;
+
+// A replacement reads the ordinary worker pipe. Only FINISH messages cross this
+// private channel; PHP task waiters and their accumulated results stay in their owner.
+struct Server::TaskResultChannel {
+    Server *server;
+    Socket *receiver = nullptr;
+
+    static void cancel_timer(TimerNode *&timer) {
+        if (timer) {
+            if (swoole_timer_is_available()) {
+                swoole_timer_del(timer);
+            }
+            timer = nullptr;
+        }
+    }
+
+    struct Forwarder {
+        Socket *socket;
+        TimerNode *expiry_timer = nullptr;
+        std::deque<std::string> messages;
+
+        Forwarder(Socket *socket, uint32_t pid) : socket(socket) {
+            socket->object = reinterpret_cast<void *>(static_cast<uintptr_t>(pid));
+        }
+
+        ~Forwarder() {
+            cancel_timer(expiry_timer);
+            socket->free();
+        }
+    };
+    using ForwarderMap = std::unordered_map<uint32_t, std::unique_ptr<Forwarder>>;
+    ForwarderMap forwarders;
+    size_t queued_bytes = 0;
+    TimerNode *retry_timer = nullptr;
+
+    void schedule_retry() {
+        if (retry_timer) {
+            return;
+        }
+        // ENOBUFS is resource pressure, not necessarily a socket-writability transition.
+        // In particular, macOS poll() can stay asleep after the peer drains its datagram queue.
+        retry_timer = swoole_timer_add(10L, true, [this](Timer *, TimerNode *node) {
+            for (auto iter = forwarders.begin(); iter != forwarders.end();) {
+                const auto pid = (iter++)->first;
+                flush(pid);
+            }
+            if (queued_bytes == 0 && retry_timer == node) {
+                cancel_timer(retry_timer);
+            }
+        });
+        if (!retry_timer) {
+            swoole_warning("failed to schedule task result forwarding retry");
+        }
+    }
+
+    bool handle_backpressure(int error) {
+        if (error == ENOBUFS) {
+            schedule_retry();
+            return true;
+        }
+        return error == EAGAIN || error == EWOULDBLOCK;
+    }
+
+    static void discard(const EventData *result) {
+        if ((result->info.ext_flags & SW_TASK_TMPFILE) && result->info.len == sizeof(PacketTask)) {
+            PacketTask packet{};
+            memcpy(&packet, result->data, sizeof(packet));
+            packet.tmpfile[sizeof(packet.tmpfile) - 1] = '\0';
+            unlink(packet.tmpfile);
+        }
+    }
+
+    void discard_queue(Forwarder &forwarder) {
+        for (const auto &message : forwarder.messages) {
+            EventData result;
+            memcpy(&result, message.data(), message.size());
+            discard(&result);
+            queued_bytes -= message.size();
+        }
+        forwarder.messages.clear();
+        if (queued_bytes == 0) {
+            cancel_timer(retry_timer);
+        }
+    }
+
+    void discard_forwarder(ForwarderMap::iterator iter) {
+        discard_queue(*iter->second);
+        forwarders.erase(iter);
+    }
+
+    struct ResultDatagram {
+        EventData result;
+        // Read one extra byte to distinguish an oversized datagram from a full result.
+        char overflow;
+
+        bool is_valid(size_t length) const {
+            return length >= sizeof(DataHead) && length <= sizeof(result) &&
+                   result.info.type == SW_SERVER_EVENT_FINISH && result.info.len <= sizeof(result.data) &&
+                   result.size() == length &&
+                   result.info.task_source_pid == static_cast<uint32_t>(swoole_get_worker_pid());
+        }
+    };
+
+    static int on_read(Reactor *reactor, Event *event) {
+        auto *serv = static_cast<Server *>(reactor->ptr);
+        for (uint32_t i = 0; i < SW_WORKER_MAX_RECV_CHUNK_COUNT; i++) {
+            ResultDatagram packet;
+            const auto n = event->socket->recv(&packet, sizeof(packet.result) + sizeof(packet.overflow), 0);
+            if (n < 0) {
+                if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    swoole_sys_warning("read forwarded task result failed");
+                }
+                break;
+            }
+            if (packet.is_valid(n)) {
+                serv->finish_task(&packet.result);
+            }
+        }
+        return SW_OK;
+    }
+
+    static int on_forwarder_event(Reactor *reactor, Event *event) {
+        auto *serv = static_cast<Server *>(reactor->ptr);
+        auto &channel = *serv->task_result_channel_;
+        // Only forwarders subscribe to WRITE, but ERROR can also arrive on the receiver.
+        if (event->socket != channel.receiver) {
+            const auto pid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(event->socket->object));
+            channel.flush(pid);
+        }
+        return SW_OK;
+    }
+
+    explicit TaskResultChannel(Server *serv) : server(serv) {
+        auto *reactor = sw_reactor();
+        reactor->set_handler(SW_FD_TASK_RESULT, SW_EVENT_READ, on_read);
+        reactor->set_handler(SW_FD_TASK_RESULT, SW_EVENT_WRITE, on_forwarder_event);
+        reactor->set_handler(SW_FD_TASK_RESULT, SW_EVENT_ERROR, on_forwarder_event);
+        reactor->set_exit_condition(Reactor::EXIT_CONDITION_SERVER_TASK, [this](Reactor *, size_t &event_num) {
+            // An idle reply receiver is internal. Coroutine waits and per-task
+            // callbacks keep the reactor alive even without a timer or other socket.
+            if (receiver && !receiver->removed && event_num > 0) {
+                event_num--;
+            }
+            return server->pending_task_count_ == 0 && queued_bytes == 0;
+        });
+    }
+
+    ~TaskResultChannel() {
+        close();
+    }
+
+    void close() {
+        cancel_timer(retry_timer);
+        for (auto &entry : forwarders) {
+            discard_queue(*entry.second);
+        }
+        forwarders.clear();
+        if (receiver) {
+            if (auto *reactor = sw_reactor()) {
+                if (!receiver->removed) {
+                    reactor->del(receiver);
+                }
+                // free() defers the close while a reactor exists. Close the FD now:
+                // WorkerStop callbacks must not leave an undrained reply endpoint open.
+                receiver->close_fd();
+            }
+            receiver->free();
+            receiver = nullptr;
+        }
+    }
+
+    bool listen() {
+        // Housekeeping must not keep a draining worker alive. Its existing exit
+        // budget already bounds any queued forwards after these timers are gone.
+        for (auto &entry : forwarders) {
+            cancel_timer(entry.second->expiry_timer);
+        }
+        if (receiver) {
+            return true;
+        }
+        const auto path = server->get_task_result_socket_path(getpid());
+        auto *socket = make_socket(SW_SOCK_UNIX_DGRAM, SW_FD_TASK_RESULT, SW_SOCK_NONBLOCK | SW_SOCK_CLOEXEC);
+        if (!socket) {
+            return false;
+        }
+        if (!socket->set_buffer_size(SW_IPC_MAX_SIZE * 2) || socket->bind(path) < 0 ||
+            sw_reactor()->add(socket, SW_EVENT_READ) < 0) {
+            socket->unlink_unix_path();
+            socket->free();
+            return false;
+        }
+        receiver = socket;
+        return true;
+    }
+
+    void flush(uint32_t pid) {
+        auto iter = forwarders.find(pid);
+        if (iter == forwarders.end()) {
+            return;
+        }
+        auto &forwarder = *iter->second;
+        while (!forwarder.messages.empty()) {
+            const auto &message = forwarder.messages.front();
+            if (forwarder.socket->send(message.data(), message.size(), 0) != static_cast<ssize_t>(message.size())) {
+                if (handle_backpressure(errno)) {
+                    return;
+                }
+                swoole_sys_warning("forward task result to worker[%u] failed", pid);
+                discard_forwarder(iter);
+                return;
+            }
+            queued_bytes -= message.size();
+            forwarder.messages.pop_front();
+        }
+        // Keep the connected sender for subsequent replies to the same old worker.
+        // An idle cached socket must not pin this worker's reactor during shutdown.
+        if (!forwarder.socket->removed) {
+            sw_reactor()->remove_write_event(forwarder.socket);
+        }
+        if (queued_bytes == 0) {
+            cancel_timer(retry_timer);
+        }
+    }
+
+    ForwarderMap::iterator prepare_forwarder(const EventData *result) {
+        const uint32_t pid = result->info.task_source_pid;
+        auto iter = forwarders.find(pid);
+        if (iter != forwarders.end()) {
+            return iter;
+        }
+
+        auto *socket = make_socket(SW_SOCK_UNIX_DGRAM, SW_FD_TASK_RESULT, SW_SOCK_NONBLOCK | SW_SOCK_CLOEXEC);
+        if (!socket) {
+            discard(result);
+            return forwarders.end();
+        }
+        auto forwarder = std::make_unique<Forwarder>(socket, pid);
+        const auto address = server->get_task_result_socket_path(pid);
+        if (!socket->set_buffer_size(SW_IPC_MAX_SIZE * 2) || socket->connect(address, 0) < 0) {
+            // The owner has already exited; never run its callback in this process.
+            discard(result);
+            return forwarders.end();
+        }
+
+        const auto delay = std::max<int64_t>(SW_TIMER_MIN_MS, sec2msec(server->max_wait_time) * 2);
+        forwarder->expiry_timer = swoole_timer_add(delay, false, [this, pid](Timer *, TimerNode *node) {
+            auto iter = forwarders.find(pid);
+            if (iter == forwarders.end() || iter->second->expiry_timer != node) {
+                return;
+            }
+            // The timer owns the executing node; the forwarder must not delete it.
+            iter->second->expiry_timer = nullptr;
+            discard_forwarder(iter);
+        });
+        if (!forwarder->expiry_timer) {
+            swoole_warning("failed to schedule task result socket expiration");
+            discard(result);
+            return forwarders.end();
+        }
+        return forwarders.emplace(pid, std::move(forwarder)).first;
+    }
+
+    void enqueue(ForwarderMap::iterator iter, const EventData *result) {
+        const size_t length = result->size();
+        const size_t limit = Socket::default_buffer_size;
+        if (length > limit || queued_bytes > limit - length) {
+            swoole_error_log(SW_LOG_WARNING, SW_ERROR_SERVER_PIPE_BUFFER_FULL, "task result forwarding buffer is full");
+            discard(result);
+            return;
+        }
+        auto &forwarder = *iter->second;
+        forwarder.messages.emplace_back(reinterpret_cast<const char *>(result), length);
+        queued_bytes += length;
+        if (forwarder.socket->removed && sw_reactor()->add(forwarder.socket, SW_EVENT_WRITE) < 0) {
+            discard_forwarder(iter);
+        }
+    }
+
+    void forward(const EventData *result) {
+        auto iter = prepare_forwarder(result);
+        if (iter == forwarders.end()) {
+            return;
+        }
+        // Bypass the queue only when no earlier reply is waiting for this worker.
+        const auto &forwarder = *iter->second;
+        if (forwarder.messages.empty()) {
+            const auto n = forwarder.socket->send(result, result->size(), 0);
+            if (n == static_cast<ssize_t>(result->size())) {
+                return;
+            }
+            if (n >= 0 || !handle_backpressure(errno)) {
+                swoole_sys_warning("forward task result to worker[%u] failed", iter->first);
+                discard(result);
+                forwarders.erase(iter);
+                return;
+            }
+        }
+        enqueue(iter, result);
+    }
+};
+
+std::string Server::get_task_result_socket_path(pid_t pid) const {
+    return task_result_directory_ + '/' + std::to_string(pid) + ".sock";
+}
+
+Server::TaskResultChannel &Server::get_task_result_channel() {
+    if (!task_result_channel_) {
+        task_result_channel_ = std::make_shared<TaskResultChannel>(this);
+    }
+    return *task_result_channel_;
+}
+
+bool Server::prepare_task_result_channel() {
+    if (!is_process_mode() || !is_event_worker() || task_worker_num == 0) {
+        return true;
+    }
+
+    return get_task_result_channel().listen();
+}
+
+void Server::finish_task(EventData *result) {
+    const auto context_flags = SW_TASK_COROUTINE | SW_TASK_CALLBACK;
+    if (is_process_mode() && (result->info.ext_flags & context_flags) && result->info.task_source_pid != 0) {
+        if (sw_unlikely(result->info.task_source_pid != static_cast<uint32_t>(swoole_get_worker_pid()))) {
+            get_task_result_channel().forward(result);
+            return;
+        }
+    }
+    onFinish(this, result);
+}
+
+bool Server::create_task_result_directory(uid_t uid, gid_t gid) {
+    char path[] = "/tmp/swoole.task-result.XXXXXX";
+    if (!mkdtemp(path)) {
+        return false;
+    }
+    task_result_directory_ = path;
+    if ((uid != geteuid() || gid != getegid()) && chown(path, uid, gid) < 0) {
+        destroy_task_result_directory();
+        return false;
+    }
+    return true;
+}
+
+void Server::cleanup_task_result_socket(pid_t pid) const {
+    if (pid == getpid() && task_result_channel_) {
+        task_result_channel_->close();
+    }
+    if (!task_result_directory_.empty()) {
+        unlink(get_task_result_socket_path(pid).c_str());
+    }
+}
+
+void Server::destroy_task_result_directory() {
+    if (task_result_directory_.empty()) {
+        return;
+    }
+    if (auto *directory = opendir(task_result_directory_.c_str())) {
+        while (auto *entry = readdir(directory)) {
+            if (entry->d_name[0] != '.') {
+                unlink((task_result_directory_ + '/' + entry->d_name).c_str());
+            }
+        }
+        closedir(directory);
+    }
+    rmdir(task_result_directory_.c_str());
+    task_result_directory_.clear();
+}
 
 static void TaskWorker_signal_init(ProcessPool *pool);
 static int TaskWorker_onPipeReceive(Reactor *reactor, Event *event);
 static int TaskWorker_loop_async(ProcessPool *pool, Worker *worker);
 static void TaskWorker_onStart(ProcessPool *pool, Worker *worker);
 static void TaskWorker_onStop(ProcessPool *pool, Worker *worker);
-static int TaskWorker_onTask(ProcessPool *pool, Worker *worker, EventData *task);
 
 static SW_THREAD_LOCAL EventData *latest_task = nullptr;
 
@@ -34,7 +407,7 @@ static SW_THREAD_LOCAL EventData *latest_task = nullptr;
 bool Server::init_task_workers() {
     ProcessPool *pool = get_task_worker_pool();
     pool->ptr = this;
-    pool->onTask = TaskWorker_onTask;
+    pool->onTask = on_task_worker_message;
     pool->onWorkerStart = TaskWorker_onStart;
     pool->onWorkerStop = TaskWorker_onStop;
     /**
@@ -52,40 +425,35 @@ bool Server::init_task_workers() {
         pool->schedule_by_sysvmsg = true;
     }
     SW_LOOP_N(task_worker_num) {
-        create_worker(&pool->workers[i]);
+        if (!create_worker(&pool->workers[i])) {
+            return false;
+        }
     }
     return true;
 }
 
-static int TaskWorker_call_command_handler(const ProcessPool *pool, const Worker *worker, EventData *req) {
-    auto *serv = static_cast<Server *>(pool->ptr);
-    int command_id = serv->get_command_id(req);
-    const auto iter = serv->command_handlers.find(command_id);
-    if (iter == serv->command_handlers.end()) {
+int Server::handle_task_command(const Worker *worker, EventData *request) {
+    const int command_id = get_command_id(request);
+    const auto iter = command_handlers.find(command_id);
+    if (iter == command_handlers.end()) {
         swoole_error_log(SW_LOG_ERROR, SW_ERROR_SERVER_INVALID_COMMAND, "Unknown command[%d]", command_id);
         return SW_OK;
     }
 
     Server::Command::Handler handler = iter->second;
     PacketPtr packet;
-    if (!Server::task_unpack(req, sw_tg_buffer(), &packet)) {
+    if (!Server::task_unpack(request, sw_tg_buffer(), &packet)) {
         return SW_OK;
     }
 
-    auto result = handler(serv, std::string(packet.data, packet.length));
+    const auto result = handler(this, std::string(packet.data, packet.length));
 
-    SendData task{};
-    task.info.fd = serv->get_task_id(req);
-    task.info.reactor_id = worker->id;
-    task.info.server_fd = -1;
-    task.info.type = SW_SERVER_EVENT_COMMAND_RESPONSE;
-    task.info.len = result.length();
-    task.data = result.c_str();
-
-    return serv->message_bus.write(serv->get_command_reply_socket(), &task) ? SW_OK : SW_ERR;
+    const auto sent =
+        send_command_response(message_bus, get_command_reply_socket(), get_task_id(request), worker->id, result);
+    return sent ? SW_OK : SW_ERR;
 }
 
-static int TaskWorker_onTask(ProcessPool *pool, Worker *worker, EventData *task) {
+int Server::on_task_worker_message(ProcessPool *pool, Worker *worker, EventData *task) {
     int ret = SW_OK;
     auto *serv = static_cast<Server *>(pool->ptr);
     auto *previous_task = latest_task;
@@ -99,13 +467,14 @@ static int TaskWorker_onTask(ProcessPool *pool, Worker *worker, EventData *task)
     if (task->info.type == SW_SERVER_EVENT_PIPE_MESSAGE) {
         serv->onPipeMessage(serv, task);
     } else if (task->info.type == SW_SERVER_EVENT_SHUTDOWN) {
-        worker->shutdown();
         if (swoole_event_is_available()) {
             serv->stop_async_worker(worker);
+        } else {
+            worker->shutdown();
         }
         return SW_OK;
     } else if (task->info.type == SW_SERVER_EVENT_COMMAND_REQUEST) {
-        ret = TaskWorker_call_command_handler(pool, worker, task);
+        ret = serv->handle_task_command(worker, task);
     } else {
         ret = serv->onTask(serv, task);
         /**
@@ -135,6 +504,8 @@ static bool TaskWorker_pack(EventData *task, const void *_data, size_t _length, 
     task->info.type = SW_SERVER_EVENT_TASK;
     task->info.fd = task_id;
     task->info.reactor_id = swoole_get_worker_id();
+    static_assert(sizeof(pid_t) <= sizeof(task->info.task_source_pid), "task source PID must fit in the header");
+    task->info.task_source_pid = static_cast<uint32_t>(swoole_get_worker_pid());
     task->info.time = microtime();
 
     if (sw_likely(_length < sizeof(task->data))) {
@@ -172,7 +543,7 @@ bool Server::task_pack(EventData *task, const void *data, size_t length) {
     auto &counter = *SwooleG.task_id_counter;
     TaskId current = counter.load(std::memory_order_relaxed);
     while (true) {
-        if (sw_unlikely(current < 0 || current == LONG_MAX)) {
+        if (sw_unlikely(current < 0 || current == INT64_MAX)) {
             task->info = {};
             task->info.fd = SW_ERR;
             swoole_error_log(SW_LOG_WARNING, EOVERFLOW, "task ID range exhausted");
@@ -186,6 +557,10 @@ bool Server::task_pack(EventData *task, const void *data, size_t length) {
 }
 
 bool Server::task(EventData *_task, int *dst_worker_id, bool blocking) {
+    const bool wait_for_result = is_process_mode() && (_task->info.ext_flags & (SW_TASK_COROUTINE | SW_TASK_CALLBACK));
+    if (wait_for_result) {
+        pending_task_count_++;
+    }
     increment_tasking_num();
 
     swResultCode retval;
@@ -201,80 +576,78 @@ bool Server::task(EventData *_task, int *dst_worker_id, bool blocking) {
     }
 
     decrement_tasking_num();
+    if (wait_for_result) {
+        complete_task();
+    }
     return false;
 }
 
-bool Server::task_sync(EventData *_task, int *dst_worker_id, double timeout) {
-    uint64_t notify;
-    EventData *task_result = get_task_result();
-    Worker *worker = get_worker(swoole_get_worker_id());
-    Pipe *pipe = task_notify_pipes.at(swoole_get_worker_id()).get();
-    TaskId task_id = get_task_id(_task);
-    do {
-        std::lock_guard<Mutex> lock(*worker->lock);
-        task_result->info = {};
-        task_result->info.type = SW_SERVER_EVENT_TASK;
-        task_result->info.fd = task_id;
-    } while (0);
-    bool handed_off = false;
-    ON_SCOPE_EXIT {
-        std::string abandoned_file;
-        do {
-            std::lock_guard<Mutex> lock(*worker->lock);
-            if (get_task_id(task_result) != task_id || (task_result->info.ext_flags & SW_TASK_WAITALL)) {
-                break;
-            }
-            if (task_result->info.type == SW_SERVER_EVENT_FINISH && !handed_off &&
-                (task_result->info.ext_flags & SW_TASK_TMPFILE) && task_result->info.len == sizeof(PacketTask)) {
-                // The producer published after this wait gave up; nobody will unpack the file.
-                PacketTask pkg{};
-                memcpy(&pkg, task_result->data, sizeof(pkg));
-                pkg.tmpfile[sizeof(pkg.tmpfile) - 1] = '\0';
-                abandoned_file = pkg.tmpfile;
-            }
-            if (task_result->info.type == SW_SERVER_EVENT_TASK ||
-                (task_result->info.type == SW_SERVER_EVENT_FINISH && !handed_off)) {
-                task_result->info = {};
-            }
-        } while (0);
-        if (!abandoned_file.empty()) {
-            unlink(abandoned_file.c_str());
+namespace {
+class TaskWaiter {
+    using Clock = std::chrono::steady_clock;
+    Socket *socket_;
+    const double timeout_;
+    const Clock::time_point started_at_ = Clock::now();
+
+    // Partial results and late notifications share one deadline after dispatch.
+    int remaining_msec() const {
+        if (timeout_ <= 0) {
+            return -1;
         }
-    };
-
-    pipe->clean();
-    pipe->set_timeout(timeout);
-
-    if (!task(_task, dst_worker_id, true)) {
-        return false;
+        const double elapsed = std::chrono::duration<double>(Clock::now() - started_at_).count();
+        const double remaining = timeout_ - elapsed;
+        // Round only once, at the poll boundary. Truncation can turn a short wait into a probe.
+        return remaining > 0 ? static_cast<int>(std::min<double>(std::ceil(remaining * 1000), INT_MAX)) : 0;
     }
 
-    const auto started_at = std::chrono::steady_clock::now();
-    SW_LOOP {
-        if (timeout > 0) {
-            // Spurious/late notifications share one monotonic wait budget.
-            const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started_at).count();
-            if (elapsed >= timeout) {
+  public:
+    TaskWaiter(Pipe *pipe, double timeout)
+        : socket_(pipe->get_socket(false)), timeout_(timeout == 0 ? Socket::default_read_timeout : timeout) {}
+
+    static ssize_t notify(Pipe *pipe) {
+        uint64_t flag = 1;
+        while (true) {
+            const auto n = pipe->write(&flag, sizeof(flag));
+            auto *socket = pipe->get_socket(true);
+            if (n < 0 && socket->catch_write_error(errno) == SW_WAIT && socket->wait_event(-1, SW_EVENT_WRITE) == 0) {
+                continue;
+            }
+            return n;
+        }
+    }
+
+    bool wait() const {
+        if (!socket_->nonblock && !socket_->set_nonblock()) {
+            swoole_set_last_error(sw_errno());
+            return false;
+        }
+        while (true) {
+            const int timeout_ms = remaining_msec();
+            if (timeout_ms == 0) {
                 swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
                 sw_set_errno(EAGAIN);
-                break;
+                return false;
             }
-            pipe->set_timeout(timeout - elapsed);
-        }
-        if (pipe->read(&notify, sizeof(notify)) > 0) {
-            std::lock_guard<Mutex> lock(*worker->lock);
-            if (task_result->info.type == SW_SERVER_EVENT_FINISH && get_task_id(task_result) == task_id) {
-                handed_off = true;
-                return true;
+            if (socket_->wait_event(timeout_ms, SW_EVENT_READ) < 0) {
+                if (timeout_ms == INT_MAX && swoole_get_last_error() == SW_ERROR_SOCKET_POLL_TIMEOUT) {
+                    continue;
+                }
+                return false;
             }
-            // A previous producer may notify after this wait has cleaned the pipe.
-            continue;
+            uint64_t notify;
+            const auto n = socket_->read(&notify, sizeof(notify));
+            if (n >= 0) {
+                return n > 0;
+            }
+            const int error = sw_errno();
+            if (error != EINTR && socket_->catch_error(error) != SW_WAIT) {
+                swoole_set_last_error(error);
+                return false;
+            }
         }
-        break;
     }
-
-    return false;
-}
+};
+}  // namespace
 
 int Server::MultiTask::find(TaskId task_id) const {
     auto iter = map.find(task_id);
@@ -313,13 +686,250 @@ bool Server::MultiTask::unpack_results(const char *data, size_t length) const {
     return true;
 }
 
+// Shared by the waiting worker and the task workers. Writers serialize on the worker lock.
+struct TaskBatchResult {
+    sw_atomic_t finish_count;
+    char path[SW_TASK_TMP_PATH_SIZE];
+    sw_atomic_t error;
+
+    static bool matches(const DataHead &slot, uint64_t id) {
+        return slot.type == SW_SERVER_EVENT_TASK && (slot.ext_flags & SW_TASK_WAITALL) && slot.msg_id == id;
+    }
+
+    // The caller holds the source worker's lock for both validation and publication.
+    bool can_append(const DataHead &slot, const EventData &task) const {
+        if (!matches(slot, task.info.msg_id)) {
+            swoole_trace_log(SW_TRACE_SERVER,
+                             "discard stale task batch result: task_id=%" PRId64 ", batch_id=%llu, worker_id=%d",
+                             ProcessPool::get_task_id(&task),
+                             static_cast<unsigned long long>(task.info.msg_id),
+                             task.info.reactor_id);
+            return false;
+        }
+        if (sw_unlikely(error)) {
+            swoole_set_last_error(error);
+            return false;
+        }
+        return true;
+    }
+
+    int append(const EventData &packed) {
+        File file(path, O_APPEND | O_WRONLY);
+        if (!file.ready()) {
+            return errno ? errno : EIO;
+        }
+        const size_t bytes = packed.size();
+        swoole_trace_log(SW_TRACE_SERVER, "write %zu bytes to tmp file '%s'", bytes, path);
+        errno = 0;
+        if (file.write_all(&packed, bytes) != bytes) {
+            return errno ? errno : EIO;
+        }
+        sw_atomic_fetch_add(&finish_count, 1);
+        return 0;
+    }
+};
+
+static_assert(sizeof(TaskBatchResult) <= sizeof(EventData::data), "task batch state must fit in the result slot");
+
+// A non-owning view of one worker's shared result. The waiter and producers
+// use the same lock to change ownership or publish a result.
+class Server::TaskResultSlot {
+    EventData &result_;
+    Mutex &mutex_;
+
+    TaskBatchResult *batch() const {
+        return reinterpret_cast<TaskBatchResult *>(result_.data);
+    }
+
+    bool matches_single(TaskId id) const {
+        return !(result_.info.ext_flags & SW_TASK_WAITALL) && ProcessPool::get_task_id(&result_) == id;
+    }
+
+    // Called with the slot locked, including the second check after writing a private file.
+    bool can_publish(const EventData &task, const TaskBatchResult *target) const {
+        if (target) {
+            return target->can_append(result_.info, task);
+        }
+        const TaskId id = ProcessPool::get_task_id(&task);
+        if (result_.info.type == SW_SERVER_EVENT_TASK && matches_single(id)) {
+            return true;
+        }
+        swoole_trace_log(
+            SW_TRACE_SERVER, "discard stale task result: task_id=%" PRId64 ", worker_id=%d", id, task.info.reactor_id);
+        return false;
+    }
+
+  public:
+    TaskResultSlot(Server *server, WorkerId id)
+        : result_(server->task_results[id]), mutex_(*server->get_worker(id)->lock) {}
+
+    void begin_single(TaskId id) {
+        std::lock_guard<Mutex> lock(mutex_);
+        result_.info = {};
+        result_.info.type = SW_SERVER_EVENT_TASK;
+        result_.info.fd = id;
+    }
+
+    bool is_finished(TaskId id) const {
+        std::lock_guard<Mutex> lock(mutex_);
+        return result_.info.type == SW_SERVER_EVENT_FINISH && ProcessPool::get_task_id(&result_) == id;
+    }
+
+    void release_single(TaskId id, bool handed_off) {
+        PacketTask abandoned{};
+        do {
+            std::lock_guard<Mutex> lock(mutex_);
+            if (!matches_single(id)) {
+                return;
+            }
+            const bool late = result_.info.type == SW_SERVER_EVENT_FINISH && !handed_off;
+            if (!late && result_.info.type != SW_SERVER_EVENT_TASK) {
+                return;
+            }
+            // A late result has no caller left to unpack its file. Unlink it outside the lock.
+            if (late && (result_.info.ext_flags & SW_TASK_TMPFILE) && result_.info.len == sizeof(abandoned)) {
+                memcpy(&abandoned, result_.data, sizeof(abandoned));
+                abandoned.tmpfile[sizeof(abandoned.tmpfile) - 1] = '\0';
+            }
+            result_.info = {};
+        } while (0);
+        if (abandoned.tmpfile[0]) {
+            unlink(abandoned.tmpfile);
+        }
+    }
+
+    void prepare_batch(const std::string &path) {
+        std::lock_guard<Mutex> lock(mutex_);
+        // Keep the slot inactive until the first packed task supplies its batch ID.
+        result_.info = {};
+        auto *state = batch();
+        state->finish_count = 0;
+        state->error = 0;
+        swoole_strlcpy(state->path, path.c_str(), sizeof(state->path));
+    }
+
+    void begin_batch(TaskId id) {
+        std::lock_guard<Mutex> lock(mutex_);
+        result_.info = {};
+        result_.info.type = SW_SERVER_EVENT_TASK;
+        result_.info.ext_flags = SW_TASK_WAITALL;
+        result_.info.msg_id = static_cast<uint64_t>(id);
+    }
+
+    void release_batch(TaskId id) {
+        std::lock_guard<Mutex> lock(mutex_);
+        if (id >= 0 && TaskBatchResult::matches(result_.info, static_cast<uint64_t>(id))) {
+            result_.info = {};
+        }
+    }
+
+    bool batch_pending(uint32_t expected) const {
+        auto *state = batch();
+        return sw_atomic_load_acquire(&state->finish_count) < expected && !sw_atomic_load_acquire(&state->error);
+    }
+
+    int seal_batch(uint32_t &completed) {
+        std::lock_guard<Mutex> lock(mutex_);
+        const int error = batch()->error;
+        completed = batch()->finish_count;
+        result_.info = {};
+        return error;
+    }
+
+    struct Publication {
+        bool notify;
+        int error;
+    };
+
+    Publication publish(const EventData &task, const char *data, size_t length, int flags) {
+        auto *target = (task.info.ext_flags & SW_TASK_WAITALL) ? batch() : nullptr;
+        const TaskId id = ProcessPool::get_task_id(&task);
+        EventData packed;
+        const bool large = length >= sizeof(packed.data);
+        if (large) {
+            std::lock_guard<Mutex> lock(mutex_);
+            if (!can_publish(task, target)) {
+                return {false, 0};
+            }
+        }
+
+        auto pack = [&]() {
+            if (!TaskWorker_pack(&packed, data, length, id)) {
+                return errno ? errno : EIO;
+            }
+            packed.info.ext_flags |= flags;
+            packed.info.type = SW_SERVER_EVENT_FINISH;
+            return 0;
+        };
+
+        // Only inline batch results are packed under the slot lock.
+        const bool inline_batch = target && !large;
+        int error = inline_batch ? 0 : pack();
+        if (sw_unlikely(error && !target)) {
+            return {false, error};
+        }
+
+        bool current;
+        do {
+            std::lock_guard<Mutex> lock(mutex_);
+            current = can_publish(task, target);
+            if (!current) {
+                break;
+            }
+            if (!target) {
+                memcpy(&result_, &packed, packed.size());
+                break;
+            }
+            if (inline_batch) {
+                error = pack();
+            }
+            if (!error) {
+                error = target->append(packed);
+            }
+            if (sw_unlikely(error)) {
+                sw_atomic_store_release(&target->error, error);
+            }
+        } while (0);
+
+        if (large && (!current || error)) {
+            TaskResultChannel::discard(&packed);
+        }
+        // A failed batch append still needs to wake the waiter. A stale result must not.
+        return {current, current ? error : 0};
+    }
+};
+
+bool Server::task_sync(EventData *task_data, int *dst_worker_id, double timeout) {
+    const auto worker_id = swoole_get_worker_id();
+    TaskResultSlot slot(this, worker_id);
+    auto *pipe = task_notify_pipes.at(worker_id).get();
+    const TaskId id = get_task_id(task_data);
+    slot.begin_single(id);
+    bool handed_off = false;
+    ON_SCOPE_EXIT {
+        slot.release_single(id, handed_off);
+    };
+
+    pipe->clean();
+    if (!task(task_data, dst_worker_id, true)) {
+        return false;
+    }
+
+    TaskWaiter waiter(pipe, timeout);
+    while (waiter.wait()) {
+        // A previous producer may notify after this wait has cleaned the pipe.
+        if (slot.is_finished(id)) {
+            handed_off = true;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool Server::task_sync(MultiTask &mtask, double timeout) {
-    WorkerId worker_id = swoole_get_worker_id();
-    uint64_t notify;
-    EventData *task_result = get_task_result();
-    Pipe *pipe = task_notify_pipes.at(worker_id).get();
-    Worker *worker = get_worker(worker_id);
-    int dst_worker_id;
+    const auto worker_id = swoole_get_worker_id();
+    TaskResultSlot slot(this, worker_id);
+    auto *pipe = task_notify_pipes.at(worker_id).get();
 
     File fp = make_tmpfile();
     if (!fp.ready()) {
@@ -328,32 +938,16 @@ bool Server::task_sync(MultiTask &mtask, double timeout) {
     }
 
     std::string file_path = fp.get_path();
-    fp.close();
     TaskId batch_id = -1;
     ON_SCOPE_EXIT {
-        do {
-            std::lock_guard<Mutex> lock(*worker->lock);
-            if (batch_id >= 0 && task_result->info.type == SW_SERVER_EVENT_TASK &&
-                (task_result->info.ext_flags & SW_TASK_WAITALL) &&
-                task_result->info.msg_id == static_cast<uint64_t>(batch_id)) {
-                task_result->info = {};
-            }
-        } while (0);
         // Invalidate the slot before unlinking: a late producer must not reopen this
         // batch's file or append its result to the following batch's file.
+        slot.release_batch(batch_id);
+        fp.close();
         unlink(file_path.c_str());
     };
 
-    auto finish_count = reinterpret_cast<sw_atomic_t *>(task_result->data);
-    do {
-        std::lock_guard<Mutex> lock(*worker->lock);
-        // Keep the slot inactive until the first task supplies its batch id.
-        task_result->info = {};
-        *finish_count = 0;
-        swoole_strlcpy(task_result->data + 4, file_path.c_str(), SW_TASK_TMP_PATH_SIZE);
-    } while (0);
-
-    // clear history task
+    slot.prepare_batch(file_path);
     pipe->clean();
 
     auto n_task = mtask.count;
@@ -368,16 +962,12 @@ bool Server::task_sync(MultiTask &mtask, double timeout) {
         }
         if (batch_id < 0) {
             batch_id = task_id;
-            std::lock_guard<Mutex> lock(*worker->lock);
-            task_result->info = {};
-            task_result->info.type = SW_SERVER_EVENT_TASK;
-            task_result->info.ext_flags = SW_TASK_WAITALL;
-            task_result->info.msg_id = static_cast<uint64_t>(batch_id);
+            slot.begin_batch(batch_id);
         }
         buf.info.msg_id = static_cast<uint64_t>(batch_id);
         buf.info.ext_flags |= SW_TASK_WAITALL;
         // task() already increments the dispatch counter and rolls it back on failure.
-        dst_worker_id = -1;
+        int dst_worker_id = -1;
         if (!task(&buf, &dst_worker_id, true)) {
             swoole_warning("failed to dispatch task");
             mtask.fail(i);
@@ -392,31 +982,39 @@ bool Server::task_sync(MultiTask &mtask, double timeout) {
         return false;
     }
 
-    if (timeout > 0) {
-        pipe->set_timeout(timeout);
-    }
-
-    double stated_at = microtime();
-    while (sw_atomic_load(finish_count) < n_task) {
-        const int ret = pipe->read(&notify, sizeof(notify));
-        if (ret <= 0) {
-            break;
-        }
-        if (timeout > 0 && microtime() - stated_at > timeout) {
+    TaskWaiter waiter(pipe, timeout);
+    while (slot.batch_pending(n_task)) {
+        if (!waiter.wait()) {
             break;
         }
     }
 
-    std::shared_ptr<String> content;
-    do {
-        std::lock_guard<Mutex> lock(*worker->lock);
-        // Seal the batch while holding the producer's mutex, before taking a snapshot.
-        task_result->info = {};
-        // Let callers distinguish an empty (timed-out) batch from a failed result-file read.
-        swoole_set_last_error(0);
-        content = file_get_contents(file_path);
-    } while (0);
+    uint32_t completed;
+    const int batch_error = slot.seal_batch(completed);
+    if (sw_unlikely(batch_error)) {
+        // Only complete records can own temporary files. Never interpret a short trailing write.
+        off_t offset = 0;
+        EventData result;
+        for (uint32_t i = 0; i < completed; i++) {
+            if (fp.pread(&result.info, sizeof(result.info), offset) != sizeof(result.info) ||
+                result.info.len > sizeof(result.data)) {
+                break;
+            }
+            offset += sizeof(result.info);
+            if ((result.info.ext_flags & SW_TASK_TMPFILE) && result.info.len == sizeof(PacketTask) &&
+                fp.pread(result.data, sizeof(PacketTask), offset) == sizeof(PacketTask)) {
+                TaskResultChannel::discard(&result);
+            }
+            offset += result.info.len;
+        }
+        swoole_set_last_error(batch_error);
+        return false;
+    }
 
+    fp.close();
+    // Let callers distinguish an empty (timed-out) batch from a failed result-file read.
+    swoole_set_last_error(0);
+    auto content = file_get_contents(file_path);
     if (!content) {
         return false;
     }
@@ -468,10 +1066,10 @@ static void TaskWorker_signal_init(ProcessPool *pool) {
     if (serv->is_thread_mode()) {
         return;
     }
-    swoole_signal_set(SIGHUP, nullptr);
-    swoole_signal_set(SIGPIPE, nullptr);
-    swoole_signal_set(SIGUSR1, nullptr);
-    swoole_signal_set(SIGUSR2, nullptr);
+    swoole_signal_set(SIGHUP, SIG_IGN);
+    swoole_signal_set(SIGPIPE, SIG_IGN);
+    swoole_signal_set(SIGUSR1, SIG_IGN);
+    swoole_signal_set(SIGUSR2, SIG_IGN);
     swoole_signal_set(SIGTERM, Server::worker_signal_handler);
     // Synchronous workers have no reactor: reopen logs at worker_end_callback(),
     // never from a signal interrupting Logger::put(), malloc() or stdio.
@@ -506,7 +1104,9 @@ static void TaskWorker_onStart(ProcessPool *pool, Worker *worker) {
     worker->init();
     worker->set_max_request(pool->max_request, pool->max_request_grace);
     TaskWorker_signal_init(pool);
-    serv->worker_start_callback(worker);
+    if (!serv->worker_start_callback(worker)) {
+        _exit(EXIT_FAILURE);
+    }
 }
 
 static void TaskWorker_onStop(ProcessPool *pool, Worker *worker) {
@@ -559,6 +1159,17 @@ static int TaskWorker_loop_async(ProcessPool *pool, Worker *worker) {
     return swoole_event_wait();
 }
 
+ssize_t Server::send_async_task_result(const Worker *worker, const EventData &result, const char *data, size_t length) {
+    auto *pool = worker->pool;
+    if (pool->use_socket && pool->stream_info_->last_connection) {
+        const uint32_t size = htonl(length);
+        auto *socket = pool->stream_info_->last_connection;
+        const auto n = socket->send_sync(&size, sizeof(size));
+        return n > 0 ? socket->send_sync(data, length) : n;
+    }
+    return send_to_worker_from_worker(worker, &result, result.size(), SW_PIPE_MASTER);
+}
+
 /**
  * Send the task result to worker
  */
@@ -588,130 +1199,36 @@ bool Server::finish(const char *data, size_t data_len, int flags, const EventDat
         swoole_warning("invalid event worker id[%d]", source_worker_id);
         return false;
     }
-    Worker *worker = get_worker(source_worker_id);
-
     ssize_t retval;
-    // for swoole_server_task
     if (current_task->info.ext_flags & SW_TASK_NONBLOCK) {
-        // write to file
-        EventData buf;
-        if (!TaskWorker_pack(&buf, data, data_len, get_task_id(current_task))) {
+        auto *worker = get_worker(source_worker_id);
+        EventData result;
+        if (!TaskWorker_pack(&result, data, data_len, get_task_id(current_task))) {
             swoole_warning("large task pack failed()");
             return false;
         }
-        // callback function
         if (current_task->info.ext_flags & SW_TASK_CALLBACK) {
             flags |= SW_TASK_CALLBACK;
         } else if (current_task->info.ext_flags & SW_TASK_COROUTINE) {
             flags |= SW_TASK_COROUTINE;
         }
-        buf.info.ext_flags |= flags;
-        buf.info.type = SW_SERVER_EVENT_FINISH;
-
-        if (worker->pool->use_socket && worker->pool->stream_info_->last_connection) {
-            uint32_t _len = htonl(data_len);
-            retval = worker->pool->stream_info_->last_connection->send_sync((void *) &_len, sizeof(_len));
-            if (retval > 0) {
-                retval = worker->pool->stream_info_->last_connection->send_sync(data, data_len);
-            }
-        } else {
-            retval = send_to_worker_from_worker(worker, &buf, buf.size(), SW_PIPE_MASTER);
-        }
+        result.info.ext_flags |= flags;
+        result.info.type = SW_SERVER_EVENT_FINISH;
+        result.info.task_source_pid = current_task->info.task_source_pid;
+        retval = send_async_task_result(worker, result, data, data_len);
     } else {
-        uint64_t flag = 1;
-
-        /**
-         * Use worker shm store the result
-         */
-        EventData *result = &(task_results[source_worker_id]);
-        Pipe *pipe = task_notify_pipes.at(source_worker_id).get();
-
-        // Large results are written before taking the slot lock, so a waiter that timed out is not delayed by file I/O.
-        EventData packed;
-        bool discard_packed = false;
-        auto slot_is_current = [&]() {
-            std::lock_guard<Mutex> lock(*worker->lock);
-            return result->info.type == SW_SERVER_EVENT_TASK && !(result->info.ext_flags & SW_TASK_WAITALL) &&
-                   get_task_id(result) == get_task_id(current_task);
-        };
-        // Skip the packing (and the file write for large results) when the waiter has already gone away.
-        if (!(current_task->info.ext_flags & SW_TASK_WAITALL) && data_len >= sizeof(packed.data) &&
-            !slot_is_current()) {
-            return false;
-        }
-        if (!(current_task->info.ext_flags & SW_TASK_WAITALL) &&
-            !TaskWorker_pack(&packed, data, data_len, get_task_id(current_task))) {
-            swoole_warning("large task pack failed()");
-            return false;
-        }
-
-        do {
-            std::lock_guard<Mutex> lock(*worker->lock);
-            if (current_task->info.ext_flags & SW_TASK_WAITALL) {
-                // The result slot is reused by later waits. Only this batch may write
-                // its file/count; timed-out results must not affect its successor.
-                if (result->info.type != SW_SERVER_EVENT_TASK || !(result->info.ext_flags & SW_TASK_WAITALL) ||
-                    result->info.msg_id != current_task->info.msg_id) {
-                    swoole_trace_log(SW_TRACE_SERVER,
-                                     "discard stale task batch result: task_id=%ld, batch_id=%llu, worker_id=%d",
-                                     get_task_id(current_task),
-                                     static_cast<unsigned long long>(current_task->info.msg_id),
-                                     source_worker_id);
-                    return false;
-                }
-                auto *finish_count = reinterpret_cast<sw_atomic_t *>(result->data);
-                char *_tmpfile = result->data + 4;
-                File file(_tmpfile, O_APPEND | O_WRONLY);
-                if (file.ready()) {
-                    EventData buf;
-                    if (!TaskWorker_pack(&buf, data, data_len, get_task_id(current_task))) {
-                        swoole_warning("large task pack failed()");
-                        buf.info.len = 0;
-                    }
-                    buf.info.ext_flags |= flags;
-                    buf.info.type = SW_SERVER_EVENT_FINISH;
-                    size_t bytes = buf.size();
-                    swoole_trace_log(SW_TRACE_SERVER, "write %zu bytes to tmp file '%s'", bytes, _tmpfile);
-
-                    if (file.write_all(&buf, bytes) != bytes) {
-                        swoole_sys_warning("write(%s, %ld) failed", _tmpfile, bytes);
-                    }
-                    sw_atomic_fetch_add(finish_count, 1);
-                }
-            } else {
-                if (result->info.type != SW_SERVER_EVENT_TASK || (result->info.ext_flags & SW_TASK_WAITALL) ||
-                    get_task_id(result) != get_task_id(current_task)) {
-                    swoole_trace_log(SW_TRACE_SERVER,
-                                     "discard stale task result: task_id=%ld, worker_id=%d",
-                                     get_task_id(current_task),
-                                     source_worker_id);
-                    discard_packed = true;
-                    break;
-                }
-                packed.info.ext_flags |= flags;
-                packed.info.type = SW_SERVER_EVENT_FINISH;
-                memcpy(result, &packed, packed.size());
-            }
-        } while (0);
-
-        if (discard_packed) {
-            if (packed.info.ext_flags & SW_TASK_TMPFILE) {
-                PacketTask pkg{};
-                memcpy(&pkg, packed.data, sizeof(pkg));
-                unlink(pkg.tmpfile);
+        TaskResultSlot slot(this, source_worker_id);
+        const auto publication = slot.publish(*current_task, data, data_len, flags);
+        if (!publication.notify) {
+            if (publication.error) {
+                swoole_warning("large task pack failed()");
             }
             return false;
         }
-
-        while (true) {
-            retval = pipe->write(&flag, sizeof(flag));
-            auto _sock = pipe->get_socket(true);
-            if (retval < 0 && _sock->catch_write_error(errno) == SW_WAIT) {
-                if (_sock->wait_event(-1, SW_EVENT_WRITE) == 0) {
-                    continue;
-                }
-            }
-            break;
+        retval = TaskWaiter::notify(task_notify_pipes.at(source_worker_id).get());
+        if (sw_unlikely(publication.error)) {
+            swoole_set_last_error(publication.error);
+            return false;
         }
     }
     if (retval < 0) {

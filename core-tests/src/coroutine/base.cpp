@@ -34,19 +34,51 @@ TEST(coroutine_context, owns_stack_through_suspend_and_completion) {
 #endif
 
 TEST(coroutine_base, create) {
-    long _cid;
-    long cid = Coroutine::create([](void *arg) { *(long *) arg = Coroutine::get_current_cid(); }, &_cid);
+    CoroutineId _cid;
+    CoroutineId cid =
+        Coroutine::create([](void *arg) { *static_cast<CoroutineId *>(arg) = Coroutine::get_current_cid(); }, &_cid);
 
     ASSERT_GT(cid, 0);
     ASSERT_EQ(cid, _cid);
 }
 
+TEST(coroutine_base, preserves_64bit_ids) {
+    // Start the counter near a 32-bit boundary without creating billions of coroutines.
+    struct TestCoroutine : Coroutine {
+        using Coroutine::last_cid;
+    };
+    const auto saved_cid = Coroutine::get_last_cid();
+    ON_SCOPE_EXIT {
+        TestCoroutine::last_cid = saved_cid;
+    };
+    static constexpr CoroutineId boundary = CoroutineId{1} << 32;
+    TestCoroutine::last_cid = boundary - 1;
+    ASSERT_TRUE(coroutine::run([](void *) {
+        EXPECT_EQ(Coroutine::get_current_cid(), boundary);
+        const auto child = swoole_coroutine_create(
+            [](void *) {
+                auto *co = Coroutine::get_current();
+                EXPECT_EQ(co->get_origin_cid(), boundary);
+                EXPECT_EQ(swoole_coroutine_get_id(), boundary + 1);
+                co->yield();
+            },
+            nullptr);
+        EXPECT_EQ(child, boundary + 1);
+        EXPECT_EQ(Coroutine::get_last_cid(), child);
+        EXPECT_EQ(swoole_coroutine_get(1), nullptr);
+        auto *co = Coroutine::get_by_cid(child);
+        ASSERT_NE(co, nullptr);
+        co->resume();
+        EXPECT_EQ(swoole_coroutine_get(child), nullptr);
+    }));
+}
+
 TEST(coroutine_base, get_current) {
-    long _cid;
-    long cid = Coroutine::create(
+    CoroutineId _cid;
+    CoroutineId cid = Coroutine::create(
         [](void *arg) {
             auto co = Coroutine::get_current();
-            *(long *) arg = co->get_cid();
+            *static_cast<CoroutineId *>(arg) = co->get_cid();
         },
         &_cid);
 
@@ -57,7 +89,7 @@ TEST(coroutine_base, get_current) {
 TEST(coroutine_base, get_init_msec) {
     Coroutine::create([](void *arg) {
         auto co = Coroutine::get_current();
-        long init_msec = co->get_init_msec();
+        int64_t init_msec = co->get_init_msec();
 
         ASSERT_GT(init_msec, 0);
     });
@@ -65,7 +97,7 @@ TEST(coroutine_base, get_init_msec) {
 
 TEST(coroutine_base, yield_resume) {
     Coroutine::set_on_yield([](void *arg) {
-        auto task = static_cast<long *>(Coroutine::get_current_task());
+        auto task = static_cast<CoroutineId *>(Coroutine::get_current_task());
         ASSERT_NE(task, nullptr);
         ASSERT_EQ(*task, Coroutine::get_current_cid());
     });
@@ -76,19 +108,19 @@ TEST(coroutine_base, yield_resume) {
     });
 
     Coroutine::set_on_close([](void *arg) {
-        auto task = static_cast<long *>(Coroutine::get_current_task());
+        auto task = static_cast<CoroutineId *>(Coroutine::get_current_task());
         ASSERT_NE(task, nullptr);
         ASSERT_EQ(*task, Coroutine::get_current_cid());
     });
 
-    long _cid, _cid2;
-    long cid = Coroutine::create(
+    CoroutineId _cid, _cid2;
+    CoroutineId cid = Coroutine::create(
         [&_cid2](void *arg) {
             _cid2 = Coroutine::get_current_cid();
             Coroutine *co = Coroutine::get_by_cid(_cid2);
             co->set_task(&_cid2);
             co->yield();
-            *static_cast<long *>(arg) = Coroutine::get_current_cid();
+            *static_cast<CoroutineId *>(arg) = Coroutine::get_current_cid();
         },
         &_cid);
 
@@ -101,7 +133,7 @@ TEST(coroutine_base, yield_resume) {
 TEST(coroutine_base, get_cid) {
     Coroutine::create([](void *arg) {
         auto co = Coroutine::get_current();
-        long cid = co->get_cid();
+        CoroutineId cid = co->get_cid();
 
         ASSERT_GT(cid, 0);
     });
@@ -130,7 +162,7 @@ TEST(coroutine_base, get_origin_cid) {
             [](void *arg) {
                 auto origin_cid = Coroutine::get_current()->get_origin_cid();
 
-                ASSERT_EQ(*(long *) arg, origin_cid);
+                ASSERT_EQ(*static_cast<CoroutineId *>(arg), origin_cid);
             },
             &_cid);
     });
@@ -138,7 +170,7 @@ TEST(coroutine_base, get_origin_cid) {
 
 TEST(coroutine_base, expired_origin) {
     Coroutine *child = nullptr;
-    long child_cid = 0;
+    CoroutineId child_cid = 0;
 
     Coroutine::create([&](void *arg) {
         child_cid = Coroutine::create([](void *arg) { Coroutine::get_current()->yield(); });
@@ -159,7 +191,7 @@ TEST(coroutine_base, tree_exit_any_order) {
      * After each close, the origin of every surviving coroutine must be nullptr
      * or point to a coroutine that is still alive (address present in the map).
      */
-    std::vector<long> cid(5);
+    std::vector<CoroutineId> cid(5);
 
     auto build_tree = [&cid]() {
         cid[0] = Coroutine::create([&cid](void *) {      // A
@@ -180,14 +212,14 @@ TEST(coroutine_base, tree_exit_any_order) {
     };
 
     auto assert_no_dangling_origin = [&cid]() {
-        for (long i : cid) {
+        for (CoroutineId i : cid) {
             Coroutine *co = Coroutine::get_by_cid(i);
             if (co == nullptr) {
                 continue;
             }
             Coroutine *origin = co->get_origin();
             bool alive = (origin == nullptr);
-            for (long j : cid) {
+            for (CoroutineId j : cid) {
                 if (Coroutine::get_by_cid(j) == origin) {
                     alive = true;
                     break;
@@ -272,7 +304,7 @@ TEST(coroutine_base, get_task_by_cid) {
 TEST(coroutine_base, get_last_cid) {
     Coroutine::create([](void *_arg) {});
     Coroutine::create([](void *_arg) {});
-    long cid = Coroutine::create([](void *_arg) {});
+    CoroutineId cid = Coroutine::create([](void *_arg) {});
 
     ASSERT_EQ(Coroutine::get_last_cid(), cid);
 }
@@ -291,22 +323,19 @@ TEST(coroutine_base, get_peak_num) {
 }
 
 TEST(coroutine_base, get_elapsed) {
-    long elapsed_time = 0;
+    int64_t elapsed_time = 0;
     Coroutine::create(
         [](void *arg) {
             auto co = Coroutine::get_current();
             usleep(2000);
-            *(long *) arg = Coroutine::get_elapsed(co->get_cid());
+            *static_cast<int64_t *>(arg) = Coroutine::get_elapsed(co->get_cid());
         },
         &elapsed_time);
     ASSERT_GE(elapsed_time, 2);
 }
 
 TEST(coroutine_base, run) {
-    long cid = coroutine::run([](void *ptr) {
-
-    });
-    ASSERT_GE(cid, 1);
+    ASSERT_TRUE(coroutine::run([](void *) {}));
 }
 
 TEST(coroutine_base, cancel) {
@@ -367,10 +396,25 @@ TEST(coroutine_base, timeout) {
     });
 }
 
+TEST(coroutine_base, outer_timeout_removes_wait_timer) {
+    coroutine::run([](void *) {
+        auto *co = Coroutine::get_current_safe();
+        auto *outer = swoole_timer_add(
+            0.005, false, [co](Timer *, TimerNode *) { co->resume_on_timeout(); }, nullptr);
+        ASSERT_NE(outer, nullptr);
+        const auto timer_count = sw_timer()->count();
+
+        ASSERT_FALSE(co->yield_ex(1));
+        EXPECT_TRUE(co->is_timedout());
+        EXPECT_EQ(swoole_get_last_error(), SW_ERROR_CO_TIMEDOUT);
+        EXPECT_EQ(sw_timer()->count(), timer_count);
+    });
+}
+
 TEST(coroutine_base, gdb) {
     Coroutine::create([](void *) {
         Coroutine *current = Coroutine::get_current();
-        long cid = current->get_cid();
+        CoroutineId cid = current->get_cid();
         ASSERT_EQ(swoole_coroutine_count(), 1);
         ASSERT_EQ(swoole_coroutine_get(cid), current);
         ASSERT_EQ(swoole_coroutine_get(999999), nullptr);

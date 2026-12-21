@@ -15,7 +15,7 @@
  */
 
 #include "swoole_server.h"
-#include "swoole_hash.h"
+#include "swoole_simd.h"
 #include "swoole_util.h"
 
 #include <cassert>
@@ -26,11 +26,7 @@ namespace swoole {
 using namespace network;
 
 static int ReactorThread_onPipeWrite(Reactor *reactor, Event *ev);
-static int ReactorThread_onPipeRead(Reactor *reactor, Event *ev);
 static int ReactorThread_onRead(Reactor *reactor, Event *ev);
-static int ReactorThread_onWrite(Reactor *reactor, Event *ev);
-static int ReactorThread_onPacketReceived(Reactor *reactor, Event *event);
-static int ReactorThread_onClose(Reactor *reactor, Event *event);
 static void ReactorThread_resume_data_receiving(Timer *timer, TimerNode *tnode);
 
 static inline ReturnCode ReactorThread_verify_ssl_state(Reactor *reactor, ListenPort *port, Socket *_socket) {
@@ -47,49 +43,42 @@ static inline ReturnCode ReactorThread_verify_ssl_state(Reactor *reactor, Listen
     auto conn = static_cast<Connection *>(_socket->object);
     conn->ssl_ready = 1;
     conn->recv_delayed = serv->enable_delay_receive;
-    if (!port->get_ssl_client_cert_file().empty()) {
-        if (!_socket->ssl_get_peer_certificate(sw_tg_buffer())) {
-            if (port->get_ssl_verify_peer()) {
-                swoole_error_log(SW_LOG_NOTICE,
-                                 SW_ERROR_SSL_EMPTY_PEER_CERTIFICATE,
-                                 "peer certificate from fd#%d is required",
-                                 _socket->fd);
-                return SW_ERROR;
-            }
-        } else {
-            if (!port->get_ssl_verify_peer() || _socket->ssl_verify(port->get_ssl_allow_self_signed())) {
-                SendData task;
-                task.info.fd = _socket->fd;
-                task.info.type = SW_SERVER_EVENT_CONNECT;
-                task.info.reactor_id = reactor->id;
-                task.info.len = sw_tg_buffer()->length;
-                task.data = sw_tg_buffer()->str;
-                serv->factory_->dispatch(&task);
-                goto _delay_receive;
-            } else {
-                return SW_ERROR;
-            }
+
+    const bool capture = !port->get_ssl_client_cert_file().empty();
+    const bool verify = port->get_ssl_verify_peer();
+    bool has_certificate = false;
+    if (capture) {
+        has_certificate = _socket->ssl_get_peer_certificate(sw_tg_buffer());
+    } else if (verify) {
+        // Verification alone needs proof of a peer certificate, but no PEM copy.
+        if (auto *cert = _socket->ssl_get_peer_certificate()) {
+            has_certificate = true;
+            X509_free(cert);
         }
-    } else if (port->get_ssl_verify_peer()) {
-        // SSL_get_verify_result() returns X509_V_OK when the peer did not provide a certificate.
-        X509 *cert = _socket->ssl_get_peer_certificate();
-        if (cert == nullptr) {
+    }
+
+    if (verify) {
+        // SSL_get_verify_result() can report X509_V_OK even when no certificate was sent.
+        if (!has_certificate) {
             swoole_error_log(SW_LOG_NOTICE,
                              SW_ERROR_SSL_EMPTY_PEER_CERTIFICATE,
                              "peer certificate from fd#%d is required",
                              _socket->fd);
             return SW_ERROR;
         }
-        X509_free(cert);
         if (!_socket->ssl_verify(port->get_ssl_allow_self_signed())) {
             return SW_ERROR;
         }
     }
-
-    if (serv->onConnect) {
-        serv->notify(static_cast<Connection *>(_socket->object), SW_SERVER_EVENT_CONNECT);
+    if (capture && has_certificate && !serv->store_ssl_client_cert(conn, *sw_tg_buffer())) {
+        swoole_sys_warning("failed to save peer certificate for session#%" PRId64, conn->session_id);
+        return SW_ERROR;
     }
-_delay_receive:
+
+    // A synchronous onConnect can close the connection or change its receive policy.
+    if (serv->onConnect) {
+        serv->notify(conn, SW_SERVER_EVENT_CONNECT);
+    }
     if (!conn->active || conn->socket != _socket) {
         return SW_WAIT;
     }
@@ -100,65 +89,70 @@ _delay_receive:
     return SW_READY;
 }
 
-/**
- * for udp
- */
-static int ReactorThread_onPacketReceived(Reactor *reactor, Event *event) {
-    int fd = event->fd;
+// DataHead::fd carries an opaque routing key for datagrams. Keep the signed IPv4 value
+// in network byte order and exclude ports and sockaddr padding from the other keys.
+int64_t Server::get_datagram_dispatch_key(const Address &peer) {
+    if (peer.type == SW_SOCK_UDP) {
+        return static_cast<int32_t>(peer.addr.inet_v4.sin_addr.s_addr);
+    }
+    if (peer.type == SW_SOCK_UDP6) {
+        const auto &ip = peer.addr.inet_v6.sin6_addr;
+        return simd::hash_crc32c(reinterpret_cast<const char *>(&ip), sizeof(ip));
+    }
+    // An unnamed Unix sender has an empty path, whose CRC32C is zero.
+    return simd::hash_crc32c(peer.get_unix_path(), peer.get_unix_path_length());
+}
 
-    auto serv = static_cast<Server *>(reactor->ptr);
-    Connection *server_sock = serv->get_connection(fd);
-    Socket *sock = server_sock->socket;
-    SendData task = {};
-    auto pkt = reinterpret_cast<DgramPacket *>(sw_tg_buffer()->str);
-
+int Server::on_packet_received(Reactor *reactor, Event *event) {
+    const int fd = event->fd;
+    auto *serv = static_cast<Server *>(reactor->ptr);
+    auto *listener = serv->get_connection(fd);
+    auto *socket = listener->socket;
+    SendData task{};
     task.info.server_fd = fd;
     task.info.reactor_id = SwooleTG.id;
     task.info.type = SW_SERVER_EVENT_RECV_DGRAM;
     task.info.time = microtime();
 
-    pkt->socket_addr.type = pkt->socket_type = server_sock->socket_type;
-
-_do_recvfrom:
-
-    ssize_t ret = sock->recvfrom(pkt->data, sw_tg_buffer()->size - sizeof(*pkt), 0, &pkt->socket_addr);
-    if (ret <= 0) {
-        if (errno == EAGAIN) {
-            return SW_OK;
-        } else {
+    while (true) {
+        // BASE/THREAD may run onPacket synchronously and grow the thread-local buffer.
+        // Fetch its storage again after every dispatch.
+        auto *buffer = sw_tg_buffer();
+        auto *packet = reinterpret_cast<DgramPacket *>(buffer->str);
+        auto &peer = packet->socket_addr;
+        peer.type = packet->socket_type = listener->socket_type;
+        const auto length = socket->recvfrom(packet->data, buffer->size - sizeof(*packet), 0, &peer);
+        if (length < 0) {
+            if (errno == EAGAIN) {
+                return SW_OK;
+            }
             swoole_sys_warning("recvfrom(%d) failed", fd);
             return SW_ERR;
         }
-    }
 
-#ifdef SW_SUPPORT_DTLS
-    auto port = static_cast<ListenPort *>(server_sock->object);
-
-    if (port->is_dtls()) {
-        auto *socket = serv->accept_dtls_socket(port, &pkt->socket_addr, pkt->data, ret);
-        if (!socket) {
-            return SW_ERR;
+        auto *port = static_cast<ListenPort *>(listener->object);
+        // Empty datagrams are valid, but an empty DTLS packet cannot start a session.
+        if (sw_unlikely(length == 0) && (!serv->enable_empty_packet || port->is_dtls())) {
+            continue;
         }
-        serv->dispatch_connection(reactor, socket, port, port->get_fd());
-
-        return SW_OK;
-    }
+#ifdef SW_SUPPORT_DTLS
+        if (port->is_dtls()) {
+            auto *client = serv->accept_dtls_socket(port, &peer, packet->data, length);
+            if (!client) {
+                return SW_ERR;
+            }
+            serv->dispatch_connection(reactor, client, port, port->get_fd());
+            return SW_OK;
+        }
 #endif
 
-    if (pkt->socket_type == SW_SOCK_UDP) {
-        task.info.fd = *reinterpret_cast<int *>(&pkt->socket_addr.addr.inet_v4.sin_addr);
-    } else {
-        task.info.fd = swoole_crc32(pkt->socket_addr.get_addr(), pkt->socket_addr.len);
-    }
-
-    pkt->length = ret;
-    task.info.len = sizeof(*pkt) + ret;
-    task.data = reinterpret_cast<char *>(pkt);
-
-    if (!serv->factory_->dispatch(&task)) {
-        return SW_ERR;
-    } else {
-        goto _do_recvfrom;
+        task.info.fd = get_datagram_dispatch_key(peer);
+        packet->length = length;
+        task.info.len = sizeof(*packet) + length;
+        task.data = reinterpret_cast<const char *>(packet);
+        if (!serv->factory_->dispatch(&task)) {
+            return SW_ERR;
+        }
     }
 }
 
@@ -193,7 +187,7 @@ bool ReactorThread::track_waiting_close(Reactor *reactor,
         });
         if (sw_unlikely(!waiting_close_timer)) {
             remove_waiting_close(session_id);
-            swoole_warning("failed to monitor worker exit for session#%ld", session_id);
+            swoole_warning("failed to monitor worker exit for session#%" PRId64, session_id);
             return false;
         }
     }
@@ -277,7 +271,7 @@ void ReactorThread::check_waiting_close(Reactor *reactor) {
             // dispatch. All original/repeated notifications share the same callback claim.
             waiting.worker_pid = replacement_pid;
         } else {
-            swoole_trace_log(SW_TRACE_SERVER, "failed to resend CLOSE for session#%ld", session_id);
+            swoole_trace_log(SW_TRACE_SERVER, "failed to resend CLOSE for session#%" PRId64, session_id);
         }
         // Also cover a replacement that exited before this resend was registered.
         waiting_close_check_pending = true;
@@ -300,32 +294,12 @@ int Server::close_connection(Reactor *reactor, Socket *socket) {
     if (!socket->removed && reactor->del(socket) < 0) {
         return SW_ERR;
     }
+    socket->close_wait = 1;
     ListenPort *port = serv->get_port_by_server_fd(conn->server_fd);
-    const int fd = socket->fd;
-    do {
-        // Serialize the membership change and scan with publication on other reactors.
-        // An owner waiting for a bounds scan must not hold its slot lock.
-        std::lock_guard<std::mutex> guard(serv->lock_);
-        sw_spinlock(&conn->lock);
-        if (!conn->is_close_requested()) {
-            conn->begin_close(conn->recv_shutdown ? ConnectionCloseReason::WORKER_SHUTDOWN
-                                                  : ConnectionCloseReason::SERVER_ERROR);
-            conn->close_abort = true;
-        }
-        serv->get_session(conn->session_id)->fd = 0;
-        conn->session_released = true;
-        conn->active = 0;
-        sw_spinlock_release(&conn->lock);
-
-        if (fd == serv->get_maxfd()) {
-            const int min_fd = serv->get_minfd();
-            int find_max_fd = fd - 1;
-            while (find_max_fd > min_fd && !serv->is_valid_connection(serv->get_connection(find_max_fd))) {
-                --find_max_fd;
-            }
-            serv->set_maxfd(find_max_fd);
-        }
-    } while (0);
+    const auto certificate_file = serv->retire_connection(conn);
+    if (!certificate_file.empty()) {
+        unlink(certificate_file.c_str());
+    }
 
     if (conn->timer) {
         swoole_timer_del(conn->timer);
@@ -394,12 +368,10 @@ int Server::close_connection(Reactor *reactor, Socket *socket) {
     return Reactor::_close(reactor, socket);
 }
 
-/**
- * close the connection
- */
-static int ReactorThread_onClose(Reactor *reactor, Event *event) {
+int Server::on_connection_close(Reactor *reactor, Event *event) {
     auto *serv = static_cast<Server *>(reactor->ptr);
     Connection *conn = serv->get_connection(event->fd);
+    // An earlier event in this batch may have closed the socket and freed its fd for reuse.
     if (!conn || !conn->active || conn->socket != event->socket) {
         return SW_OK;
     }
@@ -414,7 +386,8 @@ static int ReactorThread_onClose(Reactor *reactor, Event *event) {
 int Server::update_recv_interest(Reactor *reactor, Connection *conn, bool clear_write) const {
     Socket *socket = conn->socket;
     int events = clear_write ? 0 : socket->events & ~SW_EVENT_READ;
-    if (conn->can_receive()) {
+    socket->recv_paused = !conn->can_receive();
+    if (!socket->recv_paused) {
         events |= SW_EVENT_READ;
     }
     // Registration follows policy; removed never explains why receiving stopped.
@@ -513,7 +486,7 @@ int Server::request_close(Reactor *reactor, Connection *conn, ConnectionCloseRea
     if (conn && conn->socket == socket) {
         swoole_error_log(SW_LOG_WARNING,
                          SW_ERROR_SESSION_CLOSING,
-                         "close notification failed for session#%ld; releasing transport",
+                         "close notification failed for session#%" PRId64 "; releasing transport",
                          session_id);
         return close_connection(reactor, socket);
     }
@@ -527,14 +500,18 @@ int Server::request_force_close(Reactor *reactor, Connection *conn, ConnectionCl
     if (!conn || !conn->active) {
         return SW_OK;
     }
-    if (conn->close_waiting_worker) {
-        sw_spinlock(&conn->lock);
+    if (!conn->close_waiting_worker) {
+        return request_close(reactor, conn, reason);
+    }
+    do {
+        ConnectionLock slot(conn);
         const bool callback_dispatched =
             conn->close_callback_state == CloseCallbackState::DISPATCHED || (!onClose && conn->close_worker_started);
-        sw_spinlock_release(&conn->lock);
-        return callback_dispatched ? close_connection(reactor, conn->socket) : SW_OK;
-    }
-    return request_close(reactor, conn, reason);
+        if (!callback_dispatched) {
+            return SW_OK;
+        }
+    } while (0);
+    return close_connection(reactor, conn->socket);
 }
 
 void ReactorThread::shutdown(Reactor *reactor) {
@@ -600,7 +577,7 @@ int ReactorThread::close_connection(Reactor *reactor, SessionId session_id, Conn
     if (!conn) {
         swoole_error_log(SW_LOG_TRACE,
                          SW_ERROR_SESSION_NOT_EXIST,
-                         "force close connection failed, session#%ld does not exist",
+                         "force close connection failed, session#%" PRId64 " does not exist",
                          session_id);
         return SW_OK;
     }
@@ -611,8 +588,7 @@ int ReactorThread::close_connection(Reactor *reactor, SessionId session_id, Conn
 /**
  * receive data from worker process pipe
  */
-static int ReactorThread_onPipeRead(Reactor *reactor, Event *ev) {
-    SendData _send;
+int Server::on_reactor_thread_pipe_read(Reactor *reactor, Event *ev) {
     auto *serv = static_cast<Server *>(reactor->ptr);
     ReactorThread *thread = serv->get_thread(reactor->id);
     size_t heartbeat_closes = 0;
@@ -646,8 +622,7 @@ static int ReactorThread_onPipeRead(Reactor *reactor, Event *ev) {
             break;
         }
         case SW_SERVER_EVENT_COMMAND_RESPONSE: {
-            auto packet = thread->message_bus.get_packet();
-            serv->call_command_callback(resp->info.fd, std::string(packet.data, packet.length));
+            serv->dispatch_command_response(thread->message_bus);
             break;
         }
         case SW_SERVER_EVENT_SHUTDOWN: {
@@ -681,16 +656,13 @@ static int ReactorThread_onPipeRead(Reactor *reactor, Event *ev) {
             break;
         }
         default: {
-            PacketPtr packet = thread->message_bus.get_packet();
-            _send.info = resp->info;
-            _send.info.len = packet.length;
-            _send.data = packet.data;
+            auto response = get_pipe_response(thread->message_bus);
             // The worker has already reported the file as sent, so the client would wait for a body that never comes.
-            if (serv->send_to_connection(&_send) < 0 && _send.info.type == SW_SERVER_EVENT_SEND_FILE) {
-                Connection *conn = serv->get_connection_verify_no_ssl(_send.info.fd);
+            if (serv->send_to_connection(&response) < 0 && response.info.type == SW_SERVER_EVENT_SEND_FILE) {
+                Connection *conn = serv->get_connection_verify_no_ssl(response.info.fd);
                 // Repeated errors use the same idempotent close transition, including while waiting for a worker.
                 if (conn) {
-                    thread->close_connection(reactor, _send.info.fd);
+                    thread->close_connection(reactor, response.info.fd);
                 }
             }
             break;
@@ -725,7 +697,7 @@ static int ReactorThread_onPipeWrite(Reactor *reactor, Event *ev) {
             } else if (serv->discard_timeout_request) {
                 swoole_error_log(SW_LOG_WARNING,
                                  SW_ERROR_SESSION_DISCARD_TIMEOUT_DATA,
-                                 "[1] ignore data[%u bytes] received from session#%ld",
+                                 "[1] ignore data[%u bytes] received from session#%" PRId64,
                                  send_data->info.len,
                                  send_data->info.fd);
                 serv->discard_reactor_event(send_data);
@@ -760,9 +732,9 @@ void Server::init_reactor(Reactor *reactor) {
         sw_tg_buffer()->extend();
     }
     // UDP Packet
-    reactor->set_handler(SW_FD_DGRAM_SERVER, SW_EVENT_READ, ReactorThread_onPacketReceived);
+    reactor->set_handler(SW_FD_DGRAM_SERVER, SW_EVENT_READ, on_packet_received);
     // Write
-    reactor->set_handler(SW_FD_SESSION, SW_EVENT_WRITE, ReactorThread_onWrite);
+    reactor->set_handler(SW_FD_SESSION, SW_EVENT_WRITE, on_connection_write);
     // Read
     reactor->set_handler(SW_FD_SESSION, SW_EVENT_READ, ReactorThread_onRead);
 }
@@ -847,8 +819,7 @@ static int ReactorThread_onRead(Reactor *reactor, Event *event) {
     if (!conn->is_close_requested() && !conn->timer && serv->is_process_mode() && serv->max_queued_bytes &&
         conn->get_recv_queued_bytes() > serv->max_queued_bytes) {
         conn->waiting_time = 1;
-        conn->timer =
-            swoole_timer_add((long) conn->waiting_time, false, ReactorThread_resume_data_receiving, event->socket);
+        conn->timer = swoole_timer_add(conn->waiting_time, false, ReactorThread_resume_data_receiving, event->socket);
         if (conn->timer) {
             conn->recv_throttled = 1;
             serv->update_recv_interest(reactor, conn);
@@ -857,7 +828,7 @@ static int ReactorThread_onRead(Reactor *reactor, Event *event) {
     return retval;
 }
 
-static int ReactorThread_onWrite(Reactor *reactor, Event *ev) {
+int Server::on_connection_write(Reactor *reactor, Event *ev) {
     int ret;
     auto serv = static_cast<Server *>(reactor->ptr);
     auto socket = ev->socket;
@@ -886,9 +857,9 @@ static int ReactorThread_onWrite(Reactor *reactor, Event *ev) {
             ret = socket->handle_sendfile();
         } else {
             ret = socket->handle_send();
-            if (SW_OK == ret) {
-                conn->send_queued_bytes = socket->out_buffer->length();
-            }
+            // A short vectored write can consume complete chunks before returning SW_ERR
+            // for backpressure. Publish that progress even when another writable event is needed.
+            conn->send_queued_bytes = socket->out_buffer->length();
         }
 
         if (ret < 0) {
@@ -905,10 +876,9 @@ static int ReactorThread_onWrite(Reactor *reactor, Event *ev) {
         conn->overflow = 0;
     }
 
-    if (serv->onBufferEmpty && conn->high_watermark) {
-        if (socket->get_out_buffer_length() <= port->buffer_low_watermark) {
-            conn->high_watermark = 0;
-            serv->notify(conn, SW_SERVER_EVENT_BUFFER_EMPTY);
+    if (conn->high_watermark && socket->get_out_buffer_length() <= port->buffer_low_watermark) {
+        if (!serv->update_buffer_watermark(conn, SW_SERVER_EVENT_BUFFER_EMPTY)) {
+            return SW_OK;
         }
     }
 
@@ -937,60 +907,28 @@ void Server::heartbeat_check(Timer *timer, TimerNode *tnode) {
     static_cast<Server *>(reactor->ptr)->check_idle_connections(reactor);
 }
 
-/**
- * [master]
- */
 int Server::start_reactor_threads() {
-    if (swoole_event_init(0) < 0) {
+    auto *reactor = init_master_reactor();
+    if (!reactor) {
         return SW_ERR;
     }
-
-    Reactor *reactor = sw_reactor();
-
-    for (const auto port : ports) {
-        if (port->is_dgram()) {
-            continue;
-        }
-        if (port->listen() < 0) {
-            swoole_event_free();
-            return SW_ERR;
-        }
-        reactor->add(port->socket, SW_EVENT_READ);
-    }
-
     store_listen_socket();
 
     if (single_thread) {
         get_thread(0)->init(this, reactor, 0);
-        goto _init_master_thread;
-    }
-    /**
-     * multi-threads
-     */
-    else {
-        /**
-         * set a special id
-         */
+        if (heartbeat_check_interval >= 1) {
+            heartbeat_timer = swoole_timer_add(sec2msec(heartbeat_check_interval), true, heartbeat_check, reactor);
+        }
+    } else {
+        // Reserve IDs [0, reactor_num) for the reactor threads.
         reactor->id = reactor_num;
         SwooleTG.id = reactor_num;
-    }
-
-    SW_LOOP_N(reactor_num) {
-        get_thread(i)->thread = std::thread([=]() {
-            swoole_thread_init(false);
-            reactor_thread_main_loop(this, i);
-            swoole_thread_clean(false);
-        });
-    }
-
-_init_master_thread:
-
-    /**
-     * heartbeat thread
-     */
-    if (heartbeat_check_interval >= 1) {
-        if (single_thread) {
-            heartbeat_timer = swoole_timer_add(sec2msec(heartbeat_check_interval), true, heartbeat_check, reactor);
+        SW_LOOP_N(reactor_num) {
+            get_thread(i)->thread = std::thread([this, i]() {
+                swoole_thread_init(false);
+                reactor_thread_main_loop(this, i);
+                swoole_thread_clean(false);
+            });
         }
     }
 
@@ -1007,9 +945,9 @@ int ReactorThread::init(Server *serv, Reactor *reactor, uint16_t reactor_id) {
     reactor->wait_exit = false;
     reactor->max_socket = serv->get_max_connection();
     reactor->close = Server::close_connection;
-    reactor->default_error_handler = ReactorThread_onClose;
+    reactor->default_error_handler = Server::on_connection_close;
 
-    reactor->set_handler(SW_FD_PIPE, SW_EVENT_READ, ReactorThread_onPipeRead);
+    reactor->set_handler(SW_FD_PIPE, SW_EVENT_READ, Server::on_reactor_thread_pipe_read);
     reactor->set_handler(SW_FD_PIPE, SW_EVENT_WRITE, ReactorThread_onPipeWrite);
 
     // listen UDP port
@@ -1235,7 +1173,7 @@ static void ReactorThread_resume_data_receiving(Timer *timer, TimerNode *tnode) 
         if (conn->waiting_time != 1024) {
             conn->waiting_time *= 2;
         }
-        conn->timer = swoole_timer_add((long) conn->waiting_time, false, ReactorThread_resume_data_receiving, socket);
+        conn->timer = swoole_timer_add(conn->waiting_time, false, ReactorThread_resume_data_receiving, socket);
         conn->recv_throttled = conn->timer != nullptr;
     }
     serv->update_recv_interest(timer->get_reactor(), conn);

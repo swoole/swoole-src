@@ -22,20 +22,10 @@
 #include "swoole_server.h"
 #include "swoole_redis.h"
 
+#include <new>
+
 namespace swoole {
 namespace redis {
-
-struct Request {
-    uint8_t state;
-
-    int n_lines_total;
-    int n_lines_received;
-
-    int n_bytes_total;
-    int n_bytes_received;
-
-    int offset;
-};
 
 const char *get_number(const char *p, const char *pe, int *_ret) {
     // p points at the type byte ('*', '$' or ':'); the number must be followed by CRLF inside [p, pe).
@@ -64,148 +54,173 @@ const char *get_number(const char *p, const char *pe, int *_ret) {
 }
 
 #ifndef _WIN32
-int recv_packet(Protocol *protocol, Connection *conn, String *buffer) {
-    const char *p, *pe;
-    int ret;
-    char *buf_ptr;
-    size_t buf_size;
-    RecvData rdata{};
-    Request *request;
-    network::Socket *socket = conn->socket;
+// Offsets are relative to the current command, so buffer growth and pipeline compaction need no fixups.
+struct RequestState {
+    size_t offset = 0;
+    size_t scanned = 0;        // Bytes already checked for LF in the current numeric line.
+    int remaining = -1;        // -1 until the array length is known.
+    uint32_t bulk_length = 0;  // Includes the trailing CRLF, even for an empty bulk string.
+};
 
-    if (conn->object == nullptr) {
-        request = static_cast<Request *>(sw_malloc(sizeof(Request)));
-        if (!request) {
-            swoole_warning("malloc(%ld) failed", sizeof(Request));
-            return SW_ERR;
-        }
-        sw_memset_zero(request, sizeof(Request));
-        conn->object = request;
-    } else {
-        request = static_cast<Request *>(conn->object);
-    }
-
-_recv_data:
-    buf_ptr = buffer->str + buffer->length;
-    buf_size = buffer->size - buffer->length;
-
-    int n = socket->recv(buf_ptr, buf_size, 0);
-    if (n < 0) {
-        switch (socket->catch_read_error(errno)) {
-        case SW_ERROR:
-            swoole_sys_warning("recv from socket#%d failed", conn->fd);
-            return SW_OK;
-        case SW_CLOSE:
-            return SW_ERR;
-        default:
-            return SW_OK;
-        }
-    } else if (n == 0) {
-        return SW_ERR;
-    } else {
-        buffer->length += n;
-
-        if (buffer->length < SW_CRLF_LEN ||
-            strncmp(buffer->str + buffer->length - SW_CRLF_LEN, SW_CRLF, SW_CRLF_LEN) != 0) {
-            if (buffer->length == buffer->size) {
-                if (buffer->size < protocol->package_max_length) {
-                    size_t extend_size;
-                    if (buffer->size >= protocol->package_max_length / 2) {
-                        extend_size = protocol->package_max_length;
-                    } else {
-                        extend_size = swoole_size_align(buffer->size * 2, swoole_pagesize());
-                        if (extend_size > protocol->package_max_length) {
-                            extend_size = protocol->package_max_length;
-                        }
-                    }
-                    buffer->extend(extend_size);
-                } else {
-                _package_too_big:
-                    swoole_warning("Package is too big. package_length=%zu", buffer->length);
+// Returns one request's length, zero for an incomplete request, or SW_ERR for malformed/oversized input.
+static ssize_t get_request_length(const char *data, size_t length, size_t limit, RequestState &saved) {
+    // Keep progress local while parsing complete arguments. Only an incomplete command needs a checkpoint.
+    RequestState state = saved;
+    const char *p = data + state.offset;
+    const char *end = data + length;
+    while (p < end) {
+        if (!state.bulk_length) {
+            const char type = *p;
+            int value;
+            // Most array counts and short bulk lengths fit in a single digit.
+            if (end - p >= 4 && p[1] >= '0' && p[1] <= '9' && memcmp(p + 2, SW_CRLF, SW_CRLF_LEN) == 0) {
+                value = p[1] - '0';
+                p += 4;
+            } else {
+                // Wait for LF before converting a split number. A trailing LF already guarantees one.
+                const char *scan = p + state.scanned;
+                if (end[-1] != '\n' && !memchr(scan, '\n', end - scan)) {
+                    state.scanned = end - p;
+                    break;
+                }
+                p = get_number(p, end, &value);
+                if (!p) {
                     return SW_ERR;
                 }
             }
-            goto _recv_data;
+            state.scanned = 0;
+            if (static_cast<size_t>(p - data) > limit) {
+                return SW_ERR;
+            }
+            if (state.remaining < 0) {
+                if (type != '*' || value < 0) {
+                    return SW_ERR;
+                }
+                state.remaining = value;
+                if (value == 0) {
+                    return p - data;
+                }
+                continue;
+            }
+
+            if (type == '$') {
+                if (value < -1) {
+                    return SW_ERR;
+                }
+                if (value >= 0) {
+                    state.bulk_length = static_cast<uint32_t>(value) + SW_CRLF_LEN;
+                    if (state.bulk_length > limit - (p - data)) {
+                        return SW_ERR;
+                    }
+                }
+            } else if (type != ':') {
+                return SW_ERR;
+            }
         }
 
-        p = buffer->str;
-        pe = p + buffer->length;
-        // The buffer is always parsed from the beginning, so the parser state must start over as well.
-        sw_memset_zero(request, sizeof(Request));
+        if (state.bulk_length) {
+            if (static_cast<size_t>(end - p) < state.bulk_length) {
+                break;
+            }
+            p += state.bulk_length;
+            if (memcmp(p - SW_CRLF_LEN, SW_CRLF, SW_CRLF_LEN) != 0) {
+                return SW_ERR;
+            }
+            state.bulk_length = 0;
+        }
+        if (--state.remaining == 0) {
+            return p - data;
+        }
+    }
+    state.offset = p - data;
+    saved = state;
+    return length >= limit ? SW_ERR : 0;
+}
 
-        do {
-            switch (request->state) {
-            case STATE_RECEIVE_TOTAL_LINE:
-                if (*p == '*') {
-                    if ((p = get_number(p, pe, &ret)) == nullptr || ret < 0) {
-                        goto _failed;
-                    }
-                    request->n_lines_total = ret;
-                    request->state = STATE_RECEIVE_LENGTH;
-                    break;
-                }
-                /* no break */
+int recv_packet(Protocol *protocol, Connection *conn, String *buffer) {
+    auto *socket = conn->socket;
+    RequestState local;
+    auto *state = conn->object ? static_cast<RequestState *>(conn->object) : &local;
+    bool parse_buffer = socket->skip_recv;
+    socket->skip_recv = 0;
 
-            case STATE_RECEIVE_LENGTH:
-                if (*p == '$') {
-                    if ((p = get_number(p, pe, &ret)) == nullptr) {
-                        goto _failed;
-                    }
-                    if (ret < 0) {
-                        break;
-                    }
-                    if (ret + (p - buffer->str) > protocol->package_max_length) {
-                        goto _package_too_big;
-                    }
-                    request->n_bytes_total = ret;
-                    request->state = STATE_RECEIVE_STRING;
-                    break;
+    while (true) {
+        if (!parse_buffer) {
+            if (buffer->length == buffer->size) {
+                if (buffer->size >= protocol->package_max_length) {
+                    swoole_warning("Package is too big. package_length=%zu", buffer->length);
+                    return SW_ERR;
                 }
-                // integer
-                else if (*p == ':') {
-                    if ((p = get_number(p, pe, &ret)) == nullptr) {
-                        goto _failed;
-                    }
-                    break;
-                }
-                /* no break */
+                const size_t size = buffer->size >= protocol->package_max_length / 2
+                                        ? protocol->package_max_length
+                                        : std::min(swoole_size_align(buffer->size * 2, swoole_pagesize()),
+                                                   static_cast<size_t>(protocol->package_max_length));
+                buffer->extend(size);
+            }
 
-            case STATE_RECEIVE_STRING:
-                if (pe - p < request->n_bytes_total + SW_CRLF_LEN) {
+            ssize_t n = socket->recv(buffer->str + buffer->length, buffer->size - buffer->length, 0);
+            if (n < 0) {
+                switch (socket->catch_read_error(errno)) {
+                case SW_ERROR:
+                    swoole_sys_warning("recv from socket#%d failed", conn->fd);
                     return SW_OK;
-                } else {
-                    p += request->n_bytes_total + SW_CRLF_LEN;
-                    request->n_bytes_total = 0;
-                    request->n_lines_received++;
-                    request->state = STATE_RECEIVE_LENGTH;
-                    buffer->offset = buffer->length;
+                case SW_CLOSE:
+                    return SW_ERR;
+                default:
+                    return SW_OK;
+                }
+            }
+            if (n == 0) {
+                return SW_ERR;
+            }
+            buffer->length += n;
+        }
+        parse_buffer = false;
 
-                    if (request->n_lines_received == request->n_lines_total) {
-                        rdata.info.len = buffer->length;
-                        rdata.data = buffer->str;
-                        if (protocol->onPackage(protocol, socket, &rdata) < 0) {
-                            return SW_ERR;
-                        }
-                        if (socket->removed) {
-                            return SW_OK;
-                        }
-                        buffer->clear();
-                        sw_memset_zero(request, sizeof(Request));
-                        return SW_OK;
+        size_t consumed = 0;
+        while (consumed < buffer->length) {
+            const auto length = get_request_length(
+                buffer->str + consumed, buffer->length - consumed, protocol->package_max_length, *state);
+            if (length < 0) {
+                swoole_warning("redis protocol error or package too big");
+                return SW_ERR;
+            }
+            if (length == 0) {
+                // Only fragmented commands need persistent state. The reactor frees it on connection close.
+                if (state == &local) {
+                    void *storage = sw_malloc(sizeof(RequestState));
+                    if (!storage) {
+                        return SW_ERR;
                     }
+                    state = new (storage) RequestState(local);
+                    conn->object = state;
                 }
                 break;
-
-            default:
-                goto _failed;
             }
-        } while (p < pe);
-        // the request is incomplete, wait for more data
-        return SW_OK;
+            // The callback can pause reception or close the connection and free its parser.
+            *state = {};
+            RecvData data{};
+            data.data = buffer->str + consumed;
+            data.info.len = length;
+            consumed += length;
+            if (protocol->onPackage(protocol, socket, &data) < 0) {
+                return SW_ERR;
+            }
+            if (socket->removed || !conn->can_receive()) {
+                // The callback may close the connection synchronously and release its receive buffer.
+                if (socket->recv_buffer == buffer) {
+                    buffer->reduce(consumed);
+                    socket->skip_recv = buffer->length > 0;
+                }
+                return SW_OK;
+            }
+        }
+        // Compact only once per receive, retaining the incomplete tail for the next read.
+        buffer->reduce(consumed);
+        if (buffer->length == 0) {
+            return SW_OK;
+        }
     }
-_failed:
-    swoole_warning("redis protocol error");
-    return SW_ERR;
 }
 #endif  // _WIN32
 
@@ -229,12 +244,11 @@ void format(String *buf, ReplyType type, const std::string &value) {
     } else if (type == REPLY_STRING) {
         // Empty bulk strings are valid RESP values and still require their length and CRLF.
         buf->format("$%zu\r\n", value.length());
-        buf->append(value);
-        buf->append(SW_CRLF, SW_CRLF_LEN);
+        buf->append({value, SW_CRLF});
     }
 }
 
-void format(String *buf, ReplyType type, long value) {
+void format(String *buf, ReplyType type, int64_t value) {
     buf->format(":%" PRId64 "\r\n", value);
 }
 

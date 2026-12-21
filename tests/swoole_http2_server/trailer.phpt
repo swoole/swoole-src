@@ -28,6 +28,7 @@ $pm->parentFunc = function ($pid) use ($pm) {
                         'trailer' => 'srpc-status, srpc-message',
                         'server' => 'swoole-http-server',
                         'content-length' => '32',
+                        'vary' => 'Accept-Encoding',
                         'srpc-status' => '0',
                         'srpc-message' => '',
                     ]);

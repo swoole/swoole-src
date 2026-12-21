@@ -19,6 +19,7 @@
 
 #include "test_coroutine.h"
 #include "swoole_file.h"
+#include "swoole_iouring.h"
 #include "swoole_util.h"
 
 using namespace swoole::test;
@@ -141,21 +142,102 @@ TEST(coroutine_hook, getaddrinfo) {
 
 static void test_fstat() {
     int fd = swoole_coroutine_open(TEST_TMP_FILE, O_RDONLY, 0);
-    struct stat statbuf_1;
-    swoole_coroutine_fstat(fd, &statbuf_1);
+    ASSERT_GE(fd, 0);
+    ON_SCOPE_EXIT {
+        swoole_coroutine_close(fd);
+    };
+    struct stat statbuf_1{};
+    ASSERT_EQ(swoole_coroutine_fstat(fd, &statbuf_1), 0);
+    struct stat statbuf_2{};
+    ASSERT_EQ(fstat(fd, &statbuf_2), 0);
 
-    struct stat statbuf_2;
-    fstat(fd, &statbuf_2);
-
-    ASSERT_EQ(memcmp(&statbuf_1, &statbuf_2, sizeof(statbuf_2)), 0);
-
-    swoole_coroutine_close(fd);
+    // statx conversion populates the public fields, but padding and reserved bytes are not part of the contract.
+    EXPECT_EQ(statbuf_1.st_dev, statbuf_2.st_dev);
+    EXPECT_EQ(statbuf_1.st_ino, statbuf_2.st_ino);
+    EXPECT_EQ(statbuf_1.st_mode, statbuf_2.st_mode);
+    EXPECT_EQ(statbuf_1.st_nlink, statbuf_2.st_nlink);
+    EXPECT_EQ(statbuf_1.st_uid, statbuf_2.st_uid);
+    EXPECT_EQ(statbuf_1.st_gid, statbuf_2.st_gid);
+    EXPECT_EQ(statbuf_1.st_rdev, statbuf_2.st_rdev);
+    EXPECT_EQ(statbuf_1.st_size, statbuf_2.st_size);
+    EXPECT_EQ(statbuf_1.st_blksize, statbuf_2.st_blksize);
+    EXPECT_EQ(statbuf_1.st_blocks, statbuf_2.st_blocks);
+    EXPECT_EQ(statbuf_1.st_atime, statbuf_2.st_atime);
+    EXPECT_EQ(statbuf_1.st_mtime, statbuf_2.st_mtime);
+    EXPECT_EQ(statbuf_1.st_ctime, statbuf_2.st_ctime);
 }
 
 TEST(coroutine_hook, fstat) {
     coroutine::run([](void *arg) { test_fstat(); });
     test_fstat();
 }
+
+static void test_stat_symlinks(int (*stat_fn)(const char *, struct stat *),
+                               int (*lstat_fn)(const char *, struct stat *),
+                               bool test_outside_coroutine) {
+    char directory[] = "/tmp/swoole-stat-links-XXXXXX";
+    ASSERT_NE(mkdtemp(directory), nullptr);
+    const std::string root(directory);
+    const std::string file_path = root + "/file";
+    const std::string dir_path = root + "/dir";
+    const std::string file_link = root + "/file-link";
+    const std::string dir_link = root + "/dir-link";
+    const std::string dangling_link = root + "/dangling-link";
+    ON_SCOPE_EXIT {
+        ::unlink(file_link.c_str());
+        ::unlink(dir_link.c_str());
+        ::unlink(dangling_link.c_str());
+        ::unlink(file_path.c_str());
+        ::rmdir(dir_path.c_str());
+        ::rmdir(root.c_str());
+    };
+    File file(file_path, File::CREATE | File::WRITE | File::EXCL, 0600);
+    ASSERT_TRUE(file.ready());
+    ASSERT_EQ(file.write(SW_STRL("stat target contents")), 20);
+    ASSERT_TRUE(file.close());
+    ASSERT_EQ(::mkdir(dir_path.c_str(), 0700), 0);
+    ASSERT_EQ(::symlink("file", file_link.c_str()), 0);
+    ASSERT_EQ(::symlink("dir", dir_link.c_str()), 0);
+    ASSERT_EQ(::symlink("missing", dangling_link.c_str()), 0);
+
+    auto verify = [&]() {
+        for (const auto &path : {file_path, dir_path, file_link, dir_link, dangling_link}) {
+            SCOPED_TRACE(path);
+            for (bool follow : {true, false}) {
+                SCOPED_TRACE(follow ? "stat" : "lstat");
+                struct stat expected{};
+                const int expected_result = follow ? ::stat(path.c_str(), &expected) : ::lstat(path.c_str(), &expected);
+                const int expected_error = errno;
+                struct stat actual{};
+                const int result = (follow ? stat_fn : lstat_fn)(path.c_str(), &actual);
+                const int error = errno;
+                ASSERT_EQ(result, expected_result);
+                if (result == 0) {
+                    EXPECT_EQ(actual.st_mode, expected.st_mode);
+                    EXPECT_EQ(actual.st_ino, expected.st_ino);
+                    EXPECT_EQ(actual.st_dev, expected.st_dev);
+                    EXPECT_EQ(actual.st_size, expected.st_size);
+                } else {
+                    EXPECT_EQ(error, expected_error);
+                }
+            }
+        }
+    };
+    if (test_outside_coroutine) {
+        verify();
+    }
+    coroutine::run([&](void *) { verify(); });
+}
+
+TEST(coroutine_hook, stat_symlinks) {
+    test_stat_symlinks(swoole_coroutine_stat, swoole_coroutine_lstat, true);
+}
+
+#if defined(SW_USE_IOURING) && defined(HAVE_IOURING_STATX)
+TEST(coroutine_hook, iouring_stat_symlinks) {
+    test_stat_symlinks(swoole::Iouring::stat, swoole::Iouring::lstat, false);
+}
+#endif
 
 static void test_statvfs() {
     struct statvfs statbuf_1;
@@ -440,6 +522,39 @@ TEST(coroutine_hook, timeout) {
     });
 }
 
+TEST(coroutine_hook, wait_event_preserves_timeouts) {
+    coroutine::run([](void *) {
+        const int fd = swoole_coroutine_socket(AF_INET, SOCK_DGRAM, 0);
+        ASSERT_GE(fd, 0);
+        auto socket = swoole_coroutine_get_socket_object(fd);
+        ASSERT_NE(socket, nullptr);
+        socket->set_timeout(2.0, SW_TIMEOUT_DNS);
+        socket->set_timeout(3.0, SW_TIMEOUT_CONNECT);
+        socket->set_timeout(4.0, SW_TIMEOUT_READ);
+        socket->set_timeout(5.0, SW_TIMEOUT_WRITE);
+
+        EXPECT_EQ(swoole_coroutine_socket_wait_event(fd, SW_EVENT_WRITE, 1.0), SW_OK);
+        EXPECT_DOUBLE_EQ(socket->get_timeout(SW_TIMEOUT_DNS), 2.0);
+        EXPECT_DOUBLE_EQ(socket->get_timeout(SW_TIMEOUT_CONNECT), 3.0);
+        EXPECT_DOUBLE_EQ(socket->get_timeout(SW_TIMEOUT_READ), 4.0);
+        EXPECT_DOUBLE_EQ(socket->get_timeout(SW_TIMEOUT_WRITE), 5.0);
+        EXPECT_EQ(swoole_coroutine_close(fd), 0);
+    });
+}
+
+TEST(coroutine_hook, socket_close_unregisters_before_callback) {
+    coroutine::run([](void *) {
+        const int fd = swoole_coroutine_socket(AF_INET, SOCK_DGRAM, 0);
+        ASSERT_GE(fd, 0);
+        auto socket = swoole_coroutine_get_socket_object(fd);
+        ASSERT_NE(socket, nullptr);
+        socket->set_dtor([fd](CoSocket *) { EXPECT_FALSE(swoole_coroutine_socket_exists(fd)); });
+
+        EXPECT_EQ(swoole_coroutine_close(fd), 0);
+        EXPECT_FALSE(swoole_coroutine_socket_exists(fd));
+    });
+}
+
 TEST(coroutine_hook, sendmsg_and_recvmsg) {
     coroutine::run([&](void *arg) {
         int pairs[2];
@@ -507,6 +622,7 @@ TEST(coroutine_hook, socket_close) {
         buffer->append_random_bytes(256 * 1024, false);
 
         std::map<std::string, bool> results;
+        swoole::coroutine::ChannelImpl<bool> finished(2);
         auto _sock = pair.first;
         auto _fd = _sock->move_fd();
         swoole_coroutine_socket_create(_fd);
@@ -517,8 +633,9 @@ TEST(coroutine_hook, socket_close) {
                 ssize_t result = swoole_coroutine_write(_fd, buffer->value(), buffer->get_length());
                 if (result < 0 && errno == ECANCELED) {
                     ASSERT_EQ(swoole_coroutine_close(_fd), -1);
-                    ASSERT_EQ(errno, SW_ERROR_CO_SOCKET_CLOSE_WAIT);
+                    ASSERT_EQ(errno, EBADF);
                     results["write"] = true;
+                    finished.push(true);
                     break;
                 }
             }
@@ -530,16 +647,22 @@ TEST(coroutine_hook, socket_close) {
                 char buf[4096];
                 ssize_t result = swoole_coroutine_read(_fd, buf, sizeof(buf));
                 if (result < 0 && errno == ECANCELED) {
-                    ASSERT_EQ(swoole_coroutine_close(_fd), 0);
+                    ASSERT_EQ(swoole_coroutine_close(_fd), -1);
+                    ASSERT_EQ(errno, EBADF);
                     results["read"] = true;
+                    finished.push(true);
                     break;
                 }
             }
         });
 
         System::sleep(0.1);
-        ASSERT_EQ(swoole_coroutine_close(_fd), -1);
-        ASSERT_EQ(errno, SW_ERROR_CO_SOCKET_CLOSE_WAIT);
+        ASSERT_EQ(swoole_coroutine_close(_fd), 0);
+        for (int i = 0; i < 2; ++i) {
+            bool done = false;
+            ASSERT_TRUE(finished.pop(&done, 2));
+            ASSERT_TRUE(done);
+        }
         ASSERT_TRUE(results["write"]);
         ASSERT_TRUE(results["read"]);
     });
@@ -774,4 +897,61 @@ TEST(coroutine_hook, create_socket_fail) {
         ASSERT_EQ(fd, -1);
         ASSERT_EQ(errno, EAFNOSUPPORT);
     });
+}
+
+TEST(coroutine_hook, gethostbyname_result_is_not_shared) {
+    coroutine::run([](void *arg) {
+        std::string resolved[2];
+        std::vector<Coroutine *> cos;
+        const char *names[2] = {"127.0.0.2", "127.0.0.3"};
+        for (int i = 0; i < 2; i++) {
+            Coroutine::create([&, i](void *) {
+                auto result = swoole_coroutine_gethostbyname(names[i]);
+                // The result stays valid until the coroutine exits, even after a reactor loop iteration.
+                System::sleep(0.05);
+                ASSERT_NE(result, nullptr);
+                char buf[INET_ADDRSTRLEN];
+                inet_ntop(AF_INET, result->h_addr_list[0], buf, sizeof(buf));
+                resolved[i] = buf;
+            });
+        }
+        System::sleep(0.3);
+        EXPECT_EQ(resolved[0], names[0]);
+        EXPECT_EQ(resolved[1], names[1]);
+    });
+}
+
+TEST(coroutine_hook, defer_runs_in_reverse_order_on_exit) {
+    std::string order;
+    coroutine::run([&](void *arg) {
+        Coroutine::create([&](void *) {
+            auto co = Coroutine::get_current();
+            co->defer([&](void *) { order += "1"; });
+            co->defer([&](void *) { order += "2"; });
+            System::sleep(0.01);
+            ASSERT_TRUE(order.empty());
+        });
+        System::sleep(0.1);
+        EXPECT_EQ(order, "21");
+    });
+}
+
+TEST(coroutine_hook, defer_discard_skips_callbacks) {
+    int ran = 0, nested = 0;
+    coroutine::run([&](void *arg) {
+        Coroutine::create([&](void *) {
+            swoole_coroutine_defer([](void *p) { ++*static_cast<int *>(p); },
+                                   &ran,
+                                   [](void *p) { ++*static_cast<int *>(p); });
+            Coroutine::get_current()->discard_defers();
+        });
+        Coroutine::create([&](void *) {
+            // A task registered while the defers run is executed in the same round.
+            swoole_coroutine_defer([](void *p) { swoole_coroutine_defer([](void *q) { ++*static_cast<int *>(q); }, p); },
+                                   &nested);
+        });
+        System::sleep(0.05);
+    });
+    EXPECT_EQ(ran, 1);  // only the discard callback ran
+    EXPECT_EQ(nested, 1);
 }

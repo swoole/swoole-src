@@ -10,7 +10,12 @@ Co\run(function () {
     var_dump(Co::getElapsed(1000));
     var_dump(Co::getElapsed(-1));
     co::sleep(.001);
-    var_dump(Co::getElapsed() === Co::getElapsed(Co::getCid()));
+    $cid = Co::getCid();
+    $before = Co::getElapsed();
+    $byCid = Co::getElapsed($cid);
+    $after = Co::getElapsed();
+    // The millisecond clock can advance between calls, including when the runner is descheduled.
+    var_dump($before >= 0 && $before <= $byCid && $byCid <= $after);
 });
 
 ?>

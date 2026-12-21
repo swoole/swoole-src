@@ -29,6 +29,7 @@ using swoole::NameResolver;
 using swoole::PHPCoroutine;
 using swoole::Reactor;
 using swoole::coroutine::System;
+using zend::known_strings;
 
 struct SchedulerTask {
     zend_long count;
@@ -131,14 +132,6 @@ static bool php_swoole_coroutine_reactor_can_exit(Reactor *reactor, size_t &even
 }
 
 void php_swoole_coroutine_scheduler_rshutdown() {
-    swoole_name_resolver_each([](const std::list<NameResolver>::iterator &iter) -> swTraverseOperation {
-        if (iter->type == NameResolver::TYPE_PHP) {
-            return SW_TRAVERSE_REMOVE;
-        } else {
-            return SW_TRAVERSE_KEEP;
-        }
-    });
-
     if (exit_condition_fci_cache) {
         sw_callable_free(exit_condition_fci_cache);
         exit_condition_fci_cache = nullptr;
@@ -147,24 +140,23 @@ void php_swoole_coroutine_scheduler_rshutdown() {
 
 void php_swoole_set_coroutine_option(zend_array *vht) try {
     zval *ztmp;
-    if (php_swoole_array_get_value(vht, "max_coro_num", ztmp) ||
-        php_swoole_array_get_value(vht, "max_coroutine", ztmp)) {
+    if (swoole::get_setting(vht, "max_coro_num", ztmp) || swoole::get_setting(vht, "max_coroutine", ztmp)) {
         zend_long max_num = zend::setting::get_long(ztmp);
         PHPCoroutine::set_max_num(max_num <= 0 ? SW_DEFAULT_MAX_CORO_NUM : max_num);
     }
-    if (php_swoole_array_get_value(vht, "enable_deadlock_check", ztmp)) {
-        PHPCoroutine::set_deadlock_check(zval_is_true(ztmp));
+    if (swoole::get_setting(vht, "enable_deadlock_check", ztmp)) {
+        PHPCoroutine::set_deadlock_check(zend_is_true(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "hook_flags", ztmp)) {
+    if (swoole::get_setting(vht, "hook_flags", ztmp)) {
         PHPCoroutine::set_hook_flags(zend::setting::get_long(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "enable_preemptive_scheduler", ztmp)) {
-        PHPCoroutine::enable_preemptive_scheduler(zval_is_true(ztmp));
+    if (swoole::get_setting(vht, "enable_preemptive_scheduler", ztmp)) {
+        PHPCoroutine::enable_preemptive_scheduler(zend_is_true(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "c_stack_size", ztmp) || php_swoole_array_get_value(vht, "stack_size", ztmp)) {
+    if (swoole::get_setting(vht, "c_stack_size", ztmp) || swoole::get_setting(vht, "stack_size", ztmp)) {
         Coroutine::set_stack_size(zend::setting::get_size(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "name_resolver", ztmp)) {
+    if (swoole::get_setting(vht, "name_resolver", ztmp)) {
         if (!ZVAL_IS_ARRAY(ztmp)) {
             php_swoole_throw_setting_exception("name_resolver must be an array");
             return;
@@ -172,7 +164,7 @@ void php_swoole_set_coroutine_option(zend_array *vht) try {
             zval *resolver;
             ZEND_HASH_FOREACH_VAL(Z_ARR_P(ztmp), resolver) {
                 ZVAL_DEREF(resolver);
-                auto *ce = zend_lookup_class(SW_ZSTR_KNOWN(SW_ZEND_STR_CLASS_NAME_RESOLVER));
+                auto *ce = zend_lookup_class(known_strings.ClassNameResolver);
                 if (!ce || Z_TYPE_P(resolver) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(resolver), ce)) {
                     php_swoole_throw_setting_exception("name_resolver entries must be NameResolver objects");
                     return;
@@ -216,10 +208,10 @@ PHP_METHOD(swoole_coroutine_scheduler, set) try {
         RETURN_THROWS();
     }
 
-    if (php_swoole_array_get_value(vht, "dns_cache_expire", ztmp)) {
+    if (swoole::get_setting(vht, "dns_cache_expire", ztmp)) {
         System::set_dns_cache_expire((time_t) zend::setting::get_long(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "dns_cache_capacity", ztmp)) {
+    if (swoole::get_setting(vht, "dns_cache_capacity", ztmp)) {
         zend_long capacity = zend::setting::get_long(ztmp);
         System::set_dns_cache_capacity(capacity <= 0 ? 0 : (size_t) capacity);
     }

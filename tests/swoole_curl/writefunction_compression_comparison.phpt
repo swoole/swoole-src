@@ -75,7 +75,7 @@ run_curl_hook_comparison(function () {
                     Assert::same($callback ? $received : $result, $expected);
                     Assert::same(curl_errno($ch), CURLE_OK);
                     Assert::same(curl_getinfo($ch, CURLINFO_RESPONSE_CODE), 200);
-                    curl_close($ch);
+                    unset($ch);
                 }
             }
         }
@@ -102,7 +102,7 @@ run_curl_hook_comparison(function () {
             Assert::true(curl_exec($ch));
             Assert::same(curl_errno($ch), CURLE_OK);
             Assert::same($received, implode('', $chunks));
-            curl_close($ch);
+            unset($ch);
         }
     } finally {
         $server->shutdown();

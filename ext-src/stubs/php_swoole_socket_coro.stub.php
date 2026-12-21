@@ -23,11 +23,9 @@ namespace Swoole\Coroutine {
         public function recvWithBuffer(int $length = 65536, float $timeout = 0): string|false {}
         public function recvfrom(mixed &$peername, float $timeout = 0): string|false {}
         /**
-         * Coroutine recvmsg(2). Message array is compatible with PHP sockets socket_recvmsg():
-         *  - input:  buffer_size?, controllen?
-         *  - output: name, iov, control, flags
-         * name uses Swoole peer style: ['address' => string, 'port' => int].
-         * control[] items: ['level' => int, 'type' => int, 'data' => string|array]
+         * Receive one IPv4 or IPv6 UDP datagram. Input keys are buffer_size and controllen.
+         * On success, name contains address and port, iov contains the payload, and control contains
+         * entries with level, type and data. Inspect flags for MSG_TRUNC and MSG_CTRUNC.
          */
         public function recvmsg(array &$message, int $flags = 0, float $timeout = 0): int|false {}
         public function sendto(string $addr, int $port, string $data): int|false {}

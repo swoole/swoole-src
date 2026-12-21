@@ -261,3 +261,38 @@ TEST(static_handler, queued_ranges_keep_the_opened_file_after_rename) {
     unlink(path);
     unlink(moved.c_str());
 }
+
+TEST(static_handler, request_target_without_leading_slash_cannot_reach_sibling_of_document_root) {
+    char root[] = "/tmp/swoole-static-docroot-XXXXXX";
+    ASSERT_NE(mkdtemp(root), nullptr);
+    const std::string sibling = std::string(root) + "2";
+    ASSERT_EQ(mkdir(sibling.c_str(), 0755), 0);
+    const std::string secret = sibling + "/secret.txt";
+    ASSERT_TRUE(file_put_contents(secret.c_str(), "secret", 6));
+    const std::string inside = std::string(root) + "/public.txt";
+    ASSERT_TRUE(file_put_contents(inside.c_str(), "public", 6));
+
+    Server serv;
+    serv.enable_static_handler = true;
+    ASSERT_TRUE(serv.set_document_root(root));
+    serv.locations = std::make_shared<std::unordered_set<std::string>>();
+
+    // "<docroot>" + "2/secret.txt" == "<docroot>2/secret.txt": the sibling directory must stay out of reach.
+    StaticHandler sibling_handler(&serv, SW_STRL("2/secret.txt"));
+    EXPECT_FALSE(sibling_handler.try_serve());
+
+    StaticHandler encoded(&serv, SW_STRL("%32/secret.txt"));
+    EXPECT_FALSE(encoded.try_serve());
+
+    StaticHandler empty(&serv, "", 0);
+    EXPECT_FALSE(empty.try_serve());
+
+    StaticHandler ok(&serv, SW_STRL("/public.txt"));
+    EXPECT_TRUE(ok.try_serve());
+    EXPECT_EQ(ok.status_code, SW_HTTP_OK);
+
+    unlink(inside.c_str());
+    unlink(secret.c_str());
+    rmdir(sibling.c_str());
+    rmdir(root);
+}

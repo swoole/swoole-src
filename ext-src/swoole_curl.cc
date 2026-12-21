@@ -547,7 +547,7 @@ CURLcode Multi::exec(Handle *handle) {
 
         if (!selector.timer_callback && selector.active_sockets.empty() && wait_event()) {
             co = check_bound_co();
-            CURL_IOCP_DEBUG("exec yield cid=%ld running=%d sockets=%zu timer=%p",
+            CURL_IOCP_DEBUG("exec yield cid=%" PRId64 " running=%d sockets=%zu timer=%p",
                             co ? co->get_cid() : -1,
                             running_handles_,
                             sockets.size(),
@@ -855,7 +855,7 @@ php_curl *swoole_curl_get_handle(zval *zid, bool exclusive, bool required) {
         exclusive = false;
     }
     if (exclusive && swoole_coroutine_is_in()) {
-        auto handle = swoole::curl::get_handle(ch->cp);
+        auto handle = swoole_curl_is_coroutine_handle(ch) ? swoole::curl::get_handle(ch->cp) : nullptr;
         if (required && !handle) {
             php_swoole_fatal_error(E_WARNING, "The given handle is not initialized in coroutine");
             return nullptr;

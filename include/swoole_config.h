@@ -38,6 +38,11 @@
 #define SW_MALLOC_TRIM_INTERVAL 60
 #define SW_MALLOC_TRIM_PAD 0
 
+// Use the same backend for the core and extension. Set to 0 for std::unordered_map.
+#ifndef SW_USE_FLAT_HASH_MAP
+#define SW_USE_FLAT_HASH_MAP 1
+#endif
+
 #define SW_MAX_SOCKETS_DEFAULT 1024
 
 #define SW_SOCKET_BUFFER_SIZE 8388608
@@ -47,6 +52,8 @@
 #define SW_SOCKET_DEFAULT_CONNECT_TIMEOUT 10
 #define SW_SOCKET_DEFAULT_READ_TIMEOUT 60
 #define SW_SOCKET_DEFAULT_WRITE_TIMEOUT 60
+// Time a stream-protocol process pool worker waits for the request of an accepted connection.
+#define SW_PROCESS_POOL_STREAM_RECV_TIMEOUT 5
 #define SW_SOCKET_CORK_MIN_SIZE 65536
 
 #define SW_SYSTEMD_FDS_START 3
@@ -113,7 +120,12 @@
 
 #define SW_INPUT_BUFFER_SIZE (2 * 1024 * 1024)
 #define SW_BUFFER_MIN_SIZE 65536
+#define SW_RECV_BUFFER_POP_MIN_SIZE 32768
 #define SW_SEND_BUFFER_SIZE 65536
+// Merge stream writes up to half this size into chunks of at most this many bytes. Set to 0 to disable.
+#ifndef SW_SEND_BUFFER_MAX_RESERVE
+#define SW_SEND_BUFFER_MAX_RESERVE 8192
+#endif
 
 #define SW_BACKLOG 512
 
@@ -188,7 +200,7 @@
 #define SW_HTTP_UPLOAD_FILE "Swoole-Upload-File"
 #define SW_HTTP_CHUNK_EOF "0\r\n\r\n"
 #define SW_HTTP_DEFAULT_CONTENT_TYPE "text/html"
-#define SW_HTTP_MAX_APPEND_DATA 16384
+#define SW_HTTP_MAX_APPEND_DATA 32768
 #define SW_HTTP_COOKIE_MAX_SIZE 4096
 
 #define SW_HTTP_100_CONTINUE_PACKET "HTTP/1.1 100 Continue\r\n\r\n"
@@ -217,7 +229,10 @@ a { color: #0969da; } \
  * HTTP2 Protocol
  */
 #define SW_HTTP2_DATA_BUFFER_SIZE 8192
+// The protocol's initial SETTINGS_HEADER_TABLE_SIZE, before peer settings are received.
 #define SW_HTTP2_DEFAULT_HEADER_TABLE_SIZE (1 << 12)
+// Swoole's per-connection HPACK encoder capacity limit, independent of the protocol default.
+#define SW_HTTP2_MAX_HEADER_TABLE_SIZE (1 << 16)
 #define SW_HTTP2_DEFAULT_MAX_CONCURRENT_STREAMS 128
 #define SW_HTTP2_DEFAULT_ENABLE_PUSH 0
 // SETTINGS_MAX_FRAME_SIZE uses the initial value as its minimum.
@@ -226,6 +241,8 @@ a { color: #0969da; } \
 #define SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE ((1 << 16) - 1)
 #define SW_HTTP2_DEFAULT_MAX_HEADER_LIST_SIZE UINT_MAX
 #define SW_HTTP2_DEFAULT_MAX_HEADERS 1000
+// Frames the coroutine server's receive loop holds while another coroutine writes to the connection.
+#define SW_HTTP2_MAX_QUEUED_FRAMES_SIZE (64 * 1024)
 
 #define SW_HTTP_CLIENT_USERAGENT "swoole-http-client"
 #define SW_HTTP_CLIENT_BOUNDARY_PREKEY "----SwooleBoundary"

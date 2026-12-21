@@ -1329,6 +1329,37 @@ EOF
     fi
     AC_MSG_RESULT([$swoole_source_dir])
 
+    dnl Keep the extension's ISA baseline unchanged. Only individual target
+    dnl functions may use optional instructions after a runtime CPU check.
+    AC_LANG_PUSH([C])
+    AC_CACHE_CHECK([for x86 SIMD target functions in C], [swoole_cv_x86_simd_c], [
+        AC_LINK_IFELSE([AC_LANG_SOURCE([[
+            #include "$swoole_source_dir/cmake/check_x86_simd.c"
+        ]])], [swoole_cv_x86_simd_c=yes], [swoole_cv_x86_simd_c=no])
+    ])
+    AC_LANG_POP([C])
+    AC_LANG_PUSH([C++])
+    AC_CACHE_CHECK([for x86 SIMD target functions in C++], [swoole_cv_x86_simd_cxx], [
+        AC_LINK_IFELSE([AC_LANG_SOURCE([[
+            #include "$swoole_source_dir/cmake/check_x86_simd.c"
+        ]])], [swoole_cv_x86_simd_cxx=yes], [swoole_cv_x86_simd_cxx=no])
+    ])
+    AC_LANG_POP([C++])
+    if test "$swoole_cv_x86_simd_c" = yes && test "$swoole_cv_x86_simd_cxx" = yes; then
+        AC_DEFINE([SW_HAVE_X86_TARGET_INTRINSICS], [1], [Compiler supports runtime-dispatched x86 SIMD target functions])
+    fi
+
+    AC_LANG_PUSH([C++])
+    AC_CACHE_CHECK([for runtime-dispatched CRC32C intrinsics], [swoole_cv_crc32c_intrinsics], [
+        AC_LINK_IFELSE([AC_LANG_SOURCE([[
+            #include "$swoole_source_dir/cmake/check_crc32c_intrinsics.cc"
+        ]])], [swoole_cv_crc32c_intrinsics=yes], [swoole_cv_crc32c_intrinsics=no])
+    ])
+    AC_LANG_POP([C++])
+    if test "$swoole_cv_crc32c_intrinsics" = yes; then
+        AC_DEFINE([SW_HAVE_CRC32C_INTRINSICS], [1], [Compiler supports runtime-dispatched CRC32C intrinsics])
+    fi
+
     ext_src_files=$(cd $swoole_source_dir && find ext-src/ -name *.cc)
     lib_src_files=$(cd $swoole_source_dir && find src/ -name *.cc)
     if test -z "$ext_src_files" && test -z "$lib_src_files"; then
@@ -1349,6 +1380,7 @@ EOF
         thirdparty/llhttp/api.c \
         thirdparty/llhttp/http.c \
         thirdparty/llhttp/llhttp.c \
+        thirdparty/llhttp/simd.c \
         thirdparty/multipart_parser.c"
 
     if test "$PHP_NGHTTP2_DIR" = "no"; then
@@ -1377,7 +1409,10 @@ EOF
     fi
 
     SW_PHP_VERSION_ID=`echo "${SW_PHP_VERSION}" | $AWK 'BEGIN { FS = "."; } { printf "%d", ([$]1 * 10 + [$]2); }'`
-    SW_PHP_THIRDPARTY_DIR="thirdparty/php${SW_PHP_VERSION_ID}"
+    AS_CASE([$SW_PHP_VERSION_ID],
+        [83|84], [SW_PHP_THIRDPARTY_DIR="thirdparty/php${SW_PHP_VERSION_ID}"],
+        [85|86], [SW_PHP_THIRDPARTY_DIR="thirdparty/php85"],
+        [AC_MSG_ERROR([Swoole 6.4 requires PHP 8.3 through 8.6, found $SW_PHP_VERSION])])
 
     AC_MSG_NOTICE([php version: $SW_PHP_VERSION, version_id: $SW_PHP_VERSION_ID, thirdparty_dir: $SW_PHP_THIRDPARTY_DIR])
 
@@ -1600,6 +1635,7 @@ EOF
     PHP_ADD_BUILD_DIR($ext_builddir/src/network)
     PHP_ADD_BUILD_DIR($ext_builddir/src/server)
     PHP_ADD_BUILD_DIR($ext_builddir/src/protocol)
+    PHP_ADD_BUILD_DIR($ext_builddir/src/simd)
     PHP_ADD_BUILD_DIR($ext_builddir/src/coroutine)
     PHP_ADD_BUILD_DIR($ext_builddir/src/wrapper)
     PHP_ADD_BUILD_DIR($ext_builddir/thirdparty/boost)

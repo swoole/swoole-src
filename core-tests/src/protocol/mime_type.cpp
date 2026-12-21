@@ -95,21 +95,23 @@ TEST_F(MimeTypeTest, unknown_or_empty_suffix_uses_default_without_registering_it
 TEST_F(MimeTypeTest, list_reflects_add_replace_and_remove) {
     const auto &types = mime_type::list();
     const auto size = types.size();
-    ASSERT_TRUE(mime_type::add("swoole_registry_test", "application/first"));
+    ASSERT_TRUE(mime_type::add("SWOOLE_REGISTRY_TEST", "application/first"));
+    EXPECT_FALSE(mime_type::add("swoole_registry_test", "application/ignored"));
     EXPECT_EQ(types.size(), size + 1);
     EXPECT_EQ(types.at("swoole_registry_test"), "application/first");
-    mime_type::set("swoole_registry_test", "application/second");
+    mime_type::set("Swoole_Registry_Test", "application/second");
     EXPECT_EQ(types.size(), size + 1);
     EXPECT_EQ(types.at("swoole_registry_test"), "application/second");
     EXPECT_EQ(mime_type::get("file.SWOOLE_REGISTRY_TEST"), "application/second");
-    ASSERT_TRUE(mime_type::del("swoole_registry_test"));
+    ASSERT_TRUE(mime_type::del("Swoole_registry_test"));
     EXPECT_EQ(types.size(), size);
     EXPECT_EQ(types.count("swoole_registry_test"), 0u);
 }
 
 TEST_F(MimeTypeTest, replacing_builtin_mapping_does_not_add_an_entry) {
     const auto size = mime_type::list().size();
-    mime_type::set("json", "application/custom-json");
+    EXPECT_FALSE(mime_type::add("JSON", "application/ignored"));
+    mime_type::set("JsOn", "application/custom-json");
     EXPECT_EQ(mime_type::get("file.json"), "application/custom-json");
     EXPECT_EQ(mime_type::list().size(), size);
     EXPECT_FALSE(mime_type::add("json", "application/ignored"));

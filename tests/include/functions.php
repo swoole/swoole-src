@@ -28,6 +28,23 @@ use Swoole\Timer;
 
 require_once __DIR__ . '/config.php';
 
+function get_php_cgi_executable(): ?string
+{
+    $suffix = PHP_OS_FAMILY === 'Windows' ? '.exe' : '';
+    foreach ([
+        getenv('TEST_PHP_CGI_EXECUTABLE') ?: null,
+        PHP_BINDIR . '/php-cgi' . $suffix,
+        dirname(PHP_BINARY) . '/php-cgi' . $suffix,
+        (getenv('TEST_PHP_SRCDIR') ?: '') . '/sapi/cgi/php-cgi' . $suffix,
+    ] as $candidate) {
+        if ($candidate && $candidate !== 'auto' && is_file($candidate)
+            && (PHP_OS_FAMILY === 'Windows' || is_executable($candidate))) {
+            return realpath($candidate) ?: $candidate;
+        }
+    }
+    return null;
+}
+
 function switch_process(): void
 {
     usleep((USE_VALGRIND ? 100 : 25) * 1000);

@@ -18,6 +18,7 @@
 */
 
 #include "swoole_uring_socket.h"
+#include "socket_transfer.h"
 #include "swoole_coroutine_socket.h"
 #include "swoole_coroutine_system.h"
 #include "swoole_util.h"
@@ -28,14 +29,14 @@ typedef swoole::network::Socket NetSocket;
 #ifdef SW_USE_IOURING
 namespace swoole {
 namespace coroutine {
+
 bool UringSocket::connect(const sockaddr *addr, socklen_t addrlen) {
     if (sw_unlikely(!is_available(SW_EVENT_RDWR))) {
         return false;
     }
 
-    write_co = read_co = Coroutine::get_current_safe();
+    IoBinding binding(this, SW_EVENT_RDWR);
     int retval = Iouring::connect(socket->get_fd(), addr, addrlen, socket->connect_timeout);
-    write_co = read_co = nullptr;
     if (retval < 0) {
         set_err(errno);
         return false;
@@ -55,9 +56,8 @@ UringSocket *UringSocket::accept(double timeout) {
         return nullptr;
     }
 
-    read_co = Coroutine::get_current_safe();
+    IoBinding binding(this, SW_EVENT_READ);
     network::Socket *conn = uring_accept(timeout == 0 ? socket->read_timeout : timeout);
-    read_co = nullptr;
 
     if (conn == nullptr) {
         set_err(errno);
@@ -76,6 +76,9 @@ UringSocket *UringSocket::accept(double timeout) {
 }
 
 bool UringSocket::cancel(EventType event) {
+    if (sw_unlikely(resolve_state_ != ResolveState::IDLE)) {
+        return Socket::cancel(event);
+    }
     Coroutine *co = get_bound_co(event);
     if (!co) {
         return false;
@@ -86,6 +89,24 @@ bool UringSocket::cancel(EventType event) {
     }
     set_err(ECANCELED);
     return co->cancel();
+}
+
+bool UringSocket::wait_for_pending_io() {
+    if (Coroutine::get_current() || !has_bound()) {
+        return Socket::wait_for_pending_io();
+    }
+    while (has_bound()) {
+        // The ring is destroyed with the event loop; no completion can arrive for the bound coroutine anymore.
+        if (!SwooleTG.iouring) {
+            set_err(SW_ERROR_CO_CANNOT_CANCEL);
+            return false;
+        }
+        if (SwooleTG.iouring->wait_for_completion() < 0) {
+            set_err(errno);
+            return false;
+        }
+    }
+    return true;
 }
 
 NetSocket *UringSocket::uring_accept(double timeout) {
@@ -125,7 +146,7 @@ ssize_t UringSocket::uring_writev(const struct iovec *iovec, int count) {
     return Iouring::writev(socket->get_fd(), iovec, count, socket->write_timeout);
 }
 
-ssize_t UringSocket::uring_sendfile(const File &file, off_t *offset, size_t size) {
+ssize_t UringSocket::uring_sendfile(const File &file, int64_t *offset, size_t size) {
     return Iouring::sendfile(socket->get_fd(), file.get_fd(), offset, size, socket->write_timeout);
 }
 
@@ -133,55 +154,44 @@ ssize_t UringSocket::read(void *_buf, size_t _n) {
     if (sw_unlikely(!is_available(SW_EVENT_READ))) {
         return -1;
     }
-    read_co = Coroutine::get_current_safe();
-    ssize_t retval = Iouring::read(socket->get_fd(), _buf, _n, socket->read_timeout);
-    read_co = nullptr;
-    check_return_value(retval);
-    return retval;
+    IoBinding binding(this, SW_EVENT_READ);
+    return check_completion_result(Iouring::read(socket->get_fd(), _buf, _n, socket->read_timeout));
 }
 
 ssize_t UringSocket::write(const void *_buf, size_t _n) {
     if (sw_unlikely(!is_available(SW_EVENT_WRITE))) {
         return -1;
     }
-    write_co = Coroutine::get_current_safe();
-    ssize_t retval = Iouring::write(socket->get_fd(), _buf, _n, socket->write_timeout);
-    write_co = nullptr;
-    check_return_value(retval);
-    return retval;
+    IoBinding binding(this, SW_EVENT_WRITE);
+    return check_completion_result(Iouring::write(socket->get_fd(), _buf, _n, socket->write_timeout));
 }
 
 ssize_t UringSocket::recvmsg(msghdr *msg, int flags) {
+    if (flags & MSG_DONTWAIT) {
+        return Socket::recvmsg(msg, flags);
+    }
     if (sw_unlikely(!is_available(SW_EVENT_READ))) {
         return -1;
     }
-    read_co = Coroutine::get_current_safe();
-    ssize_t retval = Iouring::recvmsg(socket->get_fd(), msg, flags, socket->read_timeout);
-    read_co = nullptr;
-    check_return_value(retval);
-    return retval;
+    IoBinding binding(this, SW_EVENT_READ);
+    return check_completion_result(Iouring::recvmsg(socket->get_fd(), msg, flags, socket->read_timeout));
 }
 
 ssize_t UringSocket::sendmsg(const msghdr *msg, int flags) {
     if (sw_unlikely(!is_available(SW_EVENT_WRITE))) {
         return -1;
     }
-    write_co = Coroutine::get_current_safe();
-    ssize_t retval = Iouring::sendmsg(socket->get_fd(), msg, flags, socket->write_timeout);
-    write_co = nullptr;
-    check_return_value(retval);
-    return retval;
+    IoBinding binding(this, SW_EVENT_WRITE);
+    return check_completion_result(Iouring::sendmsg(socket->get_fd(), msg, flags, socket->write_timeout));
 }
 
 ssize_t UringSocket::recvfrom(void *_buf, size_t _n, sockaddr *_addr, socklen_t *_socklen) {
     if (sw_unlikely(!is_available(SW_EVENT_READ))) {
         return -1;
     }
-    read_co = Coroutine::get_current_safe();
-    ssize_t retval = Iouring::recvfrom(socket->get_fd(), _buf, _n, _addr, _socklen, socket->read_timeout);
-    read_co = nullptr;
-    check_return_value(retval);
-    return retval;
+    IoBinding binding(this, SW_EVENT_READ);
+    return check_completion_result(
+        Iouring::recvfrom(socket->get_fd(), _buf, _n, _addr, _socklen, socket->read_timeout));
 }
 
 ssize_t UringSocket::sendto(const std::string &host, int port, const void *_buf, size_t _n) {
@@ -213,14 +223,12 @@ ssize_t UringSocket::sendto(const std::string &host, int port, const void *_buf,
         break;
     }
 
-    write_co = Coroutine::get_current_safe();
+    IoBinding binding(this, SW_EVENT_WRITE);
     retval = Iouring::sendto(socket->get_fd(), _buf, _n, 0, &addr.addr.ss, addr.len, socket->write_timeout);
-    write_co = nullptr;
 
     swoole_trace_log(SW_TRACE_SOCKET, "sendto %ld/%ld bytes, errno=%d", retval, _n, errno);
 
-    check_return_value(retval);
-    return retval;
+    return check_completion_result(retval);
 }
 
 ssize_t UringSocket::recv(void *_buf, size_t _n) {
@@ -228,17 +236,8 @@ ssize_t UringSocket::recv(void *_buf, size_t _n) {
         return -1;
     }
 
-    ssize_t retval;
-    read_co = Coroutine::get_current_safe();
-    if (is_ssl()) {
-        retval = ssl_recv(_buf, _n);
-    } else {
-        retval = uring_recv(_buf, _n);
-    }
-    read_co = nullptr;
-
-    check_return_value(retval);
-    return retval;
+    IoBinding binding(this, SW_EVENT_READ);
+    return check_completion_result(has_ssl() ? ssl_recv(_buf, _n) : uring_recv(_buf, _n));
 }
 
 ssize_t UringSocket::send(const void *_buf, size_t _n) {
@@ -246,49 +245,42 @@ ssize_t UringSocket::send(const void *_buf, size_t _n) {
         return -1;
     }
 
-    ssize_t retval;
-    write_co = Coroutine::get_current_safe();
-    if (is_ssl()) {
-        retval = ssl_send(_buf, _n);
-    } else {
-        retval = uring_send(_buf, _n);
-    }
-    write_co = nullptr;
-
-    check_return_value(retval);
-    return retval;
+    IoBinding binding(this, SW_EVENT_WRITE);
+    return check_completion_result(has_ssl() ? ssl_send(_buf, _n) : uring_send(_buf, _n));
 }
 
 ssize_t UringSocket::recv_all(void *_buf, size_t _n) {
-    ssize_t retval = 0;
-    size_t total_bytes = 0;
-
-    do {
-        retval = recv((char *) _buf + total_bytes, _n - total_bytes);
-        if (retval <= 0) {
-            break;
-        }
-        total_bytes += retval;
-    } while (total_bytes < _n);
-
-    check_return_value(retval);
-    return retval < 0 && total_bytes == 0 ? -1 : total_bytes;
+    const double timeout = has_ssl() ? 0 : socket->read_timeout;
+    return transfer_all(
+        *this,
+        static_cast<char *>(_buf),
+        _n,
+        timeout,
+        [this](char *buf, size_t length) { return recv(buf, length); },
+        [this](char *buf, size_t length, double remaining) -> ssize_t {
+            if (sw_unlikely(!is_available(SW_EVENT_READ))) {
+                return -1;
+            }
+            IoBinding binding(this, SW_EVENT_READ);
+            return check_completion_result(Iouring::recv(socket->get_fd(), buf, length, 0, remaining));
+        });
 }
 
 ssize_t UringSocket::send_all(const void *_buf, size_t _n) {
-    ssize_t retval = 0;
-    size_t total_bytes = 0;
-
-    do {
-        retval = send((char *) _buf + total_bytes, _n - total_bytes);
-        if (retval <= 0) {
-            break;
-        }
-        total_bytes += retval;
-    } while (total_bytes < _n);
-
-    check_return_value(retval);
-    return retval < 0 && total_bytes == 0 ? -1 : total_bytes;
+    const double timeout = has_ssl() ? 0 : socket->write_timeout;
+    return transfer_all(
+        *this,
+        static_cast<const char *>(_buf),
+        _n,
+        timeout,
+        [this](const char *buf, size_t length) { return send(buf, length); },
+        [this](const char *buf, size_t length, double remaining) -> ssize_t {
+            if (sw_unlikely(!is_available(SW_EVENT_WRITE))) {
+                return -1;
+            }
+            IoBinding binding(this, SW_EVENT_WRITE);
+            return check_completion_result(Iouring::send(socket->get_fd(), buf, length, 0, remaining));
+        });
 }
 
 bool UringSocket::poll(EventType _type, double timeout) {
@@ -301,7 +293,9 @@ bool UringSocket::poll(EventType _type, double timeout) {
     fds[0].fd = socket->get_fd();
     fds[0].revents = 0;
 
-    int rc = Iouring::poll(fds, 1, timeout > 0 ? timeout * 1000 : timeout);
+    const int timeout_ms = poll_timeout_ms(*socket, _type, timeout);
+    IoBinding binding(this, timeout_ms == 0 ? SW_EVENT_NULL : _type);
+    int rc = Iouring::poll(fds, 1, timeout_ms);
     if (rc != 1) {
         set_err(rc == 0 ? ETIMEDOUT : errno);
         return false;
@@ -309,40 +303,31 @@ bool UringSocket::poll(EventType _type, double timeout) {
     return true;
 }
 
-bool UringSocket::sendfile(const char *filename, off_t offset, size_t length) {
+bool UringSocket::sendfile(const char *filename, int64_t offset, size_t length) {
     if (sw_unlikely(!is_available(SW_EVENT_WRITE))) {
+        return false;
+    }
+    if (sw_unlikely(offset < 0)) {
+        set_err(EINVAL);
         return false;
     }
 
     File file(filename, O_RDONLY);
-    if (!file.ready()) {
-        set_err(errno, std_string::format("open(%s) failed, %s", filename, strerror(errno)));
+    if (!resolve_sendfile_length(*this, file, offset, length)) {
         return false;
     }
 
-    if (length == 0) {
-        FileStatus file_stat;
-        if (!file.stat(&file_stat)) {
-            set_err(errno, std_string::format("fstat(%s) failed, %s", filename, strerror(errno)));
-            return false;
-        }
-        length = file_stat.st_size;
-    } else {
-        // total length of the file
-        length = offset + length;
+    IoBinding binding(this, SW_EVENT_WRITE);
+    const bool ssl = has_ssl();
+    const ssize_t retval = ssl ? ssl_sendfile(file, &offset, length) : uring_sendfile(file, &offset, length);
+
+    const bool complete = retval >= 0 && static_cast<size_t>(retval) == length;
+    if (!ssl && !complete) {
+        set_err(errno != 0 ? errno : EIO);
+        return false;
     }
-
-    ssize_t retval;
-
-    write_co = Coroutine::get_current_safe();
-    if (is_ssl()) {
-        retval = ssl_sendfile(file, &offset, length);
-    } else {
-        retval = uring_sendfile(file, &offset, length);
-    }
-    write_co = nullptr;
-
-    return retval == (ssize_t) length;
+    check_completion_result(retval);
+    return complete;
 }
 
 ssize_t UringSocket::readv(network::IOVector *io_vector) {
@@ -351,19 +336,17 @@ ssize_t UringSocket::readv(network::IOVector *io_vector) {
         return -1;
     }
 
-    read_co = Coroutine::get_current_safe();
+    IoBinding binding(this, SW_EVENT_READ);
     do {
-        if (is_ssl()) {
+        if (has_ssl()) {
             retval = ssl_readv(io_vector);
         } else {
             retval = uring_readv(io_vector->get_iterator(), io_vector->get_remain_count());
+            io_vector->update_iterator(retval);
         }
-        io_vector->update_iterator(retval);
     } while (retval < 0 && errno == EINTR);
-    read_co = nullptr;
 
-    check_return_value(retval);
-    return retval;
+    return check_completion_result(retval);
 }
 
 ssize_t UringSocket::writev(network::IOVector *io_vector) {
@@ -372,18 +355,19 @@ ssize_t UringSocket::writev(network::IOVector *io_vector) {
         return -1;
     }
 
-    write_co = Coroutine::get_current_safe();
+    set_err(0);
+    IoBinding binding(this, SW_EVENT_WRITE);
     do {
-        if (is_ssl()) {
+        if (has_ssl()) {
+            // ssl_writev() advances the iterator and preserves errors after a partial write.
             retval = ssl_writev(io_vector);
         } else {
             retval = uring_writev(io_vector->get_iterator(), io_vector->get_remain_count());
+            io_vector->update_iterator(retval);
+            check_completion_result(retval);
         }
-        io_vector->update_iterator(retval);
     } while (retval < 0 && errno == EINTR);
-    write_co = nullptr;
 
-    check_return_value(retval);
     return retval;
 }
 
@@ -399,7 +383,7 @@ ssize_t UringSocket::readv_all(network::IOVector *io_vector) {
         total_bytes += retval;
     } while (retval > 0 && io_vector->get_remain_count() > 0);
 
-    check_return_value(retval);
+    check_completion_result(retval);
     return retval < 0 && total_bytes == 0 ? -1 : total_bytes;
 }
 
@@ -413,14 +397,20 @@ ssize_t UringSocket::writev_all(network::IOVector *io_vector) {
             break;
         }
         total_bytes += retval;
+        if (errCode != 0) {
+            break;
+        }
     } while (retval > 0 && io_vector->get_remain_count() > 0);
 
-    check_return_value(retval);
     return retval < 0 && total_bytes == 0 ? -1 : total_bytes;
 }
 
 bool UringSocket::ssl_bio_write() {
-    auto buf = get_write_buffer();
+    if (BIO_ctrl_pending(wbio) == 0) {
+        return true;
+    }
+    // The SSL caller can still reference the protocol's plaintext write buffer.
+    String ciphertext(SW_BUFFER_SIZE_BIG);
 
     while (true) {
         size_t pending = BIO_ctrl_pending(wbio);
@@ -428,7 +418,7 @@ bool UringSocket::ssl_bio_write() {
             break;
         }
 
-        int nread = BIO_read(wbio, buf->str, buf->size);
+        int nread = BIO_read(wbio, ciphertext.str, ciphertext.size);
         if (nread <= 0) {
             set_err(SW_ERROR_SSL_BAD_PROTOCOL);
             return false;
@@ -436,7 +426,7 @@ bool UringSocket::ssl_bio_write() {
 
         ssize_t written = 0;
         while (written < nread) {
-            ssize_t n = uring_send(buf->str + written, nread - written);
+            ssize_t n = uring_send(ciphertext.str + written, nread - written);
             if (n > 0) {
                 written += n;
             } else if (n == 0) {
@@ -456,10 +446,15 @@ bool UringSocket::ssl_bio_write() {
 }
 
 bool UringSocket::ssl_bio_read() {
-    auto buf = get_read_buffer();
-    ssize_t rv = uring_recv(buf->str, buf->size);
+    // Keep TLS records separate from the partial plaintext packet in the read buffer.
+    String ciphertext(SW_BUFFER_SIZE_BIG);
+    ssize_t rv;
+    do {
+        rv = uring_recv(ciphertext.str, ciphertext.size);
+    } while (rv < 0 && errno == EINTR);
+
     if (rv > 0) {
-        int written = BIO_write(rbio, buf->str, rv);
+        int written = BIO_write(rbio, ciphertext.str, static_cast<int>(rv));
         if (written != rv) {
             set_err(SW_ERROR_SSL_BAD_PROTOCOL);
             return false;
@@ -469,9 +464,6 @@ bool UringSocket::ssl_bio_read() {
         set_err(SW_ERROR_SSL_RESET);
         return false;
     } else {
-        if (errno == EINTR) {
-            return ssl_bio_read();
-        }
         set_err(errno);
         return false;
     }
@@ -480,7 +472,7 @@ bool UringSocket::ssl_bio_read() {
 bool UringSocket::ssl_bio_prepare() {
     if (BIO_ctrl_pending(wbio) > 0) {
         if (!ssl_bio_write()) {
-            check_return_value(-1);
+            check_completion_result(-1);
             return false;
         }
     }
@@ -488,29 +480,30 @@ bool UringSocket::ssl_bio_prepare() {
 }
 
 bool UringSocket::ssl_bio_perform(int rc, const char *fn) {
+    // Capture the error before draining the BIO, which can yield to another TLS operation.
+    const int error = SSL_get_error(socket->ssl, rc);
+    const int system_error = error == SSL_ERROR_SYSCALL ? sw_errno() : 0;
+    const auto err_code = error == SSL_ERROR_SSL ? ERR_get_error() : 0;
     if (!ssl_bio_prepare()) {
         return false;
     }
 
-    int error = SSL_get_error(socket->ssl, rc);
     if (error == SSL_ERROR_WANT_WRITE) {
-        if (!ssl_bio_write()) {
-            goto _error;
-        }
         return true;
     } else if (error == SSL_ERROR_WANT_READ) {
-        if (!ssl_bio_read()) {
-            goto _error;
+        if (ssl_bio_read()) {
+            return true;
         }
-        return true;
+        check_completion_result(-1);
+        return false;
     } else if (error == SSL_ERROR_ZERO_RETURN) {
         swoole_debug("%s(fd=%d) return zero value", fn, socket->get_fd());
         set_err(SW_ERROR_SSL_RESET);
-        goto _error;
+        return false;
     } else if (error == SSL_ERROR_SYSCALL) {
-        goto _error;
+        set_err(system_error ? system_error : SW_ERROR_SSL_RESET);
+        return false;
     } else {
-        ulong_t err_code = ERR_get_error();
         if (err_code) {
             char error_buf[512];
             ERR_error_string_n(err_code, error_buf, sizeof(error_buf));
@@ -528,30 +521,29 @@ bool UringSocket::ssl_bio_perform(int rc, const char *fn) {
         }
         return false;
     }
-    _error:
-    check_return_value(-1);
-    return false;
+}
+
+void UringSocket::ssl_close() const {
+    // The alert produced by SSL_shutdown() only lands in the memory BIO, push it out before the SSL object is freed.
+    // This is best effort: if the peer cannot take it right now, the close_notify is dropped.
+    if (wbio && socket->ssl_shutdown()) {
+        char ciphertext[SW_BUFFER_SIZE_STD];
+        int nread;
+        while ((nread = BIO_read(wbio, ciphertext, sizeof(ciphertext))) > 0) {
+            if (::send(sock_fd, ciphertext, nread, MSG_DONTWAIT | MSG_NOSIGNAL) != nread) {
+                break;
+            }
+        }
+    }
+    Socket::ssl_close();
 }
 
 bool UringSocket::ssl_handshake() {
-    if (ssl_handshaked) {
-        set_err(SW_ERROR_WRONG_OPERATION);
+    if (!ssl_prepare_handshake()) {
         return false;
     }
-    if (sw_unlikely(!is_available(SW_EVENT_RDWR))) {
-        return false;
-    }
-
-    /**
-     * If the ssl_context is empty, it indicates that this socket was not a connection
-     * returned by a server socket accept, and a new ssl_context needs to be created.
-     */
-    if (ssl_context->context == nullptr && !ssl_context_create()) {
-        return false;
-    }
-    if (!ssl_create(get_ssl_context())) {
-        return false;
-    }
+    // The handshake alternates reads and writes, so close() must wait for it instead of freeing SSL/BIO under it.
+    IoBinding binding(this, SW_EVENT_RDWR);
     rbio = BIO_new(BIO_s_mem());
     wbio = BIO_new(BIO_s_mem());
     SSL_set_bio(socket->ssl, rbio, wbio);
@@ -566,6 +558,7 @@ bool UringSocket::ssl_handshake() {
     }
 
     while (true) {
+        ERR_clear_error();
         auto rs = SSL_do_handshake(socket->ssl);
         if (rs == 1) {
             break;
@@ -577,12 +570,8 @@ bool UringSocket::ssl_handshake() {
         }
     }
 
-    if (!ssl_verify()) {
-        return false;
-    }
-    ssl_handshaked = true;
-
-    return true;
+    // OpenSSL can finish locally while the final handshake records are still queued in wbio.
+    return ssl_bio_prepare() && ssl_finish_handshake();
 }
 
 ssize_t UringSocket::ssl_readv(network::IOVector *io_vector) {
@@ -599,9 +588,16 @@ ssize_t UringSocket::ssl_readv(network::IOVector *io_vector) {
 
 ssize_t UringSocket::ssl_writev(network::IOVector *io_vector) {
     ssize_t retval, total_bytes = 0;
+    char gathered[SW_SSL_BUFFER_SIZE];
 
     do {
-        retval = ssl_send(io_vector->get_iterator()->iov_base, io_vector->get_iterator()->iov_len);
+        const size_t gathered_bytes = io_vector->gather(gathered, sizeof(gathered));
+        if (gathered_bytes > 0) {
+            retval = ssl_send(gathered, gathered_bytes);
+        } else {
+            retval = ssl_send(io_vector->get_iterator()->iov_base, io_vector->get_iterator()->iov_len);
+        }
+        check_completion_result(retval);
         total_bytes += retval > 0 ? retval : 0;
         io_vector->update_iterator(retval);
     } while (retval > 0 && io_vector->get_remain_count() > 0);
@@ -611,12 +607,10 @@ ssize_t UringSocket::ssl_writev(network::IOVector *io_vector) {
 
 ssize_t UringSocket::ssl_recv(void *_buf, size_t _n) {
     while (true) {
+        ERR_clear_error();
         int n = SSL_read(socket->ssl, _buf, _n);
-        if (!ssl_bio_prepare()) {
-            return -1;
-        }
         if (n > 0) {
-            return n;
+            return ssl_bio_prepare() ? n : -1;
         }
         if (!ssl_bio_perform(n, "ssl_recv")) {
             return -1;
@@ -626,12 +620,10 @@ ssize_t UringSocket::ssl_recv(void *_buf, size_t _n) {
 
 ssize_t UringSocket::ssl_send(const void *_buf, size_t _n) {
     while (true) {
+        ERR_clear_error();
         int n = SSL_write(socket->ssl, _buf, _n);
-        if (!ssl_bio_prepare()) {
-            return -1;
-        }
         if (n > 0) {
-            return n;
+            return ssl_bio_prepare() ? n : -1;
         }
         if (!ssl_bio_perform(n, "ssl_send")) {
             return -1;
@@ -639,45 +631,14 @@ ssize_t UringSocket::ssl_send(const void *_buf, size_t _n) {
     }
 }
 
-ssize_t UringSocket::ssl_sendfile(const File &file, off_t *offset, size_t size) {
-    char buf[SW_BUFFER_SIZE_BIG];
-    size_t total = 0;
-
-    while (total < size) {
-        ssize_t readn = SW_MIN(size - total, sizeof(buf));
-        ssize_t n = file.pread(buf, readn, *offset);
-        if (n <= 0) {
-            swoole_sys_warning("pread() failed");
-            break;
-        }
-
-        ssize_t ret = ssl_send(buf, n);
-        if (ret > 0) {
-            *offset += ret;
-            total += ret;
-            swoole_trace_log(SW_TRACE_REACTOR, "fd=%d, readn=%ld, n=%ld, ret=%ld", socket->get_fd(), readn, n, ret);
-        } else if (ret == 0) {
-            return total;
-        } else {
-            switch (socket->catch_write_error(errno)) {
-            case SW_ERROR:
-                swoole_sys_warning("write() failed");
-                return total;
-            case SW_CLOSE:
-                return total;
-            case SW_WAIT:
-            default:
-                break;
-            }
-        }
-    }
-
-    return total;
+ssize_t UringSocket::ssl_sendfile(const File &file, int64_t *offset, size_t size) {
+    return sendfile_over_tls(
+        *socket, file, *offset, size, [this](const void *buf, size_t n) { return ssl_send(buf, n); });
 }
 
 ssize_t UringSocket::send_once(const void *buf, size_t count) {
     NetSocket *socket = get_socket();
-    if (!is_ssl()) {
+    if (!has_ssl()) {
         return socket->send(buf, count, 0);
     }
 
@@ -706,7 +667,7 @@ ssize_t UringSocket::send_once(const void *buf, size_t count) {
 
 ssize_t UringSocket::recv_once(void *buf, size_t count) {
     NetSocket *socket = get_socket();
-    if (!is_ssl()) {
+    if (!has_ssl()) {
         return socket->recv(buf, count, 0);
     }
 

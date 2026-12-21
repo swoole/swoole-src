@@ -43,7 +43,7 @@ class StaticHandler {
     std::set<std::string> dir_files;
     std::string index_file;
     typedef struct {
-        off_t offset;
+        int64_t offset;
         size_t length;
         char part_header[SW_HTTP_SERVER_PART_HEADER];
     } task_t;

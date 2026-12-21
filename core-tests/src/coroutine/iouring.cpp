@@ -15,15 +15,23 @@
  */
 
 #include "test_coroutine.h"
+#include "swoole_file.h"
 #include "swoole_iouring.h"
+#include "swoole_util.h"
 
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <limits>
 
 #ifdef SW_USE_IOURING
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+
+using swoole::Coroutine;
 using swoole::Iouring;
 using swoole::Reactor;
-using swoole::Coroutine;
 using swoole::coroutine::System;
 using swoole::test::coroutine;
 using swoole::test::create_socket_pair;
@@ -36,6 +44,89 @@ TEST(iouring, create) {
         ASSERT_GE(fd, 0);
         ASSERT_NE(Iouring::close(fd), -1);
     });
+}
+
+TEST(iouring, submit_completion_backpressure) {
+    const auto previous_entries = SwooleG.iouring_entries;
+    SwooleG.iouring_entries = 64;
+    ON_SCOPE_EXIT {
+        SwooleG.iouring_entries = previous_entries;
+    };
+
+    constexpr size_t request_count = 512;
+    std::vector<unsigned int> completions(request_count, 0);
+    bool all_created = false;
+    coroutine::run([&](void *) {
+        // Invalid closes complete immediately in the kernel. Enqueue several CQ capacities before
+        // entering the reactor so submission must coexist with a full/overflowing completion queue.
+        // No real descriptors are closed, and no sleeps or submit hooks are needed to create pressure.
+        for (size_t i = 0; i < request_count; ++i) {
+            ASSERT_GT(Coroutine::create([&, i](void *) {
+                          const int result = Iouring::close(-1);
+                          const int error = errno;
+                          ++completions[i];
+                          EXPECT_TRUE(all_created);
+                          EXPECT_EQ(result, -1);
+                          EXPECT_EQ(error, EBADF);
+                      }),
+                      0);
+        }
+        all_created = true;
+    });
+    for (const auto completed : completions) {
+        EXPECT_EQ(completed, 1);
+    }
+}
+
+TEST(iouring, submit_busy_returns_to_reactor) {
+    const int status = swoole::test::spawn_exec_and_wait([] {
+        // Bound the old implementation's infinite retry loop. The seccomp filter is inherited
+        // by neither the parent nor later tests, and requires no changes to production submit().
+        alarm(5);
+        constexpr size_t count_offset = offsetof(seccomp_data, args) + sizeof(uint64_t) +
+                                        (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? sizeof(uint32_t) : 0);
+        sock_filter instructions[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_io_uring_enter, 0, 3),
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, count_offset),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 1, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EBUSY),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        sock_fprog filter{static_cast<unsigned short>(sizeof(instructions) / sizeof(instructions[0])), instructions};
+        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) < 0) {
+            _exit(77);
+        }
+
+        bool dispatched = false;
+        unsigned int completions = 0;
+        coroutine::run([&](void *) {
+            swoole_event_defer(
+                [&](void *) {
+                    dispatched = true;
+                    // Adding a second request lets the next submit pass the filter. The first
+                    // SQE must still be queued, so both owners receive exactly one completion.
+                    Coroutine::create([&](void *) {
+                        EXPECT_EQ(Iouring::close(-1), -1);
+                        EXPECT_EQ(errno, EBADF);
+                        ++completions;
+                    });
+                },
+                nullptr);
+            EXPECT_EQ(Iouring::close(-1), -1);
+            EXPECT_EQ(errno, EBADF);
+            EXPECT_TRUE(dispatched);
+            ++completions;
+        });
+        EXPECT_EQ(completions, 2);
+        _exit(::testing::Test::HasFailure() ? 1 : 0);
+    });
+    ASSERT_NE(status, -1);
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 77) {
+        GTEST_SKIP() << "seccomp errno injection is unavailable";
+    }
+    ASSERT_TRUE(WIFEXITED(status)) << "child status=" << status;
+    EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 
 TEST(iouring, list_all_opcode) {
@@ -123,7 +214,7 @@ TEST(iouring, rename) {
 #ifdef HAVE_IOURING_STATX
 TEST(iouring, fstat_and_stat) {
     coroutine::run([](void *arg) {
-        struct stat statbuf {};
+        struct stat statbuf{};
         int fd = Iouring::open(TEST_TMP_FILE, O_CREAT | O_RDWR, 0666);
         ASSERT_TRUE(fd > 0);
 
@@ -268,6 +359,47 @@ TEST(iouring, sendfile) {
     });
 }
 
+TEST(iouring, sendfile_reports_partial_progress_on_timeout) {
+    auto file = swoole::make_tmpfile();
+    ASSERT_TRUE(file.ready());
+    ON_SCOPE_EXIT {
+        swoole::File::remove(file.get_path());
+    };
+    const std::string payload(96 * 1024, 'x');
+    ASSERT_EQ(file.write(payload), payload.size());
+
+    coroutine::run([&](void *) {
+        for (const bool implicit_offset : {false, true}) {
+            int pair[2];
+            ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair), 0);
+            ON_SCOPE_EXIT {
+                ::close(pair[0]);
+            };
+            CoSocket reader(pair[1], SW_SOCK_UNIX_STREAM);
+            reader.set_timeout(1, SW_TIMEOUT_READ);
+            const int send_buffer = 4096;
+            ASSERT_EQ(setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof(send_buffer)), 0);
+            ASSERT_EQ(::lseek(file.get_fd(), 0, SEEK_SET), 0);
+
+            off_t offset = 0;
+            const auto sent =
+                Iouring::sendfile(pair[0], file.get_fd(), implicit_offset ? nullptr : &offset, payload.size(), 0.1);
+            const int error = errno;
+            ASSERT_GT(sent, 0);
+            ASSERT_LT(sent, payload.size());
+            EXPECT_EQ(error, ETIMEDOUT);
+            EXPECT_EQ(::lseek(file.get_fd(), 0, SEEK_CUR), implicit_offset ? sent : 0);
+            EXPECT_EQ(offset, implicit_offset ? 0 : sent);
+
+            ASSERT_EQ(::shutdown(pair[0], SHUT_WR), 0);
+            std::string received(payload.size(), '\0');
+            ASSERT_EQ(reader.recv_all(&received[0], received.size()), sent);
+            EXPECT_EQ(received.substr(0, sent), payload.substr(0, sent));
+            EXPECT_TRUE(reader.close());
+        }
+    });
+}
+
 static int uring_create_server_socket(struct sockaddr_in *actual_server_addr, socklen_t *actual_server_addr_len) {
     // Create a TCP socket using coroutine API
     int server_sock = Iouring::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
@@ -380,6 +512,12 @@ TEST(iouring, wait_timeout) {
     });
 
     kill(pid, SIGKILL);
+    // Do not leave a zombie that a later waitpid(0) test could legitimately collect.
+    pid_t reaped;
+    do {
+        reaped = ::waitpid(pid, nullptr, 0);
+    } while (reaped < 0 && errno == EINTR);
+    EXPECT_EQ(reaped, pid);
 }
 
 TEST(iouring, waitpid) {
@@ -394,6 +532,149 @@ TEST(iouring, waitpid) {
         kill(pid, SIGKILL);
         System::sleep(0.3);
         ASSERT_EQ(Iouring::waitpid(pid, &status, 0, 0.1), pid);
+    });
+}
+
+namespace {
+// Reap every child even when an assertion aborts a test or a coroutine wait fails.
+class WaitpidChildren {
+    std::vector<pid_t> children;
+
+  public:
+    pid_t spawn(const std::function<void()> &fn) {
+        const auto pid = swoole::test::spawn_exec(fn);
+        children.push_back(pid);
+        return pid;
+    }
+
+    ~WaitpidChildren() {
+        for (auto pid : children) {
+            pid_t result;
+            do {
+                result = ::waitpid(pid, nullptr, WNOHANG);
+            } while (result < 0 && errno == EINTR);
+            if (result == 0) {
+                kill(pid, SIGKILL);
+                do {
+                    result = ::waitpid(pid, nullptr, 0);
+                } while (result < 0 && errno == EINTR);
+            }
+        }
+    }
+};
+
+void check_waitpid_process_group(bool explicit_group) {
+    WaitpidChildren children;
+    const auto unrelated = children.spawn([] {
+        if (setpgid(0, 0) < 0) {
+            _exit(99);
+        }
+        _exit(11);
+    });
+    siginfo_t info{};
+    // Leave an older zombie in another group, making an accidental P_ALL selection observable.
+    ASSERT_EQ(::waitid(P_PID, unrelated, &info, WEXITED | WNOWAIT), 0);
+    ASSERT_EQ(info.si_status, 11);
+    const auto target = children.spawn([explicit_group] {
+        if (explicit_group && setpgid(0, 0) < 0) {
+            _exit(99);
+        }
+        _exit(23);
+    });
+    if (explicit_group) {
+        ASSERT_EQ(::waitid(P_PID, target, &info, WEXITED | WNOWAIT), 0);
+        ASSERT_EQ(info.si_status, 23);
+    }
+
+    coroutine::run([&](void *) {
+        int status = 0;
+        ASSERT_EQ(Iouring::waitpid(explicit_group ? -target : 0, &status, 0, 2), target);
+        ASSERT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status), 23);
+        ASSERT_EQ(Iouring::waitpid(unrelated, &status, 0, 2), unrelated);
+        EXPECT_EQ(WEXITSTATUS(status), 11);
+    });
+}
+}  // namespace
+
+TEST(iouring, waitpid_accepts_null_status) {
+    WaitpidChildren children;
+    const auto pid = children.spawn([] { _exit(17); });
+    coroutine::run([&](void *) { EXPECT_EQ(Iouring::waitpid(pid, nullptr, 0, 2), pid); });
+}
+
+TEST(iouring, waitpid_current_process_group) {
+    check_waitpid_process_group(false);
+}
+
+TEST(iouring, waitpid_explicit_process_group) {
+    check_waitpid_process_group(true);
+}
+
+TEST(iouring, waitpid_status_options_still_report_exit) {
+    WaitpidChildren children;
+    for (int options : {WUNTRACED, WCONTINUED, WUNTRACED | WCONTINUED}) {
+        SCOPED_TRACE(options);
+        const auto pid = children.spawn([] { _exit(23); });
+        coroutine::run([&](void *) {
+            int status = 0;
+            ASSERT_EQ(Iouring::waitpid(pid, &status, options, 2), pid);
+            ASSERT_TRUE(WIFEXITED(status));
+            EXPECT_EQ(WEXITSTATUS(status), 23);
+        });
+    }
+}
+
+TEST(iouring, waitpid_stop_continue_and_exit) {
+    int pipe_fds[2];
+    ASSERT_EQ(pipe(pipe_fds), 0);
+    ON_SCOPE_EXIT {
+        close(pipe_fds[0]);
+        close(pipe_fds[1]);
+    };
+    WaitpidChildren children;
+    const auto pid = children.spawn([&] {
+        close(pipe_fds[1]);
+        raise(SIGSTOP);
+        // Do not exit until the parent has consumed the continued event.
+        char token;
+        ssize_t n;
+        do {
+            n = read(pipe_fds[0], &token, 1);
+        } while (n < 0 && errno == EINTR);
+        _exit(n == 1 ? 23 : 99);
+    });
+    coroutine::run([&](void *) {
+        int status = 0;
+        ASSERT_EQ(Iouring::waitpid(pid, &status, WUNTRACED, 2), pid);
+        ASSERT_TRUE(WIFSTOPPED(status));
+        EXPECT_EQ(WSTOPSIG(status), SIGSTOP);
+        ASSERT_EQ(kill(pid, SIGCONT), 0);
+        ASSERT_EQ(Iouring::waitpid(pid, &status, WCONTINUED, 2), pid);
+        EXPECT_TRUE(WIFCONTINUED(status));
+        ASSERT_EQ(write(pipe_fds[1], "x", 1), 1);
+        ASSERT_EQ(Iouring::waitpid(pid, &status, 0, 2), pid);
+        ASSERT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status), 23);
+    });
+}
+
+TEST(iouring, waitpid_rejects_waitid_only_options_and_unrepresentable_group) {
+    WaitpidChildren children;
+    const auto pid = children.spawn([] { _exit(23); });
+    coroutine::run([&](void *) {
+        for (int options : {WEXITED, WNOWAIT}) {
+            int status = 0x9501;
+            EXPECT_EQ(Iouring::waitpid(pid, &status, options, 2), -1);
+            EXPECT_EQ(errno, EINVAL);
+            EXPECT_EQ(status, 0x9501);
+        }
+        EXPECT_EQ(Iouring::waitpid(std::numeric_limits<pid_t>::min(), nullptr, 0, 2), -1);
+        EXPECT_EQ(errno, ESRCH);
+        int status = 0;
+        ASSERT_EQ(Iouring::waitpid(pid, &status, 0, 2), pid);
+        ASSERT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status), 23);
     });
 }
 

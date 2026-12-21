@@ -26,8 +26,11 @@
 #include <io.h>
 #endif
 
+#include <chrono>
 #include <mutex>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "swoole_coroutine_system.h"
 #include "swoole_socket_impl.h"
@@ -88,6 +91,36 @@ static sw_inline std::shared_ptr<SocketImpl> get_socket_ex(swSocketFd sockfd) {
     return get_socket(sockfd);
 }
 
+// An fd closed outside the hook (e.g. natively, out of a coroutine) leaves its entry behind. The entry no
+// longer owns the descriptor, so it must never close it: the number may belong to a new owner by then.
+static std::shared_ptr<SocketImpl> release_stale_entry(swSocketFd sockfd) {
+    auto entry = socket_map.find(sockfd);
+    if (entry == socket_map.end()) {
+        return nullptr;
+    }
+    auto stale = std::move(entry->second);
+    socket_map.erase(entry);
+    stale->move_fd();
+    return stale;
+}
+
+static void register_socket(swSocketFd sockfd, const std::shared_ptr<SocketImpl> &socket) {
+    std::shared_ptr<SocketImpl> stale;
+    do {
+        std::unique_lock<std::mutex> _lock(socket_map_lock);
+        stale = release_stale_entry(sockfd);
+        socket_map[sockfd] = socket;
+    } while (0);
+}
+
+// Detach the wrapper of an fd that is about to be closed or taken over by the caller.
+static bool detach_socket(swSocketFd sockfd) {
+    std::shared_ptr<SocketImpl> detached;
+    std::unique_lock<std::mutex> _lock(socket_map_lock);
+    detached = release_stale_entry(sockfd);
+    return detached != nullptr;
+}
+
 std::shared_ptr<SocketImpl> swoole_coroutine_get_socket_object(swSocketFd sockfd) {
     return get_socket(sockfd);
 }
@@ -99,17 +132,16 @@ std::shared_ptr<SocketImpl> swoole_coroutine_get_socket_object_ex(swSocketFd soc
 SW_EXTERN_C_BEGIN
 int swoole_coroutine_socket(int domain, int type, int protocol) {
     if (sw_unlikely(is_no_coro())) {
-        return (int)::socket(domain, type, protocol);
+        return (int) ::socket(domain, type, protocol);
     }
     auto socket = std::make_shared<SocketImpl>(domain, type, protocol);
     swSocketFd fd = socket->get_fd();
     if (sw_unlikely(fd == SW_BAD_SOCKET)) {
         return -1;
     } else {
-        std::unique_lock<std::mutex> _lock(socket_map_lock);
-        socket_map[fd] = socket;
+        register_socket(fd, socket);
     }
-    return (int)fd;
+    return (int) fd;
 }
 
 ssize_t swoole_coroutine_send(int sockfd, const void *buf, size_t len, int flags) {
@@ -194,8 +226,7 @@ int swoole_coroutine_accept(int sockfd, struct sockaddr *addr, socklen_t *addrle
         *addrlen = peer_len;
     }
 
-    std::unique_lock<std::mutex> _lock(socket_map_lock);
-    socket_map.emplace(conn->get_fd(), std::shared_ptr<SocketImpl>(conn));
+    register_socket(conn->get_fd(), std::shared_ptr<SocketImpl>(conn));
     return conn->get_fd();
 }
 
@@ -224,65 +255,86 @@ int swoole_coroutine_poll(struct pollfd *fds, nfds_t nfds, int timeout) {
         return poll(fds, nfds, timeout);
     }
 
+    // Preserve native immediate readiness, invalid-fd handling and per-entry revents.
+    int retval = ::poll(fds, nfds, 0);
+    if (retval != 0) {
+        return retval;
+    }
+
 #ifdef SW_USE_IOURING
-    if (nfds == 1) {
-        return Iouring::poll(fds, nfds, timeout);
+    if (nfds == 1 && static_cast<int64_t>(fds[0].fd) >= 0) {
+        retval = Iouring::poll(fds, nfds, timeout);
+        return retval < 0 && errno == ETIMEDOUT ? 0 : retval;
     }
 #endif
 
     std::unordered_map<swSocketFd, PollSocket> _fds;
     for (nfds_t i = 0; i < nfds; i++) {
-        _fds.emplace(static_cast<swSocketFd>(fds[i].fd), PollSocket(translate_events_from_poll(fds[i].events), &fds[i]));
-    }
-
-    if (!System::socket_poll(_fds, (double) timeout / 1000)) {
-        return -1;
-    }
-
-    int retval = 0;
-    for (auto &i : _fds) {
-        int revents = i.second.revents;
-        auto *_fd = static_cast<struct pollfd *>(i.second.ptr);
-        _fd->revents = translate_events_to_poll(revents);
-        if (revents > 0) {
-            retval++;
+        // Negative descriptors are ignored by poll(), including their requested events.
+        if (static_cast<int64_t>(fds[i].fd) < 0) {
+            continue;
         }
+        const int events = translate_events_from_poll(fds[i].events) | SW_EVENT_ERROR;
+        auto entry = _fds.emplace(static_cast<swSocketFd>(fds[i].fd), PollSocket(events, nullptr));
+        entry.first->second.events |= events;
     }
 
-    return retval;
+    if (_fds.empty()) {
+        auto *co = Coroutine::get_current_safe();
+        co->yield_ex((double) timeout / 1000);
+        if (co->is_canceled()) {
+            errno = ECANCELED;
+            return -1;
+        }
+        return 0;
+    }
+
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    double remaining = (double) timeout / 1000;
+    do {
+        if (!System::socket_poll(_fds, remaining)) {
+            return errno == ETIMEDOUT ? 0 : -1;
+        }
+
+        // The reactor merges descriptors; the native probe restores each original mask,
+        // duplicate entry and unconditional error/hangup bit without lossy event translation.
+        retval = ::poll(fds, nfds, 0);
+        if (retval != 0) {
+            return retval;
+        }
+        // Another coroutine may have consumed readiness before our deferred wakeup.
+        // Keep one deadline rather than restarting the timeout after such a wakeup.
+        if (timeout > 0) {
+            remaining = (double) timeout / 1000 - std::chrono::duration<double>(Clock::now() - started).count();
+            if (remaining <= 0) {
+                return 0;
+            }
+        }
+    } while (true);
 }
 
 int swoole_coroutine_socket_create(int fd) {
     if (sw_unlikely(is_no_coro())) {
         return -1;
     }
-    auto socket = std::make_shared<SocketImpl>((swSocketFd)fd, SW_SOCK_RAW);
+    auto socket = std::make_shared<SocketImpl>((swSocketFd) fd, SW_SOCK_RAW);
     swSocketFd _fd = socket->get_fd();
     if (sw_unlikely(_fd == SW_BAD_SOCKET)) {
         return -1;
     }
     socket->get_socket()->set_nonblock();
-    std::unique_lock<std::mutex> _lock(socket_map_lock);
-    socket_map[(swSocketFd)fd] = socket;
+    register_socket((swSocketFd) fd, socket);
     return 0;
 }
 
 int swoole_coroutine_socket_unwrap(int fd) {
-    if (sw_unlikely(is_no_coro())) {
-        return -1;
-    }
-    auto socket = get_socket((swSocketFd)fd);
-    if (socket == nullptr) {
-        return -1;
-    }
-    std::unique_lock<std::mutex> _lock(socket_map_lock);
-    socket->move_fd();
-    socket_map.erase((swSocketFd)fd);
-    return 0;
+    return detach_socket((swSocketFd) fd) ? 0 : -1;
 }
 
 uint8_t swoole_coroutine_socket_exists(int fd) {
-    return socket_map.find((swSocketFd)fd) != socket_map.end();
+    std::unique_lock<std::mutex> _lock(socket_map_lock);
+    return socket_map.find((swSocketFd) fd) != socket_map.end();
 }
 
 FILE *swoole_coroutine_fopen(const char *pathname, const char *mode) {
@@ -457,13 +509,9 @@ int swoole_coroutine_socket_wait_event(int sockfd, int event, double timeout) {
         pollfd poll_ev{};
         poll_ev.fd = sockfd;
         poll_ev.events = translate_events_to_poll(event);
-        return poll(&poll_ev, 1, (int) (timeout * 1000)) == 1 ? SW_OK : SW_ERR;
+        return poll(&poll_ev, 1, static_cast<int>(timeout * 1000)) == 1 ? SW_OK : SW_ERR;
     }
-    double ori_timeout = socket->get_timeout(event == SW_EVENT_READ ? SW_TIMEOUT_READ : SW_TIMEOUT_WRITE);
-    socket->set_timeout(timeout);
-    bool retval = socket->poll(static_cast<EventType>(event));
-    socket->set_timeout(ori_timeout);
-    return retval ? SW_OK : SW_ERR;
+    return socket->poll(static_cast<EventType>(event), timeout) ? SW_OK : SW_ERR;
 }
 
 int swoole_coroutine_getaddrinfo(const char *name, const char *service, const addrinfo *req, addrinfo **pai) {
@@ -472,12 +520,81 @@ int swoole_coroutine_getaddrinfo(const char *name, const char *service, const ad
     return retval;
 }
 
+namespace {
+// Copy of the lookup result, the libc buffer may be reused by other lookups.
+struct HostEntCopy {
+    hostent ent;
+    std::string strings;
+    std::vector<char *> aliases;
+    std::vector<char *> addrs;
+};
+
+void copy_hostent(const hostent *src, HostEntCopy &dst) {
+    size_t total = strlen(src->h_name) + 1;
+    size_t n_alias = 0, n_addr = 0;
+    for (; src->h_aliases && src->h_aliases[n_alias]; n_alias++) {
+        total += strlen(src->h_aliases[n_alias]) + 1;
+    }
+    for (; src->h_addr_list && src->h_addr_list[n_addr]; n_addr++) {
+        total += src->h_length;
+    }
+    dst.strings.assign(total, '\0');
+    dst.aliases.assign(n_alias + 1, nullptr);
+    dst.addrs.assign(n_addr + 1, nullptr);
+
+    // reserved up front, so the pointers below stay valid
+    char *p = &dst.strings[0];
+    size_t len = strlen(src->h_name) + 1;
+    memcpy(p, src->h_name, len);
+    dst.ent.h_name = p;
+    p += len;
+    for (size_t i = 0; i < n_alias; i++) {
+        len = strlen(src->h_aliases[i]) + 1;
+        memcpy(p, src->h_aliases[i], len);
+        dst.aliases[i] = p;
+        p += len;
+    }
+    for (size_t i = 0; i < n_addr; i++) {
+        memcpy(p, src->h_addr_list[i], src->h_length);
+        dst.addrs[i] = p;
+        p += src->h_length;
+    }
+    dst.ent.h_aliases = dst.aliases.data();
+    dst.ent.h_addrtype = src->h_addrtype;
+    dst.ent.h_length = src->h_length;
+    dst.ent.h_addr_list = dst.addrs.data();
+}
+}  // namespace
+
 hostent *swoole_coroutine_gethostbyname(const char *name) {
-    hostent *retval = nullptr;
+    auto *copy_ptr = new HostEntCopy();
+    HostEntCopy &copy = *copy_ptr;
+    bool found = false;
     int _tmp_h_errno = 0;
     async([&]() {
-        retval = gethostbyname(name);
+#ifdef __linux__
+        // glibc/musl gethostbyname() returns one buffer shared by all threads and is unlocked before we copy it,
+        // so use the reentrant version (GNU signature, available in both).
+        hostent storage, *ent = nullptr;
+        std::vector<char> buf(1024);
+        int rc;
+        while ((rc = gethostbyname_r(name, &storage, buf.data(), buf.size(), &ent, &_tmp_h_errno)) == ERANGE) {
+            buf.resize(buf.size() * 2);
+        }
+        if (rc == 0 && ent) {
+            copy_hostent(ent, copy);
+            found = true;
+        }
+#else
+        // On macOS, BSD and Windows, gethostbyname() is thread-safe: the result lives in thread-local storage
+        // (per-thread buffer in the libc / Winsock), so copying it in this same AIO thread cannot race with others.
+        hostent *ent = gethostbyname(name);
+        if (ent) {
+            copy_hostent(ent, copy);
+            found = true;
+        }
         _tmp_h_errno = h_errno;
+#endif
     });
 #ifdef _WIN32
     // On Windows, h_errno is a macro that expands to a function call, not an lvalue
@@ -485,7 +602,11 @@ hostent *swoole_coroutine_gethostbyname(const char *name) {
 #else
     h_errno = _tmp_h_errno;
 #endif
-    return retval;
+    // The result stays valid until the calling coroutine exits.
+    // The same function releases the result, whether the task runs or is dropped.
+    const swoole::Cleanup release = [](void *data) { delete static_cast<HostEntCopy *>(data); };
+    swoole_coroutine_defer(release, copy_ptr, release);
+    return found ? &copy.ent : nullptr;
 }
 
 int swoole_coroutine_open(const char *pathname, int flags, mode_t mode) {
@@ -508,17 +629,22 @@ int swoole_coroutine_open(const char *pathname, int flags, mode_t mode) {
 
 int swoole_coroutine_close(int sockfd) {
     if (sw_unlikely(is_no_coro())) {
+        // Without a coroutine the wrapper cannot drain I/O, but it must not outlive the descriptor.
+        detach_socket((swSocketFd) sockfd);
         return close(sockfd);
     }
 
-    auto socket = get_socket((swSocketFd)sockfd);
+    auto socket = get_socket((swSocketFd) sockfd);
     if (socket != nullptr) {
-        if (socket->close()) {
+        // Keep the entry available while close() wakes coroutines with pending I/O.
+        bool closed = socket->close([](CoSocket *closing) {
             std::unique_lock<std::mutex> _lock(socket_map_lock);
-            socket_map.erase((swSocketFd)sockfd);
-            return 0;
-        }
-        return -1;
+            auto entry = socket_map.find(closing->get_fd());
+            if (entry != socket_map.end() && entry->second.get() == closing) {
+                socket_map.erase(entry);
+            }
+        });
+        return closed ? 0 : -1;
     }
 
 #ifdef SW_USE_IOCP_FILE
@@ -620,7 +746,7 @@ int swoole_coroutine_lstat(const char *path, struct stat *statbuf) {
     async([&]() { ret = lstat(path, statbuf); });
     return ret;
 #else
-    return Iouring::stat(path, statbuf);
+    return Iouring::lstat(path, statbuf);
 #endif
 }
 
@@ -724,7 +850,7 @@ int swoole_coroutine_fdatasync(int fd) {
 #endif
 }
 
-int swoole_coroutine_ftruncate(int fd, off_t length) {
+int swoole_coroutine_ftruncate(int fd, int64_t length) {
     if (sw_unlikely(is_no_coro())) {
         return sw_ftruncate(fd, length);
     }
@@ -738,13 +864,13 @@ int swoole_coroutine_ftruncate(int fd, off_t length) {
 #endif
 }
 
-off_t swoole_coroutine_lseek(int fd, off_t offset, int whence) {
+int64_t swoole_coroutine_lseek(int fd, int64_t offset, int whence) {
     if (sw_unlikely(is_no_coro())) {
-        return lseek(fd, offset, whence);
+        return sw_lseek(fd, offset, whence);
     }
 
-    off_t ret = -1;
-    async([&]() { ret = lseek(fd, offset, whence); });
+    int64_t ret = -1;
+    async([&]() { ret = sw_lseek(fd, offset, whence); });
     return ret;
 }
 

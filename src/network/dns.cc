@@ -91,19 +91,40 @@ SW_API bool swoole_load_resolv_conf() {
 }
 
 SW_API void swoole_set_dns_server(const std::string &server) {
-    char *_port;
-    int dns_server_port = SW_DNS_SERVER_PORT;
-    char dns_server_host[32];
-    swoole_strlcpy(dns_server_host, server.c_str(), sizeof(dns_server_host));
-    if ((_port = strchr(const_cast<char *>(server.c_str()), ':'))) {
-        dns_server_port = sw_atoi(_port + 1);
-        if (!Address::verify_port(dns_server_port, true)) {
-            dns_server_port = SW_DNS_SERVER_PORT;
+    std::string host = server;
+    const char *port_string = nullptr;
+    if (!server.empty() && server.front() == '[') {
+        const auto end = server.find(']');
+        if (end == std::string::npos || (end + 1 < server.size() && server[end + 1] != ':')) {
+            swoole_warning("invalid bracketed DNS server address");
+            return;
         }
-        dns_server_host[_port - server.c_str()] = '\0';
+        host = server.substr(1, end - 1);
+        if (!Address::verify_ip(AF_INET6, host)) {
+            swoole_warning("invalid bracketed DNS server address");
+            return;
+        }
+        if (end + 1 < server.size()) {
+            port_string = server.c_str() + end + 2;
+        }
+    } else {
+        const auto separator = server.find(':');
+        // An unbracketed address with multiple colons is a bare IPv6 address.
+        if (separator != std::string::npos && separator == server.rfind(':')) {
+            host.resize(separator);
+            port_string = server.c_str() + separator + 1;
+        }
     }
-    SwooleG.dns_server.host = dns_server_host;
-    SwooleG.dns_server.port = dns_server_port;
+
+    int port = SW_DNS_SERVER_PORT;
+    if (port_string) {
+        char *end;
+        const long parsed_port = strtol(port_string, &end, 10);
+        if (*end == '\0' && parsed_port > 0 && parsed_port <= UINT16_MAX) {
+            port = static_cast<int>(parsed_port);
+        }
+    }
+    SwooleG.dns_server = {std::move(host), port};
 }
 
 SW_API swoole::DnsServer swoole_get_dns_server() {
@@ -127,10 +148,16 @@ SW_API void swoole_name_resolver_add(const NameResolver &resolver, bool append) 
 
 SW_API void swoole_name_resolver_each(
     const std::function<swTraverseOperation(const std::list<NameResolver>::iterator &iter)> &fn) {
+    // Detach removed resolvers and release them after the traversal: releasing a PHP resolver's
+    // owner runs its destructor, which may add or remove resolvers and invalidate these iterators.
+    std::list<NameResolver> removed;
     for (auto iter = SwooleTG.name_resolvers.begin(); iter != SwooleTG.name_resolvers.end();) {
         const swTraverseOperation op = fn(iter);
         if (op == SW_TRAVERSE_REMOVE) {
-            iter = SwooleTG.name_resolvers.erase(iter);
+            auto next = iter;
+            ++next;
+            removed.splice(removed.end(), SwooleTG.name_resolvers, iter);
+            iter = next;
         } else if (op == SW_TRAVERSE_STOP) {
             break;
         } else {
@@ -229,7 +256,7 @@ struct Q_FLAGS {
     uint16_t qclass;
 };
 
-static int domain_encode(const char *src, int n, char *dest, size_t dest_len);
+static int domain_encode(const char *src, char *dest, size_t dest_len);
 static bool dns_skip_name(const char *packet, size_t packet_len, size_t offset, size_t *consumed);
 static bool dns_read_uint16(const char *packet, size_t packet_len, size_t offset, uint16_t *value);
 static std::string parse_ip_address(const void *vaddr, int type);
@@ -241,42 +268,20 @@ std::string get_ip_by_hosts(const std::string &search_domain) {
     }
 
     std::string line;
-    std::string domain;
-    std::string txtaddr;
-    std::vector<std::string> domains;
-    std::unordered_map<std::string, std::string> result{};
-
-    while (getline(file, line)) {
-        std::string::size_type ops = line.find_first_of('#');
-        if (ops != std::string::npos) {
-            line[ops] = '\0';
-        }
-
-        if (line[0] == '\n' || line[0] == '\0' || line[0] == '\r') {
-            continue;
+    std::string address;
+    std::string alias;
+    while (std::getline(file, line)) {
+        const auto comment = line.find('#');
+        if (comment != std::string::npos) {
+            line.resize(comment);
         }
 
         std::istringstream stream(line);
-        while (stream >> domain) {
-            domains.push_back(domain);
-        }
-        if (domains.empty() || domains.size() == 1) {
-            domains.clear();
-            continue;
-        }
-
-        txtaddr = domains[0];
-        for (size_t i = 1; i < domains.size(); i++) {
-            result.insert(std::make_pair(domains[i], txtaddr));
-        }
-
-        auto iter = result.find(search_domain);
-        if (iter != result.end()) {
-            return iter->second;
-        } else {
-            result.clear();
-            domains.clear();
-            continue;
+        stream >> address;
+        while (stream >> alias) {
+            if (alias == search_domain) {
+                return address;
+            }
         }
     }
 
@@ -346,8 +351,7 @@ std::vector<std::string> dns_lookup_impl_with_socket(const char *domain, int fam
 
     char *_domain_name = &packet[steps];
 
-    const int len = strlen(domain);
-    int domain_name_len = domain_encode(domain, len, _domain_name, sizeof(packet) - steps);
+    int domain_name_len = domain_encode(domain, _domain_name, sizeof(packet) - steps);
     if (domain_name_len < 0) {
         swoole_warning("invalid domain[%s]", domain);
         swoole_set_last_error(SW_ERROR_DNSLOOKUP_RESOLVE_FAILED);
@@ -365,7 +369,8 @@ std::vector<std::string> dns_lookup_impl_with_socket(const char *domain, int fam
     qflags->qclass = htons(0x0001);
     steps += sizeof(Q_FLAGS);
 
-    Socket _sock(SW_SOCK_UDP);
+    const auto socket_type = Address::verify_ip(AF_INET6, SwooleG.dns_server.host) ? SW_SOCK_UDP6 : SW_SOCK_UDP;
+    Socket _sock(socket_type);
     if (timeout > 0) {
         _sock.set_timeout(timeout);
     }
@@ -547,14 +552,18 @@ static bool dns_skip_name(const char *packet, size_t packet_len, size_t offset, 
  * The function converts the dot-based hostname into the DNS format
  * (i.e. www.apple.com into 3www5apple3com0)
  */
-static int domain_encode(const char *src, int n, char *dest, size_t dest_len) {
-    if (sw_unlikely(n <= 0 || src[n] == '.' || static_cast<size_t>(n) > 253)) {
+static int domain_encode(const char *src, char *dest, size_t dest_len) {
+    size_t src_len = strlen(src);
+    // The terminating zero below already encodes the root label.
+    if (src_len > 0 && src[src_len - 1] == '.') {
+        src_len--;
+    }
+    if (sw_unlikely(src_len == 0 || src_len > 253)) {
         return SW_ERR;
     }
 
     size_t dest_pos = 0;
     size_t label_start = 0;
-    const size_t src_len = n;
 
     for (size_t i = 0; i <= src_len; i++) {
         if (i != src_len && src[i] != '.') {
@@ -580,201 +589,231 @@ static int domain_encode(const char *src, int n, char *dest, size_t dest_len) {
 }
 
 #ifdef SW_USE_CARES
-struct ResolvContext {
-    ares_channel channel;
-    ares_options ares_opts;
-    int ares_flags;
-    int error;
-    bool completed;
-    Coroutine *co;
-    std::shared_ptr<bool> defer_task_cancelled;
+namespace {
+class CaresQuery {
+    ares_channel channel = nullptr;
+    int error = ARES_SUCCESS;
+    bool completed = false;
+    Coroutine *co = Coroutine::get_current_safe();
+    std::shared_ptr<bool> defer_task_cancelled = std::make_shared<bool>(false);
     std::unordered_map<ares_socket_t, network::Socket *> sockets;
     std::vector<std::string> result;
+
+    template <int Type>
+    static int on_event(Reactor *, Event *event);
+    void update_socket(ares_socket_t fd, int events);
+    void complete(int status, const hostent *host);
+    void lookup(const char *domain, int family, double timeout);
+
+  public:
+    static void init_reactor();
+    std::vector<std::string> resolve(const char *domain, int family, double timeout);
 };
 
-std::vector<std::string> dns_lookup_impl_with_cares(const char *domain, int family, double timeout) {
-    if (!swoole_event_isset_handler(SW_FD_CARES, SW_EVENT_READ)) {
-        ares_library_init(ARES_LIB_INIT_ALL);
-        swoole_event_set_handler(SW_FD_CARES, SW_EVENT_READ, [](Reactor *reactor, Event *event) -> int {
-            auto ctx = static_cast<ResolvContext *>(event->socket->object);
-            swoole_trace_log(SW_TRACE_CARES, "[event callback] readable event, fd=%d", event->socket->fd);
-            ares_process_fd(ctx->channel, event->fd, ARES_SOCKET_BAD);
-            return SW_OK;
-        });
-        swoole_event_set_handler(SW_FD_CARES, SW_EVENT_WRITE, [](Reactor *reactor, Event *event) -> int {
-            auto ctx = static_cast<ResolvContext *>(event->socket->object);
-            swoole_trace_log(SW_TRACE_CARES, "[event callback] writable event, fd=%d", event->socket->fd);
-            ares_process_fd(ctx->channel, ARES_SOCKET_BAD, event->fd);
-            return SW_OK;
-        });
-        // Without an explicit error handler a Server falls back to its default_error_handler, which only knows
-        // client connections: it fails for a c-ares socket without removing it from epoll, so the level-triggered
-        // EPOLLERR (e.g. ECONNREFUSED from an unreachable resolver) makes epoll_wait() return immediately forever.
-        // Let c-ares consume the socket error instead.
-        swoole_event_set_handler(SW_FD_CARES, SW_EVENT_ERROR, [](Reactor *reactor, Event *event) -> int {
-            auto ctx = static_cast<ResolvContext *>(event->socket->object);
-            swoole_trace_log(SW_TRACE_CARES, "[event callback] error event, fd=%d", event->socket->fd);
-            ares_process_fd(ctx->channel, event->fd, ARES_SOCKET_BAD);
-            return SW_OK;
-        });
-        sw_reactor()->add_destroy_callback([](void *_data) { ares_library_cleanup(); }, nullptr);
+template <int Type>
+int CaresQuery::on_event(Reactor *, Event *event) {
+    auto *query = static_cast<CaresQuery *>(event->socket->object);
+    swoole_trace_log(SW_TRACE_CARES,
+                     "[event callback] %s event, fd=%d",
+                     Type == SW_EVENT_WRITE ? "writable" : (Type == SW_EVENT_READ ? "readable" : "error"),
+                     event->socket->fd);
+    if (Type == SW_EVENT_WRITE) {
+        ares_process_fd(query->channel, ARES_SOCKET_BAD, event->fd);
+    } else {
+        ares_process_fd(query->channel, event->fd, ARES_SOCKET_BAD);
+    }
+    return SW_OK;
+}
+
+void CaresQuery::init_reactor() {
+    if (swoole_event_isset_handler(SW_FD_CARES, SW_EVENT_READ)) {
+        return;
     }
 
-    ResolvContext ctx{};
-    Coroutine *co = Coroutine::get_current_safe();
-    ctx.co = co;
-    ctx.completed = false;
-    ctx.defer_task_cancelled = std::make_shared<bool>(false);
-    char lookups[] = "fb";
-    int res;
-    ctx.ares_opts.lookups = lookups;
-    ctx.ares_opts.timeout = timeout * 1000;
-    ctx.ares_opts.tries = SwooleG.dns_tries;
-    ctx.ares_opts.sock_state_cb_data = &ctx;
-    ctx.ares_opts.sock_state_cb = [](void *arg, ares_socket_t fd, int readable, int writable) {
-        auto ctx = static_cast<ResolvContext *>(arg);
-        int events = 0;
-        if (readable) {
-            events |= SW_EVENT_READ;
-        }
-        if (writable) {
-            events |= SW_EVENT_WRITE;
-        }
+    ares_library_init(ARES_LIB_INIT_ALL);
+    swoole_event_set_handler(SW_FD_CARES, SW_EVENT_READ, on_event<SW_EVENT_READ>);
+    swoole_event_set_handler(SW_FD_CARES, SW_EVENT_WRITE, on_event<SW_EVENT_WRITE>);
+    // Let c-ares consume socket errors as read readiness. A server's default client handler
+    // would leave the resolver fd registered and spin on level-triggered EPOLLERR.
+    swoole_event_set_handler(SW_FD_CARES, SW_EVENT_ERROR, on_event<SW_EVENT_ERROR>);
+    sw_reactor()->add_destroy_callback([](void *_data) { ares_library_cleanup(); }, nullptr);
+}
 
-        swoole_trace_log(SW_TRACE_CARES, "[sock_state_cb], fd=%d, readable=%d, writable=%d", fd, readable, writable);
-
-        network::Socket *_socket = nullptr;
-        if (ctx->sockets.find(fd) == ctx->sockets.end()) {
-            if (events == 0) {
-                swoole_warning("error events, fd=%d", fd);
-                return;
-            }
-            _socket = make_socket(fd, SW_FD_CARES);
-            _socket->object = ctx;
-            ctx->sockets[fd] = _socket;
-        } else {
-            _socket = ctx->sockets[fd];
-            if (events == 0) {
-                swoole_trace_log(SW_TRACE_CARES, "[del event], fd=%d", fd);
-                swoole_event_del(_socket);
-                _socket->fd = SW_BAD_SOCKET;
-                _socket->free();
-                ctx->sockets.erase(fd);
-                return;
-            }
+void CaresQuery::update_socket(ares_socket_t fd, int events) {
+    auto it = sockets.find(fd);
+    if (events == 0) {
+        if (it == sockets.end()) {
+            swoole_warning("error events, fd=%d", fd);
+            return;
         }
-
-        if (_socket->events) {
-            swoole_event_set(_socket, events);
-            swoole_trace_log(SW_TRACE_CARES, "[set event] fd=%d, events=%d", fd, events);
-        } else {
-            swoole_event_add(_socket, events);
-            swoole_trace_log(SW_TRACE_CARES, "[add event] fd=%d, events=%d", fd, events);
-        }
-    };
-    ctx.ares_flags = ARES_OPT_TIMEOUTMS | ARES_OPT_TRIES | ARES_OPT_SOCK_STATE_CB | ARES_OPT_LOOKUPS;
-
-    if ((res = ares_init_options(&ctx.channel, &ctx.ares_opts, ctx.ares_flags)) != ARES_SUCCESS) {
-        swoole_warning("ares_init_options() failed, Error: %s[%d]", ares_strerror(res), res);
-        goto _return;
+        swoole_trace_log(SW_TRACE_CARES, "[del event], fd=%d", fd);
+        auto *socket = it->second;
+        swoole_event_del(socket);
+        // c-ares owns the descriptor. Only release the reactor's wrapper here.
+        socket->fd = SW_BAD_SOCKET;
+        socket->free();
+        sockets.erase(it);
+        return;
     }
 
-    if (!SwooleG.dns_server.host.empty()) {
+    network::Socket *socket;
+    if (it == sockets.end()) {
+        socket = make_socket(fd, SW_FD_CARES);
+        socket->object = this;
+        sockets.emplace(fd, socket);
+    } else {
+        socket = it->second;
+    }
+
+    if (socket->events) {
+        swoole_event_set(socket, events);
+        swoole_trace_log(SW_TRACE_CARES, "[set event] fd=%d, events=%d", fd, events);
+    } else {
+        swoole_event_add(socket, events);
+        swoole_trace_log(SW_TRACE_CARES, "[add event] fd=%d, events=%d", fd, events);
+    }
+}
+
+static int configure_cares_server(ares_channel channel) {
+    if (SwooleG.dns_server.host.empty()) {
+        return ARES_SUCCESS;
+    }
+#if (ARES_VERSION >= 0x010701)
 #if (ARES_VERSION >= 0x010b00)
-        struct ares_addr_port_node servers = {};
-        servers.family = AF_INET;
-        servers.udp_port = SwooleG.dns_server.port;
-        inet_pton(AF_INET, SwooleG.dns_server.host.c_str(), &servers.addr.addr4);
-        ares_set_servers_ports(ctx.channel, &servers);
-#elif (ARES_VERSION >= 0x010701)
-        struct ares_addr_node servers = {};
-        servers.family = AF_INET;
-        inet_pton(AF_INET, SwooleG.dns_server.host.c_str(), &servers.addr.addr4);
-        ares_set_servers(ctx.channel, &servers);
-        if (SwooleG.dns_server.port != SW_DNS_SERVER_PORT) {
-            swoole_warning("not support to set port of dns server");
-        }
+    struct ares_addr_port_node servers = {};
+    servers.udp_port = servers.tcp_port = SwooleG.dns_server.port;
 #else
-        swoole_warning("not support to set dns server");
+    struct ares_addr_node servers = {};
 #endif
+    const char *host = SwooleG.dns_server.host.c_str();
+    if (inet_pton(AF_INET, host, &servers.addr.addr4) == 1) {
+        servers.family = AF_INET;
+    } else if (inet_pton(AF_INET6, host, &servers.addr.addr6) == 1) {
+        servers.family = AF_INET6;
+    } else {
+        return ARES_EBADSTR;
+    }
+#if (ARES_VERSION >= 0x010b00)
+    return ares_set_servers_ports(channel, &servers);
+#else
+    const int status = ares_set_servers(channel, &servers);
+    if (SwooleG.dns_server.port != SW_DNS_SERVER_PORT) {
+        swoole_warning("not support to set port of dns server");
+    }
+    return status;
+#endif
+#else
+    swoole_warning("not support to set dns server");
+    return ARES_SUCCESS;
+#endif
+}
+
+void CaresQuery::complete(int status, const hostent *host) {
+    // Earlier attempts can time out even when the final lookup succeeds.
+    if (status != ARES_SUCCESS) {
+        error = status;
+    } else if (host->h_addr_list) {
+        for (auto **addr = host->h_addr_list; *addr; ++addr) {
+            result.emplace_back(parse_ip_address(*addr, host->h_addrtype));
+        }
     }
 
-    ares_gethostbyname(
-        ctx.channel,
-        domain,
-        family,
-        [](void *data, int status, int timeouts, struct hostent *hostent) {
-            auto ctx = static_cast<ResolvContext *>(data);
+    // A hosts-file hit can complete synchronously, before lookup() yields.
+    if (!co || !co->is_suspending()) {
+        completed = true;
+        return;
+    }
 
-            swoole_trace_log(SW_TRACE_CARES, "[cares callback] status=%d, timeouts=%d", status, timeouts);
-
-            if (timeouts > 0) {
-                ctx->error = SW_ERROR_DNSLOOKUP_RESOLVE_TIMEOUT;
-                goto _resume;
-            }
-
-            if (status != ARES_SUCCESS) {
-                ctx->error = status;
-                goto _resume;
-            }
-
-            if (hostent->h_addr_list) {
-                char **paddr = hostent->h_addr_list;
-                while (*paddr != nullptr) {
-                    ctx->result.emplace_back(parse_ip_address(*paddr, hostent->h_addrtype));
-                    paddr++;
-                }
-            }
-        _resume:
-            if (ctx->co && ctx->co->is_suspending()) {
-                auto _cancelled = ctx->defer_task_cancelled;
-                swoole_event_defer(
-                    [_cancelled](void *data) {
-                        if (*_cancelled) {
-                            return;
-                        }
-                        auto *co = static_cast<Coroutine *>(data);
-                        co->resume();
-                    },
-                    ctx->co);
-                ctx->co = nullptr;
-            } else {
-                ctx->completed = true;
+    // The coroutine may be cancelled between this callback and the next reactor tick.
+    swoole_event_defer(
+        [cancelled = defer_task_cancelled](void *data) {
+            if (!*cancelled) {
+                static_cast<Coroutine *>(data)->resume();
             }
         },
-        &ctx);
+        co);
+    co = nullptr;
+}
 
-    if (ctx.error || ctx.completed) {
-        goto _destroy;
+void CaresQuery::lookup(const char *domain, int family, double timeout) {
+    auto *caller = co;
+    ares_gethostbyname(
+        channel,
+        domain,
+        family,
+        [](void *data, int status, int timeouts, struct hostent *host) {
+            swoole_trace_log(SW_TRACE_CARES, "[cares callback] status=%d, timeouts=%d", status, timeouts);
+            static_cast<CaresQuery *>(data)->complete(status, host);
+        },
+        this);
+
+    if (error || completed) {
+        return;
     }
 
-    co->yield_ex(timeout);
-    if (co->is_canceled()) {
-        ares_cancel(ctx.channel);
-    } else if (co->is_timedout()) {
-        ares_process_fd(ctx.channel, ARES_SOCKET_BAD, ARES_SOCKET_BAD);
-        ctx.error = ARES_ETIMEOUT;
+    caller->yield_ex(timeout);
+    if (caller->is_canceled()) {
+        ares_cancel(channel);
+    } else if (caller->is_timedout()) {
+        ares_process_fd(channel, ARES_SOCKET_BAD, ARES_SOCKET_BAD);
+        error = ARES_ETIMEOUT;
     } else {
-        swoole_trace_log(SW_TRACE_CARES, "lookup success, result_count=%lu", ctx.result.size());
+        swoole_trace_log(SW_TRACE_CARES, "lookup success, result_count=%lu", result.size());
     }
-_destroy:
-    if (ctx.error) {
-        switch (ctx.error) {
-        case ARES_ECANCELLED:
-            swoole_set_last_error(SW_ERROR_CO_CANCELED);
-            break;
-        case ARES_ETIMEOUT:
-            swoole_set_last_error(SW_ERROR_DNSLOOKUP_RESOLVE_TIMEOUT);
-            break;
-        default:
-            swoole_set_last_error(SW_ERROR_DNSLOOKUP_RESOLVE_FAILED);
-            break;
-        }
+}
+
+std::vector<std::string> CaresQuery::resolve(const char *domain, int family, double timeout) {
+    char lookups[] = "fb";
+    ares_options options{};
+    options.lookups = lookups;
+    options.timeout = timeout * 1000;
+    options.tries = SwooleG.dns_tries;
+    options.sock_state_cb_data = this;
+    options.sock_state_cb = [](void *arg, ares_socket_t fd, int readable, int writable) {
+        swoole_trace_log(SW_TRACE_CARES, "[sock_state_cb], fd=%d, readable=%d, writable=%d", fd, readable, writable);
+        const int events = (readable ? SW_EVENT_READ : 0) | (writable ? SW_EVENT_WRITE : 0);
+        static_cast<CaresQuery *>(arg)->update_socket(fd, events);
+    };
+    int optmask = ARES_OPT_TIMEOUTMS | ARES_OPT_TRIES | ARES_OPT_SOCK_STATE_CB | ARES_OPT_LOOKUPS;
+#ifdef ARES_FLAG_EDNS
+    // Passing ARES_OPT_FLAGS overrides the c-ares default, which changed in 1.22.
+    if (SwooleG.dns_edns != DnsEdns::Default) {
+        optmask |= ARES_OPT_FLAGS;
+        options.flags = SwooleG.dns_edns == DnsEdns::Enabled ? ARES_FLAG_EDNS : 0;
     }
-    *ctx.defer_task_cancelled = true;
-    ares_destroy(ctx.channel);
-_return:
-    return ctx.result;
+#endif
+    const int status = ares_init_options(&channel, &options, optmask);
+    if (status != ARES_SUCCESS) {
+        swoole_warning("ares_init_options() failed, Error: %s[%d]", ares_strerror(status), status);
+        return {};
+    }
+
+    error = configure_cares_server(channel);
+    if (error == ARES_SUCCESS) {
+        lookup(domain, family, timeout);
+    }
+    switch (error) {
+    case ARES_SUCCESS:
+        break;
+    case ARES_ECANCELLED:
+        swoole_set_last_error(SW_ERROR_CO_CANCELED);
+        break;
+    case ARES_ETIMEOUT:
+        swoole_set_last_error(SW_ERROR_DNSLOOKUP_RESOLVE_TIMEOUT);
+        break;
+    default:
+        swoole_set_last_error(SW_ERROR_DNSLOOKUP_RESOLVE_FAILED);
+        break;
+    }
+    *defer_task_cancelled = true;
+    ares_destroy(channel);
+    return std::move(result);
+}
+}  // namespace
+
+std::vector<std::string> dns_lookup_impl_with_cares(const char *domain, int family, double timeout) {
+    CaresQuery::init_reactor();
+    return CaresQuery().resolve(domain, family, timeout);
 }
 #endif
 

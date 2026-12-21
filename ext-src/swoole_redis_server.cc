@@ -128,22 +128,33 @@ int php_swoole_redis_server_onReceive(Server *serv, RecvData *req) {
 
     int state = Redis::STATE_RECEIVE_TOTAL_LINE;
     int add_param = 0;
-    const char *command = nullptr;
+    const char *command = "";
     int command_len = 0;
 
-    do {
+    while (p < pe) {
+        const char *q;
         switch (state) {
         case Redis::STATE_RECEIVE_TOTAL_LINE:
-            if (*p == '*' && (p = Redis::get_number(p, pe, &ret))) {
+            if (*p == '*') {
+                if ((q = Redis::get_number(p, pe, &ret)) == nullptr) {
+                    serv->close(fd, false);
+                    return SW_OK;
+                }
+                p = q;
                 state = Redis::STATE_RECEIVE_LENGTH;
                 break;
             }
             /* no break */
 
         case Redis::STATE_RECEIVE_LENGTH:
-            if (*p == '$' && (p = Redis::get_number(p, pe, &ret))) {
+            if (*p == '$') {
+                if ((q = Redis::get_number(p, pe, &ret)) == nullptr || ret < -1) {
+                    serv->close(fd, false);
+                    return SW_OK;
+                }
+                p = q;
                 if (ret == -1) {
-                    add_next_index_null(&zparams);
+                    zend::array_add(&zparams, nullptr);
                     break;
                 }
                 length = ret;
@@ -151,19 +162,29 @@ int php_swoole_redis_server_onReceive(Server *serv, RecvData *req) {
                 break;
             }
             // integer
-            else if (*p == ':' && (p = Redis::get_number(p, pe, &ret))) {
-                add_next_index_long(&zparams, ret);
+            else if (*p == ':') {
+                if ((q = Redis::get_number(p, pe, &ret)) == nullptr) {
+                    serv->close(fd, false);
+                    return SW_OK;
+                }
+                p = q;
+                zend::array_add(&zparams, ret);
                 break;
             }
             /* no break */
 
         case Redis::STATE_RECEIVE_STRING:
+            // The announced length must fit in the packet, including the trailing CRLF.
+            if (pe - p < (ptrdiff_t) length + SW_CRLF_LEN) {
+                serv->close(fd, false);
+                return SW_OK;
+            }
             if (add_param == 0) {
                 command = p;
                 command_len = length;
                 add_param = 1;
             } else {
-                add_next_index_stringl(&zparams, p, length);
+                zend::array_add(&zparams, p, length);
             }
             p += length + SW_CRLF_LEN;
             state = Redis::STATE_RECEIVE_LENGTH;
@@ -172,7 +193,7 @@ int php_swoole_redis_server_onReceive(Server *serv, RecvData *req) {
         default:
             break;
         }
-    } while (p < pe);
+    }
 
     if (command_len >= SW_REDIS_MAX_COMMAND_SIZE) {
         php_swoole_error(E_WARNING, "command [%.8s...](length=%d) is too long", command, command_len);
@@ -328,8 +349,7 @@ static bool redis_response_format(String *buf, zend_long type, zval *value) {
             buf->append("$0\r\n\r\n");
         } else {
             buf->append_format("$%zu\r\n", str_value.len());
-            buf->append(str_value.val(), str_value.len());
-            buf->append(SW_CRLF, SW_CRLF_LEN);
+            buf->append({{str_value.val(), str_value.len()}, SW_CRLF});
         }
     } else if (type == Redis::REPLY_SET) {
         if (!value) {
@@ -338,6 +358,7 @@ static bool redis_response_format(String *buf, zend_long type, zval *value) {
         if (!ZVAL_IS_ARRAY(value)) {
             zend_throw_exception(
                 swoole_exception_ce, "the second parameter should be an array", SW_ERROR_INVALID_PARAMS);
+            return false;
         }
         buf->append_format("*%d\r\n", zend_hash_num_elements(Z_ARRVAL_P(value)));
 
@@ -353,6 +374,7 @@ static bool redis_response_format(String *buf, zend_long type, zval *value) {
         if (!ZVAL_IS_ARRAY(value)) {
             zend_throw_exception(
                 swoole_exception_ce, "the second parameter should be an array", SW_ERROR_INVALID_PARAMS);
+            return false;
         }
         buf->append_format("*%d\r\n", 2 * zend_hash_num_elements(Z_ARRVAL_P(value)));
 

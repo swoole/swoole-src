@@ -44,6 +44,7 @@ SW_EXTERN_C_END
 
 namespace zend {
 struct Function;
+class Callable;
 }
 
 namespace swoole {
@@ -77,6 +78,8 @@ struct PHPContext {
         unsigned level;
     } unserialize;
     bool enable_scheduler;
+    // The primary PHP callback is executing, before its coroutine defers run.
+    bool callback_running;
     int error_reporting;
     Coroutine *co;
     zend_fcall_info fci;
@@ -89,11 +92,10 @@ struct PHPContext {
     void *stack_base;
     void *stack_limit;
 #endif
-    std::stack<zend::Function *> *defer_tasks;
     SwapCallback *on_yield;
     SwapCallback *on_resume;
     SwapCallback *on_close;
-    long pcid;
+    CoroutineId pcid;
     zend_object *context;
     TimerNode *timer_limit;
     int64_t last_msec;
@@ -150,9 +152,9 @@ class PHPCoroutine {
 
     static const uint8_t MAX_EXEC_MSEC = 10;
     static void shutdown();
-    static long create(zend_fcall_info_cache *fci_cache, uint32_t argc, zval *argv, zval *callable);
+    static CoroutineId create(zend_fcall_info_cache *fci_cache, uint32_t argc, zval *argv, zval *callable);
     static PHPContext *create_context(const Args *args);
-    static void defer(zend::Function *fci);
+    static void defer(zend::Callable *fn);
     static void deadlock_check();
     static bool enable_hook(uint32_t flags);
     static bool disable_hook();
@@ -160,16 +162,16 @@ class PHPCoroutine {
     static void enable_unsafe_function();
     static void interrupt_thread_stop();
 
-    static inline long get_cid() {
+    static inline CoroutineId get_cid() {
         return sw_likely(activated) ? Coroutine::get_current_cid() : -1;
     }
 
-    static inline long get_pcid(long cid = 0) {
+    static inline CoroutineId get_pcid(CoroutineId cid = 0) {
         PHPContext *ctx = cid == 0 ? get_context() : get_context_by_cid(cid);
         return sw_likely(ctx) ? ctx->pcid : 0;
     }
 
-    static inline long get_elapsed(long cid = 0) {
+    static inline int64_t get_elapsed(CoroutineId cid = 0) {
         return sw_likely(activated) ? Coroutine::get_elapsed(cid) : -1;
     }
 
@@ -183,12 +185,12 @@ class PHPCoroutine {
         return co ? (PHPContext *) co->get_task() : &main_context;
     }
 
-    static inline PHPContext *get_context_by_cid(long cid) {
+    static inline PHPContext *get_context_by_cid(CoroutineId cid) {
         return cid == -1 ? &main_context : (PHPContext *) Coroutine::get_task_by_cid(cid);
     }
 
-    static inline ssize_t get_stack_usage(long cid) {
-        zend_long current_cid = PHPCoroutine::get_cid();
+    static inline ssize_t get_stack_usage(CoroutineId cid) {
+        CoroutineId current_cid = PHPCoroutine::get_cid();
         if (cid == 0) {
             cid = current_cid;
         }
@@ -256,7 +258,7 @@ class PHPCoroutine {
         return activated;
     }
 
-    static inline long get_execute_time(long cid = 0) {
+    static inline int64_t get_execute_time(CoroutineId cid = 0) {
         return sw_likely(activated) ? Coroutine::get_execute_time(cid) : -1;
     }
 
@@ -316,6 +318,11 @@ class PHPCoroutine {
     }
 };
 }  // namespace swoole
+
+// A null exception class selects CanceledException. With wake=false, a suspended coroutine sees the
+// exception after it resumes through its current operation.
+bool php_swoole_coroutine_throw_exception(
+    swoole::CoroutineId cid, bool throw_exception, zend_class_entry *ce, zval *reason = nullptr, bool wake = true);
 
 /**
  * for gdb

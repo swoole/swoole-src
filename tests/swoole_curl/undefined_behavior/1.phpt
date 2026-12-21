@@ -17,12 +17,6 @@ $pm = ProcessManager::exec(function ($pm) {
         curl_close($ch);
     });
 });
-$output = $pm->getChildOutput();
-if (PHP_VERSION_ID < 80000) {
-    $pm->expectExitCode(255);
-    Assert::contains($output, "curl_close(): supplied resource is not a valid Swoole-Coroutine-cURL-Handle resource");
-} else {
-    $pm->expectExitCode(0);
-}
+$pm->expectExitCode(0);
 ?>
 --EXPECT--

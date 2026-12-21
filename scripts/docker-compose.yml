@@ -25,6 +25,8 @@ services:
       TEST_SSH2_PASS: swoole_ssh2_test_pass
       TEST_SSH2_TRUNCATED_SCP_USER: swoole_ssh2_truncated_scp_user
       TEST_SSH2_TRUNCATED_SCP_PASS: swoole_ssh2_truncated_scp_pass
+      TEST_SSH2_REFUSED_CLOSE_USER: swoole_ssh2_refused_close_user
+      TEST_SSH2_REFUSED_CLOSE_PASS: swoole_ssh2_refused_close_pass
       TEST_SSH2_AUTH: password
     command: tail -f /etc/group
   mysql:

@@ -8,7 +8,7 @@ if (!file_exists($constant_php)) {
 }
 
 $root_dir = ROOT_DIR;
-$file_list = explode("\n", `cd {$root_dir} && git ls-files`);
+$file_list = swoole_git_files();
 $file_list = array_filter($file_list, function (string $filename) {
     $ext = pathinfo($filename, PATHINFO_EXTENSION);
     return $ext === 'h' || $ext === 'c' || $ext === 'cc';
@@ -19,8 +19,7 @@ foreach ($file_list as $file) {
     $source_content .= file_get_contents("{$root_dir}/{$file}");
 }
 
-preg_match_all('/php_swoole_array_get_value\(.+?, "(.+?)", .+?\)/', $source_content, $matches);
-$matches = array_unique($matches[1]);
+$matches = swoole_get_setting_keys($source_content);
 
 $coroutineOptions = [
     'exit_condition',

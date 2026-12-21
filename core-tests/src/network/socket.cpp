@@ -21,13 +21,244 @@
 #include "swoole_file.h"
 #include "swoole_pipe.h"
 #include "swoole_reactor.h"
+#include "swoole_signal.h"
 #include "swoole_timer.h"
 #include "swoole_util.h"
+
+#include <thread>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 
 using namespace std;
 using namespace swoole;
 
 const char test_data[] = "hello swoole, hello world, php is best";
+
+namespace {
+struct BufferedSocketDeleter {
+    void operator()(network::Socket *socket) const {
+        socket->free();
+    }
+};
+using BufferedSocket = std::unique_ptr<network::Socket, BufferedSocketDeleter>;
+
+std::pair<BufferedSocket, BufferedSocket> buffered_tcp_pair() {
+    BufferedSocket listener(make_socket(SW_SOCK_TCP, SW_FD_STREAM, 0));
+    BufferedSocket client(make_socket(SW_SOCK_TCP, SW_FD_STREAM, 0));
+    if (!listener || !client || listener->bind("127.0.0.1", 0) < 0 || listener->listen(8) < 0 ||
+        listener->get_name() < 0) {
+        return {};
+    }
+    network::Address address;
+    address.assign(SW_SOCK_TCP, "127.0.0.1", listener->get_port());
+    client->connect_timeout = 1;
+    if (client->connect_sync(address) < 0) {
+        return {};
+    }
+    BufferedSocket peer(listener->accept());
+    return {std::move(client), std::move(peer)};
+}
+}  // namespace
+
+TEST(socket, buffered_tcp_gathers_data_without_crossing_close) {
+    auto sockets = buffered_tcp_pair();
+    ASSERT_NE(sockets.first, nullptr);
+    ASSERT_NE(sockets.second, nullptr);
+    auto *sender = sockets.first.get();
+    Timer timer(true);
+    sender->recv_timer = timer.add(60000, false, nullptr, [](Timer *, TimerNode *) {});
+    ON_SCOPE_EXIT {
+        sender->recv_timer = nullptr;
+    };
+    sender->out_buffer = new Buffer(0);
+    sender->out_buffer->append("abc", 3);
+    sender->out_buffer->front()->offset = 1;
+    sender->out_buffer->append("defg", 4);
+    sender->out_buffer->alloc(BufferChunk::TYPE_CLOSE, 0);
+    sender->out_buffer->append("last", 4);
+    ASSERT_EQ(sender->handle_send(), SW_OK);
+    ASSERT_EQ(sender->out_buffer->front()->type, BufferChunk::TYPE_CLOSE);
+    EXPECT_EQ(sender->out_buffer->count(), 2u);
+    EXPECT_EQ(sender->total_send_bytes, 6u);
+    EXPECT_GT(sender->last_sent_time, 0);
+    char bytes[6];
+    ASSERT_EQ(sockets.second->recv_sync(bytes, sizeof(bytes), MSG_WAITALL), sizeof(bytes));
+    EXPECT_EQ(std::string(bytes, sizeof(bytes)), "bcdefg");
+    sender->out_buffer->pop();
+    ASSERT_EQ(sender->handle_send(), SW_OK);
+    EXPECT_TRUE(sender->out_buffer->empty());
+    EXPECT_EQ(sender->total_send_bytes, 10u);
+}
+
+TEST(socket, buffered_tcp_flush_is_bounded) {
+    auto sockets = buffered_tcp_pair();
+    ASSERT_NE(sockets.first, nullptr);
+    ASSERT_NE(sockets.second, nullptr);
+    auto *sender = sockets.first.get();
+    sender->out_buffer = new Buffer(0);
+    for (int i = 0; i < 33; ++i) {
+        sender->out_buffer->append("ab", 2);
+    }
+    ASSERT_EQ(sender->handle_send(), SW_OK);
+    EXPECT_EQ(sender->out_buffer->count(), 17u);
+    EXPECT_EQ(sender->total_send_bytes, 32u);
+}
+
+TEST(socket, buffered_datagrams_keep_record_boundaries) {
+    UnixSocket sockets(true, SOCK_DGRAM);
+    ASSERT_TRUE(sockets.ready());
+    auto *sender = sockets.get_socket(true);
+    sender->socket_type = SW_SOCK_UNIX_DGRAM;
+    sender->out_buffer = new Buffer(0);
+    sender->out_buffer->append("first", 5);
+    sender->out_buffer->append("second", 6);
+    ASSERT_EQ(sender->handle_send(), SW_OK);
+    EXPECT_EQ(sender->out_buffer->count(), 1u);
+    char bytes[32];
+    ASSERT_EQ(sockets.get_socket(false)->recv(bytes, sizeof(bytes), 0), 5);
+    EXPECT_EQ(std::string(bytes, 5), "first");
+    ASSERT_EQ(sender->handle_send(), SW_OK);
+    ASSERT_EQ(sockets.get_socket(false)->recv(bytes, sizeof(bytes), 0), 6);
+    EXPECT_EQ(std::string(bytes, 6), "second");
+}
+
+TEST(socket, buffered_stream_short_writes_preserve_every_byte) {
+    UnixSocket sockets(false, SOCK_STREAM);
+    ASSERT_TRUE(sockets.ready());
+    auto *sender = sockets.get_socket(true);
+    auto *receiver = sockets.get_socket(false);
+    sender->socket_type = receiver->socket_type = SW_SOCK_UNIX_STREAM;
+    ASSERT_TRUE(sender->set_send_buffer_size(4096));
+    std::string input(256 * 1024, '\0');
+    for (size_t i = 0; i < input.size(); ++i) {
+        input[i] = static_cast<char>(i % 251);
+    }
+    sender->out_buffer = new Buffer(8192);
+    sender->out_buffer->append(input.data(), input.size());
+    ASSERT_EQ(sender->handle_send(), SW_ERR);
+    ASSERT_TRUE(sender->send_wait);
+    ASSERT_GT(sender->total_send_bytes, 0u);
+    ASSERT_LT(sender->total_send_bytes, input.size());
+    std::string received;
+    for (int attempt = 0; attempt < 2000 && received.size() < input.size(); ++attempt) {
+        char bytes[16384];
+        ssize_t n;
+        while ((n = receiver->recv(bytes, sizeof(bytes), 0)) > 0) {
+            received.append(bytes, n);
+        }
+        ASSERT_LT(n, 0);
+        ASSERT_EQ(receiver->catch_read_error(sw_errno()), SW_WAIT);
+        if (!sender->out_buffer->empty()) {
+            const int result = sender->handle_send();
+            ASSERT_TRUE(result == SW_OK || sender->send_wait);
+            ASSERT_FALSE(sender->close_wait);
+        }
+    }
+    EXPECT_EQ(received, input);
+    EXPECT_TRUE(sender->out_buffer->empty());
+    EXPECT_EQ(sender->total_send_bytes, input.size());
+}
+
+TEST(iovector, owned_descriptors_and_partial_progress) {
+    for (int count : {1, 4, 5, 64}) {
+        SCOPED_TRACE(count);
+        char data[] = "abc";
+        std::vector<iovec> source(count, iovec{data, 3});
+        network::IOVector vector(source.data(), count);
+        // Descriptor storage is owned even when the caller reuses its input array.
+        source[0].iov_len = 0;
+        EXPECT_EQ(vector.length(), static_cast<size_t>(count) * 3);
+        vector.update_iterator(1);
+        EXPECT_EQ(vector.get_index(), 0);
+        EXPECT_EQ(vector.get_offset_bytes(), 1u);
+        EXPECT_EQ(vector.get_iterator()->iov_base, data + 1);
+        EXPECT_EQ(vector.get_iterator()->iov_len, 2u);
+        EXPECT_EQ(vector.iov[0].iov_base, data);
+        EXPECT_EQ(vector.iov[0].iov_len, 3u);
+        vector.update_iterator(2);
+        EXPECT_EQ(vector.get_remain_count(), count - 1);
+        if (count > 1) {
+            EXPECT_EQ(vector.get_iterator()->iov_base, data);
+            EXPECT_EQ(vector.get_iterator()->iov_len, 3u);
+            vector.update_iterator((count - 1) * 3);
+        }
+        EXPECT_EQ(vector.get_remain_count(), 0);
+        vector.update_iterator(1);
+        EXPECT_EQ(vector.get_remain_count(), 0);
+    }
+}
+
+TEST(iovector, small_vectors_use_object_storage_and_large_vectors_fall_back) {
+    char data = 'x';
+    iovec descriptors[5];
+    for (auto &descriptor : descriptors) {
+        descriptor = {&data, 1};
+    }
+    for (int count : {0, 1, 4, 5}) {
+        network::IOVector vector(count ? descriptors : nullptr, count);
+        const auto begin = reinterpret_cast<uintptr_t>(&vector);
+        const auto storage = reinterpret_cast<uintptr_t>(vector.iov);
+        const bool inside_object = storage >= begin && storage < begin + sizeof(vector);
+        EXPECT_EQ(inside_object, count <= 4);
+        EXPECT_EQ(vector.get_remain_count(), count);
+        EXPECT_EQ(vector.length(), static_cast<size_t>(count));
+    }
+}
+
+TEST(iovector, gather_merges_leading_small_elements) {
+    char a[] = "HEAD", b[] = "-BODY", c[] = "!!";
+    iovec descriptors[] = {{a, 4}, {b, 5}, {c, 2}};
+    network::IOVector vector(descriptors, 3);
+    char buf[16];
+
+    EXPECT_EQ(vector.gather(buf, sizeof(buf)), 11u);
+    EXPECT_EQ(std::string(buf, 11), "HEAD-BODY!!");
+    // Only whole elements are taken, so the first two fit and the third does not.
+    EXPECT_EQ(vector.gather(buf, 9), 9u);
+    EXPECT_EQ(std::string(buf, 9), "HEAD-BODY");
+    // A single element that fits is not worth a copy.
+    EXPECT_EQ(vector.gather(buf, 5), 0u);
+
+    vector.update_iterator(6);
+    EXPECT_EQ(vector.gather(buf, sizeof(buf)), 5u);
+    EXPECT_EQ(std::string(buf, 5), "ODY!!");
+}
+
+TEST(socket, reset_kernel_timeout) {
+    auto *socket = make_socket(SW_SOCK_TCP, SW_FD_STREAM_CLIENT, 0);
+    ASSERT_NE(socket, nullptr);
+    ON_SCOPE_EXIT {
+        socket->close_fd();
+        delete socket;
+    };
+
+    for (double seconds : {0.25, 0.0}) {
+        ASSERT_TRUE(socket->set_kernel_timeout(seconds));
+        EXPECT_DOUBLE_EQ(socket->read_timeout, seconds);
+        EXPECT_DOUBLE_EQ(socket->write_timeout, seconds);
+
+        for (int option : {SO_RCVTIMEO, SO_SNDTIMEO}) {
+#ifdef _WIN32
+            DWORD timeout{};
+#else
+            timeval timeout{};
+#endif
+            socklen_t size = sizeof(timeout);
+            ASSERT_EQ(socket->get_option(SOL_SOCKET, option, &timeout, &size), 0);
+#ifdef _WIN32
+            EXPECT_EQ(timeout, static_cast<DWORD>(seconds * 1000));
+#else
+            EXPECT_EQ(timeout.tv_sec, 0);
+            if (seconds > 0) {
+                EXPECT_GE(timeout.tv_usec, 250000);
+            } else {
+                EXPECT_EQ(timeout.tv_usec, 0);
+            }
+#endif
+        }
+    }
+}
 
 TEST(socket, dup_preserves_configuration_without_aliasing_owned_state) {
     UnixSocket sockets(true, SOCK_STREAM);
@@ -102,6 +333,7 @@ TEST(socket, dup_preserves_configuration_without_aliasing_owned_state) {
     EXPECT_EQ(reactor.del(original), SW_OK);
 }
 
+#ifndef _WIN32
 TEST(socket, dup_does_not_own_original_unix_path) {
     auto temporary = make_tmpfile();
     ASSERT_TRUE(temporary.ready());
@@ -111,15 +343,37 @@ TEST(socket, dup_does_not_own_original_unix_path) {
     auto *original = make_socket(SW_SOCK_UNIX_STREAM, SW_FD_STREAM, 0);
     ASSERT_NE(original, nullptr);
     ASSERT_EQ(original->bind(path, 0), SW_OK);
+    EXPECT_EQ(original->owner_pid, getpid());
     ASSERT_TRUE(File::exists(path));
     auto *copy = original->dup();
     ASSERT_NE(copy, nullptr);
     EXPECT_FALSE(copy->bound);
+    EXPECT_EQ(copy->owner_pid, 0);
     copy->free();
     EXPECT_TRUE(File::exists(path));
     original->free();
     EXPECT_FALSE(File::exists(path));
 }
+
+TEST(socket, unix_client_removes_explicitly_bound_path) {
+    auto temporary = make_tmpfile();
+    ASSERT_TRUE(temporary.ready());
+    const auto path = temporary.get_path();
+    temporary.close();
+    ASSERT_TRUE(File::remove(path));
+    for (auto type : {SW_SOCK_UNIX_STREAM, SW_SOCK_UNIX_DGRAM}) {
+        network::Client client(type, false);
+        ASSERT_TRUE(client.ready());
+        ASSERT_EQ(client.bind(path, 0), SW_OK);
+        if (type == SW_SOCK_UNIX_DGRAM) {
+            ASSERT_EQ(client.connect(path.c_str(), 0), SW_OK);
+        }
+        EXPECT_TRUE(File::exists(path));
+        EXPECT_EQ(client.close(), SW_OK);
+        EXPECT_FALSE(File::exists(path));
+    }
+}
+#endif
 
 TEST(socket, dup_invalid_socket_leaves_original_unchanged) {
     network::Socket original{};
@@ -182,6 +436,42 @@ TEST(socket, connect_bad_port) {
 }
 
 #ifndef _WIN32
+TEST(socket, wait_event_interrupted_deadline) {
+    using namespace std::chrono;
+    UnixSocket sockets(false, SOCK_STREAM);
+    ASSERT_TRUE(sockets.ready());
+    auto *reader = sockets.get_socket(false);
+    EXPECT_EQ(reader->wait_event(0, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(errno, EAGAIN);
+
+    SignalGuard guard({SIGUSR1}, [](int) {});
+    const auto waiter = pthread_self();
+    thread writer([&]() {
+        // Keep interrupting poll beyond the deadline, then wake any waiter that restarted the full timeout.
+        for (int i = 0; i < 12; i++) {
+            std::this_thread::sleep_for(milliseconds(20));
+            EXPECT_EQ(pthread_kill(waiter, SIGUSR1), 0);
+        }
+        EXPECT_EQ(sockets.write("x", 1), 1);
+    });
+
+    reader->dont_restart = true;
+    EXPECT_EQ(reader->wait_event(-1, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(errno, EINTR);
+    EXPECT_EQ(swoole_get_last_error(), EINTR);
+
+    reader->dont_restart = false;
+    const auto start = steady_clock::now();
+    EXPECT_EQ(reader->wait_event(120, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(errno, EAGAIN);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_SOCKET_POLL_TIMEOUT);
+    EXPECT_GE(steady_clock::now() - start, milliseconds(120));
+
+    EXPECT_EQ(reader->wait_event(-1, SW_EVENT_READ), SW_OK);
+    writer.join();
+    EXPECT_EQ(reader->wait_event(0, SW_EVENT_READ), SW_OK);
+}
+
 TEST(socket, recv_sync_waitall_deadline) {
     int pairs[2];
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pairs), 0);
@@ -244,6 +534,34 @@ TEST(socket, fail) {
 
     sock->move_fd();
     sock->free();
+}
+
+TEST(socket, ssl_io_waits_for_the_handshake_direction) {
+    std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> context(SSL_CTX_new(TLS_method()), SSL_CTX_free);
+    ASSERT_NE(context, nullptr);
+    for (bool reading : {true, false}) {
+        SCOPED_TRACE(reading);
+        std::unique_ptr<SSL, decltype(&SSL_free)> ssl(SSL_new(context.get()), SSL_free);
+        ASSERT_NE(ssl, nullptr);
+        BIO *transport = nullptr;
+        BIO *peer = nullptr;
+        // One byte stalls the ClientHello. With enough space the client waits for the server reply.
+        ASSERT_EQ(BIO_new_bio_pair(&transport, reading ? 1 : 65536, &peer, 0), 1);
+        std::unique_ptr<BIO, decltype(&BIO_free)> peer_guard(peer, BIO_free);
+        SSL_set_bio(ssl.get(), transport, transport);
+        SSL_set_connect_state(ssl.get());
+
+        network::Socket socket{};
+        socket.ssl = ssl.get();
+        socket.ssl_want_read = reading;
+        socket.ssl_want_write = !reading;
+        char byte = 'x';
+        const auto n = reading ? socket.ssl_recv(&byte, 1) : socket.ssl_send(&byte, 1);
+        EXPECT_EQ(n, SW_ERR);
+        EXPECT_EQ(sw_errno(), EAGAIN);
+        EXPECT_EQ(socket.ssl_want_read, !reading);
+        EXPECT_EQ(socket.ssl_want_write, reading);
+    }
 }
 
 TEST(socket, ssl_fail) {
@@ -427,11 +745,11 @@ TEST(socket, send_async_2) {
         buf->length = n;
         EXPECT_TRUE(buf->contains(SW_STRL(TEST_HTTP_EXPECT)));
 
-        return 0;
+        return reactor->del(event->socket);
     });
 
-    swoole_event_add(sock, SW_EVENT_READ | SW_EVENT_ONCE);
-    swoole_event_wait();
+    ASSERT_EQ(swoole_event_add(sock, SW_EVENT_READ), SW_OK);
+    ASSERT_EQ(swoole_event_wait(), SW_OK);
 
     sock->free();
 }
@@ -469,6 +787,7 @@ TEST(socket, sendfile_sync) {
         int len = htonl(str->get_length());
         cli->send(&len, sizeof(len), 0);
         ASSERT_EQ(cli->sendfile_sync(file.c_str(), 0, 0), SW_OK);
+        ASSERT_EQ(cli->total_send_bytes, sizeof(len) + str->get_length());
         cli->free();
     });
 
@@ -1111,3 +1430,88 @@ TEST(socket, misc) {
     ASSERT_EQ(sock2.read(rbuf, sizeof(rbuf)), strlen(test_data));
     ASSERT_MEMEQ(test_data, rbuf, strlen(test_data));
 }
+
+TEST(socket, recvfrom_sync_fills_peer_address) {
+    auto *receiver = make_socket(SW_SOCK_UDP, SW_FD_DGRAM_SERVER, 0);
+    auto *sender = make_socket(SW_SOCK_UDP, SW_FD_DGRAM_CLIENT, 0);
+    ASSERT_NE(receiver, nullptr);
+    ASSERT_NE(sender, nullptr);
+    ON_SCOPE_EXIT {
+        receiver->close_fd();
+        sender->close_fd();
+        delete receiver;
+        delete sender;
+    };
+
+    ASSERT_EQ(receiver->bind("127.0.0.1", 0), 0);
+    ASSERT_EQ(receiver->get_name(), 0);
+    ASSERT_EQ(sender->bind("127.0.0.1", 0), 0);
+    ASSERT_EQ(sender->get_name(), 0);
+    receiver->set_nonblock();
+
+    ASSERT_EQ(sender->sendto("127.0.0.1", receiver->info.get_port(), SW_STRL("ping")), 4);
+
+    network::Address peer{};
+    peer.type = SW_SOCK_UDP;
+    char buf[16];
+    ASSERT_EQ(receiver->recvfrom_sync(buf, sizeof(buf), 0, &peer), 4);
+    EXPECT_EQ(peer.get_port(), sender->info.get_port());
+    EXPECT_STREQ(peer.get_addr(), "127.0.0.1");
+}
+
+#ifndef _WIN32
+TEST(socket, writev_sync_completes_short_write) {
+    auto sockets = buffered_tcp_pair();
+    ASSERT_NE(sockets.first, nullptr);
+    ASSERT_NE(sockets.second, nullptr);
+    auto *sender = sockets.first.get();
+    auto *receiver = sockets.second.get();
+    sender->set_nonblock();
+    int sndbuf = 4096;
+    setsockopt(sender->get_fd(), SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+
+    constexpr size_t part_size = 1 << 20;
+    std::string part1(part_size, 'a');
+    std::string part2(part_size, 'b');
+    iovec iov[2] = {{&part1[0], part_size}, {&part2[0], part_size}};
+
+    std::string received;
+    std::thread reader([&] {
+        char buf[65536];
+        while (received.size() < part_size * 2) {
+            ssize_t n = ::recv(receiver->get_fd(), buf, sizeof(buf), 0);
+            if (n <= 0) {
+                break;
+            }
+            received.append(buf, n);
+        }
+    });
+
+    EXPECT_EQ(sender->writev_sync(iov, 2), static_cast<ssize_t>(part_size * 2));
+    reader.join();
+    EXPECT_EQ(received, part1 + part2);
+}
+
+TEST(socket, writev_does_not_raise_sigpipe) {
+    auto sockets = buffered_tcp_pair();
+    ASSERT_NE(sockets.first, nullptr);
+    ASSERT_NE(sockets.second, nullptr);
+    sockets.second->close_fd();
+
+    pid_t pid = fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0) {
+        signal(SIGPIPE, SIG_DFL);
+        iovec iov = {const_cast<char *>("data"), 4};
+        // The first write may be accepted by the kernel, the next one meets the reset.
+        for (int i = 0; i < 3; i++) {
+            sockets.first->writev(&iov, 1);
+            usleep(10000);
+        }
+        _exit(0);
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(pid, &status, 0), pid);
+    EXPECT_TRUE(WIFEXITED(status));
+}
+#endif

@@ -54,7 +54,7 @@
 #define s6_addr32 _S6_un._S6_u32
 #endif
 
-ssize_t swoole_sendfile(int out_fd, int in_fd, off_t *offset, size_t size);
+ssize_t swoole_sendfile(swSocketFd out_fd, int in_fd, int64_t *offset, size_t size);
 
 namespace swoole {
 struct GethostbynameRequest;
@@ -62,7 +62,7 @@ struct GetaddrinfoRequest;
 
 namespace network {
 struct SendfileTask {
-    off_t offset;
+    int64_t offset;
     size_t length;
     char filename[0];
 };
@@ -72,12 +72,12 @@ struct SendfileRequest {
     // Static multipart tasks share one opened file; ordinary sendfile owns its inline File.
     std::shared_ptr<File> shared_file;
     int8_t corked;
-    off_t begin;
-    off_t end;
+    int64_t begin;
+    int64_t end;
     bool delete_file;
 
   public:
-    SendfileRequest(const char *filename, off_t _offset, bool _delete_file = false)
+    SendfileRequest(const char *filename, int64_t _offset, bool _delete_file = false)
         : file(filename, File::READ | File::BINARY) {
         begin = _offset;
         end = 0;
@@ -85,7 +85,7 @@ struct SendfileRequest {
         delete_file = _delete_file;
     }
 
-    SendfileRequest(std::shared_ptr<File> opened, off_t offset, size_t length)
+    SendfileRequest(std::shared_ptr<File> opened, int64_t offset, size_t length)
         : file(-1),
           shared_file(std::move(opened)),
           corked(0),
@@ -144,14 +144,20 @@ struct Address {
     int get_port() const;
     void set_port(int _port);
     const char *get_addr() const;
+    // Unix addresses only. The pointer borrows sun_path; abstract names are not C strings.
+    const char *get_unix_path() const {
+        return addr.un.sun_path;
+    }
+    // Excludes pathname terminators/padding, preserves abstract-name bytes, and returns 0 for unnamed peers.
+    size_t get_unix_path_length() const;
     bool is_loopback_addr() const;
     bool empty() const;
 
-    in_addr *addr_v4() {
+    const in_addr *addr_v4() const {
         return &addr.inet_v4.sin_addr;
     }
 
-    in6_addr *addr_v6() {
+    const in6_addr *addr_v6() const {
         return &addr.inet_v6.sin6_addr;
     }
 
@@ -187,8 +193,16 @@ struct IOVector {
 
     IOVector(const iovec *_iov, int _iovcnt);
     ~IOVector();
+    IOVector(const IOVector &) = delete;
+    IOVector &operator=(const IOVector &) = delete;
 
     void update_iterator(ssize_t _n);
+
+    /**
+     * Copy the leading elements into buf as long as they fit completely, so that a small header and body can be
+     * written as one TLS record. Returns the copied length, or 0 if fewer than two elements fit.
+     */
+    size_t gather(char *buf, size_t capacity) const;
 
     iovec *get_iterator() const {
         return iov_iterator;
@@ -213,6 +227,12 @@ struct IOVector {
     size_t get_offset_bytes() const {
         return offset_bytes;
     }
+
+  private:
+    // Keep the original descriptors and the mutable cursor together. Most protocol writes
+    // contain only a header and body; larger vectors retain the dynamically allocated path.
+    static constexpr int inline_capacity = 4;
+    iovec inline_iov[inline_capacity * 2];
 };
 
 struct Socket {
@@ -231,6 +251,8 @@ struct Socket {
 
     uchar removed : 1;
     uchar silent_remove : 1;
+    // Plaintext length of an SSL_write() that returned WANT_READ/WANT_WRITE. The retry must present the same length.
+    uint32_t ssl_write_span = 0;
     uchar nonblock : 1;
     uchar cloexec : 1;
     uchar direct_send : 1;
@@ -252,6 +274,8 @@ struct Socket {
     uchar tcp_nodelay : 1;
     uchar skip_recv : 1;
     uchar recv_wait : 1;
+    // Owner receive policy, independent of whether WRITE keeps this socket registered.
+    uchar recv_paused : 1;
     uchar event_hup : 1;
     // A positive-length stream receive observed EOF; independent of event registration and close requests.
     uchar recv_eof : 1;
@@ -265,6 +289,8 @@ struct Socket {
     // memory buffer size [user space]
     uint32_t buffer_size;
     uint32_t chunk_size;
+    // Only the process that bound a Unix socket owns its pathname.
+    pid_t owner_pid = 0;
 
     void *object;
 
@@ -386,11 +412,11 @@ struct Socket {
     bool set_tcp_nodelay(int nodelay = 1);
     bool check_liveness();
 
-    int sendfile_async(const char *filename, off_t offset, size_t length, bool delete_file = false);
+    int sendfile_async(const char *filename, int64_t offset, size_t length, bool delete_file = false);
     // The caller has validated this range against the opened file's metadata.
-    int sendfile_async(const std::shared_ptr<File> &file, off_t offset, size_t length);
-    int sendfile_sync(const char *filename, off_t offset, size_t length);
-    ssize_t sendfile(const File &fp, off_t *offset, size_t length);
+    int sendfile_async(const std::shared_ptr<File> &file, int64_t offset, size_t length);
+    int sendfile_sync(const char *filename, int64_t offset, size_t length);
+    ssize_t sendfile(const File &fp, int64_t *offset, size_t length);
 
     ssize_t recv(void *_buf, size_t _n, int _flags);
     ssize_t send(const void *_buf, size_t _n, int _flags);
@@ -418,7 +444,19 @@ struct Socket {
         }
         return static_cast<ssize_t>(bytes_sent);
 #else
+#ifdef MSG_NOSIGNAL
+        // Like send(), do not raise SIGPIPE when the peer is gone. Non-socket fds, such as pipes, fall back to writev().
+        msghdr msg = {};
+        msg.msg_iov = const_cast<iovec *>(iov);
+        msg.msg_iovlen = iovcnt;
+        ssize_t n = ::sendmsg(fd, &msg, MSG_NOSIGNAL);
+        if (n < 0 && errno == ENOTSOCK) {
+            n = ::writev(fd, iov, iovcnt);
+        }
+        return n;
+#else
         return ::writev(fd, iov, iovcnt);
+#endif
 #endif
     }
 
@@ -475,7 +513,7 @@ struct Socket {
     ssize_t ssl_send(const void *_buf, size_t _n);
     ssize_t ssl_readv(IOVector *io_vector);
     ssize_t ssl_writev(IOVector *io_vector);
-    ssize_t ssl_sendfile(const File &fp, off_t *offset, size_t size);
+    ssize_t ssl_sendfile(const File &fp, int64_t *offset, size_t size);
     STACK_OF(X509) * ssl_get_peer_cert_chain() const;
     std::vector<std::string> ssl_get_peer_cert_chain(int limit) const;
     X509 *ssl_get_peer_certificate() const;
@@ -504,6 +542,10 @@ struct Socket {
         return events & SW_EVENT_READ;
     }
 
+    bool is_recv_stopped() const {
+        return recv_paused || removed;
+    }
+
     bool isset_writable_event() const {
         return events & SW_EVENT_WRITE;
     }
@@ -511,6 +553,7 @@ struct Socket {
     int wait_event(int timeout_ms, int _events) const;
     bool wait_for(const std::function<ReturnCode()> &fn, int event, int timeout_msec = -1);
     int what_event_want(int default_event) const;
+    void unlink_unix_path();
     void close_fd();
     void free();
 

@@ -32,7 +32,10 @@ $pm->parentFunc = function () use ($pm) {
                 Assert::greaterThan($n, 0);
                 /* clean the socket buffer */
                 $socket->recv();
-                /* then we check the liveness */
+                /* then we check the liveness; the FIN may arrive slightly after the data */
+                for ($n = 100; $n-- && $socket->checkLiveness();) {
+                    Coroutine::sleep(0.001);
+                }
                 Assert::false($socket->checkLiveness());
             });
         }

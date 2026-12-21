@@ -23,6 +23,47 @@
 
 #include "swoole_mime_type.h"
 
+namespace swoole {
+namespace http {
+
+struct RequestProperties {
+    zend::PropertyOffset fd{ZEND_STRL("fd")};
+    zend::PropertyOffset stream_id{ZEND_STRL("streamId")};
+    zend::PropertyOffset header{ZEND_STRL("header")};
+    zend::PropertyOffset trailer{ZEND_STRL("trailer")};
+    zend::PropertyOffset server{ZEND_STRL("server")};
+    zend::PropertyOffset cookie{ZEND_STRL("cookie")};
+    zend::PropertyOffset get{ZEND_STRL("get")};
+    zend::PropertyOffset files{ZEND_STRL("files")};
+    zend::PropertyOffset post{ZEND_STRL("post")};
+    zend::PropertyOffset tmpfiles{ZEND_STRL("tmpfiles")};
+
+    void init(zend_class_entry *ce) {
+        for (auto *property : {&fd, &stream_id, &header, &trailer, &server, &cookie, &get, &files, &post, &tmpfiles}) {
+            property->init(ce);
+        }
+    }
+};
+
+struct ResponseProperties {
+    zend::PropertyOffset fd{ZEND_STRL("fd")};
+    zend::PropertyOffset header{ZEND_STRL("header")};
+    zend::PropertyOffset cookie{ZEND_STRL("cookie")};
+    zend::PropertyOffset trailer{ZEND_STRL("trailer")};
+
+    void init(zend_class_entry *ce) {
+        for (auto *property : {&fd, &header, &cookie, &trailer}) {
+            property->init(ce);
+        }
+    }
+};
+
+extern RequestProperties request_properties;
+extern ResponseProperties response_properties;
+
+}  // namespace http
+}  // namespace swoole
+
 bool swoole_http_server_onBeforeRequest(swoole::http::Context *ctx);
 void swoole_http_server_onAfterResponse(swoole::http::Context *ctx);
 bool swoole_http_server_can_cache_session_addr(const swoole::Server *server);
@@ -38,6 +79,7 @@ bool swoole_websocket_handshake(swoole::http::Context *ctx);
 
 int swoole_http2_server_parse(const std::shared_ptr<swoole::http2::Session> &client, const char *buf);
 int swoole_http2_server_onReceive(swoole::Server *serv, swoole::Connection *conn, swoole::RecvData *req);
+bool swoole_http2_server_call_request(swoole::http::Context *ctx, zend::Callable *cb, zval *args);
 
 std::shared_ptr<swoole::http2::Session> swoole_http2_server_session_new(swoole::SessionId fd);
 void swoole_http2_server_session_free(swoole::SessionId fd);
@@ -45,7 +87,11 @@ void swoole_http2_server_release_sessions();
 
 bool swoole_http2_server_end(swoole::http::Context *ctx, zend_string *sdata);
 bool swoole_http2_server_write(swoole::http::Context *ctx, zend_string *sdata);
-bool swoole_http2_server_send_file(swoole::http::Context *ctx, zend_string *file, off_t offset, size_t length);
+bool swoole_http2_server_send_file(swoole::http::Context *ctx, zend_string *file, int64_t offset, size_t length);
+bool swoole_http2_server_coro_send(swoole::http::Context *ctx, const char *data, size_t length);
+// Sends the frames the coroutine server's receive loop queued while nothing owned the connection's writes
+void swoole_http2_server_coro_write_queued(SocketImpl *socket);
+void swoole_http2_server_send_static_file(swoole::http::Context *ctx);
 bool swoole_http2_server_ping(swoole::http::Context *ctx);
 bool swoole_http2_server_goaway(swoole::http::Context *ctx, zend_long error_code, zend_string *sdata);
 
@@ -83,9 +129,8 @@ static inline void http_server_add_server_array(HashTable *ht, zend_string *key,
     zend_hash_add_new(ht, key, value);
 }
 
-static inline void http_server_set_object_fd_property(zend_object *object, const zend_class_entry *ce, long fd) {
-    auto *zv = zend_hash_find(&ce->properties_info, SW_ZSTR_KNOWN(SW_ZEND_STR_FD));
-    auto *property_info = static_cast<zend_property_info *>(Z_PTR_P(zv));
-    auto property = OBJ_PROP(object, property_info->offset);
-    ZVAL_LONG(property, fd);
+static inline void http_server_set_object_fd_property(zend_object *object,
+                                                      const zend::PropertyOffset &property,
+                                                      swoole::SessionId fd) {
+    ZVAL_LONG(OBJ_PROP(object, property.offset()), fd);
 }

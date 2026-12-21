@@ -35,6 +35,50 @@ TEST(server_port, ssl_wildcard_does_not_overlap_prefix_and_suffix) {
     EXPECT_FALSE(ListenPort::ssl_matches_wildcard_name("foo.bar.example.com", "foo*.example.com"));
 }
 
+TEST(server_port, buffer_watermarks_defaults_and_boundaries) {
+    ListenPort port(nullptr);
+    port.socket_buffer_size = 1024;
+    ASSERT_TRUE(port.init_buffer_watermarks());
+    EXPECT_EQ(port.buffer_high_watermark, 819u);
+    EXPECT_EQ(port.buffer_low_watermark, 0u);
+
+    port.buffer_high_watermark = 1024;
+    port.buffer_low_watermark = 1023;
+    EXPECT_TRUE(port.init_buffer_watermarks());
+
+    port.socket_buffer_size = 1;
+    port.buffer_high_watermark = 0;
+    port.buffer_low_watermark = 0;
+    ASSERT_TRUE(port.init_buffer_watermarks());
+    EXPECT_EQ(port.buffer_high_watermark, 1u);
+}
+
+TEST(server_port, buffer_watermarks_reject_unreachable_or_overlapping_thresholds) {
+    ListenPort port(nullptr);
+    port.socket_buffer_size = 1024;
+    port.buffer_high_watermark = 1025;
+    EXPECT_FALSE(port.init_buffer_watermarks());
+    EXPECT_ERREQ(SW_ERROR_INVALID_PARAMS);
+
+    port.buffer_high_watermark = 512;
+    port.buffer_low_watermark = 512;
+    EXPECT_FALSE(port.init_buffer_watermarks());
+    EXPECT_ERREQ(SW_ERROR_INVALID_PARAMS);
+
+    port.buffer_low_watermark = 2048;
+    EXPECT_FALSE(port.init_buffer_watermarks());
+    EXPECT_ERREQ(SW_ERROR_INVALID_PARAMS);
+
+    port.buffer_high_watermark = 0;
+    port.buffer_low_watermark = 819;
+    EXPECT_FALSE(port.init_buffer_watermarks());
+    EXPECT_ERREQ(SW_ERROR_INVALID_PARAMS);
+
+    port.socket_buffer_size = 0;
+    EXPECT_FALSE(port.init_buffer_watermarks());
+    EXPECT_ERREQ(SW_ERROR_INVALID_PARAMS);
+}
+
 TEST(server_port, import) {
     ListenPort port(nullptr);
     ASSERT_FALSE(port.import(fileno(stdin)));

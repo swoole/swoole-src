@@ -2,6 +2,25 @@
 #include "swoole_process_pool.h"
 #include "swoole_signal.h"
 
+#include <limits>
+
+TEST(os_signal, validate_php_signal_numbers) {
+    const int64_t invalid[] = {-1,
+                               0,
+                               SW_SIGNO_MAX,
+                               std::numeric_limits<int64_t>::min(),
+                               std::numeric_limits<int64_t>::max(),
+                               (1LL << 32) + SIGUSR1};
+    for (int64_t signo : invalid) {
+        EXPECT_FALSE(swoole_signal_is_valid(signo));
+    }
+    EXPECT_TRUE(swoole_signal_is_valid(SIGUSR1));
+    EXPECT_TRUE(swoole_signal_is_valid(SW_SIGNO_MAX - 1));
+    for (int signo : {SIGKILL, SIGSTOP}) {
+        EXPECT_FALSE(swoole_signal_is_valid(signo));
+    }
+}
+
 #ifdef HAVE_SIGNALFD
 static void sig_usr1(int signo) {}
 
@@ -24,8 +43,13 @@ TEST(os_signal, signalfd) {
     ret = sigismember(&curset, SIGUSR1);
     ASSERT_EQ(ret, 1);
 
+    ASSERT_EQ(sw_reactor()->get_event_num(), 1);
+
     swoole_signal_set(SIGUSR1, NULL);
     swoole_signal_clear();
+
+    // clearing must unregister the descriptor from the active reactor
+    ASSERT_EQ(sw_reactor()->get_event_num(), 0);
 
     sigemptyset(&curset);
     sigprocmask(SIG_BLOCK, NULL, &curset);
@@ -111,8 +135,7 @@ static int trigger_signal = 0;
 
 TEST(os_signal, dispatch) {
     trigger_signal = 0;
-    swoole_signal_set(
-        SIGIO, [](int signo) { trigger_signal = signo; }, true);
+    swoole_signal_set(SIGIO, [](int signo) { trigger_signal = signo; }, true);
     swoole_kill(getpid(), SIGIO);
     ASSERT_EQ(trigger_signal, 0);
 
@@ -132,6 +155,22 @@ TEST(os_signal, dispatch) {
     swoole_signal_clear();
 }
 
+TEST(os_signal, dispatch_signal_raised_in_callback) {
+    trigger_signal = 0;
+    swoole_signal_set(SIGUSR1, [](int signo) { trigger_signal = signo; }, true);
+    swoole_signal_set(SIGUSR2, [](int signo) { swoole_kill(getpid(), SIGUSR1); }, true);
+    swoole_kill(getpid(), SIGUSR2);
+
+    // The SIGUSR2 callback raises SIGUSR1 after this pass has checked it, so it runs on the next pass.
+    swoole_signal_dispatch();
+    ASSERT_EQ(trigger_signal, 0);
+
+    swoole_signal_dispatch();
+    ASSERT_EQ(trigger_signal, SIGUSR1);
+
+    swoole_signal_clear();
+}
+
 TEST(os_signal, nested) {
     trigger_signal = 0;
     swoole_signal_set(SIGUSR1, [](int signo) { raise(SIGUSR2); });
@@ -142,8 +181,18 @@ TEST(os_signal, nested) {
     swoole_signal_clear();
 }
 
+TEST(os_signal, unregistered_signal_warning) {
+    // A signal with no registered listener still reaches the shared dispatch path
+    // (swoole_signal_callback) from both the sigaction and signalfd backends.
+    // It must log the unregistered-signal warning (ERRNO 721) rather than be dropped silently.
+    ASSERT_EQ(swoole_signal_get_handler(SIGUSR2), nullptr);
+    swoole_clear_last_error();
+    swoole_signal_callback(SIGUSR2);
+    ASSERT_ERREQ(SW_ERROR_UNREGISTERED_SIGNAL);
+}
+
 TEST(os_signal, error) {
-    swoole_signal_set(SIGIO, nullptr, 0, 0);
+    swoole_sigaction_set(SIGIO, nullptr, false, false);
     swoole_signal_block_all();
     swoole_signal_block_all();  // no effect
     swoole_signal_unblock_all();

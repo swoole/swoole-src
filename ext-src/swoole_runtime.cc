@@ -28,6 +28,7 @@
 #include "swoole_curl_interface.h"
 #endif
 
+#include <type_traits>
 #include <unordered_map>
 
 BEGIN_EXTERN_C()
@@ -85,6 +86,7 @@ static PHP_FUNCTION(swoole_time_sleep_until);
 static PHP_FUNCTION(swoole_stream_select);
 static PHP_FUNCTION(swoole_stream_socket_pair);
 static PHP_FUNCTION(swoole_user_func_handler);
+PHP_FUNCTION(swoole_socket_recvmsg);
 #if defined(HAVE_PUTENV) && defined(SW_THREAD)
 static PHP_FUNCTION(swoole_putenv);
 #endif
@@ -97,13 +99,13 @@ static void inherit_class(const char *child_name, size_t child_length, const cha
 static void detach_parent_class(const char *child_name);
 static void clear_class_entries();
 static int socket_set_option(php_stream *stream, int option, int value, void *ptrparam);
-static php_stream_size_t socket_read(php_stream *stream, char *buf, size_t count);
-static php_stream_size_t socket_write(php_stream *stream, const char *buf, size_t count);
+static ssize_t socket_read(php_stream *stream, char *buf, size_t count);
+static ssize_t socket_write(php_stream *stream, const char *buf, size_t count);
 static int socket_flush(php_stream *stream);
 static int socket_close(php_stream *stream, int close_handle);
 static int socket_stat(php_stream *stream, php_stream_statbuf *ssb);
 static int socket_cast(php_stream *stream, int castas, void **ret);
-static bool socket_ssl_set_options(SocketImpl *sock, php_stream_context *context);
+static bool socket_ssl_set_options(SocketImpl *sock, php_stream_context *context, bool is_client);
 
 static php_stream *socket_create(const char *proto,
                                  size_t protolen,
@@ -149,10 +151,24 @@ struct NetStream {
 
     NetStream() {
         stream.timeout.tv_sec = FG(default_socket_timeout);
+        set_blocking(true);
+    }
+
+    bool is_blocking() const {
+        return stream.is_blocked;
+    }
+
+    // Changing the logical stream mode must preserve the descriptor's nonblocking mode.
+    void set_blocking(bool blocking) {
+        stream.is_blocked = blocking;
     }
 
     bool has_zero_timeout() const {
         return stream.timeout.tv_sec == 0 && stream.timeout.tv_usec == 0;
+    }
+
+    bool can_wait_for_read() const {
+        return is_blocking() && (!has_zero_timeout() || socket->has_ssl());
     }
 };
 
@@ -182,9 +198,14 @@ static struct {
 
 static std::vector<std::string> unsafe_functions {
     "pcntl_fork",
+    "pcntl_forkx",
     "pcntl_rfork",
     "pcntl_wait",
+    "pcntl_waitid",
     "pcntl_waitpid",
+    "pcntl_alarm",
+    "pcntl_signal",
+    "pcntl_sigprocmask",
     "pcntl_sigtimedwait",
     "pcntl_sigwaitinfo",
 };
@@ -204,11 +225,11 @@ static constexpr zend_function_entry swoole_runtime_methods[] = {
 static php_stream_wrapper ori_php_plain_files_wrapper;
 static php_stream_ops ori_php_stream_stdio_ops;
 
+// PHP 8.6 converts internal arginfo to zend_arg_info when registering a function.
+using HookArgInfo = std::remove_pointer<decltype(zend_internal_function::arg_info)>::type;
+
 struct PhpFunc;
-static void hook_func(const char *name,
-                      size_t l_name,
-                      zif_handler handler = nullptr,
-                      zend_internal_arg_info *arg_info = nullptr);
+static void hook_func(const char *name, size_t l_name, zif_handler handler = nullptr, HookArgInfo *arg_info = nullptr);
 static void unhook_func(const char *name, size_t l_name);
 static void init_php_func_cache(PhpFunc *rf, zend_string *fn_str);
 
@@ -230,7 +251,7 @@ static bool class_exists(const char *name) {
     return !!ce;
 }
 
-static zend_internal_arg_info *get_arginfo(const char *name, size_t l_name) {
+static HookArgInfo *get_arginfo(const char *name, size_t l_name) {
     auto *zf = zend::get_function(name, l_name);
     if (zf == nullptr) {
         return nullptr;
@@ -238,12 +259,13 @@ static zend_internal_arg_info *get_arginfo(const char *name, size_t l_name) {
     return zf->internal_function.arg_info;
 }
 
-static zend_internal_arg_info *copy_arginfo(const zend_internal_function *function, zend_internal_arg_info *_arg_info) {
+static HookArgInfo *copy_arginfo(const zend_internal_function *function, HookArgInfo *_arg_info) {
     uint32_t num_args = function->num_args + 1 + ((function->fn_flags & ZEND_ACC_VARIADIC) ? 1 : 0);
-    zend_internal_arg_info *arg_info = _arg_info - 1;
+    HookArgInfo *arg_info = _arg_info - 1;
 
-    auto new_arg_info = static_cast<zend_internal_arg_info *>(pemalloc(sizeof(zend_internal_arg_info) * num_args, 1));
-    memcpy(new_arg_info, arg_info, sizeof(zend_internal_arg_info) * num_args);
+    auto new_arg_info = static_cast<HookArgInfo *>(pemalloc(sizeof(HookArgInfo) * num_args, 1));
+    // The registered function owns the names and defaults for the lifetime of the hook.
+    memcpy(new_arg_info, arg_info, sizeof(HookArgInfo) * num_args);
 
     for (uint32_t i = 0; i < num_args; i++) {
         if (ZEND_TYPE_HAS_LIST(arg_info[i].type)) {
@@ -273,8 +295,8 @@ static zend_internal_arg_info *copy_arginfo(const zend_internal_function *functi
     return new_arg_info + 1;
 }
 
-static void free_arg_info(const zend_internal_function *function, zend_internal_arg_info *arg_info_copy) {
-    zend_internal_arg_info *arg_info = arg_info_copy - 1;
+static void free_arg_info(const zend_internal_function *function, HookArgInfo *arg_info_copy) {
+    HookArgInfo *arg_info = arg_info_copy - 1;
     uint32_t num_args = function->num_args + 1;
     if (function->fn_flags & ZEND_ACC_VARIADIC) {
         num_args++;
@@ -298,7 +320,7 @@ static int runtime_hook_flags = 0;
 static zend_array *hook_function_table = nullptr;
 static std::unordered_map<std::string, zend_class_entry *> child_class_entries;
 static zend::ConcurrencyHashMap<std::string, zif_handler> ori_func_handlers(nullptr);
-static zend::ConcurrencyHashMap<std::string, zend_internal_arg_info *> ori_func_arg_infos(nullptr);
+static zend::ConcurrencyHashMap<std::string, HookArgInfo *> ori_func_arg_infos(nullptr);
 
 SW_EXTERN_C_BEGIN
 #include "thirdparty/php/streams/plain_wrapper.c"
@@ -382,7 +404,7 @@ static bool socket_stdio_use_coroutine(php_stream *stream) {
            (native->timeout.tv_sec != 0 || native->timeout.tv_usec != 0);
 }
 
-static php_stream_size_t socket_stdio_read(php_stream *stream, char *buf, size_t count) {
+static ssize_t socket_stdio_read(php_stream *stream, char *buf, size_t count) {
     if (!socket_stdio_use_coroutine(stream)) {
         if (stream->abstract && stream->ops == &socket_stdio_coroutine_ops) {
             static_cast<NetStream *>(stream->abstract)->socket->check_bound_co(SW_EVENT_READ);
@@ -396,12 +418,12 @@ static php_stream_size_t socket_stdio_read(php_stream *stream, char *buf, size_t
     abstract->stream.timeout_event = 0;
     auto result = socket_read(stream, buf, count);
     if (stream->abstract) {
-        abstract->stream.timeout_event = result < 0 && abstract->socket->errCode == ETIMEDOUT;
+        abstract->stream.timeout_event = result < 0 && abstract->socket->is_timedout();
     }
     return result;
 }
 
-static php_stream_size_t socket_stdio_write(php_stream *stream, const char *buf, size_t count) {
+static ssize_t socket_stdio_write(php_stream *stream, const char *buf, size_t count) {
     if (!socket_stdio_use_coroutine(stream)) {
         if (stream->abstract && stream->ops == &socket_stdio_coroutine_ops) {
             static_cast<NetStream *>(stream->abstract)->socket->check_bound_co(SW_EVENT_WRITE);
@@ -415,7 +437,7 @@ static php_stream_size_t socket_stdio_write(php_stream *stream, const char *buf,
     abstract->stream.timeout_event = 0;
     auto result = socket_write(stream, buf, count);
     if (stream->abstract) {
-        abstract->stream.timeout_event = abstract->stream.is_blocked && abstract->socket->errCode == ETIMEDOUT;
+        abstract->stream.timeout_event = abstract->is_blocking() && abstract->socket->is_timedout();
     }
     return result;
 }
@@ -426,8 +448,7 @@ static int socket_stdio_set_option(php_stream *stream, int option, int value, vo
         return PHP_STREAM_OPTION_RETURN_ERR;
     }
     if (option == PHP_STREAM_OPTION_BLOCKING) {
-        // Do not clear the fd's O_NONBLOCK when PHP changes the logical stream mode.
-        abstract->stream.is_blocked = (bool) value;
+        abstract->set_blocking(value != 0);
         return PHP_STREAM_OPTION_RETURN_OK;
     }
     if (option == PHP_STREAM_OPTION_READ_TIMEOUT) {
@@ -449,42 +470,42 @@ void php_swoole_runtime_minit(int module_number) {
     SW_INIT_CLASS_ENTRY_BASE(swoole_runtime, "Swoole\\Runtime", nullptr, swoole_runtime_methods, nullptr);
     SW_SET_CLASS_CREATE(swoole_runtime, sw_zend_create_object_deny);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_TCP", PHPCoroutine::HOOK_TCP);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_UDP", PHPCoroutine::HOOK_UDP);
+    zend::add_constant("SWOOLE_HOOK_TCP", PHPCoroutine::HOOK_TCP);
+    zend::add_constant("SWOOLE_HOOK_UDP", PHPCoroutine::HOOK_UDP);
 #ifndef _WIN32
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_UNIX", PHPCoroutine::HOOK_UNIX);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_UDG", PHPCoroutine::HOOK_UDG);
+    zend::add_constant("SWOOLE_HOOK_UNIX", PHPCoroutine::HOOK_UNIX);
+    zend::add_constant("SWOOLE_HOOK_UDG", PHPCoroutine::HOOK_UDG);
 #endif
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_SSL", PHPCoroutine::HOOK_SSL);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_TLS", PHPCoroutine::HOOK_TLS);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_STREAM_FUNCTION", PHPCoroutine::HOOK_STREAM_FUNCTION);
+    zend::add_constant("SWOOLE_HOOK_SSL", PHPCoroutine::HOOK_SSL);
+    zend::add_constant("SWOOLE_HOOK_TLS", PHPCoroutine::HOOK_TLS);
+    zend::add_constant("SWOOLE_HOOK_STREAM_FUNCTION", PHPCoroutine::HOOK_STREAM_FUNCTION);
     // backward compatibility
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_STREAM_SELECT", PHPCoroutine::HOOK_STREAM_FUNCTION);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_FILE", PHPCoroutine::HOOK_FILE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_STDIO", PHPCoroutine::HOOK_STDIO);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_SLEEP", PHPCoroutine::HOOK_SLEEP);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_PROC", PHPCoroutine::HOOK_PROC);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_CURL", PHPCoroutine::HOOK_CURL);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_NATIVE_CURL", PHPCoroutine::HOOK_NATIVE_CURL);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_SOCKETS", PHPCoroutine::HOOK_SOCKETS);
+    zend::add_constant("SWOOLE_HOOK_STREAM_SELECT", PHPCoroutine::HOOK_STREAM_FUNCTION);
+    zend::add_constant("SWOOLE_HOOK_FILE", PHPCoroutine::HOOK_FILE);
+    zend::add_constant("SWOOLE_HOOK_STDIO", PHPCoroutine::HOOK_STDIO);
+    zend::add_constant("SWOOLE_HOOK_SLEEP", PHPCoroutine::HOOK_SLEEP);
+    zend::add_constant("SWOOLE_HOOK_PROC", PHPCoroutine::HOOK_PROC);
+    zend::add_constant("SWOOLE_HOOK_CURL", PHPCoroutine::HOOK_CURL);
+    zend::add_constant("SWOOLE_HOOK_NATIVE_CURL", PHPCoroutine::HOOK_NATIVE_CURL);
+    zend::add_constant("SWOOLE_HOOK_SOCKETS", PHPCoroutine::HOOK_SOCKETS);
 #ifdef SW_USE_PGSQL
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_PDO_PGSQL", PHPCoroutine::HOOK_PDO_PGSQL);
+    zend::add_constant("SWOOLE_HOOK_PDO_PGSQL", PHPCoroutine::HOOK_PDO_PGSQL);
 #endif
 #ifdef SW_USE_ODBC
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_PDO_ODBC", PHPCoroutine::HOOK_PDO_ODBC);
+    zend::add_constant("SWOOLE_HOOK_PDO_ODBC", PHPCoroutine::HOOK_PDO_ODBC);
 #endif
 #ifdef SW_USE_ORACLE
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_PDO_ORACLE", PHPCoroutine::HOOK_PDO_ORACLE);
+    zend::add_constant("SWOOLE_HOOK_PDO_ORACLE", PHPCoroutine::HOOK_PDO_ORACLE);
 #endif
 #ifdef SW_USE_SQLITE
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_PDO_SQLITE", PHPCoroutine::HOOK_PDO_SQLITE);
+    zend::add_constant("SWOOLE_HOOK_PDO_SQLITE", PHPCoroutine::HOOK_PDO_SQLITE);
 #endif
 #ifdef SW_USE_FIREBIRD
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_PDO_FIREBIRD", PHPCoroutine::HOOK_PDO_FIREBIRD);
+    zend::add_constant("SWOOLE_HOOK_PDO_FIREBIRD", PHPCoroutine::HOOK_PDO_FIREBIRD);
 #endif
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_NET_FUNCTION", PHPCoroutine::HOOK_NET_FUNCTION);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_MONGODB", PHPCoroutine::HOOK_MONGODB);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HOOK_ALL", PHPCoroutine::HOOK_ALL);
+    zend::add_constant("SWOOLE_HOOK_NET_FUNCTION", PHPCoroutine::HOOK_NET_FUNCTION);
+    zend::add_constant("SWOOLE_HOOK_MONGODB", PHPCoroutine::HOOK_MONGODB);
+    zend::add_constant("SWOOLE_HOOK_ALL", PHPCoroutine::HOOK_ALL);
 #ifdef SW_USE_CURL
     swoole_native_curl_minit(module_number);
 #endif
@@ -523,9 +544,9 @@ void php_swoole_runtime_minit(int module_number) {
 
 struct PhpFunc {
     zend_function *function;
-    zend_internal_arg_info *ori_arg_info;
+    HookArgInfo *ori_arg_info;
     zif_handler ori_handler;
-    zend_internal_arg_info *arg_info_copy;
+    HookArgInfo *arg_info_copy;
     uint32_t ori_fn_flags;
     zend::Callable *fci_cache;
     zval name;
@@ -533,30 +554,6 @@ struct PhpFunc {
 
 void php_swoole_runtime_rinit() {
     if (!sw_is_main_thread()) {
-#if PHP_VERSION_ID < 80300
-        // After creating a thread, the main thread will not modify the runtime hook,
-        // so this `hook_function_table` is read-only and safe for multi-threaded reading
-        zend_string *key = NULL;
-        void *ptr;
-        ZEND_HASH_REVERSE_FOREACH_STR_KEY_PTR(hook_function_table, key, ptr) {
-            PhpFunc *rf = (PhpFunc *) ptr;
-            // The PHP 8.3 and later removed `function_copy_ctor`. The `zend_internal_function` pointer in
-            // `EG(function_table)` and `CG(function_table)` are in shared memory across all threads, so updating the
-            // handler and arginfo once in the main thread takes effect for every thread. In PHP 8.2 and earlier, each
-            // thread called `function_copy_ctor` to copy the `zend_internal_function` memory. As a result,
-            // `EG(function_table)` and `CG(function_table)` were thread-local, and must set the `handler` and
-            // `arginfo` again in the thread `RINIT` function.
-            if (rf->function && rf->function->internal_function.handler != rf->ori_handler) {
-                auto zf = zend::get_function(key);
-                auto ifn = &rf->function->internal_function;
-                zf->internal_function.handler = ifn->handler;
-                if (ifn->arg_info != rf->ori_arg_info && ifn->arg_info) {
-                    zf->internal_function.arg_info = copy_arginfo(ifn, ifn->arg_info);
-                }
-            }
-        }
-        ZEND_HASH_FOREACH_END();
-#endif
         return;
     }
 
@@ -609,7 +606,7 @@ void php_swoole_runtime_rshutdown() {
             sw_callable_free(rf->fci_cache);
         }
         if (Z_TYPE(rf->name) == IS_STRING) {
-            zval_dtor(&rf->name);
+            zval_ptr_dtor_nogc(&rf->name);
         }
         if (rf->arg_info_copy) {
             free_arg_info(&rf->function->internal_function, rf->arg_info_copy);
@@ -680,7 +677,7 @@ static inline char *parse_ip_address_ex(const char *str, size_t str_len, int *po
     return host;
 }
 
-static php_stream_size_t socket_write(php_stream *stream, const char *buf, size_t count) {
+static ssize_t socket_write(php_stream *stream, const char *buf, size_t count) {
     ssize_t didwrite = -1;
     std::shared_ptr<SocketImpl> sock;
 
@@ -694,7 +691,7 @@ static php_stream_size_t socket_write(php_stream *stream, const char *buf, size_
         return sock->get_socket()->send_sync(buf, count, 0);
     }
 
-    if (abstract->stream.is_blocked && (!abstract->has_zero_timeout() || sock->get_socket()->ssl)) {
+    if (abstract->is_blocking() && (!abstract->has_zero_timeout() || sock->has_ssl())) {
         didwrite = sock->send_all(buf, count);
         // PHP retries the rest of a partial write at once, which would wait again after a cancellation.
         if (didwrite > 0 && (size_t) didwrite < count && sock->errCode == ECANCELED) {
@@ -704,7 +701,7 @@ static php_stream_size_t socket_write(php_stream *stream, const char *buf, size_
         while (true) {
             didwrite = sock->send_once(buf, count);
             sock->set_err(didwrite < 0 ? errno : 0);
-            if (didwrite >= 0 || !abstract->stream.is_blocked ||
+            if (didwrite >= 0 || !abstract->is_blocking() ||
                 sock->get_socket()->catch_write_error(sock->errCode) != SW_WAIT) {
                 break;
             }
@@ -719,20 +716,29 @@ static php_stream_size_t socket_write(php_stream *stream, const char *buf, size_
         }
     }
 
+    // fclose() retains this stream while cancellation drains. Do not invoke PHP notification/error
+    // callbacks during that drain: they could yield again after the native I/O has already unbound.
+    if (UNEXPECTED(stream->abstract != abstract)) {
+        return didwrite;
+    }
+
     // Preserve positive partial counts so PHP can retry the unwritten remainder.
     if (didwrite < 0) {
-        abstract->stream.timeout_event = (sock->errCode == ETIMEDOUT);
+        const bool timed_out = sock->is_timedout();
+        abstract->stream.timeout_event = timed_out;
 
-        if (sock->errCode != ETIMEDOUT) {
+        if (!timed_out) {
             if (sock->get_socket()->catch_write_error(sock->errCode) == SW_WAIT) {
                 didwrite = 0;
             } else {
-                php_error_docref(nullptr,
-                                 E_NOTICE,
-                                 "Send of " ZEND_LONG_FMT " bytes failed with errno=%d %s",
-                                 (zend_long) count,
-                                 sock->errCode,
-                                 sock->errMsg);
+                if (!(stream->flags & PHP_STREAM_FLAG_SUPPRESS_ERRORS)) {
+                    php_error_docref(nullptr,
+                                     E_NOTICE,
+                                     "Send of " ZEND_LONG_FMT " bytes failed with errno=%d %s",
+                                     (zend_long) count,
+                                     sock->errCode,
+                                     sock->errMsg);
+                }
                 stream->eof = 1;
             }
         }
@@ -748,7 +754,7 @@ _exit:
     return didwrite;
 }
 
-static php_stream_size_t socket_read(php_stream *stream, char *buf, size_t count) {
+static ssize_t socket_read(php_stream *stream, char *buf, size_t count) {
     std::shared_ptr<SocketImpl> sock;
     ssize_t nr_bytes = -1;
 
@@ -762,11 +768,7 @@ static php_stream_size_t socket_read(php_stream *stream, char *buf, size_t count
         return sock->get_socket()->recv_sync(buf, count, 0);
     }
 
-    if (abstract->stream.is_blocked && (!abstract->has_zero_timeout() || sock->get_socket()->ssl)
-#if PHP_VERSION_ID >= 80300
-        && !stream->has_buffered_data
-#endif
-    ) {
+    if (abstract->can_wait_for_read() && !stream->has_buffered_data) {
         nr_bytes = sock->recv(buf, count);
     } else {
         nr_bytes = sock->recv_once(buf, count);
@@ -774,11 +776,15 @@ static php_stream_size_t socket_read(php_stream *stream, char *buf, size_t count
         sock->set_err(nr_bytes < 0 ? errno : 0);
     }
 
+    if (UNEXPECTED(stream->abstract != abstract)) {
+        return nr_bytes;
+    }
+
     if (nr_bytes > 0) {
         php_stream_notify_progress_increment(PHP_STREAM_CONTEXT(stream), nr_bytes, 0);
     }
 
-    if (nr_bytes < 0 && sock->errCode != ETIMEDOUT) {
+    if (nr_bytes < 0 && !sock->is_timedout()) {
         if (sock->get_socket()->catch_read_error(sock->errCode) == SW_WAIT) {
             nr_bytes = 0;
         } else {
@@ -797,26 +803,24 @@ static int socket_flush(php_stream *stream) {
 }
 
 static int socket_close(php_stream *stream, int close_handle) {
-    const auto *abstract = static_cast<NetStream *>(stream->abstract);
+    // Claim ownership before close can yield. Reentrant closes see nullptr and cannot free it twice.
+    std::unique_ptr<NetStream> abstract(static_cast<NetStream *>(std::exchange(stream->abstract, nullptr)));
     if (UNEXPECTED(!abstract)) {
         return FAILURE;
     }
-    // Cancellation resumes pending I/O synchronously; those calls must see the stream as closed
-    // before PHP releases either the stream or its NetStream allocation.
-    stream->abstract = nullptr;
+    // Reject new operations, but retain both NetStream and the PHP stream until cancellation
+    // has finished: existing read/write and transport calls still use them after their I/O returns.
+    bool closed = true;
     if (abstract->socket) {
         if (close_handle) {
-            abstract->socket->close();
+            closed = abstract->socket->close();
         } else {
-            // PHP preserves the CLI standard descriptors during resource shutdown so extensions
-            // can still use them in module shutdown. Release our state without closing the fd.
-            abstract->socket->cancel(SW_EVENT_WRITE);
-            abstract->socket->cancel(SW_EVENT_READ);
-            abstract->socket->move_fd();
+            // PHP preserves CLI standard descriptors during resource shutdown. The same close
+            // barrier drains I/O first; only the final descriptor release changes ownership.
+            closed = abstract->socket->close([](CoSocket *socket) { socket->move_fd(); });
         }
     }
-    delete abstract;
-    return SUCCESS;
+    return closed ? SUCCESS : FAILURE;
 }
 
 enum {
@@ -970,7 +974,7 @@ static inline int socket_accept(php_stream *stream, SocketImpl *sock, php_stream
 
     if ((nullptr != PHP_STREAM_CONTEXT(stream)) &&
         (tmpzval = php_stream_context_get_option(PHP_STREAM_CONTEXT(stream), "socket", "tcp_nodelay")) != nullptr &&
-        zval_is_true(tmpzval)) {
+        zend_is_true(tmpzval)) {
         tcp_nodelay = 1;
     }
 
@@ -978,23 +982,34 @@ static inline int socket_accept(php_stream *stream, SocketImpl *sock, php_stream
     sockaddr **addr = xparam->want_addr ? &xparam->outputs.addr : nullptr;
     socklen_t *addrlen = xparam->want_addr ? &xparam->outputs.addrlen : nullptr;
 
-    timeval *timeout = xparam->inputs.timeout;
+    const auto *timeout = xparam->inputs.timeout;
     zend_string **error_string = xparam->want_errortext ? &xparam->outputs.error_text : nullptr;
     int *error_code = &xparam->outputs.error_code;
 
     int error = 0;
 
-    if (timeout) {
-        sock->set_timeout(timeout, SW_TIMEOUT_READ);
+    // Native accept and the accepted socket's TLS handshake can both suspend. The transport caller
+    // retains sock, but a close of the listener can release the PHP stream during the TLS handshake.
+    // Snapshot stream settings before either wait and never use stream again if that close started.
+    const timeval stream_timeout = static_cast<const NetStream *>(stream->abstract)->stream.timeout;
+    const auto listener_closing = [sock]() { return sock->is_closed() || sock->has_close_wait(); };
+    // The accepted socket inherits the listener's I/O timeouts, including the timeout used for TLS.
+    const double accept_timeout = timeout ? timeout->tv_sec + timeout->tv_usec / 1e6 : 0;
+    std::shared_ptr<SocketImpl> clisock(sock->accept(accept_timeout));
+
+    if (clisock && listener_closing()) {
+        sock->set_err(ECANCELED);
+        clisock.reset();
     }
-
-    std::shared_ptr<SocketImpl> clisock(sock->accept());
-
-    if (clisock != nullptr && clisock->ssl_is_enable()) {
-        if (!clisock->ssl_handshake()) {
+    if (clisock != nullptr) {
+        if (clisock->ssl_is_enable() && !clisock->ssl_handshake()) {
             sock->errCode = clisock->errCode;
             clisock.reset();
         }
+    }
+    if (clisock && listener_closing()) {
+        sock->set_err(ECANCELED);
+        clisock.reset();
     }
 
     if (clisock == nullptr) {
@@ -1018,7 +1033,7 @@ static inline int socket_accept(php_stream *stream, SocketImpl *sock, php_stream
         auto abstract = new NetStream();
         abstract->socket = clisock;
         abstract->stream.socket = (int) clisock->get_fd();
-        abstract->stream.is_blocked = true;
+        abstract->stream.timeout = stream_timeout;
 
         xparam->outputs.client = php_stream_alloc_rel(stream->ops, abstract, nullptr, "r+");
         if (xparam->outputs.client == nullptr) {
@@ -1034,17 +1049,36 @@ static inline int socket_accept(php_stream *stream, SocketImpl *sock, php_stream
     }
 }
 
-static inline int socket_recvfrom(
-    SocketImpl *sock, char *buf, size_t buflen, zend_string **textaddr, struct sockaddr **addr, socklen_t *addrlen) {
-    int ret;
-    int want_addr = textaddr || addr;
+static inline int socket_recvfrom(SocketImpl *sock, php_stream_xport_param *param, bool wait) {
+    auto *buf = param->inputs.buf;
+    const auto buflen = param->inputs.buflen;
+    const bool peek = (param->inputs.flags & STREAM_PEEK) != 0;
+    if (peek && wait) {
+        return sock->peek(buf, buflen);
+    }
 
-    if (want_addr) {
-        php_sockaddr_storage sa;
-        socklen_t sl = sizeof(sa);
-        ret = sock->recvfrom(buf, buflen, (struct sockaddr *) &sa, &sl);
-        if (sl) {
-            php_network_populate_name_from_sockaddr((struct sockaddr *) &sa, sl, textaddr, addr, addrlen);
+    zend_string **textaddr = param->want_textaddr ? &param->outputs.textaddr : nullptr;
+    sockaddr **addr = param->want_addr ? &param->outputs.addr : nullptr;
+    socklen_t *addrlen = param->want_addr ? &param->outputs.addrlen : nullptr;
+    const bool want_addr = textaddr || addr;
+    php_sockaddr_storage storage;
+    auto *peer = reinterpret_cast<sockaddr *>(&storage);
+    socklen_t peer_len = sizeof(storage);
+
+    int ret;
+    if (wait) {
+        ret = want_addr ? sock->recvfrom(buf, buflen, peer, &peer_len) : sock->recv(buf, buflen);
+    } else {
+        // The stream's logical blocking option does not change the underlying nonblocking descriptor.
+        const int flags = MSG_DONTWAIT | (peek ? MSG_PEEK : 0);
+        ret = sock->get_socket()->recvfrom(
+            buf, buflen, flags, want_addr ? peer : nullptr, want_addr ? &peer_len : nullptr);
+        sock->set_err(ret < 0 ? sw_errno() : 0);
+    }
+
+    if (ret >= 0 && want_addr) {
+        if (peer_len) {
+            php_network_populate_name_from_sockaddr(peer, peer_len, textaddr, addr, addrlen);
         } else {
             if (textaddr) {
                 *textaddr = ZSTR_EMPTY_ALLOC();
@@ -1054,20 +1088,33 @@ static inline int socket_recvfrom(
                 *addrlen = 0;
             }
         }
-    } else {
-        ret = sock->recv(buf, buflen);
     }
 
     return ret;
 }
 
 static inline int socket_sendto(
-    SocketImpl *sock, const char *buf, size_t buflen, struct sockaddr *addr, socklen_t addrlen) {
-    if (addr) {
-        return sendto(sock->get_fd(), buf, buflen, 0, addr, addrlen);
-    } else {
+    php_stream *stream, SocketImpl *sock, const char *buf, size_t buflen, struct sockaddr *addr, socklen_t addrlen) {
+    const auto *abstract = static_cast<const NetStream *>(stream->abstract);
+    const bool wait = abstract->is_blocking() && (!abstract->has_zero_timeout() || sock->has_ssl());
+    if (!wait) {
+        const auto ret = addr ? ::sendto(sock->get_fd(), buf, buflen, 0, addr, addrlen) : sock->send_once(buf, buflen);
+        sock->set_err(ret < 0 ? sw_errno() : 0);
+        return ret;
+    }
+    if (!addr) {
         return sock->send(buf, buflen);
     }
+
+    // Keep the destination and buffer alive on this coroutine's stack until sendmsg() completes.
+    // Its backend handles write readiness, timeout and cancellation just like a connected send.
+    iovec iov{const_cast<char *>(buf), buflen};
+    msghdr msg{};
+    msg.msg_name = addr;
+    msg.msg_namelen = addrlen;
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    return sock->sendmsg(&msg, 0);
 }
 
 static int socket_setup_crypto(php_stream *stream, SocketImpl *sock, php_stream_xport_crypto_param *cparam STREAMS_DC) {
@@ -1121,7 +1168,7 @@ static bool php_openssl_capture_peer_certs(php_stream *stream, SocketImpl *sslso
     ZVAL_STRINGL(&argv[0], peer_cert.c_str(), peer_cert.length());
     auto retval = zend::function::call("openssl_x509_read", 1, argv);
     php_stream_context_set_option(PHP_STREAM_CONTEXT(stream), "ssl", "peer_certificate", &retval.value);
-    zval_dtor(&argv[0]);
+    zval_ptr_dtor_nogc(&argv[0]);
 
     if (nullptr !=
             (val = php_stream_context_get_option(PHP_STREAM_CONTEXT(stream), "ssl", "capture_peer_cert_chain")) &&
@@ -1137,7 +1184,7 @@ static bool php_openssl_capture_peer_certs(php_stream *stream, SocketImpl *sslso
                 auto _retval = zend::function::call("openssl_x509_read", 1, _argv);
                 zval_add_ref(&_retval.value);
                 add_next_index_zval(&arr, &_retval.value);
-                zval_dtor(&_argv[0]);
+                zval_ptr_dtor_nogc(&_argv[0]);
             }
         } else {
             ZVAL_NULL(&arr);
@@ -1150,13 +1197,67 @@ static bool php_openssl_capture_peer_certs(php_stream *stream, SocketImpl *sslso
     return true;
 }
 
+static bool socket_ssl_fingerprint_cmp(X509 *cert, const char *method, const char *expected) {
+    const EVP_MD *md = EVP_get_digestbyname(method);
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int len = 0;
+    if (cert == nullptr || md == nullptr || !X509_digest(cert, md, digest, &len)) {
+        return false;
+    }
+    char hex[EVP_MAX_MD_SIZE * 2 + 1];
+    for (unsigned int i = 0; i < len; i++) {
+        snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    }
+    return strcasecmp(expected, hex) == 0;
+}
+
+// Same forms as ext/openssl: a md5 or sha1 string, or [algo => fingerprint, ...]
+static bool socket_ssl_fingerprint_match(X509 *cert, zval *val) {
+    if (Z_TYPE_P(val) == IS_STRING) {
+        const char *method = Z_STRLEN_P(val) == 32 ? "md5" : (Z_STRLEN_P(val) == 40 ? "sha1" : nullptr);
+        return method && socket_ssl_fingerprint_cmp(cert, method, Z_STRVAL_P(val));
+    }
+    if (Z_TYPE_P(val) != IS_ARRAY || zend_hash_num_elements(Z_ARRVAL_P(val)) == 0) {
+        return false;
+    }
+    zend_string *key;
+    zval *current;
+    ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(val), key, current) {
+        if (key == nullptr || Z_TYPE_P(current) != IS_STRING ||
+            !socket_ssl_fingerprint_cmp(cert, ZSTR_VAL(key), Z_STRVAL_P(current))) {
+            return false;
+        }
+    }
+    ZEND_HASH_FOREACH_END();
+    return true;
+}
+
+static bool socket_ssl_check_fingerprint(SocketImpl *sock, php_stream_context *context) {
+    zval *val = context ? php_stream_context_get_option(context, "ssl", "peer_fingerprint") : nullptr;
+    if (val == nullptr) {
+        return true;
+    }
+    X509 *cert = sock->get_socket()->ssl_get_peer_certificate();
+    ON_SCOPE_EXIT {
+        if (cert) {
+            X509_free(cert);
+        }
+    };
+    if (!socket_ssl_fingerprint_match(cert, val)) {
+        php_error_docref(nullptr, E_WARNING, "peer_fingerprint match failure");
+        sock->set_err(SW_ERROR_SSL_VERIFY_FAILED);
+        return false;
+    }
+    return true;
+}
+
 static int socket_enable_crypto(php_stream *stream,
                                 SocketImpl *sock,
                                 php_stream_xport_crypto_param *cparam STREAMS_DC) {
     php_stream_context *context = PHP_STREAM_CONTEXT(stream);
     if (cparam->inputs.activate && !sock->ssl_is_available()) {
         sock->enable_ssl_encrypt();
-        if (!socket_ssl_set_options(sock, context)) {
+        if (!socket_ssl_set_options(sock, context, true)) {
             return -1;
         }
         if (!sock->ssl_handshake()) {
@@ -1164,6 +1265,11 @@ static int socket_enable_crypto(php_stream *stream,
         }
     } else if (!cparam->inputs.activate && sock->ssl_is_available() && sock->get_ssl()) {
         sock->ssl_close();
+        return -1;
+    }
+
+    // the handshake of a tls:// stream is already done by connect()
+    if (cparam->inputs.activate && sock->ssl_is_available() && !socket_ssl_check_fingerprint(sock, context)) {
         return -1;
     }
 
@@ -1206,21 +1312,21 @@ static inline int socket_xport_api(php_stream *stream, SocketImpl *sock, php_str
 
 #ifdef IPV6_V6ONLY
             if ((tmpzval = php_stream_context_get_option(ctx, "socket", "ipv6_v6only")) != nullptr &&
-                zval_is_true(tmpzval)) {
+                zend_is_true(tmpzval)) {
                 sock->get_socket()->set_option(IPPROTO_IPV6, IPV6_V6ONLY, 1);
             }
 #endif
 
 #ifdef SO_REUSEPORT
             if ((tmpzval = php_stream_context_get_option(ctx, "socket", "so_reuseport")) != nullptr &&
-                zval_is_true(tmpzval)) {
+                zend_is_true(tmpzval)) {
                 sock->get_socket()->set_reuse_port();
             }
 #endif
 
 #ifdef SO_BROADCAST
             if ((tmpzval = php_stream_context_get_option(ctx, "socket", "so_broadcast")) != nullptr &&
-                zval_is_true(tmpzval)) {
+                zend_is_true(tmpzval)) {
                 sock->set_option(SOL_SOCKET, SO_BROADCAST, 1);
             }
 #endif
@@ -1252,8 +1358,8 @@ static inline int socket_xport_api(php_stream *stream, SocketImpl *sock, php_str
             xparam->outputs.returncode = -1;
             break;
         }
-        xparam->outputs.returncode =
-            socket_sendto(sock, xparam->inputs.buf, xparam->inputs.buflen, xparam->inputs.addr, xparam->inputs.addrlen);
+        xparam->outputs.returncode = socket_sendto(
+            stream, sock, xparam->inputs.buf, xparam->inputs.buflen, xparam->inputs.addr, xparam->inputs.addrlen);
         if (xparam->outputs.returncode == -1) {
             char *err = php_socket_strerror(php_socket_errno(), nullptr, 0);
             php_error_docref(nullptr, E_WARNING, "%s\n", err);
@@ -1261,23 +1367,18 @@ static inline int socket_xport_api(php_stream *stream, SocketImpl *sock, php_str
         }
         break;
 
-    case STREAM_XPORT_OP_RECV:
+    case STREAM_XPORT_OP_RECV: {
         if ((xparam->inputs.flags & STREAM_OOB) == STREAM_OOB) {
             php_swoole_error(E_WARNING, "STREAM_OOB flags is not supports");
             xparam->outputs.returncode = -1;
             break;
         }
-        if ((xparam->inputs.flags & STREAM_PEEK) == STREAM_PEEK) {
-            xparam->outputs.returncode = sock->peek(xparam->inputs.buf, xparam->inputs.buflen);
-        } else {
-            xparam->outputs.returncode = socket_recvfrom(sock,
-                                                         xparam->inputs.buf,
-                                                         xparam->inputs.buflen,
-                                                         xparam->want_textaddr ? &xparam->outputs.textaddr : nullptr,
-                                                         xparam->want_addr ? &xparam->outputs.addr : nullptr,
-                                                         xparam->want_addr ? &xparam->outputs.addrlen : nullptr);
-        }
+        const auto *abstract = static_cast<const NetStream *>(stream->abstract);
+        // TLS transport reads can require a BIO exchange on completion-based backends.
+        const bool wait = sock->has_ssl() || abstract->can_wait_for_read();
+        xparam->outputs.returncode = socket_recvfrom(sock, xparam, wait);
         break;
+    }
     case STREAM_XPORT_OP_SHUTDOWN:
         xparam->outputs.returncode = sock->shutdown(shutdown_how[xparam->how]) ? 0 : -1;
         break;
@@ -1299,13 +1400,13 @@ static int socket_set_option(php_stream *stream, int option, int value, void *pt
     auto sock = sock_wrapped.get();
     switch (option) {
     case PHP_STREAM_OPTION_BLOCKING:
-        abstract->stream.is_blocked = (bool) value;
+        abstract->set_blocking(value != 0);
         break;
     case PHP_STREAM_OPTION_XPORT_API: {
         return socket_xport_api(stream, sock, (php_stream_xport_param *) ptrparam STREAMS_CC);
     }
     case PHP_STREAM_OPTION_META_DATA_API: {
-        SSL *ssl = sock->get_socket() ? sock->get_socket()->ssl : nullptr;
+        SSL *ssl = sock->get_ssl();
         if (ssl) {
             zval tmp;
             const char *proto_str;
@@ -1347,9 +1448,9 @@ static int socket_set_option(php_stream *stream, int option, int value, void *pt
             add_assoc_string(&tmp, "cipher_version", SSL_CIPHER_get_version(cipher));
             add_assoc_zval((zval *) ptrparam, "crypto", &tmp);
         }
-        add_assoc_bool((zval *) ptrparam, "timed_out", sock->errCode == ETIMEDOUT);
+        add_assoc_bool((zval *) ptrparam, "timed_out", sock->is_timedout());
         add_assoc_bool((zval *) ptrparam, "eof", stream->eof);
-        add_assoc_bool((zval *) ptrparam, "blocked", abstract->stream.is_blocked);
+        add_assoc_bool((zval *) ptrparam, "blocked", abstract->is_blocking());
         break;
     }
     case PHP_STREAM_OPTION_READ_TIMEOUT: {
@@ -1401,41 +1502,69 @@ static int socket_set_option(php_stream *stream, int option, int value, void *pt
     return PHP_STREAM_OPTION_RETURN_OK;
 }
 
-static bool socket_ssl_set_options(SocketImpl *sock, php_stream_context *context) {
-    if (context && ZVAL_IS_ARRAY(&context->options)) {
-        zval *ztmp;
-
-        if (sock->ssl_is_enable() && php_swoole_array_get_value(Z_ARRVAL_P(&context->options), "ssl", ztmp) &&
-            ZVAL_IS_ARRAY(ztmp)) {
-            zval zalias;
-            array_init(&zalias);
-            zend_array *options = Z_ARRVAL_P(ztmp);
-
-            auto add_alias = [&zalias, options](const char *name, const char *alias) {
-                zval *ztmp;
-                if (php_swoole_array_get_value_ex(options, name, ztmp)) {
-                    zend::array_set(&zalias, alias, strlen(alias), ztmp);
-                }
-            };
-
-            add_alias("peer_name", "ssl_host_name");
-            add_alias("verify_peer", "ssl_verify_peer");
-            add_alias("allow_self_signed", "ssl_allow_self_signed");
-            add_alias("cafile", "ssl_cafile");
-            add_alias("capath", "ssl_capath");
-            add_alias("local_cert", "ssl_cert_file");
-            add_alias("local_pk", "ssl_key_file");
-            add_alias("passphrase", "ssl_passphrase");
-            add_alias("verify_depth", "ssl_verify_depth");
-            add_alias("disable_compression", "ssl_disable_compression");
-
-            bool ret = php_swoole_socket_set_ssl(sock, &zalias);
-            zval_dtor(&zalias);
-            return ret;
-        }
+static bool socket_ssl_set_options(SocketImpl *sock, php_stream_context *context, bool is_client) {
+    if (!sock->ssl_is_enable()) {
+        return true;
     }
 
-    return true;
+    zend_array *options = nullptr;
+    zval *ztmp;
+    if (context && ZVAL_IS_ARRAY(&context->options) &&
+        swoole::get_setting(Z_ARRVAL_P(&context->options), "ssl", ztmp) && ZVAL_IS_ARRAY(ztmp)) {
+        options = Z_ARRVAL_P(ztmp);
+    }
+    if (options == nullptr && !is_client) {
+        return true;
+    }
+
+    zval zalias;
+    array_init(&zalias);
+    ON_SCOPE_EXIT {
+        zval_ptr_dtor_nogc(&zalias);
+    };
+
+    auto get_option = [options](const char *name) -> zval * {
+        zval *v;
+        return options && swoole::get_setting(options, name, v) ? v : nullptr;
+    };
+    auto add_alias = [&zalias, &get_option](const char *name, const char *alias) {
+        if (auto *v = get_option(name)) {
+            zend::array_set(&zalias, alias, strlen(alias), v);
+        }
+    };
+
+    add_alias("peer_name", "ssl_host_name");
+    add_alias("verify_peer", "ssl_verify_peer");
+    add_alias("allow_self_signed", "ssl_allow_self_signed");
+    add_alias("cafile", "ssl_cafile");
+    add_alias("capath", "ssl_capath");
+    add_alias("local_cert", "ssl_cert_file");
+    add_alias("local_pk", "ssl_key_file");
+    add_alias("passphrase", "ssl_passphrase");
+    add_alias("verify_depth", "ssl_verify_depth");
+    add_alias("disable_compression", "ssl_disable_compression");
+
+    if (is_client) {
+        // The same defaults as ext/openssl: the chain and the host name are verified unless the context says otherwise.
+        // The host is peer_name or else the host the stream connected to.
+        auto *vp = get_option("verify_peer");
+        auto *vpn = get_option("verify_peer_name");
+        add_assoc_bool_ex(&zalias, ZEND_STRL("ssl_verify_peer"), vp ? zend_is_true(vp) : true);
+        add_assoc_bool_ex(&zalias, ZEND_STRL("ssl_verify_host"), vpn ? zend_is_true(vpn) : true);
+
+        const char *ini_cafile = zend_ini_string_ex(ZEND_STRL("openssl.cafile"), 0, nullptr);
+        const char *ini_capath = zend_ini_string_ex(ZEND_STRL("openssl.capath"), 0, nullptr);
+        if (!get_option("cafile") && ini_cafile && *ini_cafile) {
+            add_assoc_string_ex(&zalias, ZEND_STRL("ssl_cafile"), ini_cafile);
+        }
+        if (!get_option("capath") && ini_capath && *ini_capath) {
+            add_assoc_string_ex(&zalias, ZEND_STRL("ssl_capath"), ini_capath);
+        }
+    } else if (auto *vpn = get_option("verify_peer_name")) {
+        add_assoc_bool_ex(&zalias, ZEND_STRL("ssl_verify_host"), zend_is_true(vpn));
+    }
+
+    return php_swoole_socket_set_ssl(sock, &zalias);
 }
 
 static php_stream *socket_create_original(const char *proto,
@@ -1529,7 +1658,6 @@ static php_stream *socket_create(const char *proto,
     auto abstract = new NetStream();
     abstract->socket.reset(sock);
     abstract->stream.socket = (int)sock->get_fd();
-    abstract->stream.is_blocked = true;
 
     stream = php_stream_alloc_rel(
         sock->get_type() == SW_SOCK_UNIX_STREAM ? &unix_socket_ops : &socket_ops, abstract, persistent_id, "r+");
@@ -1538,7 +1666,7 @@ static php_stream *socket_create(const char *proto,
         return nullptr;
     }
 
-    if (!socket_ssl_set_options(sock, context)) {
+    if (!socket_ssl_set_options(sock, context, !(flags & STREAM_XPORT_SERVER))) {
         goto _failed;
     }
 
@@ -1561,11 +1689,12 @@ static bool disable_func(const char *name,
     auto *rf = static_cast<PhpFunc *>(zend_hash_str_find_ptr(hook_function_table, name, l_name));
     if (rf) {
         rf->function->internal_function.handler = handler;
+        rf->function->internal_function.fn_flags = ZEND_ACC_FAKE_CLOSURE;
         return true;
     }
 
     auto *zf = zend::get_function(name, l_name);
-    if (zf == nullptr) {
+    if (zf == nullptr || zf->type != ZEND_INTERNAL_FUNCTION) {
         return false;
     }
 
@@ -1624,6 +1753,15 @@ void PHPCoroutine::enable_unsafe_function() {
 #endif
 }
 
+static bool register_socket_transport(const char *protocol) {
+#if PHP_VERSION_ID >= 80600
+    php_stream_xport_register(protocol, socket_create);
+    return true;
+#else
+    return php_stream_xport_register(protocol, socket_create) == SUCCESS;
+#endif
+}
+
 static void hook_stream_throw_exception(const char *type) {
     zend_throw_exception_ex(
         swoole_exception_ce, SW_ERROR_PHP_FATAL_ERROR, "failed to register `%s` stream transport factory", type);
@@ -1634,7 +1772,7 @@ static void hook_stream_factory(uint32_t *flags_ptr) {
 
     if (flags & PHPCoroutine::HOOK_TCP) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_TCP)) {
-            if (php_stream_xport_register("tcp", socket_create) != SUCCESS) {
+            if (!register_socket_transport("tcp")) {
                 flags ^= PHPCoroutine::HOOK_TCP;
                 hook_stream_throw_exception("tcp");
             }
@@ -1646,7 +1784,7 @@ static void hook_stream_factory(uint32_t *flags_ptr) {
     }
     if (flags & PHPCoroutine::HOOK_UDP) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_UDP)) {
-            if (php_stream_xport_register("udp", socket_create) != SUCCESS) {
+            if (!register_socket_transport("udp")) {
                 flags ^= PHPCoroutine::HOOK_UDP;
                 hook_stream_throw_exception("udp");
             }
@@ -1659,7 +1797,7 @@ static void hook_stream_factory(uint32_t *flags_ptr) {
 #ifndef _WIN32
     if (flags & PHPCoroutine::HOOK_UNIX) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_UNIX)) {
-            if (php_stream_xport_register("unix", socket_create) != SUCCESS) {
+            if (!register_socket_transport("unix")) {
                 flags ^= PHPCoroutine::HOOK_UNIX;
                 hook_stream_throw_exception("unix");
             }
@@ -1671,7 +1809,7 @@ static void hook_stream_factory(uint32_t *flags_ptr) {
     }
     if (flags & PHPCoroutine::HOOK_UDG) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_UDG)) {
-            if (php_stream_xport_register("udg", socket_create) != SUCCESS) {
+            if (!register_socket_transport("udg")) {
                 flags ^= PHPCoroutine::HOOK_UDG;
                 hook_stream_throw_exception("udg");
             }
@@ -1684,7 +1822,7 @@ static void hook_stream_factory(uint32_t *flags_ptr) {
 #endif
     if (flags & PHPCoroutine::HOOK_SSL) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_SSL)) {
-            if (php_stream_xport_register("ssl", socket_create) != SUCCESS) {
+            if (!register_socket_transport("ssl")) {
                 flags ^= PHPCoroutine::HOOK_SSL;
                 hook_stream_throw_exception("ssl");
             }
@@ -1700,7 +1838,7 @@ static void hook_stream_factory(uint32_t *flags_ptr) {
     }
     if (flags & PHPCoroutine::HOOK_TLS) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_TLS)) {
-            if (php_stream_xport_register("tls", socket_create) != SUCCESS) {
+            if (!register_socket_transport("tls")) {
                 flags ^= PHPCoroutine::HOOK_TLS;
                 hook_stream_throw_exception("tls");
             }
@@ -1861,6 +1999,7 @@ static void hook_all_func(uint32_t flags) {
             SW_HOOK_WITH_PHP_FUNC(socket_recv);
             SW_HOOK_WITH_PHP_FUNC(socket_sendto);
             SW_HOOK_WITH_PHP_FUNC(socket_recvfrom);
+            SW_HOOK_FUNC(socket_recvmsg);
             SW_HOOK_WITH_PHP_FUNC(socket_bind);
             SW_HOOK_WITH_PHP_FUNC(socket_listen);
             SW_HOOK_WITH_PHP_FUNC(socket_accept);
@@ -1893,6 +2032,7 @@ static void hook_all_func(uint32_t flags) {
             SW_UNHOOK_FUNC(socket_recv);
             SW_UNHOOK_FUNC(socket_sendto);
             SW_UNHOOK_FUNC(socket_recvfrom);
+            SW_UNHOOK_FUNC(socket_recvmsg);
             SW_UNHOOK_FUNC(socket_bind);
             SW_UNHOOK_FUNC(socket_listen);
             SW_UNHOOK_FUNC(socket_accept);
@@ -2254,29 +2394,57 @@ static PHP_FUNCTION(swoole_time_sleep_until) {
     RETURN_TRUE;
 }
 
-static void stream_array_to_fd_set(zval *stream_array, std::unordered_map<swSocketFd, PollSocket> &fds, int event) {
+using StreamSelectEntries = std::vector<std::pair<swSocketFd, std::unique_ptr<zend::KeyValue>>>;
+
+static StreamSelectEntries stream_array_to_fd_set(zval *stream_array,
+                                                  std::unordered_map<swSocketFd, PollSocket> &fds,
+                                                  int event) {
+    StreamSelectEntries entries;
     zval *elem;
     zend_ulong index;
     zend_string *key;
 
-    if (!ZVAL_IS_ARRAY(stream_array)) {
-        return;
+    if (!stream_array || !ZVAL_IS_ARRAY(stream_array)) {
+        return entries;
     }
 
+    entries.reserve(zend_hash_num_elements(Z_ARRVAL_P(stream_array)));
     ZEND_HASH_FOREACH_KEY_VAL(Z_ARRVAL_P(stream_array), index, key, elem) {
         ZVAL_DEREF(elem);
         php_socket_t sock = php_swoole_convert_to_fd(elem);
         if (sock < (php_socket_t)0) {
             continue;
         }
+        // Retain each input entry separately, including duplicate streams and per-set keys.
+        entries.emplace_back((swSocketFd) sock, std::make_unique<zend::KeyValue>(index, key, elem));
         auto i = fds.find((swSocketFd)sock);
         if (i == fds.end()) {
-            fds.emplace((swSocketFd)sock, PollSocket(event, new zend::KeyValue(index, key, elem)));
+            fds.emplace((swSocketFd) sock, PollSocket(event, nullptr));
         } else {
             i->second.events |= event;
         }
     }
     ZEND_HASH_FOREACH_END();
+    return entries;
+}
+
+static void stream_array_from_fd_set(zval *stream_array,
+                                     const StreamSelectEntries &entries,
+                                     const std::unordered_map<swSocketFd, PollSocket> &fds,
+                                     int events) {
+    if (!stream_array) {
+        return;
+    }
+    zend::Variable selected;
+    array_init_size(selected.ptr(), entries.size());
+    for (const auto &entry : entries) {
+        if ((fds.at(entry.first).revents & events) == events) {
+            entry.second->add_to(selected.ptr());
+        }
+    }
+    zval_ptr_dtor(stream_array);
+    ZVAL_COPY_VALUE(stream_array, selected.ptr());
+    selected.reset();
 }
 
 static int stream_array_emulate_read_fd_set(zval *stream_array) {
@@ -2364,29 +2532,14 @@ static PHP_FUNCTION(swoole_stream_select) {
 
     std::unordered_map<swSocketFd, PollSocket> fds;
 
-    if (r_array != nullptr) {
-        stream_array_to_fd_set(r_array, fds, SW_EVENT_READ);
-    }
-
-    if (w_array != nullptr) {
-        stream_array_to_fd_set(w_array, fds, SW_EVENT_WRITE);
-    }
-
-    if (e_array != nullptr) {
-        stream_array_to_fd_set(e_array, fds, SW_EVENT_ERROR);
-    }
+    auto read_entries = stream_array_to_fd_set(r_array, fds, SW_EVENT_READ);
+    auto write_entries = stream_array_to_fd_set(w_array, fds, SW_EVENT_WRITE);
+    auto error_entries = stream_array_to_fd_set(e_array, fds, SW_EVENT_ERROR);
 
     if (fds.empty()) {
         php_error_docref(nullptr, E_WARNING, "No stream arrays were passed");
         RETURN_FALSE;
     }
-
-    ON_SCOPE_EXIT {
-        for (auto &i : fds) {
-            const auto *kv = static_cast<zend::KeyValue *>(i.second.ptr);
-            delete kv;
-        }
-    };
 
     /* slight hack to support buffered data; if there is data sitting in the
      * read buffer of the streams in the read array, let's pretend
@@ -2421,28 +2574,27 @@ static PHP_FUNCTION(swoole_stream_select) {
         RETURN_LONG(0);
     }
 
-    for (auto &i : fds) {
-        auto *kv = static_cast<zend::KeyValue *>(i.second.ptr);
-        int revents = i.second.revents;
+    for (const auto &i : fds) {
+        const int revents = i.second.revents & i.second.events;
         SW_ASSERT((revents & (~(SW_EVENT_READ | SW_EVENT_WRITE | SW_EVENT_ERROR))) == 0);
-        if (revents > 0) {
-            if ((revents & SW_EVENT_READ) && r_array) {
-                kv->add_to(r_array);
-            }
-            if ((revents & SW_EVENT_WRITE) && w_array) {
-                kv->add_to(w_array);
-            }
-            if ((revents & SW_EVENT_ERROR) && e_array) {
-                kv->add_to(e_array);
-            }
-            retval++;
-        }
+        // select() counts a descriptor once per ready set, not once per array entry.
+        retval += (revents & SW_EVENT_READ) != 0;
+        retval += (revents & SW_EVENT_WRITE) != 0;
+        retval += (revents & SW_EVENT_ERROR) != 0;
     }
+    // PHP filters aliased arrays in place, in read/write/except order. Later sets
+    // must therefore also satisfy the readiness filters already applied to that array.
+    const int write_events = SW_EVENT_WRITE | (w_array == r_array ? SW_EVENT_READ : 0);
+    const int error_events =
+        SW_EVENT_ERROR | (e_array == r_array ? SW_EVENT_READ : 0) | (e_array == w_array ? write_events : 0);
+    stream_array_from_fd_set(r_array, read_entries, fds, SW_EVENT_READ);
+    stream_array_from_fd_set(w_array, write_entries, fds, write_events);
+    stream_array_from_fd_set(e_array, error_entries, fds, error_events);
 
     RETURN_LONG(retval);
 }
 
-static void hook_func(const char *name, size_t l_name, zif_handler handler, zend_internal_arg_info *arg_info) {
+static void hook_func(const char *name, size_t l_name, zif_handler handler, HookArgInfo *arg_info) {
     auto *rf = static_cast<PhpFunc *>(zend_hash_str_find_ptr(hook_function_table, name, l_name));
     bool use_php_func = false;
     /**
@@ -2513,7 +2665,6 @@ php_stream *php_swoole_create_stream_from_socket(swSocketFd _fd, int domain, int
         abstract->socket->set_timeout((double) FG(default_socket_timeout));
     }
     abstract->stream.socket = static_cast<php_socket_t>(abstract->socket->get_fd());
-    abstract->stream.is_blocked = true;
 
     php_stream *stream = php_stream_alloc_rel(&socket_ops, abstract, nullptr, "r+");
 
@@ -2681,15 +2832,8 @@ static PHP_FUNCTION(swoole_user_func_handler) {
         return;
     }
 
-    zend_fcall_info fci;
-    fci.size = sizeof(fci);
-    fci.object = nullptr;
-    fci.retval = return_value;
-    fci.param_count = ZEND_NUM_ARGS();
-    fci.params = ZEND_CALL_ARG(execute_data, 1);
-    fci.named_params = nullptr;
-    ZVAL_UNDEF(&fci.function_name);
-    zend_call_function(&fci, rf->fci_cache->ptr());
+    sw_zend_call_function_ex(
+        nullptr, rf->fci_cache->ptr(), ZEND_NUM_ARGS(), ZEND_CALL_ARG(execute_data, 1), return_value);
 }
 
 static void init_php_func_cache(PhpFunc *rf, zend_string *fn_str) {

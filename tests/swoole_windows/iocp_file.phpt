@@ -40,7 +40,13 @@ try {
         Assert::same(substr(file_get_contents($filename), 5, 4), 'IOCP');
         $stats = Coroutine::stats();
         Assert::same($stats['iocp_blocking_task_num'], 0);
-        Assert::same($stats['iocp_task_num'], 0);
+    });
+
+    // The AIO notification pipe can retain a nonblocking readiness poll while its reactor is alive.
+    // A new scheduler must reap that canceled poll after the previous reactor has been destroyed.
+    run(static function () {
+        System::sleep(0.001);
+        Assert::same(Coroutine::stats()['iocp_task_num'], 0);
     });
 } finally {
     Runtime::enableCoroutine(false);

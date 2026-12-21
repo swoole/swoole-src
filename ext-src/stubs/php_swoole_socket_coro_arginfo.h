@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 20558763bdb714f4204ecd5faccc9579a98ac1a8 */
+ * Stub hash: 5a785f16cf7141681b69aafc9fe04e185d5caeba */
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Swoole_Coroutine_Socket___construct, 0, 0, 2)
 	ZEND_ARG_TYPE_INFO(0, domain, IS_LONG, 0)

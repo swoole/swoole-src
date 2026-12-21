@@ -79,24 +79,27 @@ bool BaseFactory::dispatch(SendData *task) {
     if (Server::is_stream_event(task->info.type)) {
         conn = server_->get_connection(task->info.fd);
         if (conn == nullptr || conn->active == 0) {
-            swoole_warning("dispatch[type=%d] failed, socket#%ld is not active", task->info.type, task->info.fd);
+            swoole_warning(
+                "dispatch[type=%d] failed, socket#%" PRId64 " is not active", task->info.type, task->info.fd);
             return false;
         }
         // server active close, discard data.
         if (conn->is_close_requested()) {
-            swoole_warning("dispatch[type=%d] failed, socket#%ld is closed by server", task->info.type, task->info.fd);
+            swoole_warning(
+                "dispatch[type=%d] failed, socket#%" PRId64 " is closed by server", task->info.type, task->info.fd);
             return false;
         }
         // converted fd to session_id
         task->info.fd = conn->session_id;
         task->info.server_fd = conn->server_fd;
-    }
 
-    if (task->info.len > 0) {
-        if (conn && conn->socket->recv_buffer && task->data == conn->socket->recv_buffer->str &&
-            conn->socket->recv_buffer->offset > 0 &&
-            conn->socket->recv_buffer->length == (size_t) conn->socket->recv_buffer->offset) {
-            task->info.flags |= SW_EVENT_DATA_POP_PTR;
+        // Only transfer a whole packet with no unconsumed tail.
+        if (task->info.len >= SW_RECV_BUFFER_POP_MIN_SIZE) {
+            auto *buffer = conn->socket->recv_buffer;
+            if (buffer && task->data == buffer->str && buffer->length == task->info.len &&
+                buffer->offset == task->info.len) {
+                task->info.flags |= SW_EVENT_DATA_POP_PTR;
+            }
         }
     }
 
@@ -107,7 +110,7 @@ bool BaseFactory::dispatch(SendData *task) {
         if (task->info.len > 0) {
             conn->add_recv_queued_bytes<Connection::ReceiveQueueMode::OWNER_REACTOR>(task->info.len);
             swoole_trace_log(SW_TRACE_SERVER,
-                             "session_id=%ld, len=%d, qb=%d",
+                             "session_id=%" PRId64 ", len=%d, qb=%d",
                              conn->session_id,
                              task->info.len,
                              conn->get_recv_queued_bytes());
@@ -126,12 +129,13 @@ bool BaseFactory::dispatch(SendData *task) {
 bool BaseFactory::notify(DataHead *info) {
     const auto conn = server_->get_connection(info->fd);
     if (conn == nullptr || conn->active == 0) {
-        swoole_warning("dispatch[type=%d] failed, socket#%ld is not active", info->type, info->fd);
+        swoole_warning("dispatch[type=%d] failed, socket#%" PRId64 " is not active", info->type, info->fd);
         return false;
     }
     // server active close, discard data.
     if (conn->is_close_requested() && info->type != SW_SERVER_EVENT_CLOSE) {
-        swoole_warning("dispatch[type=%d] failed, session#%ld is closed by server", info->type, conn->session_id);
+        swoole_warning(
+            "dispatch[type=%d] failed, session#%" PRId64 " is closed by server", info->type, conn->session_id);
         return false;
     }
     // converted fd to session_id
@@ -144,112 +148,103 @@ bool BaseFactory::notify(DataHead *info) {
     return true;
 }
 
-/**
- * Worker-side close processing, after Factory::end routes active closes to the assigned worker.
- * PROCESS runs in an event worker; BASE/THREAD run on the owner event reactor. Only callback claims
- * and command ownership touch shared Connection state under its slot lock. Release it before PHP,
- * coroutine cancellation, or IPC; callbacks can reenter close and the fd may be retired/reused.
- * Output abort/RST are command flags for the owning reactor, not fields written by this worker.
- */
+struct Server::CloseClaim {
+    int error = SW_OK;
+    bool call_close = false;
+    DataHead info{};
+};
+
+// Claim the command and capture the callback arguments under the same slot lock.
+// The session may have changed since the worker looked it up.
+Server::CloseClaim Server::claim_close_worker(Connection *conn, SessionId session_id, int flags) const {
+    ConnectionLock slot(conn);
+    if (!conn->active || conn->session_id != session_id) {
+        return {SW_ERROR_SESSION_NOT_EXIST};
+    }
+    if (flags & CLOSE_RESET) {
+        conn->begin_close(ConnectionCloseReason::APPLICATION);
+    }
+    if (conn->close_worker_claimed) {
+        return {conn->is_close_callback_dispatching() ? SW_ERROR_SESSION_CLOSING : SW_ERROR_SESSION_CLOSED};
+    }
+
+    conn->close_worker_claimed = true;
+    conn->close_worker_started = true;
+    conn->set_close_worker_pid(swoole_get_worker_pid());
+    if (flags & CLOSE_ACTIVELY) {
+        conn->close_actively = true;
+    }
+    conn->begin_close(flags & CLOSE_ACTIVELY ? ConnectionCloseReason::APPLICATION
+                                             : ConnectionCloseReason::SERVER_ERROR);
+
+    CloseClaim claim;
+    claim.call_close = claim_close_callback(conn);
+    claim.info.fd = session_id;
+    claim.info.reactor_id = conn->is_close_active() ? -1 : conn->reactor_id;
+    claim.info.server_fd = conn->server_fd;
+    claim.info.ext_flags = (conn->is_websocket_active() ? CLOSE_CALLBACK_WEBSOCKET : 0) |
+                           (conn->http2_stream ? CLOSE_CALLBACK_HTTP2 : 0) |
+                           (conn->is_close_active() ? CLOSE_CALLBACK_ACTIVELY : 0);
+    return claim;
+}
+
+// PROCESS runs in an event worker, BASE/THREAD on the owning reactor. Never hold the
+// slot lock across callbacks, coroutine cancellation or IPC. Only the owner applies abort/RST.
 bool Server::finish_close(SessionId session_id, int flags) const {
-    Connection *conn = get_connection_verify_no_ssl(session_id);
+    auto *conn = get_connection_verify_no_ssl(session_id);
     if (!conn) {
         swoole_set_last_error(SW_ERROR_SESSION_NOT_EXIST);
         return false;
     }
+
     SendData close_event{};
     close_event.info.fd = session_id;
     close_event.info.type = SW_SERVER_EVENT_CLOSE;
     close_event.info.ext_flags = flags & (CLOSE_RESET | CLOSE_ABORT);
 
-    DataHead info{};
-    bool call_close = false;
-    bool claimed = false;
-    int duplicate_error = SW_ERROR_SESSION_CLOSED;
-    String *certificate = nullptr;
-    // Claim the session generation and callback together, before releasing the slot for user code.
-    sw_spinlock(&conn->lock);
-    if (!conn->active || conn->session_id != session_id) {
-        sw_spinlock_release(&conn->lock);
-        swoole_set_last_error(SW_ERROR_SESSION_NOT_EXIST);
-        return false;
-    }
-    if (flags & CLOSE_RESET) {
-        conn->begin_close(ConnectionCloseReason::APPLICATION);
-    }
-    claimed = !conn->close_worker_claimed;
-    if (claimed) {
-        conn->close_worker_claimed = true;
-        conn->close_worker_started = true;
-        conn->set_close_worker_pid(swoole_get_worker_pid());
-        if (flags & CLOSE_ACTIVELY) {
-            conn->close_actively = true;
-        }
-        conn->begin_close(flags & CLOSE_ACTIVELY ? ConnectionCloseReason::APPLICATION
-                                                 : ConnectionCloseReason::SERVER_ERROR);
-        call_close = claim_close_callback(conn);
-        info.fd = session_id;
-        info.reactor_id = conn->is_close_active() ? -1 : conn->reactor_id;
-        info.server_fd = conn->server_fd;
-        info.ext_flags = (conn->is_websocket_active() ? CLOSE_CALLBACK_WEBSOCKET : 0) |
-                         (conn->http2_stream ? CLOSE_CALLBACK_HTTP2 : 0);
-        if (conn->ssl_client_cert && conn->ssl_client_cert_pid == swoole_get_worker_pid()) {
-            certificate = conn->ssl_client_cert;
-            conn->ssl_client_cert = nullptr;
-        }
-    }
-    if (!claimed && conn->is_close_callback_dispatching()) {
-        duplicate_error = SW_ERROR_SESSION_CLOSING;
-    }
-    sw_spinlock_release(&conn->lock);
-    delete certificate;
-    if (!claimed) {
-        if (flags & (CLOSE_RESET | CLOSE_ABORT)) {
+    auto claim = claim_close_worker(conn, session_id, flags);
+    if (claim.error != SW_OK) {
+        // A duplicate may escalate a pending close, but must never target a reused slot.
+        if (claim.error != SW_ERROR_SESSION_NOT_EXIST && close_event.info.ext_flags) {
             return factory_->finish(&close_event);
         }
-        swoole_set_last_error(duplicate_error);
+        swoole_set_last_error(claim.error);
         return false;
     }
 
+    auto release_claim = [this, session_id]() {
+        if (auto *current = get_connection_verify_no_ssl(session_id)) {
+            current->release_close_worker(session_id);
+        }
+    };
     try {
-        if (call_close) {
-            onClose(const_cast<Server *>(this), &info);
+        if (claim.call_close) {
+            onClose(const_cast<Server *>(this), &claim.info);
             conn->finish_close_callback(session_id);
         }
     } catch (...) {
-        // The owner reactor applies the abort policy; workers never mutate its output state.
-        close_event.info.ext_flags |= CLOSE_ABORT;
-        conn = get_connection_verify_no_ssl(session_id);
-        if (conn) {
-            conn->finish_close_callback(session_id);
+        if (auto *current = get_connection_verify_no_ssl(session_id)) {
+            current->finish_close_callback(session_id);
+            close_event.info.ext_flags |= CLOSE_ABORT;
+            bool submitted = false;
             try {
-                if (!factory_->finish(&close_event)) {
-                    conn = get_connection_verify_no_ssl(session_id);
-                    if (conn) {
-                        conn->release_close_worker(session_id);
-                    }
-                }
+                submitted = factory_->finish(&close_event);
             } catch (...) {
-                // Preserve the callback's original exception; allow another close attempt.
-                conn = get_connection_verify_no_ssl(session_id);
-                if (conn) {
-                    conn->release_close_worker(session_id);
-                }
+                // Preserve the original callback exception even if abort submission throws.
+            }
+            if (!submitted) {
+                release_claim();
             }
         }
         throw;
     }
 
-    // onClose cancels send-yield coroutines and can reenter server code. Never keep an old slot pointer across it.
-    conn = get_connection_verify_no_ssl(session_id);
-    if (!conn) {
+    // onClose can reenter server code and retire the session before we submit CLOSE.
+    if (!get_connection_verify_no_ssl(session_id)) {
         return true;
     }
     if (!factory_->finish(&close_event)) {
-        conn = get_connection_verify_no_ssl(session_id);
-        if (conn) {
-            conn->release_close_worker(session_id);
-        }
+        release_claim();
         return false;
     }
     return true;
@@ -263,17 +258,17 @@ bool BaseFactory::end(SessionId session_id, int flags) {
     _send.info.reactor_id = swoole_get_worker_id();
 
     Session *session = server_->get_session(session_id);
-    if (!session->fd) {
+    if (!session->fd || session->id != session_id) {
         swoole_error_log(SW_LOG_TRACE,
                          SW_ERROR_SESSION_NOT_EXIST,
-                         "failed to close connection, session#%ld does not exist",
+                         "failed to close connection, session#%" PRId64 " does not exist",
                          session_id);
         return false;
     }
 
     if (server_->if_forward_message(session)) {
         swoole_trace_log(SW_TRACE_SERVER,
-                         "session_id=%ld, fd=%d, session->reactor_id=%d",
+                         "session_id=%" PRId64 ", fd=%d, session->reactor_id=%d",
                          session_id,
                          session->fd,
                          session->reactor_id);
@@ -289,9 +284,14 @@ bool BaseFactory::finish(SendData *data) {
     SessionId session_id = data->info.fd;
 
     Session *session = server_->get_session(session_id);
+    // The slot is shared by every id with the same remainder; reject a mismatch before forwarding it to a reactor.
+    if (session->id != session_id) {
+        swoole_set_last_error(SW_ERROR_SESSION_NOT_EXIST);
+        return false;
+    }
     if (server_->if_forward_message(session)) {
         swoole_trace_log(SW_TRACE_SERVER,
-                         "session_id=%ld, fd=%d, session->reactor_id=%d",
+                         "session_id=%" PRId64 ", fd=%d, session->reactor_id=%d",
                          session_id,
                          session->fd,
                          session->reactor_id);

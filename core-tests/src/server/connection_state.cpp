@@ -15,7 +15,9 @@ class CloseFactory : public Factory {
     bool reject_notification = false;
     bool throw_notification = false;
     bool reject_close_command = false;
+    bool throw_close_command = false;
     bool defer_close_command = false;
+    std::function<void(DataHead *)> on_notify;
     std::atomic<size_t> close_commands{0};
     std::atomic<uint32_t> close_flags{0};
 
@@ -29,16 +31,25 @@ class CloseFactory : public Factory {
     bool dispatch(SendData *) override {
         return true;
     }
-    bool notify(DataHead *) override {
+    bool notify(DataHead *event) override {
         notifications++;
         if (throw_notification) {
             throw std::runtime_error("notification failed");
         }
-        return !reject_notification;
+        if (reject_notification) {
+            return false;
+        }
+        if (on_notify) {
+            on_notify(event);
+        }
+        return true;
     }
     bool finish(SendData *data) override {
         close_commands++;
         close_flags = data->info.ext_flags;
+        if (throw_close_command) {
+            throw std::logic_error("close command failed");
+        }
         return !reject_close_command && (defer_close_command || server_->send_to_connection(data) == SW_OK);
     }
     bool end(SessionId id, int flags) override {
@@ -53,6 +64,7 @@ class ConnectionState : public testing::Test {
     std::unique_ptr<CloseFactory> factory;
     Factory *original_factory = nullptr;
     Reactor *saved_reactor = nullptr;
+    uint32_t saved_thread_id = 0;
     WorkerGlobal saved_worker{};
     Worker worker{};
     ListenPort *port = nullptr;
@@ -63,14 +75,19 @@ class ConnectionState : public testing::Test {
         return Server::MODE_BASE;
     }
 
+    virtual void configure_port(ListenPort *) {}
+
     void SetUp() override {
         saved_reactor = SwooleTG.reactor;
+        saved_thread_id = swoole_get_thread_id();
+        swoole_set_thread_id(0);
         saved_worker = SwooleWG;
         SwooleWG.id = 0;
         server.reset(new Server(server_mode()));
         server->worker_num = server->reactor_num = 1;
         port = server->add_port(SW_SOCK_TCP, TEST_HOST, 0);
         ASSERT_NE(port, nullptr);
+        configure_port(port);
         ASSERT_EQ(server->create(), SW_OK);
         SwooleWG.worker = &worker;
         SwooleWG.pid = getpid();
@@ -139,6 +156,30 @@ class ConnectionState : public testing::Test {
         return server->send_to_connection(&event);
     }
 
+    int send(Connection *conn, const char *data, uint32_t length) {
+        SendData event{};
+        event.info.fd = conn->session_id;
+        event.info.type = SW_SERVER_EVENT_SEND_DATA;
+        event.info.len = length;
+        event.data = data;
+        return server->send_to_connection(&event);
+    }
+
+    int flush(Connection *conn) {
+        Event event{};
+        event.fd = conn->fd;
+        event.socket = conn->socket;
+        return reactor->get_handler(SW_FD_SESSION, SW_EVENT_WRITE)(reactor.get(), &event);
+    }
+
+    void dispatch_notifications(Connection *conn) {
+        factory->on_notify = [this, conn](DataHead *event) {
+            DataHead notification = *event;
+            notification.fd = conn->session_id;
+            server->worker_accept_event(&notification);
+        };
+    }
+
     void TearDown() override {
         if (server && reactor) {
             server->foreach_connection(
@@ -158,10 +199,339 @@ class ConnectionState : public testing::Test {
         server.reset();
         reactor.reset();
         SwooleTG.reactor = saved_reactor;
+        swoole_set_thread_id(saved_thread_id);
         SwooleWG = saved_worker;
     }
 };
+
+// The flag consumes the existing gap, without moving the atomic queue counter.
+static_assert(offsetof(Connection, has_ssl_client_cert) == offsetof(Connection, local_addr_index) + sizeof(uint16_t),
+              "certificate flag must occupy alignment padding");
+static_assert(offsetof(Connection, recv_queued_bytes) ==
+                  (offsetof(Connection, local_addr_index) + sizeof(uint16_t) + alignof(sw_atomic_t) - 1) /
+                      alignof(sw_atomic_t) * alignof(sw_atomic_t),
+              "certificate flag must not enlarge the connection prefix");
+
+class CertificateFile : public ConnectionState {
+  protected:
+    void configure_port(ListenPort *port) override {
+        ASSERT_TRUE(port->ssl_context_init());
+        ASSERT_TRUE(port->set_ssl_client_cert_file(test::get_ssl_dir() + "/ca-cert.pem"));
+    }
+};
 }  // namespace
+
+TEST(server, sendwait_rejects_thread_mode_before_accessing_connections) {
+    Server server(Server::MODE_THREAD);
+    // A rejected mode must not inspect the connection table, even before it has been allocated.
+    EXPECT_FALSE(server.sendwait(1, "blocked", 7));
+    EXPECT_ERREQ(SW_ERROR_OPERATION_NOT_SUPPORT);
+}
+
+TEST_F(CertificateFile, peer_certificate_file_is_readable_across_workers_and_removed_without_notify) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    const auto id = conn->session_id;
+    String certificate("certificate-data");
+    ASSERT_TRUE(server->store_ssl_client_cert(conn, certificate));
+    const auto path = server->get_ssl_client_cert_file(conn);
+    ASSERT_TRUE(file_exists(path));
+    // Reusing a live session key must not truncate its original certificate.
+    EXPECT_FALSE(server->store_ssl_client_cert(conn, String("replacement")));
+
+    SwooleWG.type = SW_EVENT_WORKER;
+    SwooleWG.pid = getpid() + 1;  // A different process identity must not hide the certificate.
+    ClientInfoSnapshot info;
+    ASSERT_TRUE(server->get_client_info(id, info));
+    EXPECT_TRUE(info.has_ssl_client_cert);
+    EXPECT_EQ(info.ssl_client_cert, "certificate-data");
+    server->disable_notify = true;
+    server->onClose = nullptr;
+    ASSERT_EQ(server->request_close(reactor.get(), conn, ConnectionCloseReason::PEER_EOF), SW_OK);
+    EXPECT_FALSE(file_exists(path));
+    EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+    EXPECT_EQ(factory->notifications, 0u);
+}
+
+TEST_F(CertificateFile, active_close_from_another_worker_removes_peer_certificate_file) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    const auto id = conn->session_id;
+    String certificate("certificate-data");
+    ASSERT_TRUE(server->store_ssl_client_cert(conn, certificate));
+    const auto path = server->get_ssl_client_cert_file(conn);
+    SwooleWG.pid = getpid() + 1;
+    server->disable_notify = true;
+    server->onClose = nullptr;
+    ASSERT_TRUE(server->finish_close(id, Server::CLOSE_ACTIVELY));
+    EXPECT_FALSE(file_exists(path));
+    EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+}
+
+TEST_F(CertificateFile, reactor_cleanup_removes_peer_certificate_without_a_worker_acknowledgement) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    String certificate("certificate-data");
+    ASSERT_TRUE(server->store_ssl_client_cert(conn, certificate));
+    const auto path = server->get_ssl_client_cert_file(conn);
+    EXPECT_TRUE(file_exists(path));
+    ASSERT_EQ(Server::close_connection(reactor.get(), conn->socket), SW_OK);
+    EXPECT_FALSE(file_exists(path));
+}
+
+TEST_F(ConnectionState, queued_sendfile_owns_deletion_until_the_queue_is_released) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    auto file = make_tmpfile();
+    ASSERT_TRUE(file.ready());
+    const auto path = file.get_path();
+    ON_SCOPE_EXIT {
+        unlink(path.c_str());
+    };
+    ASSERT_EQ(file.write_all(SW_STRL("payload")), 7u);
+    file.close();
+
+    alignas(network::SendfileTask) char storage[SW_IPC_BUFFER_SIZE]{};
+    auto *task = reinterpret_cast<network::SendfileTask *>(storage);
+    ASSERT_LT(path.size(), sizeof(storage) - sizeof(*task));
+    swoole_strlcpy(task->filename, path.c_str(), sizeof(storage) - sizeof(*task));
+    SendData event{};
+    event.info.fd = conn->session_id;
+    event.info.type = SW_SERVER_EVENT_SEND_FILE;
+    event.info.len = sizeof(*task) + path.size() + 1;
+    event.info.ext_flags = SW_SERVER_SENDFILE_DELETE;
+    event.data = storage;
+
+    ASSERT_EQ(server->send_to_connection(&event), SW_OK);
+    EXPECT_EQ(event.info.ext_flags & SW_SERVER_SENDFILE_DELETE, 0);
+    Server::discard_sendfile(&event.info, event.data);
+    EXPECT_TRUE(file_exists(path));
+    ASSERT_EQ(control(conn, SW_SERVER_EVENT_CLOSE, Server::CLOSE_ABORT), SW_OK);
+    EXPECT_FALSE(file_exists(path));
+}
+
+TEST_F(ConnectionState, sendwait_does_not_overtake_queued_output) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->out_buffer = new Buffer(SW_SEND_BUFFER_SIZE);
+    conn->socket->out_buffer->append("queued", 6);
+    EXPECT_FALSE(server->sendwait(conn->session_id, "later", 5));
+    EXPECT_ERREQ(SW_ERROR_OPERATION_NOT_SUPPORT);
+    EXPECT_EQ(conn->socket->out_buffer->length(), 6u);
+    char byte;
+    EXPECT_EQ(::recv(peers.back()->fd, &byte, 1, MSG_DONTWAIT), -1);
+    EXPECT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK);
+
+    // An allocated but empty buffer must not prevent a subsequent synchronous write.
+    conn->socket->out_buffer->pop();
+    ASSERT_TRUE(server->sendwait(conn->session_id, "later", 5));
+    ASSERT_EQ(peers.back()->wait_event(1000, SW_EVENT_READ), SW_OK);
+    char reply[5];
+    ASSERT_EQ(peers.back()->recv_sync(reply, sizeof(reply), MSG_WAITALL), sizeof(reply));
+    EXPECT_EQ(std::string(reply, sizeof(reply)), "later");
+}
+
+TEST_F(ConnectionState, buffer_full_rearms_without_an_empty_callback) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    port->buffer_high_watermark = 4;
+    port->buffer_low_watermark = 0;
+    size_t fulls = 0;
+    server->onBufferFull = [&](Server *, DataHead *) { fulls++; };
+    ASSERT_FALSE(server->onBufferEmpty);
+    dispatch_notifications(conn);
+
+    for (size_t round = 1; round <= 3; round++) {
+        ASSERT_EQ(send(conn, "data", 4), SW_OK);
+        EXPECT_EQ(fulls, round);
+        EXPECT_TRUE(conn->high_watermark);
+        ASSERT_EQ(flush(conn), SW_OK);
+        EXPECT_FALSE(conn->high_watermark);
+        EXPECT_EQ(conn->socket->get_out_buffer_length(), 0u);
+    }
+}
+
+TEST_F(ConnectionState, small_stream_writes_flush_in_order_before_close) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    std::string expected;
+    for (int i = 0; i < 64; ++i) {
+        std::string data(64, static_cast<char>(i));
+        ASSERT_EQ(send(conn, data.data(), data.size()), SW_OK);
+        expected += data;
+    }
+    auto *buffer = conn->socket->out_buffer;
+    ASSERT_NE(buffer, nullptr);
+    if (SW_SEND_BUFFER_MAX_RESERVE >= 128) {
+        EXPECT_LT(buffer->count(), 64u);
+    }
+    EXPECT_EQ(conn->send_queued_bytes, expected.size());
+    buffer->alloc(BufferChunk::TYPE_CLOSE, 0);
+    while (buffer->front()->type == BufferChunk::TYPE_DATA) {
+        ASSERT_EQ(conn->socket->handle_send(), SW_OK);
+        ASSERT_FALSE(buffer->empty());
+    }
+    ASSERT_EQ(buffer->count(), 1u);
+    EXPECT_EQ(buffer->front()->type, BufferChunk::TYPE_CLOSE);
+    EXPECT_EQ(buffer->length(), 0u);
+    std::string received(expected.size(), '\0');
+    ASSERT_EQ(peers.back()->recv_sync(&received[0], received.size(), MSG_WAITALL),
+              static_cast<ssize_t>(received.size()));
+    EXPECT_EQ(received, expected);
+}
+
+TEST_F(ConnectionState, direct_send_only_queues_the_unsent_suffix) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    auto *socket = conn->socket;
+    ASSERT_TRUE(socket->direct_send);
+    ASSERT_TRUE(socket->set_nonblock());
+    ASSERT_TRUE(socket->set_send_buffer_size(4096));
+    ASSERT_TRUE(peers.back()->set_recv_buffer_size(4096));
+
+    std::string payload(1024 * 1024, '\0');
+    for (size_t i = 0; i < payload.size(); ++i) {
+        payload[i] = static_cast<char>(i % 251);
+    }
+    ASSERT_EQ(send(conn, payload.data(), payload.size()), SW_OK);
+    auto *buffer = socket->out_buffer;
+    ASSERT_NE(buffer, nullptr);
+    ASSERT_GT(buffer->length(), 0u);
+    ASSERT_LT(buffer->length(), payload.size());
+    EXPECT_EQ(conn->send_queued_bytes, buffer->length());
+    EXPECT_TRUE(socket->isset_writable_event());
+
+    size_t offset = payload.size() - buffer->length();
+    while (!buffer->empty()) {
+        const auto *chunk = buffer->front();
+        ASSERT_EQ(chunk->type, BufferChunk::TYPE_DATA);
+        ASSERT_LE(offset + chunk->length, payload.size());
+        ASSERT_EQ(memcmp(chunk->value.str, payload.data() + offset, chunk->length), 0);
+        offset += chunk->length;
+        buffer->pop();
+    }
+    EXPECT_EQ(offset, payload.size());
+}
+
+TEST_F(ConnectionState, short_writes_publish_remaining_send_queue) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    ASSERT_TRUE(conn->socket->set_send_buffer_size(4096));
+    ASSERT_TRUE(peers.back()->set_recv_buffer_size(4096));
+
+    const std::string chunk(4096, 'Q');
+    for (size_t i = 0; i < 256; i++) {
+        ASSERT_EQ(send(conn, chunk.data(), chunk.size()), SW_OK);
+    }
+    const auto queued = conn->send_queued_bytes;
+    ASSERT_EQ(flush(conn), SW_OK);
+    ASSERT_TRUE(conn->socket->send_wait);
+    const auto remaining = conn->socket->get_out_buffer_length();
+    ASSERT_GT(remaining, 0u);
+    ASSERT_LT(remaining, queued);
+    EXPECT_EQ(conn->send_queued_bytes, remaining);
+}
+
+TEST_F(ConnectionState, buffer_full_is_published_before_a_native_callback_sends_again) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    port->buffer_high_watermark = 4;
+    size_t fulls = 0;
+    server->onBufferFull = [&](Server *, DataHead *) {
+        fulls++;
+        EXPECT_TRUE(conn->high_watermark);
+        if (fulls == 1) {
+            EXPECT_EQ(send(conn, "more", 4), SW_OK);
+        }
+    };
+    dispatch_notifications(conn);
+
+    EXPECT_EQ(send(conn, "data", 4), SW_OK);
+    EXPECT_EQ(fulls, 1u);
+    EXPECT_EQ(conn->socket->get_out_buffer_length(), 8u);
+}
+
+TEST_F(ConnectionState, buffer_full_callback_can_release_the_socket_before_send_returns) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    port->buffer_high_watermark = 4;
+    const auto id = conn->session_id;
+    server->onBufferFull = [&](Server *, DataHead *) {
+        EXPECT_EQ(Server::close_connection(reactor.get(), conn->socket), SW_OK);
+    };
+    dispatch_notifications(conn);
+
+    EXPECT_EQ(send(conn, "data", 4), SW_OK);
+    EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+}
+
+TEST_F(ConnectionState, buffer_empty_callback_can_start_a_new_watermark_cycle) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    port->buffer_high_watermark = 4;
+    port->buffer_low_watermark = 0;
+    size_t fulls = 0;
+    size_t empties = 0;
+    server->onBufferFull = [&](Server *, DataHead *) { fulls++; };
+    server->onBufferEmpty = [&](Server *, DataHead *) {
+        EXPECT_FALSE(conn->high_watermark);
+        if (++empties == 1) {
+            EXPECT_EQ(send(conn, "more", 4), SW_OK);
+        }
+    };
+    dispatch_notifications(conn);
+
+    ASSERT_EQ(send(conn, "data", 4), SW_OK);
+    ASSERT_EQ(flush(conn), SW_OK);
+    EXPECT_EQ(fulls, 2u);
+    EXPECT_EQ(empties, 1u);
+    EXPECT_TRUE(conn->high_watermark);
+    EXPECT_TRUE(conn->socket->isset_writable_event());
+    ASSERT_EQ(flush(conn), SW_OK);
+    EXPECT_EQ(empties, 2u);
+    EXPECT_FALSE(conn->high_watermark);
+}
+
+TEST_F(ConnectionState, buffer_empty_alone_can_close_the_session_after_overflow) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    const auto id = conn->session_id;
+    conn->socket->direct_send = false;
+    conn->socket->buffer_size = 4;
+    port->buffer_low_watermark = 0;
+    ASSERT_FALSE(server->onBufferFull);
+    server->send_yield = true;
+    size_t empties = 0;
+    server->onBufferEmpty = [&](Server *, DataHead *) {
+        ++empties;
+        EXPECT_FALSE(conn->overflow);
+        EXPECT_FALSE(conn->high_watermark);
+        EXPECT_EQ(Server::close_connection(reactor.get(), conn->socket), SW_OK);
+    };
+    dispatch_notifications(conn);
+
+    ASSERT_EQ(send(conn, "data", 4), SW_OK);
+    EXPECT_FALSE(conn->high_watermark);
+    ASSERT_EQ(send(conn, "more", 4), SW_OK);
+    EXPECT_TRUE(conn->overflow);
+    EXPECT_TRUE(conn->high_watermark);
+    ASSERT_EQ(flush(conn), SW_OK);
+    EXPECT_EQ(empties, 1u);
+    EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+}
+
+TEST_F(ConnectionState, startup_rejects_unreachable_watermarks_before_starting_workers) {
+    server->onReceive = [](Server *, RecvData *) { return SW_OK; };
+    port->buffer_high_watermark = static_cast<uint32_t>(port->socket_buffer_size) + 1;
+    EXPECT_EQ(server->start(), SW_ERR);
+    EXPECT_ERREQ(SW_ERROR_INVALID_PARAMS);
+}
 
 TEST_F(ConnectionState, paused_timeout_waits_for_one_worker_close) {
     auto *conn = connect();
@@ -347,6 +717,75 @@ TEST_F(ConnectionState, force_aborts_a_graceful_close_with_pending_output) {
     EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
     EXPECT_EQ(conn->close_reason, static_cast<sw_atomic_t>(ConnectionCloseReason::APPLICATION));
     EXPECT_EQ(callbacks, 1u);
+}
+
+TEST_F(ConnectionState, full_session_scan_keeps_the_cursor_and_can_retry_the_last_slot) {
+    const SessionId start = UINT32_MAX;
+    const auto limit = server->get_max_connection();
+    ASSERT_GT(limit, 1u);
+    server->set_start_session_id(start);
+    for (uint32_t i = 1; i <= limit; ++i) {
+        server->get_session(start + i)->fd = port->get_fd();
+    }
+
+    EXPECT_EQ(connect(), nullptr);
+    EXPECT_ERREQ(SW_ERROR_SERVER_TOO_MANY_SOCKET);
+    EXPECT_EQ(server->get_session_round(), start);
+    EXPECT_EQ(server->get_accept_count(), 0);
+
+    auto *last = server->get_session(start + limit);
+    last->fd = 0;
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    EXPECT_EQ(conn->session_id, start + limit);
+    EXPECT_EQ(server->get_session_round(), conn->session_id);
+    EXPECT_EQ(last->id, conn->session_id);
+    EXPECT_EQ(last->fd, conn->fd);
+    EXPECT_EQ(last->reactor_id, conn->reactor_id);
+    EXPECT_EQ(server->get_accept_count(), 1);
+}
+
+TEST_F(ConnectionState, retiring_highest_fd_skips_gaps_and_preserves_the_listener) {
+    const int listener = port->get_fd();
+    auto *first = connect();
+    auto *middle = connect();
+    auto *last = connect();
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(middle, nullptr);
+    ASSERT_NE(last, nullptr);
+    ASSERT_LT(first->fd, middle->fd);
+    ASSERT_LT(middle->fd, last->fd);
+    EXPECT_EQ(server->get_maxfd(), last->fd);
+
+    ASSERT_EQ(Server::close_connection(reactor.get(), middle->socket), SW_OK);
+    EXPECT_EQ(server->get_maxfd(), last->fd);
+    ASSERT_EQ(Server::close_connection(reactor.get(), last->socket), SW_OK);
+    EXPECT_EQ(server->get_maxfd(), first->fd);
+    ASSERT_EQ(Server::close_connection(reactor.get(), first->socket), SW_OK);
+    EXPECT_EQ(server->get_maxfd(), listener);
+    EXPECT_EQ(server->get_minfd(), listener);
+}
+
+TEST_F(ConnectionState, connection_scan_keeps_its_initial_upper_bound_during_callbacks) {
+    auto *first = connect();
+    ASSERT_NE(first, nullptr);
+    Connection *added = nullptr;
+    std::vector<SessionId> visited;
+    server->foreach_connection([&](Connection *conn) {
+        EXPECT_EQ(sw_atomic_load_acquire(&conn->lock), 0u);
+        visited.push_back(conn->session_id);
+        if (conn == first) {
+            added = connect();
+        }
+    });
+    ASSERT_NE(added, nullptr);
+    ASSERT_GT(added->fd, first->fd);
+    EXPECT_EQ(visited, std::vector<SessionId>{first->session_id});
+
+    visited.clear();
+    server->foreach_connection_on_reactor(reactor.get(),
+                                          [&](Connection *conn) { visited.push_back(conn->session_id); });
+    EXPECT_EQ(visited, (std::vector<SessionId>{first->session_id, added->session_id}));
 }
 
 TEST_F(ConnectionState, heartbeat_honors_protect_and_notifies_once_after_expiry) {
@@ -570,6 +1009,22 @@ TEST_F(ConnectionState, graceful_close_has_one_marker_and_abort_does_not_repeat_
     EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
 }
 
+TEST_F(ConnectionState, reset_command_overrides_a_queued_graceful_close) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->socket->direct_send = false;
+    ASSERT_EQ(send(conn, "pending", 7), SW_OK);
+    ASSERT_EQ(control(conn, SW_SERVER_EVENT_CLOSE), SW_OK);
+    ASSERT_TRUE(conn->active);
+    ASSERT_TRUE(conn->close_queued);
+    ASSERT_EQ(conn->socket->out_buffer->count(), 2u);
+
+    EXPECT_EQ(control(conn, SW_SERVER_EVENT_CLOSE, Server::CLOSE_RESET), SW_OK);
+    EXPECT_TRUE(conn->is_close_reset());
+    EXPECT_TRUE(conn->is_session_released());
+    EXPECT_EQ(server->get_close_count(), 1);
+}
+
 TEST_F(ConnectionState, failed_notification_releases_transport_without_waiting_for_ack) {
     auto *conn = connect();
     ASSERT_NE(conn, nullptr);
@@ -701,6 +1156,36 @@ TEST_F(ConnectionState, reentrant_reset_cannot_deliver_callback_twice) {
     EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
 }
 
+TEST_F(ConnectionState, connect_event_is_consumed_even_without_a_callback) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    DataHead event{};
+    event.type = SW_SERVER_EVENT_CONNECT;
+    event.fd = conn->session_id;
+    server->onConnect = nullptr;
+    server->worker_accept_event(&event);
+
+    server->onConnect = [](Server *, DataHead *) { FAIL() << "duplicate CONNECT"; };
+    server->worker_accept_event(&event);
+}
+
+TEST_F(ConnectionState, connect_callback_can_reenter_dispatch_after_unlocking) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    size_t connects = 0;
+    server->onConnect = [&](Server *serv, DataHead *info) {
+        ASSERT_EQ(++connects, 1u);
+        ASSERT_TRUE(sw_atomic_cmp_set(&conn->lock, 0, 1));
+        sw_spinlock_release(&conn->lock);
+        serv->worker_accept_event(info);
+    };
+    DataHead event{};
+    event.type = SW_SERVER_EVENT_CONNECT;
+    event.fd = conn->session_id;
+    server->worker_accept_event(&event);
+    EXPECT_EQ(connects, 1u);
+}
+
 TEST_F(ConnectionState, connect_callback_is_claimed_once_and_late_events_are_discarded) {
     auto *conn = connect();
     ASSERT_NE(conn, nullptr);
@@ -769,6 +1254,32 @@ TEST_F(ConnectionState, callback_exception_releases_transport_and_preserves_exce
     EXPECT_THROW(server->finish_close(id, Server::CLOSE_ACTIVELY), std::runtime_error);
     EXPECT_EQ(callbacks, 1u);
     EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+}
+
+TEST_F(ConnectionState, failed_abort_preserves_callback_exception_and_allows_close_retry) {
+    server->onClose = [&](Server *, DataHead *) {
+        callbacks++;
+        throw std::runtime_error("callback failed");
+    };
+    for (bool throws : {false, true}) {
+        SCOPED_TRACE(throws);
+        auto *conn = connect();
+        ASSERT_NE(conn, nullptr);
+        const auto id = conn->session_id;
+        const auto before = callbacks;
+        factory->reject_close_command = !throws;
+        factory->throw_close_command = throws;
+        EXPECT_THROW(server->finish_close(id, Server::CLOSE_ACTIVELY), std::runtime_error);
+        EXPECT_TRUE(factory->close_flags.load() & Server::CLOSE_ABORT);
+        EXPECT_FALSE(conn->is_close_worker_claimed());
+        EXPECT_TRUE(conn->is_close_worker_started());
+
+        factory->reject_close_command = false;
+        factory->throw_close_command = false;
+        EXPECT_TRUE(server->finish_close(id, Server::CLOSE_ACTIVELY));
+        EXPECT_EQ(callbacks, before + 1);
+        EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+    }
 }
 
 TEST_F(ConnectionState, delayed_receive_requires_explicit_resume) {
@@ -913,9 +1424,20 @@ TEST_F(ConnectionState, cached_reader_cannot_account_data_to_a_reused_descriptor
     ASSERT_TRUE(server->feedback(replacement->session_id, SW_SERVER_EVENT_PAUSE_RECV));
     EXPECT_TRUE(replacement->recv_paused);
     EXPECT_FALSE(server->feedback(old_id, SW_SERVER_EVENT_RESUME_RECV));
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_SESSION_NOT_EXIST);
     EXPECT_TRUE(replacement->recv_paused);
     EXPECT_TRUE(replacement->socket->removed);
     EXPECT_TRUE(server->feedback(replacement->session_id, SW_SERVER_EVENT_RESUME_RECV));
+}
+
+TEST_F(ConnectionState, feedback_releases_the_slot_when_close_has_started) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->begin_close(ConnectionCloseReason::PEER_EOF);
+    EXPECT_FALSE(server->feedback(conn->session_id, SW_SERVER_EVENT_PAUSE_RECV));
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_SESSION_CLOSING);
+    EXPECT_EQ(sw_atomic_load_acquire(&conn->lock), 0u);
+    EXPECT_FALSE(conn->recv_paused);
 }
 
 TEST_F(ConnectionState, passive_close_preserves_data_queued_before_worker_close_processing) {
@@ -1010,6 +1532,53 @@ TEST_F(ConnectionState, base_factory_accounts_receive_data_before_synchronous_co
     EXPECT_EQ(delivered, 1u);
     EXPECT_EQ(conn->get_recv_queued_bytes(), 17u);
     EXPECT_EQ(server->get_dispatch_count(), 1u);
+}
+
+TEST_F(ConnectionState, worker_delivers_unaccounted_packets_without_changing_stream_queue) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    conn->recv_queued_bytes = 17;
+    auto &bus = server->message_bus;
+    bus.set_buffer_size(SW_IPC_BUFFER_SIZE);
+    bus.alloc_buffer();
+
+    std::vector<std::string> received;
+    server->onReceive = [&](Server *, RecvData *data) {
+        received.emplace_back(data->data, data->info.len);
+        return SW_OK;
+    };
+    server->onPacket = [&](Server *, RecvData *data) {
+        received.emplace_back(data->data, data->info.len);
+        return SW_ERR;
+    };
+
+    SendData event{};
+    event.info.fd = conn->session_id;
+    event.info.type = SW_SERVER_EVENT_RECV_DATA;
+    bus.pass(&event);
+    server->worker_accept_event(&bus.get_buffer()->info);
+
+    // A datagram routing key can equal a live session ID.
+    event.info.type = SW_SERVER_EVENT_RECV_DGRAM;
+    event.data = "udp";
+    event.info.len = 3;
+    bus.pass(&event);
+    server->worker_accept_event(&bus.get_buffer()->info);
+
+    // A stale session is still delivered under this explicit server policy.
+    server->disable_notify = true;
+    server->discard_timeout_request = false;
+    event.info.fd = conn->session_id + 1;
+    event.info.type = SW_SERVER_EVENT_RECV_DATA;
+    event.data = "late";
+    event.info.len = 4;
+    bus.pass(&event);
+    server->worker_accept_event(&bus.get_buffer()->info);
+
+    EXPECT_EQ(received, (std::vector<std::string>{"", "udp", "late"}));
+    EXPECT_EQ(conn->get_recv_queued_bytes(), 17u);
+    EXPECT_EQ(server->get_request_count(), 2);
+    EXPECT_EQ(worker.request_count, 2u);
 }
 
 TEST_F(ConnectionState, base_factory_rejection_leaves_receive_queue_unchanged) {
@@ -1152,6 +1721,40 @@ class ConnectionHandoff : public ConnectionState {
         swoole_set_thread_id(saved_thread_id);
     }
 };
+
+TEST_F(ConnectionHandoff, close_event_checks_socket_identity_before_selecting_the_reason) {
+    const auto started = server->is_started();
+    server->set_started(true);
+    ON_SCOPE_EXIT {
+        server->set_started(started);
+    };
+    ASSERT_EQ(server->get_thread(0)->init(server.get(), reactor.get(), 0), SW_OK);
+    const auto on_close = reactor->default_error_handler;
+    ASSERT_NE(on_close, nullptr);
+    for (auto reason :
+         {ConnectionCloseReason::SOCKET_EVENT, ConnectionCloseReason::IO_ERROR, ConnectionCloseReason::PEER_EOF}) {
+        SCOPED_TRACE(static_cast<int>(reason));
+        auto *conn = connect();
+        ASSERT_NE(conn, nullptr);
+        const auto before = factory->notifications;
+        network::Socket stale{};
+        stale.fd = conn->fd;
+        Event event{};
+        event.fd = conn->fd;
+        event.socket = &stale;
+        ASSERT_EQ(on_close(reactor.get(), &event), SW_OK);
+        ASSERT_FALSE(conn->is_close_requested());
+        EXPECT_EQ(factory->notifications, before);
+
+        // An observed EOF takes precedence even if a socket error was also recorded.
+        conn->close_errno = reason == ConnectionCloseReason::SOCKET_EVENT ? 0 : ECONNRESET;
+        conn->socket->recv_eof = reason == ConnectionCloseReason::PEER_EOF;
+        event.socket = conn->socket;
+        EXPECT_EQ(on_close(reactor.get(), &event), SW_OK);
+        EXPECT_EQ(conn->close_reason, static_cast<sw_atomic_t>(reason));
+        EXPECT_EQ(factory->notifications, before + 1);
+    }
+}
 
 TEST_F(ConnectionHandoff, worker_exit_reclaims_dispatching_close_without_heartbeat) {
     auto *conn = connect();
@@ -1742,6 +2345,169 @@ TEST_F(ConnectionHandoff, process_factory_discard_keeps_the_session_and_does_not
     EXPECT_EQ(server->get_thread(0)->dispatch_count, 1u);
     EXPECT_EQ(server->get_dispatch_count(), 1u);
     EXPECT_EQ(port->gs->dispatch_count, 1u);
+}
+
+TEST_F(ConnectionHandoff, packet_dispatch_results_fall_back_for_control_routing) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    ON_SCOPE_EXIT {
+        server->dispatch_func = nullptr;
+        server->private_data_2 = server->private_data_3 = nullptr;
+    };
+    server->dispatch_mode = Server::DISPATCH_FDMOD;
+    for (auto result : {Server::DISPATCH_RESULT_DISCARD_PACKET, Server::DISPATCH_RESULT_CLOSE_CONNECTION}) {
+        size_t calls = 0;
+        // A function pointer callback cannot capture test state; count through private_data.
+        server->private_data_2 = &calls;
+        server->private_data_3 = &result;
+        server->dispatch_func = [](Server *serv, Connection *, SendData *) {
+            ++*static_cast<size_t *>(serv->private_data_2);
+            return static_cast<int>(*static_cast<Server::FactoryDispatchResult *>(serv->private_data_3));
+        };
+        for (const auto type : {SW_SERVER_EVENT_CONNECT,
+                                SW_SERVER_EVENT_CLOSE,
+                                SW_SERVER_EVENT_BUFFER_FULL,
+                                SW_SERVER_EVENT_BUFFER_EMPTY}) {
+            SendData event{};
+            event.info.type = type;
+            EXPECT_EQ(server->schedule_worker(conn->fd, &event), 0);
+        }
+        EXPECT_EQ(server->schedule_worker(conn->fd, nullptr), 0);
+        for (const auto type : {SW_SERVER_EVENT_RECV_DATA, SW_SERVER_EVENT_RECV_DGRAM}) {
+            SendData event{};
+            event.info.type = type;
+            EXPECT_EQ(server->schedule_worker(conn->fd, &event), result);
+        }
+        EXPECT_EQ(calls, 7u);
+    }
+}
+
+TEST_F(ConnectionHandoff, packet_dispatch_results_preserve_lifecycle_notifications) {
+    prepare_process_dispatch();
+    server->get_worker(0)->pid = getpid();
+    server->dispatch_mode = Server::DISPATCH_FDMOD;
+    server->factory_ = original_factory;
+    ON_SCOPE_EXIT {
+        server->factory_ = factory.get();
+        server->dispatch_func = nullptr;
+        server->private_data_3 = nullptr;
+    };
+    size_t connects = 0;
+    server->onConnect = [&](Server *, DataHead *) { connects++; };
+    for (auto result : {Server::DISPATCH_RESULT_DISCARD_PACKET, Server::DISPATCH_RESULT_CLOSE_CONNECTION}) {
+        auto *conn = connect();
+        ASSERT_NE(conn, nullptr);
+        const auto id = conn->session_id;
+        server->private_data_3 = &result;
+        server->dispatch_func = [](Server *serv, Connection *, SendData *) {
+            return static_cast<int>(*static_cast<Server::FactoryDispatchResult *>(serv->private_data_3));
+        };
+        for (const auto type : {SW_SERVER_EVENT_CONNECT, SW_SERVER_EVENT_BUFFER_FULL, SW_SERVER_EVENT_BUFFER_EMPTY}) {
+            DataHead event{};
+            event.fd = conn->fd;
+            event.type = type;
+            ASSERT_TRUE(original_factory->notify(&event));
+            pollfd ready = {server->get_worker_pipe_worker(0)->fd, POLLIN, 0};
+            ASSERT_EQ(::poll(&ready, 1, 0), 1);
+            ASSERT_GT(server->message_bus.read(server->get_worker_pipe_worker(0)), 0);
+            auto notification = server->message_bus.get_buffer()->info;
+            EXPECT_EQ(notification.type, type);
+            EXPECT_EQ(notification.fd, id);
+            server->worker_accept_event(&notification);
+            server->message_bus.pop();
+        }
+        auto *thread = server->get_thread(0);
+        ASSERT_EQ(server->request_close(reactor.get(), conn, ConnectionCloseReason::PEER_EOF), SW_OK);
+        ASSERT_EQ(thread->waiting_close.count(id), 1u);
+        EXPECT_EQ(server->request_close(reactor.get(), conn, ConnectionCloseReason::PEER_EOF), SW_OK);
+        ASSERT_GT(server->message_bus.read(server->get_worker_pipe_worker(0)), 0);
+        auto notification = server->message_bus.get_buffer()->info;
+        ASSERT_EQ(notification.type, SW_SERVER_EVENT_CLOSE);
+        EXPECT_EQ(notification.fd, id);
+        server->message_bus.pop();
+        // Model the worker acknowledgement through the fixture's local transport.
+        server->factory_ = factory.get();
+        const auto before = callbacks;
+        server->worker_accept_event(&notification);
+        server->worker_accept_event(&notification);
+        EXPECT_EQ(callbacks, before + 1);
+        EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+        EXPECT_TRUE(thread->waiting_close.empty());
+        server->factory_ = original_factory;
+    }
+    EXPECT_EQ(connects, 2u);
+    EXPECT_EQ(server->get_dispatch_count(), 0u);
+}
+
+TEST_F(ConnectionHandoff, close_dispatch_result_stops_raw_receiving_and_notifies_once) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    const auto id = conn->session_id;
+    prepare_process_dispatch();
+    server->get_worker(0)->pid = getpid();
+    server->factory_ = original_factory;
+    ON_SCOPE_EXIT {
+        server->factory_ = factory.get();
+    };
+    server->dispatch_func = [](Server *, Connection *, SendData *) -> int {
+        return Server::DISPATCH_RESULT_CLOSE_CONNECTION;
+    };
+    ASSERT_EQ(peers.back()->send("close", 5, 0), 5);
+    Event event{};
+    event.fd = conn->fd;
+    event.socket = conn->socket;
+    EXPECT_EQ(ListenPort::readable_callback_raw(reactor.get(), port, &event), SW_OK);
+    ASSERT_TRUE(conn->is_close_requested());
+    EXPECT_TRUE(conn->socket->removed);
+    EXPECT_TRUE(conn->close_waiting_worker);
+    EXPECT_EQ(conn->close_reason, static_cast<sw_atomic_t>(ConnectionCloseReason::APPLICATION));
+    EXPECT_EQ(server->get_thread(0)->waiting_close.count(id), 1u);
+    EXPECT_EQ(server->get_dispatch_count(), 0u);
+    EXPECT_EQ(conn->get_recv_queued_bytes(), 0u);
+    ASSERT_GT(server->message_bus.read(server->get_worker_pipe_worker(0)), 0);
+    auto notification = server->message_bus.get_buffer()->info;
+    ASSERT_EQ(notification.type, SW_SERVER_EVENT_CLOSE);
+    server->message_bus.pop();
+    server->factory_ = factory.get();
+    server->worker_accept_event(&notification);
+    server->worker_accept_event(&notification);
+    EXPECT_EQ(callbacks, 1u);
+    EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+}
+
+TEST_F(ConnectionHandoff, close_dispatch_result_retires_without_worker_notification_when_disabled) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    const auto id = conn->session_id;
+    server->disable_notify = true;
+    server->dispatch_func = [](Server *, Connection *, SendData *) -> int {
+        return Server::DISPATCH_RESULT_CLOSE_CONNECTION;
+    };
+    SendData event{};
+    event.info.fd = conn->fd;
+    event.info.type = SW_SERVER_EVENT_RECV_DATA;
+    EXPECT_TRUE(original_factory->dispatch(&event));
+    EXPECT_EQ(server->get_connection_verify_no_ssl(id), nullptr);
+    EXPECT_TRUE(server->get_thread(0)->waiting_close.empty());
+    EXPECT_EQ(callbacks, 0u);
+    EXPECT_EQ(server->get_close_count(), 1u);
+}
+
+TEST_F(ConnectionHandoff, close_dispatch_result_discards_only_the_datagram) {
+    auto *conn = connect();
+    ASSERT_NE(conn, nullptr);
+    server->dispatch_func = [](Server *, Connection *, SendData *) -> int {
+        return Server::DISPATCH_RESULT_CLOSE_CONNECTION;
+    };
+    // A datagram routing key may coincide with a live TCP fd. It must never close that slot.
+    SendData event{};
+    event.info.fd = conn->fd;
+    event.info.type = SW_SERVER_EVENT_RECV_DGRAM;
+    EXPECT_TRUE(original_factory->dispatch(&event));
+    EXPECT_TRUE(conn->active);
+    EXPECT_FALSE(conn->is_close_requested());
+    EXPECT_EQ(server->get_dispatch_count(), 0u);
+    EXPECT_EQ(server->get_close_count(), 0u);
 }
 
 TEST_F(ConnectionHandoff, process_factory_rolls_back_accounting_when_pipe_write_fails) {

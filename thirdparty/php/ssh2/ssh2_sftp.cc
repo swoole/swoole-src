@@ -21,6 +21,7 @@
 #include "php_swoole_ssh2_hook.h"
 
 BEGIN_EXTERN_C()
+#include "ext/standard/php_filestat.h"
 #include "ext/standard/php_string.h"
 END_EXTERN_C()
 
@@ -52,7 +53,11 @@ unsigned long php_ssh2_parse_fopen_modes(char *openmode) {
     unsigned long flags = 0;
 
     if (strchr(openmode, 'a')) {
-        flags |= LIBSSH2_FXF_APPEND;
+        flags |= LIBSSH2_FXF_WRITE | LIBSSH2_FXF_APPEND | LIBSSH2_FXF_CREAT;
+    }
+
+    if (strchr(openmode, 'c')) {
+        flags |= LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT;
     }
 
     if (strchr(openmode, 'w')) {
@@ -103,6 +108,7 @@ typedef struct _php_ssh2_sftp_handle_data {
     LIBSSH2_SESSION *session;
     LIBSSH2_SFTP *sftp;
     zend_resource *sftp_rsrc;
+    bool read_ahead;
 } php_ssh2_sftp_handle_data;
 
 static inline bool php_ssh2_sftp_handle_session_is_open(php_ssh2_sftp_handle_data *data) {
@@ -122,7 +128,17 @@ static ssize_t php_ssh2_sftp_stream_write(php_stream *stream, const char *buf, s
     }
 
     auto session = data->session;
+    // libssh2 counts read-ahead requests as data already sent by the next write,
+    // so drop them by seeking to the consumed position before writing after a read
+    if (data->read_ahead) {
+        libssh2_sftp_seek64(data->handle, libssh2_sftp_tell64(data->handle));
+        data->read_ahead = false;
+    }
     bytes_written = libssh2_sftp_write(data->handle, buf, count);
+    if (bytes_written > 0) {
+        // PHP's stat cache may hold the file's old size and times
+        php_clear_stat_cache(0, NULL, 0);
+    }
 
     return bytes_written;
 }
@@ -140,6 +156,7 @@ static ssize_t php_ssh2_sftp_stream_read(php_stream *stream, char *buf, size_t c
 
     auto session = data->session;
     bytes_read = libssh2_sftp_read(data->handle, buf, count);
+    data->read_ahead = true;
 
     stream->eof = (bytes_read == 0);
 
@@ -151,16 +168,28 @@ static ssize_t php_ssh2_sftp_stream_read(php_stream *stream, char *buf, size_t c
  */
 static int php_ssh2_sftp_stream_close(php_stream *stream, int close_handle) {
     php_ssh2_sftp_handle_data *data = (php_ssh2_sftp_handle_data *) stream->abstract;
+    int rc = 0;
+    unsigned long status = 0;
 
     if (php_ssh2_sftp_handle_session_is_open(data)) {
         auto session = data->session;
-        libssh2_sftp_close(data->handle);
+        rc = libssh2_sftp_close(data->handle);
+        if (rc == LIBSSH2_ERROR_SFTP_PROTOCOL) {
+            status = libssh2_sftp_last_error(data->sftp);
+        }
     }
 
     zend_list_delete(data->sftp_rsrc);
     efree(data);
 
-    return 0;
+    // Warn after releasing the handle, so a throwing error handler can't skip the cleanup
+    if (rc == LIBSSH2_ERROR_SFTP_PROTOCOL) {
+        php_error_docref(NULL, E_WARNING, "SFTP CLOSE rejected (status %lu)", status);
+    } else if (rc != 0) {
+        php_error_docref(NULL, E_WARNING, "SFTP CLOSE not confirmed (libssh2 error %d)", rc);
+    }
+
+    return rc == 0 ? 0 : -1;
 }
 /* }}} */
 
@@ -184,6 +213,10 @@ static int php_ssh2_sftp_stream_seek(php_stream *stream, zend_off_t offset, int 
         if ((attrs.flags & LIBSSH2_SFTP_ATTR_SIZE) == 0) {
             return -1;
         }
+        // The remote size is 64-bit, so the resulting position may not fit in zend_off_t
+        if (attrs.filesize > (libssh2_uint64_t) ZEND_LONG_MAX - (libssh2_uint64_t) offset) {
+            return -1;
+        }
         offset += attrs.filesize;
         break;
     }
@@ -197,7 +230,13 @@ static int php_ssh2_sftp_stream_seek(php_stream *stream, zend_off_t offset, int 
         offset += current_offset;
         break;
     }
+    case SEEK_SET:
+        break;
     default:
+        return -1;
+    }
+
+    if (offset < 0) {
         return -1;
     }
 
@@ -276,12 +315,16 @@ static php_stream *php_ssh2_sftp_stream_opener(php_stream_wrapper *wrapper,
         zend_list_delete(sftp_rsrc);
         return NULL;
     }
+    if (flags & LIBSSH2_FXF_TRUNC) {
+        php_clear_stat_cache(0, NULL, 0);
+    }
 
     data = (php_ssh2_sftp_handle_data *) emalloc(sizeof(php_ssh2_sftp_handle_data));
     data->handle = handle;
     data->session = session;
     data->sftp = sftp;
     data->sftp_rsrc = sftp_rsrc;
+    data->read_ahead = false;
 
     stream = php_stream_alloc(&php_ssh2_sftp_stream_ops, data, 0, mode);
     if (!stream) {
@@ -476,6 +519,9 @@ static int php_ssh2_sftp_unlink(php_stream_wrapper *wrapper,
     result = libssh2_sftp_unlink(sftp, ZSTR_VAL(resource->path));
     php_url_free(resource);
     zend_list_delete(sftp_rsrc);
+    if (result == 0) {
+        php_clear_stat_cache(0, NULL, 0);
+    }
 
     /* libssh2 uses 0 for success and the streams API uses 0 for failure, so invert */
     return (result == 0) ? -1 : 0;
@@ -490,6 +536,7 @@ static int php_ssh2_sftp_rename(
     LIBSSH2_SFTP *sftp = NULL;
     zend_resource *rsrc = NULL, *sftp_rsrc = NULL;
     php_url *resource, *resource_to;
+    zend_long resource_id;
     int result;
 
     if (strncmp(url_from, "ssh2.sftp://", sizeof("ssh2.sftp://") - 1) ||
@@ -497,11 +544,8 @@ static int php_ssh2_sftp_rename(
         return 0;
     }
 
-    resource_to = php_url_parse(url_to);
-    if (!resource_to || !resource_to->path) {
-        if (resource_to) {
-            php_url_free(resource_to);
-        }
+    resource_to = php_ssh2_parse_url(url_to);
+    if (!resource_to) {
         return 0;
     }
 
@@ -514,10 +558,42 @@ static int php_ssh2_sftp_rename(
         return 0;
     }
 
-    result = libssh2_sftp_rename(sftp, ZSTR_VAL(resource->path), ZSTR_VAL(resource_to->path));
+    // The rename always runs on the source's session, so the destination must not name another endpoint.
+    // A resource ID destination must name the source's SSH session or an SFTP handle on it.
+    // A host name destination must match the source's host name and port when the source is not a resource ID.
+    bool same_session = true;
+    if (resource_to->host) {
+        if (is_numeric_string(ZSTR_VAL(resource_to->host), ZSTR_LEN(resource_to->host), &resource_id, NULL, 0) ==
+            IS_LONG) {
+            if (resource_id != rsrc->handle) {
+                zval *zresource = zend_hash_index_find(&EG(regular_list), resource_id);
+                php_ssh2_sftp_data *sftp_data =
+                    zresource ? (php_ssh2_sftp_data *) zend_fetch_resource(Z_RES_P(zresource), NULL, le_ssh2_sftp)
+                              : NULL;
+                same_session = sftp_data && sftp_data->session_rsrc == rsrc;
+            }
+        } else if (resource->host &&
+                   is_numeric_string(ZSTR_VAL(resource->host), ZSTR_LEN(resource->host), &resource_id, NULL, 0) !=
+                       IS_LONG) {
+            same_session = zend_string_equals_ci(resource->host, resource_to->host) &&
+                           (resource_to->port ? resource_to->port : 22) == (resource->port ? resource->port : 22);
+        }
+    }
+    if (!same_session) {
+        php_error_docref(NULL, E_WARNING, "Cannot rename to a different SSH connection");
+    }
+
+    if (same_session) {
+        result = libssh2_sftp_rename(sftp, ZSTR_VAL(resource->path), ZSTR_VAL(resource_to->path));
+    } else {
+        result = -1;
+    }
     php_url_free(resource);
     php_url_free(resource_to);
     zend_list_delete(sftp_rsrc);
+    if (result == 0) {
+        php_clear_stat_cache(0, NULL, 0);
+    }
 
     /* libssh2 uses 0 for success and the streams API uses 0 for failure, so invert */
     return (result == 0) ? -1 : 0;
@@ -579,6 +655,9 @@ static int php_ssh2_sftp_rmdir(php_stream_wrapper *wrapper, const char *url, int
     result = libssh2_sftp_rmdir(sftp, ZSTR_VAL(resource->path));
     php_url_free(resource);
     zend_list_delete(sftp_rsrc);
+    if (result == 0) {
+        php_clear_stat_cache(0, NULL, 0);
+    }
 
     /* libssh2 uses 0 for success and the streams API uses 0 for failure, so invert */
     return (result == 0) ? -1 : 0;
@@ -668,13 +747,17 @@ PHP_FUNCTION(ssh2_sftp_rename) {
 
     auto session = data->session;
 
-    RETURN_BOOL(!libssh2_sftp_rename_ex(
-        data->sftp,
-        src->val,
-        src->len,
-        dst->val,
-        dst->len,
-        LIBSSH2_SFTP_RENAME_OVERWRITE | LIBSSH2_SFTP_RENAME_ATOMIC | LIBSSH2_SFTP_RENAME_NATIVE));
+    if (libssh2_sftp_rename_ex(
+            data->sftp,
+            src->val,
+            src->len,
+            dst->val,
+            dst->len,
+            LIBSSH2_SFTP_RENAME_OVERWRITE | LIBSSH2_SFTP_RENAME_ATOMIC | LIBSSH2_SFTP_RENAME_NATIVE)) {
+        RETURN_FALSE;
+    }
+    php_clear_stat_cache(0, NULL, 0);
+    RETURN_TRUE;
 }
 /* }}} */
 
@@ -699,7 +782,11 @@ PHP_FUNCTION(ssh2_sftp_unlink) {
     }
 
     auto session = data->session;
-    RETURN_BOOL(!libssh2_sftp_unlink_ex(data->sftp, filename->val, filename->len));
+    if (libssh2_sftp_unlink_ex(data->sftp, filename->val, filename->len)) {
+        RETURN_FALSE;
+    }
+    php_clear_stat_cache(0, NULL, 0);
+    RETURN_TRUE;
 }
 /* }}} */
 
@@ -768,7 +855,11 @@ PHP_FUNCTION(ssh2_sftp_rmdir) {
     }
 
     auto session = data->session;
-    RETURN_BOOL(!libssh2_sftp_rmdir_ex(data->sftp, dirname->val, dirname->len));
+    if (libssh2_sftp_rmdir_ex(data->sftp, dirname->val, dirname->len)) {
+        RETURN_FALSE;
+    }
+    php_clear_stat_cache(0, NULL, 0);
+    RETURN_TRUE;
 }
 /* }}} */
 
@@ -803,7 +894,11 @@ PHP_FUNCTION(ssh2_sftp_chmod) {
 
     auto session = data->session;
 
-    RETURN_BOOL(!libssh2_sftp_stat_ex(data->sftp, filename->val, filename->len, LIBSSH2_SFTP_SETSTAT, &attrs));
+    if (libssh2_sftp_stat_ex(data->sftp, filename->val, filename->len, LIBSSH2_SFTP_SETSTAT, &attrs)) {
+        RETURN_FALSE;
+    }
+    php_clear_stat_cache(0, NULL, 0);
+    RETURN_TRUE;
 }
 /* }}} */
 

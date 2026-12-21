@@ -16,6 +16,7 @@
 
 #include "swoole.h"
 
+#include <algorithm>
 #include <cstdarg>
 #include <cassert>
 #include <fcntl.h>
@@ -59,6 +60,17 @@ swoole::Global SwooleG = {};
 thread_local swoole::ThreadGlobal SwooleTG = {};
 thread_local char sw_error[SW_ERROR_MSG_SIZE];
 std::mutex sw_thread_lock;
+
+// Refresh in the child of any fork(), including pcntl_fork(). If registration fails,
+// leave the cache disabled so a child can never use its parent's PID.
+pid_t swoole_cached_pid = []() -> pid_t {
+#ifndef _WIN32
+    if (pthread_atfork(nullptr, nullptr, [] { swoole_cached_pid = getpid(); }) != 0) {
+        return 0;
+    }
+#endif
+    return getpid();
+}();
 
 static void swoole_fatal_error_impl(int code, const char *format, ...);
 
@@ -112,15 +124,8 @@ void swoole_init() {
     SwooleG.std_allocator = {malloc, calloc, realloc, free};
     SwooleG.stdout_ = stdout;
     SwooleG.fatal_error = swoole_fatal_error_impl;
-#ifdef _WIN32
-    SYSTEM_INFO si;
-    GetNativeSystemInfo(&si);
-    SwooleG.cpu_num = SW_MAX(1, (int) si.dwNumberOfProcessors);
-    SwooleG.pagesize = si.dwPageSize;
-#else
-    SwooleG.cpu_num = SW_MAX(1, swoole_get_available_cpu_num());
-    SwooleG.pagesize = getpagesize();
-#endif
+    swoole_init_cpu_num();
+    SwooleG.pagesize = sw_getpagesize();
     SwooleG.max_file_content = SW_MAX_FILE_CONTENT;
 
     // DNS options
@@ -165,8 +170,8 @@ void swoole_init() {
     if (sw_getrlimit(RLIMIT_NOFILE, &rlmt) < 0) {
         swoole_sys_warning("getrlimit() failed");
     } else {
-        SwooleG.max_sockets = SW_MAX((uint32_t) rlmt.rlim_cur, SW_MAX_SOCKETS_DEFAULT);
-        SwooleG.max_sockets = SW_MIN((uint32_t) rlmt.rlim_cur, SW_SESSION_LIST_SIZE);
+        // rlim_cur may be RLIM_INFINITY or exceed 32 bits, so compare as 64-bit before narrowing.
+        SwooleG.max_sockets = static_cast<uint32_t>(SW_MIN(static_cast<uint64_t>(rlmt.rlim_cur), SW_SESSION_LIST_SIZE));
     }
 
 #ifdef _WIN32
@@ -263,7 +268,7 @@ SW_API void swoole_set_log_file(const char *file) {
     }
 }
 
-SW_API void swoole_set_trace_flags(long flags) {
+SW_API void swoole_set_trace_flags(int64_t flags) {
     SwooleG.trace_flags = flags;
 }
 
@@ -273,6 +278,11 @@ SW_API void swoole_set_print_backtrace_on_error(bool enable) {
 
 bool swoole_set_task_tmpdir(const std::string &dir) {
     std::unique_lock<std::mutex> _lock(sw_thread_lock);
+
+    if (dir.find('\0') != std::string::npos) {
+        swoole_warning("task tmp_dir must not contain null bytes");
+        return false;
+    }
 
 #ifdef _WIN32
     // On Windows, an absolute path can be:
@@ -295,22 +305,35 @@ bool swoole_set_task_tmpdir(const std::string &dir) {
     }
 #endif
 
-    if (sw_access(dir.c_str(), R_OK) < 0 && !swoole_mkdir_recursive(dir)) {
-        swoole_warning("create task tmp dir('%s') failed", dir.c_str());
-        return false;
-    }
-
 #ifdef _WIN32
-    SwooleG.task_tmpfile = dir + "\\" SW_TASK_TMP_FILE;
+    std::string tmpfile = dir + "\\" SW_TASK_TMP_FILE;
 #else
-    SwooleG.task_tmpfile = dir + "/" SW_TASK_TMP_FILE;
+    std::string tmpfile = dir + "/" SW_TASK_TMP_FILE;
 #endif
 
-    if (SwooleG.task_tmpfile.length() >= SW_TASK_TMP_PATH_SIZE) {
+    // Validate the complete template before filesystem side effects or publishing global state.
+    if (tmpfile.length() >= SW_TASK_TMP_PATH_SIZE) {
         swoole_warning("task tmp_dir is too large, the max size is '%d'", SW_TASK_TMP_PATH_SIZE - 1);
         return false;
     }
 
+    struct stat info;
+    if (stat(dir.c_str(), &info) < 0) {
+        if (errno != ENOENT || !swoole_mkdir_recursive(dir) || stat(dir.c_str(), &info) < 0) {
+            swoole_warning("create task tmp dir('%s') failed", dir.c_str());
+            return false;
+        }
+    }
+    if (!S_ISDIR(info.st_mode)) {
+        swoole_warning("task tmp dir('%s') is not a directory", dir.c_str());
+        return false;
+    }
+    if (sw_access(dir.c_str(), W_OK | X_OK) < 0) {
+        swoole_warning("task tmp dir('%s') is not writable or searchable", dir.c_str());
+        return false;
+    }
+
+    SwooleG.task_tmpfile = std::move(tmpfile);
     return true;
 }
 
@@ -326,7 +349,20 @@ pid_t swoole_fork_exec(const std::function<void(void)> &fn) {
     case -1:
         return -1;
     case 0:
-        fn();
+        try {
+            fn();
+        } catch (const swoole::ProcessExitException &) {
+            // A worker inherits the manager's wrapper after fork. Preserve the binding's
+            // controlled unwind so its outer VM entry point can finish shutdown.
+            throw;
+        } catch (const std::exception &e) {
+            // Never let the child unwind into the parent's code path.
+            swoole_warning("uncaught exception in the forked child: %s", e.what());
+            _exit(1);
+        } catch (...) {
+            swoole_warning("uncaught exception in the forked child");
+            _exit(1);
+        }
         // Run bindings' loop-return handling before the native fallback; exit() itself stays VM-agnostic.
         swoole_call_hook(SW_GLOBAL_HOOK_BEFORE_CHILD_PROCESS_EXIT, nullptr);
         exit(0);
@@ -337,25 +373,30 @@ pid_t swoole_fork_exec(const std::function<void(void)> &fn) {
 }
 
 pid_t swoole_fork(int flags) {
-    if (!(flags & SW_FORK_EXEC)) {
-        if (swoole_coroutine_is_in()) {
-            swoole_fatal_error(SW_ERROR_OPERATION_NOT_SUPPORT, "must be forked outside the coroutine");
-        }
-        if (SwooleTG.async_threads) {
-            swoole_trace("aio_task_num=%lu, reactor=%p", SwooleTG.async_threads->task_num, sw_reactor());
-            swoole_fatal_error(SW_ERROR_OPERATION_NOT_SUPPORT, "can not fork after using async-threads");
-        }
+    const bool precheck = flags & SW_FORK_PRECHECK;
+    const bool will_exec = flags & SW_FORK_EXEC;
+    if (!will_exec && swoole_coroutine_is_in()) {
+        swoole_fatal_error(SW_ERROR_OPERATION_NOT_SUPPORT, "must be forked outside the coroutine");
+        return -1;
     }
 
-    if (flags & SW_FORK_PRECHECK) {
-        return 0;
-    }
-
-    pid_t pid;
+    pid_t pid = 0;
     while (true) {
-        pid = fork();
+        if (will_exec) {
+            if (!precheck) {
+                pid = fork();
+            }
+        } else if (!swoole::async::fork_without_pool(precheck ? nullptr : &pid)) {
+            swoole_fatal_error(SW_ERROR_OPERATION_NOT_SUPPORT, "can not fork after using async-threads");
+            return -1;
+        }
+        if (precheck) {
+            return 0;
+        }
         if (pid < 0) {
             swoole_sys_warning("fork() failed");
+            // Deferred signal handlers may reap exited children and release the resources fork() needs.
+            swoole_signal_dispatch();
             sleep(1);
         } else {
             break;
@@ -389,6 +430,9 @@ pid_t swoole_fork(int flags) {
             sw_logger()->close();
         }
         swoole_signal_clear();
+        if (!will_exec) {
+            System::clear_signal_waiters_after_fork();
+        }
         if (swoole_isset_hook(SW_GLOBAL_HOOK_AFTER_FORK)) {
             swoole_call_hook(SW_GLOBAL_HOOK_AFTER_FORK, nullptr);
         }
@@ -466,6 +510,12 @@ void swoole_dump_hex(const uchar *data, size_t outlen) {
 /**
  * Recursive directory creation
  */
+// Another process may create the directory between the access() check and mkdir().
+static bool is_directory(const char *path) {
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISDIR(info.st_mode);
+}
+
 bool swoole_mkdir_recursive(const std::string &dir) {
     char tmp[PATH_MAX];
     size_t len = dir.length();
@@ -509,9 +559,9 @@ bool swoole_mkdir_recursive(const std::string &dir) {
             tmp[i] = 0;
             if (sw_access(tmp, R_OK) != 0) {
 #ifdef _WIN32
-                if (mkdir(tmp) == -1) {
+                if (mkdir(tmp) == -1 && !(errno == EEXIST && is_directory(tmp))) {
 #else
-                if (mkdir(tmp, 0755) == -1) {
+                if (mkdir(tmp, 0755) == -1 && !(errno == EEXIST && is_directory(tmp))) {
 #endif
                     swoole_sys_warning("mkdir('%s') failed", tmp);
                     return false;
@@ -553,22 +603,15 @@ int swoole_type_size(char type) {
     }
 }
 
-char *swoole_dec2hex(ulong_t value, int base) {
-    assert(base > 1 && base < 37);
-
-    static char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-    char buf[(sizeof(ulong_t) << 3) + 1];
-    char *ptr;
-
-    char *end = ptr = buf + sizeof(buf) - 1;
-    *ptr = '\0';
-
-    do {
-        *--ptr = digits[value % base];
-        value /= base;
-    } while (ptr > buf && value);
-
-    return sw_strndup(ptr, end - ptr);
+std::unique_ptr<char[]> swoole_dec2hex(uint64_t value, unsigned base) {
+    char buf[sizeof(value) * 8];
+    const size_t length = swoole_dec2hex(value, base, buf, sizeof(buf));
+    if (length == 0) {
+        return nullptr;
+    }
+    auto result = std::make_unique<char[]>(length + 1);
+    memcpy(result.get(), buf + sizeof(buf) - length, length);
+    return result;
 }
 
 ulong_t swoole_hex2dec(const char *hex, size_t *parsed_bytes) {
@@ -603,32 +646,21 @@ ulong_t swoole_hex2dec(const char *hex, size_t *parsed_bytes) {
 #endif
 
 int swoole_system_random(int min, int max) {
-    static int dev_random_fd = -1;
-    unsigned random_value;
-    unsigned range = max - min + 1;
-
     assert(max > min);
 
-    if (dev_random_fd == -1) {
-        dev_random_fd = open("/dev/urandom", O_RDONLY);
-        if (dev_random_fd < 0) {
-            return swoole_rand(min, max);
-        }
-    }
-
-    auto next_random_byte = (char *) &random_value;
-    constexpr int bytes_to_read = sizeof(random_value);
-
+    // 64-bit arithmetic: the range of (INT_MIN, INT_MAX) does not fit in 32 bits.
+    const uint64_t range = (uint64_t) ((int64_t) max - (int64_t) min) + 1;
     // rejection sampling to avoid modulo bias
-    unsigned limit = UINT_MAX - UINT_MAX % range;
+    const uint64_t limit = UINT64_MAX - UINT64_MAX % range;
+    uint64_t random_value;
     do {
-        if (read(dev_random_fd, next_random_byte, bytes_to_read) < bytes_to_read) {
-            swoole_sys_warning("read() from /dev/urandom failed");
-            return SW_ERR;
+        if (swoole_random_bytes((char *) &random_value, sizeof(random_value)) != sizeof(random_value)) {
+            swoole_sys_warning("getrandom() failed, fall back to the pseudo random generator");
+            return swoole_rand(min, max);
         }
     } while (random_value >= limit);
 
-    return min + (random_value % range);
+    return (int) (min + (int64_t) (random_value % range));
 }
 
 void swoole_redirect_stdout(int new_fd) {
@@ -754,25 +786,23 @@ int sw_printf(const char *format, ...) {
 }
 
 bool sw_wait_for(const std::function<bool(void)> &fn, int timeout_ms) {
-    if (timeout_ms < 0) {
-        timeout_ms = INT_MAX;
-    }
-    int sleep_msec = 1;
-    while (timeout_ms >= 0) {
-        if (fn()) {
-            return true;
+    using namespace std::chrono;
+    constexpr auto min_delay = duration_cast<microseconds>(duration<double>(SW_FILE_LOCK_DEFAULT_SECOND));
+    constexpr auto max_delay = duration_cast<microseconds>(duration<double>(SW_FILE_LOCK_MAX_SECOND));
+    const auto deadline =
+        timeout_ms < 0 ? steady_clock::time_point::max() : steady_clock::now() + milliseconds(timeout_ms);
+    auto delay = min_delay;
+    // Retry after every sleep, including the one that reaches the deadline.
+    while (!fn()) {
+        const auto now = steady_clock::now();
+        if (now >= deadline) {
+            return false;
         }
-        sw_usleep(sleep_msec * 1000);
-        sleep_msec *= 2;
-        // Align the time so that the timeout is consistent with the user settings
-        if (timeout_ms > 0 && timeout_ms - sleep_msec < 0) {
-            sleep_msec = timeout_ms;
-            timeout_ms = 0;
-        } else {
-            timeout_ms -= sleep_msec;
-        }
+        const auto remaining = duration_cast<microseconds>(deadline - now);
+        sw_usleep(static_cast<unsigned int>(std::min(delay, remaining).count()));
+        delay = delay >= max_delay ? min_delay : std::min(delay * 2, max_delay);
     }
-    return false;
+    return true;
 }
 
 int swoole_itoa(char *buf, long value) {
@@ -932,15 +962,24 @@ bool swoole_get_env(const char *name, int *value) {
 }
 
 int swoole_get_systemd_listen_fds() {
-    int ret;
-    if (!swoole_get_env("LISTEN_FDS", &ret)) {
+    int pid = 0;
+    if (!swoole_get_env("LISTEN_PID", &pid) || pid <= 0 || getpid() != pid) {
+        return -1;
+    }
+
+    int count = 0;
+    if (!getenv("LISTEN_FDS")) {
+        return -1;
+    }
+    if (!swoole_get_env("LISTEN_FDS", &count) || count < 0) {
         swoole_warning("invalid LISTEN_FDS");
         return -1;
-    } else if (ret >= SW_MAX_LISTEN_PORT) {
+    }
+    if (count >= SW_MAX_LISTEN_PORT) {
         swoole_error_log(SW_LOG_ERROR, SW_ERROR_SERVER_TOO_MANY_LISTEN_PORT, "LISTEN_FDS is too big");
         return -1;
     }
-    return ret;
+    return count;
 }
 
 #ifdef HAVE_BOOST_STACKTRACE

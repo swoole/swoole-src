@@ -77,6 +77,9 @@ static int rwlock_timed_lock_wr(RWLockImpl* impl, int timeout_msec) {
             if (!ok) {
                 DWORD err = GetLastError();
                 impl->write_waiters--;
+                if (impl->write_waiters == 0 && impl->writers == 0) {
+                    WakeAllConditionVariable(&impl->cv_read);
+                }
                 LeaveCriticalSection(&impl->cs);
                 return (err == SW_WIN32_ERROR_TIMEOUT) ? ETIMEDOUT : EAGAIN;
             }

@@ -159,6 +159,11 @@ typedef _off_t off_t;
 #endif
 #endif
 
+// The CRT's off_t is 32 bits even on Win64. Keep it intact for struct stat.
+#define sw_lseek _lseeki64
+#define sw_fstat _fstat64
+#define sw_stat _stat64
+
 typedef uint32_t uint;
 
 // iovec structure (from sys/uio.h)
@@ -802,6 +807,8 @@ SW_EXTERN_C_BEGIN
 // uname() replacement
 int sw_uname(struct utsname *buf);
 
+int sw_getpagesize();
+
 // usleep() replacement
 int sw_usleep(unsigned int microseconds);
 
@@ -812,8 +819,8 @@ int sw_gettimeofday(struct timeval *tv, struct timezone *tz);
 char *sw_strndup(const char *s, size_t n);
 
 // pread/pwrite replacements
-ssize_t sw_pread(int fd, void *buf, size_t count, off_t offset);
-ssize_t sw_pwrite(int fd, const void *buf, size_t count, off_t offset);
+ssize_t sw_pread(int fd, void *buf, size_t count, int64_t offset);
+ssize_t sw_pwrite(int fd, const void *buf, size_t count, int64_t offset);
 ssize_t sw_readv(swSocketFd fd, const struct iovec *iov, int count);
 ssize_t sw_writev(swSocketFd fd, const struct iovec *iov, int iovcnt);
 
@@ -834,7 +841,7 @@ int sw_flock(int fd, int operation);
 int sw_fsync(int fd);
 
 // ftruncate() replacement
-int sw_ftruncate(int fd, off_t length);
+int sw_ftruncate(int fd, int64_t length);
 
 // getrlimit/setrlimit stubs (always returns -1 on Windows)
 int sw_getrlimit(int resource, struct rlimit *rlim);

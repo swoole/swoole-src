@@ -27,6 +27,58 @@
 using namespace std;
 using namespace swoole;
 
+TEST(buffer, coallocated_payload_survives_queue_growth_and_partial_consumption) {
+    Buffer buffer(17);
+    std::string expected;
+    for (int i = 0; i < 200; ++i) {
+        const std::string bytes(13, static_cast<char>(i));
+        buffer.append(bytes.data(), bytes.size());
+        expected += bytes;
+    }
+    size_t offset = 0;
+    while (!buffer.empty()) {
+        auto *chunk = buffer.front();
+        EXPECT_EQ(chunk->value.str, reinterpret_cast<char *>(chunk) + sizeof(BufferChunk));
+        chunk->offset = 1;
+        EXPECT_EQ(std::string(chunk->value.str + chunk->offset, chunk->length - chunk->offset),
+                  expected.substr(offset + 1, chunk->length - 1));
+        offset += chunk->length;
+        buffer.pop();
+    }
+    EXPECT_EQ(offset, expected.size());
+    EXPECT_EQ(buffer.length(), 0u);
+}
+
+TEST(buffer, standalone_data_chunks_keep_independent_payload_ownership) {
+    BufferChunk chunk(BufferChunk::TYPE_DATA, 32);
+    std::memset(chunk.value.str, 'x', chunk.size);
+    EXPECT_EQ(std::string(chunk.value.str, chunk.size), std::string(32, 'x'));
+}
+
+TEST(buffer, peek_iov_respects_offsets_limits_and_control_boundaries) {
+    for (auto type : {BufferChunk::TYPE_CLOSE, BufferChunk::TYPE_SENDFILE}) {
+        Buffer buffer(0);
+        buffer.append("abcd", 4);
+        buffer.front()->offset = 1;
+        buffer.append("efgh", 4);
+        buffer.alloc(type, 0);
+        buffer.append("later", 5);
+        iovec vectors[4]{};
+        EXPECT_EQ(buffer.peek_iov(vectors, 0, 100), 0u);
+        EXPECT_EQ(buffer.peek_iov(vectors, 4, 0), 0u);
+        ASSERT_EQ(buffer.peek_iov(vectors, 4, 100), 2u);
+        EXPECT_EQ(std::string(static_cast<char *>(vectors[0].iov_base), vectors[0].iov_len), "bcd");
+        EXPECT_EQ(std::string(static_cast<char *>(vectors[1].iov_base), vectors[1].iov_len), "efgh");
+        ASSERT_EQ(buffer.peek_iov(vectors, 4, 5), 2u);
+        EXPECT_EQ(vectors[0].iov_len, 3u);
+        EXPECT_EQ(vectors[1].iov_len, 2u);
+        EXPECT_EQ(buffer.peek_iov(vectors, 1, 100), 1u);
+        EXPECT_EQ(buffer.count(), 4u);
+        EXPECT_EQ(buffer.front()->offset, 1u);
+        EXPECT_EQ(buffer.length(), 13u);
+    }
+}
+
 TEST(buffer, append_iov_boundaries_and_chunk_sizes) {
     const std::string segments[] = {"abc", std::string("d\0e", 3), "fghi"};
     iovec vectors[3];
@@ -139,26 +191,17 @@ TEST(buffer, zero_byte_append_throws_without_changing_buffer) {
         "");
 }
 
-TEST(buffer, zero_length_iov_entry_is_rejected_before_append) {
-    ASSERT_EXIT(
-        {
-            std::string input("input");
-            iovec vectors[2]{};
-            vectors[0].iov_base = &input[0];
-            vectors[0].iov_len = input.size();
-            Buffer buffer(4);
-            buffer.append("keep", 4);
-            try {
-                buffer.append(vectors, 2, 0);
-            } catch (const std::invalid_argument &) {
-                const bool unchanged = buffer.count() == 1 && buffer.length() == 4 &&
-                                       std::string(buffer.front()->value.str, buffer.front()->length) == "keep";
-                _exit(unchanged ? 0 : 2);
-            }
-            _exit(3);
-        },
-        ::testing::ExitedWithCode(0),
-        "");
+TEST(buffer, zero_length_iov_entry_is_skipped) {
+    std::string input("input");
+    iovec vectors[3]{};
+    vectors[0].iov_base = &input[0];
+    vectors[0].iov_len = 2;
+    vectors[2].iov_base = &input[2];
+    vectors[2].iov_len = input.size() - 2;
+    Buffer buffer(0);
+    buffer.append(vectors, 3, 0);
+    ASSERT_EQ(buffer.length(), input.size());
+    EXPECT_EQ(std::string(buffer.front()->value.str, buffer.front()->length), input);
 }
 
 TEST(buffer, length_overflow_is_rejected_before_reading_input) {

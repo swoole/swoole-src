@@ -24,43 +24,65 @@
 #endif
 #include "swoole_socket_impl.h"
 
+#include <cmath>
+
+#ifndef _WIN32
+#include <pthread.h>
+#endif
+
 namespace swoole {
 namespace coroutine {
+namespace {
 
-static struct {
-    size_t capacity;
-    time_t expire;
-    LRUCache<std::string> *data;
-    size_t miss_count;
-    size_t hit_count;
-} dns_cache = {
-    1000,
-    60,
-    nullptr,
-    0,
-    0,
+struct DnsCache {
+    DnsCache();
+
+    std::mutex mutex;
+    size_t capacity = 1000;
+    time_t expire = 60;
+    std::unique_ptr<LRUCache<std::string>> data;
+    size_t miss_count = 0;
+    size_t hit_count = 0;
+    uint64_t generation = 0;
+
+    // The caller holds mutex. Outstanding lookups belong to the previous cache.
+    void reset() {
+        data.reset();
+        miss_count = hit_count = 0;
+        ++generation;
+    }
 };
 
+DnsCache dns_cache;
+
+DnsCache::DnsCache() {
+#ifndef _WIN32
+    // Hold the cache lock across fork and release it in both the parent and the child.
+    void (*const unlock)() = [] { dns_cache.mutex.unlock(); };
+    pthread_atfork([] { dns_cache.mutex.lock(); }, unlock, unlock);
+#endif
+}
+
+}  // namespace
+
 void System::set_dns_cache_expire(time_t expire) {
+    std::lock_guard<std::mutex> lock(dns_cache.mutex);
     dns_cache.expire = expire;
 }
 
 void System::set_dns_cache_capacity(size_t capacity) {
+    std::lock_guard<std::mutex> lock(dns_cache.mutex);
     dns_cache.capacity = capacity;
-    clear_dns_cache();
-    delete dns_cache.data;
-    dns_cache.data = nullptr;
+    dns_cache.reset();
 }
 
 void System::clear_dns_cache() {
-    if (dns_cache.data) {
-        dns_cache.data->clear();
-    }
-    dns_cache.miss_count = 0;
-    dns_cache.hit_count = 0;
+    std::lock_guard<std::mutex> lock(dns_cache.mutex);
+    dns_cache.reset();
 }
 
 float System::get_dns_cache_hit_ratio() {
+    std::lock_guard<std::mutex> lock(dns_cache.mutex);
     auto total = dns_cache.hit_count + dns_cache.miss_count;
     if (total == 0) {
         return 0;
@@ -153,30 +175,32 @@ std::string gethostbyname_impl_with_async(const std::string &hostname, int domai
 }
 
 std::string System::gethostbyname(const std::string &hostname, int domain, double timeout) {
-    if (dns_cache.data == nullptr && dns_cache.capacity != 0) {
-        dns_cache.data = new LRUCache<std::string>(dns_cache.capacity);
-    }
-
     std::string cache_key;
-    std::string result;
-
-    if (dns_cache.data) {
-        /**
-         * The cache key must end with a prefix that uses a dot.
-         * The domain name cannot contain the `.` symbol, and other characters are considered unsafe.
-         */
-        cache_key.append(domain == AF_INET ? "IPv4." : "IPv6.");
-        cache_key.append(hostname);
-        auto cache = dns_cache.data->get(cache_key);
-
-        if (cache) {
-            dns_cache.hit_count++;
-            return *(std::string *) cache.get();
-        } else {
-            dns_cache.miss_count++;
+    std::shared_ptr<std::string> cached;
+    uint64_t generation;
+    do {
+        std::lock_guard<std::mutex> lock(dns_cache.mutex);
+        generation = dns_cache.generation;
+        if (dns_cache.capacity != 0) {
+            if (!dns_cache.data) {
+                dns_cache.data = std::make_unique<LRUCache<std::string>>(dns_cache.capacity);
+            }
+            cache_key.append(domain == AF_INET ? "IPv4." : "IPv6.");
+            cache_key.append(hostname);
+            cached = dns_cache.data->get(cache_key);
+            if (cached) {
+                dns_cache.hit_count++;
+            } else {
+                dns_cache.miss_count++;
+            }
         }
+    } while (0);
+    if (cached) {
+        return *cached;
     }
 
+    // The resolver may yield, so it must run outside the cache lock.
+    std::string result;
 #ifdef SW_USE_CARES
     auto result_list = dns_lookup_impl_with_cares(hostname.c_str(), domain, timeout);
     if (!result_list.empty()) {
@@ -190,8 +214,11 @@ std::string System::gethostbyname(const std::string &hostname, int domain, doubl
     result = gethostbyname_impl_with_async(hostname, domain, timeout);
 #endif
 
-    if (dns_cache.data && !result.empty()) {
-        dns_cache.data->set(cache_key, std::make_shared<std::string>(result), dns_cache.expire);
+    if (!cache_key.empty() && !result.empty()) {
+        std::lock_guard<std::mutex> lock(dns_cache.mutex);
+        if (dns_cache.generation == generation) {
+            dns_cache.data->set(cache_key, std::make_shared<std::string>(result), dns_cache.expire);
+        }
     }
 
     return result;
@@ -224,8 +251,14 @@ std::vector<std::string> System::getaddrinfo(
 
 #ifndef _WIN32
 struct SignalListener {
+    struct PreviousSignal {
+        SignalHandler handler = nullptr;
+        bool registered = false;
+    };
+
     Coroutine *co;
-    int signo;
+    int signo = -1;
+    PreviousSignal previous_signals[SW_SIGNO_MAX];
 };
 
 /**
@@ -233,6 +266,11 @@ struct SignalListener {
  * without modifying it to a thread-local variable.
  */
 static SignalListener *listeners[SW_SIGNO_MAX];
+
+void System::clear_signal_waiters_after_fork() {
+    sw_memset_zero(listeners, sizeof(listeners));
+    SwooleG.signal_async_listener_num = 0;
+}
 
 int System::wait_signal(int signal, double timeout) {
     std::vector<int> signals = {signal};
@@ -243,10 +281,7 @@ int System::wait_signal(int signal, double timeout) {
  * @error: swoole_get_last_error()
  */
 int System::wait_signal(const std::vector<int> &signals, double timeout) {
-    SignalListener listener = {
-        Coroutine::get_current_safe(),
-        -1,
-    };
+    auto *co = Coroutine::get_current_safe();
 
     if (SwooleG.signal_listener_num > 0) {
         swoole_set_last_error(EBUSY);
@@ -259,41 +294,35 @@ int System::wait_signal(const std::vector<int> &signals, double timeout) {
             swoole_set_last_error(EINVAL);
             return -1;
         }
+        if (sw_unlikely(listeners[signo] != nullptr)) {
+            swoole_set_last_error(EBUSY);
+            return -1;
+        }
     }
 
     auto callback_fn = [](int signo) {
-        auto listener = listeners[signo];
-        if (listener) {
-            listeners[signo] = nullptr;
+        auto *listener = listeners[signo];
+        if (listener && listener->signo == -1) {
             listener->signo = signo;
             listener->co->resume();
         }
     };
 
-    struct PreviousSignal {
-        swoole::SignalHandler handler = nullptr;
-        bool registered = false;
+    auto register_signal = [callback_fn](int signo, SignalListener &listener) {
+        auto &previous = listener.previous_signals[signo];
+        previous.handler = swoole_signal_get_handler(signo);
+        previous.registered = true;
+        swoole_signal_set(signo, callback_fn);
     };
-    PreviousSignal previous_signals[SW_SIGNO_MAX];
-    auto register_signal = [&callback_fn, &previous_signals](int signo) {
-        auto &previous = previous_signals[signo];
-        if (!previous.registered) {
-            previous.handler = swoole_signal_get_handler(signo);
-            previous.registered = true;
-            swoole_signal_set(signo, callback_fn);
-        }
-    };
-
-    for (auto &signo : signals) {
-        /* resgiter signal */
-        listeners[signo] = &listener;
 
 #ifdef SW_USE_THREAD_CONTEXT
-        swoole_event_defer([signo, register_signal](void *) { register_signal(signo); }, nullptr);
+    // A canceled waiter can return before the main thread runs its deferred registration.
+    auto listener_owner = std::make_shared<SignalListener>();
+    auto &listener = *listener_owner;
 #else
-        register_signal(signo);
+    SignalListener listener;
 #endif
-    }
+    listener.co = co;
 
     // exit condition
     if (!sw_reactor()->isset_exit_condition(Reactor::EXIT_CONDITION_CO_SIGNAL_LISTENER)) {
@@ -303,27 +332,49 @@ int System::wait_signal(const std::vector<int> &signals, double timeout) {
     }
 
     SwooleG.signal_async_listener_num++;
+    ON_SCOPE_EXIT {
+        bool owns_wait = signals.empty();
+        for (int signo : signals) {
+            if (listeners[signo] != &listener) {
+                continue;
+            }
+            owns_wait = true;
+            listeners[signo] = nullptr;
+            const auto &previous = listener.previous_signals[signo];
+            if (!previous.registered) {
+                continue;
+            }
+            auto handler = previous.handler;
+#ifdef SW_USE_THREAD_CONTEXT
+            swoole_event_defer([signo, handler](void *) { swoole_signal_set(signo, handler); }, nullptr);
+#else
+            swoole_signal_set(signo, handler);
+#endif
+        }
+        if (owns_wait) {
+            SwooleG.signal_async_listener_num--;
+        }
+    };
 
-    bool retval = listener.co->yield_ex(timeout);
-
-    for (auto &signo : signals) {
-        auto &previous = previous_signals[signo];
-        if (!previous.registered) {
+    for (int signo : signals) {
+        if (listeners[signo] == &listener) {
             continue;
         }
-        auto handler = previous.handler;
-        previous.registered = false;
+        listeners[signo] = &listener;
 #ifdef SW_USE_THREAD_CONTEXT
-        swoole_event_defer([signo, handler](void *) { swoole_signal_set(signo, handler); }, nullptr);
+        swoole_event_defer(
+            [signo, listener_owner, register_signal](void *) {
+                if (listeners[signo] == listener_owner.get()) {
+                    register_signal(signo, *listener_owner);
+                }
+            },
+            nullptr);
 #else
-        swoole_signal_set(signo, handler);
+        register_signal(signo, listener);
 #endif
-        listeners[signo] = nullptr;
     }
 
-    SwooleG.signal_async_listener_num--;
-
-    return retval ? listener.signo : -1;
+    return co->yield_ex(timeout) ? listener.signo : -1;
 }
 #endif
 
@@ -341,13 +392,12 @@ static inline void socket_poll_clean(const CoroPollTask *task) {
         if (!socket) {
             continue;
         }
-        int retval = swoole_event_del(fd.second.socket);
+        if (!socket->removed) {
+            swoole_event_del(socket);
+        }
         socket->move_fd();
         socket->free();
         fd.second.socket = nullptr;
-        if (retval < 0) {
-            continue;
-        }
     }
 }
 
@@ -405,10 +455,14 @@ static int socket_poll_error_callback(Reactor *reactor, Event *event) {
 }
 
 bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double timeout) {
+    for (auto &fd : fds) {
+        fd.second.revents = 0;
+    }
     if (timeout == 0) {
         auto *event_list = static_cast<struct pollfd *>(sw_calloc(fds.size(), sizeof(struct pollfd)));
         if (!event_list) {
             swoole_warning("calloc() failed");
+            errno = ENOMEM;
             return false;
         }
         int n = 0;
@@ -424,30 +478,36 @@ bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double
                 i->second.revents = translate_events_from_poll(event_list[_n].revents);
             }
         }
+        const int error = retval < 0 ? errno : (retval == 0 ? ETIMEDOUT : 0);
         sw_free(event_list);
+        errno = error;
         return retval > 0;
     }
 
     size_t tasked_num = 0;
+    int registration_error = EINVAL;
     CoroPollTask task;
     task.fds = &fds;
     task.co = Coroutine::get_current_safe();
 
     for (auto &fd : fds) {
-        fd.second.socket = make_socket(fd.first, SW_FD_CO_POLL);
-        if (swoole_event_add(fd.second.socket, fd.second.events) < 0) {
+        auto *socket = make_socket(fd.first, SW_FD_CO_POLL);
+        if (swoole_event_add(socket, fd.second.events) < 0) {
+            registration_error = errno;
             // socket_poll() is not the owner of the socket,
             // so the socket should not be closed upon failure or successful return;
             // it is necessary to release control over the fd.
-            fd.second.socket->move_fd();
-            fd.second.socket->free();
+            socket->move_fd();
+            socket->free();
             continue;
         }
-        fd.second.socket->object = &task;
+        socket->object = &task;
+        fd.second.socket = socket;
         tasked_num++;
     }
 
     if (sw_unlikely(tasked_num == 0)) {
+        errno = registration_error;
         return false;
     }
 
@@ -457,38 +517,46 @@ bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double
 
     task.co->yield();
 
+    // errno belongs to the OS thread, so publish the result after other coroutines have run.
+    errno = task.success ? 0 : ETIMEDOUT;
     return task.success;
 }
 
 struct EventWaiter {
     network::Socket *socket;
     Coroutine *co;
-    int revents;
-    int error_;
+    int revents = 0;
+    int error_ = 0;
     // shared with the deferred resume task, which may run after this object is destroyed
     std::shared_ptr<bool> waiting;
 
-    EventWaiter(int fd, int events, double timeout) {
-        error_ = revents = 0;
+    EventWaiter(swSocketFd fd, int events, Coroutine *coroutine) : co(coroutine) {
         waiting = std::make_shared<bool>(true);
         socket = swoole::make_socket(fd, SW_FD_CO_EVENT);
         socket->object = this;
-        co = Coroutine::get_current_safe();
 
+        errno = 0;
         if (swoole_event_add(socket, events) < 0) {
-            error_ = swoole_get_last_error();
-            goto _done;
+            // Reactor registration errors are OS errors; a previous Swoole error may still be set.
+            error_ = errno ? errno : EIO;
         }
+    }
 
-        if (!co->yield_ex(timeout)) {
-            error_ = swoole_get_last_error();
-        }
+    void close() {
         *waiting = false;
-
-        swoole_event_del(socket);
-    _done:
-        socket->fd = SW_BAD_SOCKET; /* skip close */
+        if (!socket) {
+            return;
+        }
+        if (!socket->removed) {
+            swoole_event_del(socket);
+        }
+        socket->move_fd();
         socket->free();
+        socket = nullptr;
+    }
+
+    ~EventWaiter() {
+        close();
     }
 };
 
@@ -497,6 +565,7 @@ static inline void event_waiter_callback(Reactor *reactor, EventWaiter *waiter, 
         reactor->defer([co = waiter->co, waiting = waiter->waiting](void *data) {
             // the timeout may have already resumed the coroutine and finished the wait
             if (*waiting) {
+                *waiting = false;
                 co->resume();
             }
         });
@@ -519,52 +588,100 @@ static int event_waiter_error_callback(Reactor *reactor, Event *event) {
     return SW_OK;
 }
 
+static int wait_event_fail(int error) {
+    errno = error;
+    swoole_set_last_error(error);
+    return SW_ERR;
+}
+
+// Returns zero when nothing is ready, without publishing an intermediate timeout error.
+static int poll_event_now(swSocketFd fd, int events) {
+    pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = translate_events_to_poll(events);
+    pfd.revents = 0;
+
+    int retval = ::poll(&pfd, 1, 0);
+    if (retval == 1) {
+        if (pfd.revents & POLLNVAL) {
+            return wait_event_fail(EBADF);
+        }
+        int revents = translate_events_from_poll(pfd.revents);
+        // Same mapping as the waiting path: an error or hangup wakes whatever the caller asked for.
+        if (revents & SW_EVENT_ERROR) {
+            revents = (revents ^ SW_EVENT_ERROR) | events;
+        }
+        return revents & events;
+    }
+    // WSAPoll reports failures through WSAGetLastError(), which sw_errno() translates.
+    return retval < 0 ? wait_event_fail(sw_errno()) : 0;
+}
+
 /**
- * @errror: errno & swoole_get_last_error()
+ * @error: errno & swoole_get_last_error(), both set to the same errno value:
+ * EINVAL (events, timeout or missing wait context), EBADF (invalid fd), ETIMEDOUT, ECANCELED,
+ * EBUSY (fd is already watched by the reactor), or an OS poll/registration error.
  */
-int System::wait_event(int fd, int events, double timeout) {
+int System::wait_event(swSocketFd fd, int events, double timeout) {
     events &= SW_EVENT_READ | SW_EVENT_WRITE;
-    if (events == 0) {
-        swoole_set_last_error(EINVAL);
-        return -1;
+    if (events == 0 || !std::isfinite(timeout) || timeout >= SW_TIMER_MAX_SEC) {
+        return wait_event_fail(EINVAL);
+    }
+    if (fd == SW_BAD_SOCKET
+#ifndef _WIN32
+        || fd < 0
+#endif
+    ) {
+        return wait_event_fail(EBADF);
     }
 
     if (timeout == 0) {
-        pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = translate_events_to_poll(events);
-        pfd.revents = 0;
+        int revents = poll_event_now(fd, events);
+        return revents == 0 ? wait_event_fail(ETIMEDOUT) : revents;
+    }
 
-        int retval = ::poll(&pfd, 1, 0);
-        if (retval == 1) {
-            if (pfd.revents & POLLNVAL) {
-                swoole_set_last_error(EBADF);
-                return -1;
-            }
-            return translate_events_from_poll(pfd.revents);
+    // The reactor allows one registration per fd. Refuse here rather than failing inside epoll_ctl() with a warning.
+    auto *registered = sw_reactor() ? sw_reactor()->get_socket(fd) : nullptr;
+    if (registered && !Socket::release_idle_event(registered)) {
+        return wait_event_fail(EBUSY);
+    }
+
+    // Avoid allocating a waiter or changing reactor registrations for descriptors that are already ready.
+    // This also handles POSIX regular files and directories, which epoll cannot register.
+    int revents = poll_event_now(fd, events);
+    if (revents != 0) {
+        return revents;
+    }
+
+    Coroutine *co = Coroutine::get_current();
+    if (!co || !swoole_event_is_available()) {
+        return wait_event_fail(EINVAL);
+    }
+
+    EventWaiter waiter(fd, events, co);
+    int error = waiter.error_;
+    if (!error) {
+        if (!co->yield_ex(timeout)) {
+            error = co->is_canceled() ? ECANCELED : ETIMEDOUT;
+        } else if (waiter.revents == 0) {
+            // An explicit resume is not a readiness notification.
+            error = ECANCELED;
+        } else if (waiter.socket->removed && (waiter.revents & SW_EVENT_ERROR)) {
+            // poll removes invalid descriptors before the deferred resume, unlike a peer hangup.
+            error = EBADF;
         }
-        swoole_set_last_error(retval < 0 ? errno : ETIMEDOUT);
-        return -1;
     }
-
-    EventWaiter waiter(fd, events, timeout);
-    if (waiter.error_) {
-        errno = waiter.error_;
-        return SW_ERR;
+    revents = waiter.revents;
+    // Cleanup can change errno; publish the wait's error only after releasing its registration.
+    waiter.close();
+    if (error) {
+        return wait_event_fail(error);
     }
-
-    int revents = waiter.revents;
     if (revents & SW_EVENT_ERROR) {
-        revents ^= SW_EVENT_ERROR;
-        if (events & SW_EVENT_READ) {
-            revents |= SW_EVENT_READ;
-        }
-        if (events & SW_EVENT_WRITE) {
-            revents |= SW_EVENT_WRITE;
-        }
+        revents = (revents ^ SW_EVENT_ERROR) | events;
     }
 
-    return revents;
+    return revents & events;
 }
 
 pid_t System::waitpid_safe(pid_t _pid, int *_stat_loc, int _options) {
@@ -601,9 +718,9 @@ bool System::exec(const char *command, bool get_error_stream, std::shared_ptr<St
 
     SocketImpl socket(fd,
 #ifndef _WIN32
-        SW_SOCK_UNIX_STREAM
+                      SW_SOCK_UNIX_STREAM
 #else
-        SW_SOCK_TCP
+                      SW_SOCK_TCP
 #endif
     );
     while (true) {
@@ -632,13 +749,14 @@ void System::init_reactor(Reactor *reactor) {
     reactor->set_handler(SW_FD_CO_EVENT, SW_EVENT_ERROR, event_waiter_error_callback);
 
     reactor->set_handler(SW_FD_AIO, SW_EVENT_READ, AsyncThreads::callback);
+    reactor->set_handler(SW_FD_AIO, SW_EVENT_ERROR, AsyncThreads::callback);
 #ifdef SW_USE_IOURING
     reactor->set_handler(SW_FD_IOURING, SW_EVENT_READ, Iouring::callback);
 #endif
 }
 
 static void async_task_completed(AsyncEvent *event) {
-    if (event->canceled) {
+    if (event->is_canceled()) {
         return;
     }
     auto *co = static_cast<Coroutine *>(event->object);
@@ -657,16 +775,19 @@ bool async(async::Handler handler, AsyncEvent &event, double timeout) {
 
     AsyncEvent *_ev = async::dispatch(&event);
     if (_ev == nullptr) {
+        event.retval = -1;
+        event.error = errno = swoole_get_last_error();
         return false;
     }
 
     if (!co->yield_ex(timeout)) {
-        event.canceled = _ev->canceled = true;
+        _ev->set_canceled(true);
+        event.set_canceled(true);
         event.retval = -1;
         event.error = errno = swoole_get_last_error();
         return false;
     } else {
-        event.canceled = _ev->canceled;
+        event.set_canceled(_ev->is_canceled());
         event.error = errno = _ev->error;
         event.retval = _ev->retval;
         return true;
@@ -700,11 +821,16 @@ bool async(const std::function<void()> &fn) {
 
     AsyncEvent *_ev = async::dispatch(&event);
     if (_ev == nullptr) {
+        errno = swoole_get_last_error();
         return false;
     }
 
     task.co->yield();
     errno = _ev->error;
+    if (_ev->retval < 0) {
+        swoole_set_last_error(_ev->error);
+        return false;
+    }
     return true;
 }
 

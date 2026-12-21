@@ -33,6 +33,20 @@ static_assert(!std::is_copy_assignable<File>::value, "File owns its descriptor")
 static_assert(std::is_nothrow_move_constructible<File>::value, "File ownership can be transferred without throwing");
 static_assert(std::is_nothrow_move_assignable<File>::value, "File ownership can be transferred without throwing");
 
+TEST(file, seek_preserves_64bit_offsets) {
+    File file = make_tmpfile();
+    ASSERT_TRUE(file.ready());
+    ON_SCOPE_EXIT {
+        file.close();
+        File::remove(file.get_path());
+    };
+    // Seeking past EOF does not allocate storage or extend the file.
+    constexpr int64_t offset = (INT64_C(1) << 32) + 1;
+    ASSERT_EQ(file.set_offset(offset), offset);
+    EXPECT_EQ(file.get_offset(), offset);
+    EXPECT_EQ(file.get_size(), 0);
+}
+
 TEST(file, move_transfers_descriptor_and_releases_destination) {
     File source = make_tmpfile();
     File destination = make_tmpfile();
@@ -216,6 +230,27 @@ TEST(file, tmp_file) {
     auto fp = make_tmpfile();
     ASSERT_FALSE(fp.ready());
     SwooleG.task_tmpfile = ori_tmp_dir;
+}
+
+TEST(file, tmp_file_cloexec) {
+#if defined(HAVE_MKOSTEMP) && defined(HAVE_EPOLL)
+    auto file = make_tmpfile();
+    ASSERT_TRUE(file.ready());
+    ON_SCOPE_EXIT {
+        File::remove(file.get_path());
+    };
+
+    const int fd = file.get_fd();
+    const int status_flags = fcntl(fd, F_GETFL);
+    ASSERT_NE(status_flags, -1);
+    EXPECT_EQ(status_flags & O_ACCMODE, O_RDWR);
+
+    const int descriptor_flags = fcntl(fd, F_GETFD);
+    ASSERT_NE(descriptor_flags, -1);
+    EXPECT_EQ(descriptor_flags & FD_CLOEXEC, FD_CLOEXEC);
+#else
+    GTEST_SKIP() << "requires the mkostemp temporary file path";
+#endif
 }
 
 TEST(file, empty_file) {

@@ -1,10 +1,9 @@
 --TEST--
 swoole_process_pool: sysv msgqueue [2]
 --SKIPIF--
-<?php require __DIR__ . '/../include/skipif.inc';
-if (function_exists('msg_get_queue') == false) {
-    die("SKIP, no sysvmsg extension.");
-}
+<?php
+require __DIR__ . '/../include/skipif.inc';
+skip_if_win();
 ?>
 --FILE--
 <?php
@@ -17,6 +16,12 @@ const MSGQ_KEY = 0;
 $pool = new Pool(2, SWOOLE_IPC_MSGQUEUE, MSGQ_KEY);
 
 $pool->on('workerStart', function (Pool $pool, int $workerId) {
+    // Both workers must stay alive until the manager processes shutdown and signals them.
+    $timer = Swoole\Timer::tick(1000, static function () {});
+    Swoole\Process::signal(SIGTERM, static function () use ($timer) {
+        Swoole\Timer::clear($timer);
+        Swoole\Event::exit();
+    });
     if ($workerId == 0) {
         echo "worker start\n";
         Assert::true($pool->getProcess()->push('hello world' . PHP_EOL));

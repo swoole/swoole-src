@@ -1,7 +1,10 @@
 --TEST--
 swoole_curl/undefined_behavior: 5
 --SKIPIF--
-<?php require __DIR__ . '/../../include/skipif.inc'; ?>
+<?php
+require __DIR__ . '/../../include/skipif.inc';
+skip_if_function_not_exist('curl_multi_init');
+?>
 --FILE--
 <?php
 require __DIR__ . '/../../include/bootstrap.php';
@@ -18,11 +21,8 @@ $pm = ProcessManager::exec(function ($pm) {
     });
 });
 $output = $pm->getChildOutput();
-if (PHP_VERSION_ID < 80000) {
-    $pm->expectExitCode(255);
-    Assert::contains($output, "curl_multi_close(): supplied resource is not a valid Swoole-Coroutine-cURL-Multi-Handle resource");
-} else {
-    $pm->expectExitCode(0);
-}
+// A native handle created before hooking must be rejected before reading Swoole's multi state.
+$pm->expectExitCode(255);
+Assert::contains($output, 'The given object is not a valid coroutine CurlMultiHandle object');
 ?>
 --EXPECT--

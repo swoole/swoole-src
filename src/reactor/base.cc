@@ -47,6 +47,65 @@ ReactorImpl *make_reactor_iocp(Reactor *_reactor, int max_events);
 ReactorImpl *make_reactor_poll(Reactor *_reactor, int max_events);
 #endif
 
+// Poll and IOCP both use the reactor's fd map to validate registrations before changing backend state.
+bool ReactorImpl::check_add(const Socket *socket, int events, int max_events) const {
+    if (reactor_->_exists(socket)) {
+        swoole_error_log(
+            SW_LOG_WARNING,
+            SW_ERROR_EVENT_ADD_FAILED,
+            "[Reactor#%d] failed to add events[fd=%d, fd_type=%d, events=%d], the socket#%d is already exists",
+            reactor_->id,
+            socket->fd,
+            socket->fd_type,
+            events,
+            socket->fd);
+        swoole_print_backtrace_on_error();
+        return false;
+    }
+
+    if (reactor_->get_event_num() == static_cast<size_t>(max_events)) {
+        swoole_error_log(
+            SW_LOG_WARNING, SW_ERROR_EVENT_ADD_FAILED, "too many sockets, the max events is %d", max_events);
+        swoole_print_backtrace_on_error();
+        return false;
+    }
+    return true;
+}
+
+bool ReactorImpl::check_set(const Socket *socket, int events) const {
+    if (!reactor_->_exists(socket)) {
+        swoole_error_log(
+            SW_LOG_WARNING,
+            SW_ERROR_SOCKET_NOT_EXISTS,
+            "[Reactor#%d] failed to set events[fd=%d, fd_type=%d, events=%d], the socket#%d has already been removed",
+            reactor_->id,
+            socket->fd,
+            socket->fd_type,
+            events,
+            socket->fd);
+        swoole_print_backtrace_on_error();
+        return false;
+    }
+    return true;
+}
+
+bool ReactorImpl::check_del(const Socket *socket) const {
+    if (!socket->removed && reactor_->_exists(socket)) {
+        return true;
+    }
+
+    swoole_error_log(SW_LOG_WARNING,
+                     SW_ERROR_SOCKET_NOT_EXISTS,
+                     "[Reactor#%d] failed to delete events[fd=%d, fd_type=%d], the socket#%d %s",
+                     reactor_->id,
+                     socket->fd,
+                     socket->fd_type,
+                     socket->fd,
+                     socket->removed ? "has already been removed" : "is not exists");
+    swoole_print_backtrace_on_error();
+    return false;
+}
+
 void ReactorImpl::after_removal_failure(const Socket *_socket) const {
     if (!_socket->silent_remove) {
         swoole_error_log(SW_LOG_WARNING,
@@ -129,21 +188,7 @@ Reactor::Reactor(int max_event, Type _type) {
         swoole_call_hook(SW_GLOBAL_HOOK_ON_REACTOR_CREATE, this);
     }
 
-    set_end_callback(PRIORITY_DEFER_TASK, [](Reactor *reactor) {
-        std::unique_ptr<CallbackManager> cm(std::exchange(reactor->defer_tasks, nullptr));
-        if (cm) {
-            ON_SCOPE_EXIT {
-                if (!cm->empty()) {
-                    if (reactor->defer_tasks) {
-                        reactor->defer_tasks->prepend(*cm);
-                    } else {
-                        reactor->defer_tasks = cm.release();
-                    }
-                }
-            };
-            cm->execute();
-        }
-    });
+    set_end_callback(PRIORITY_DEFER_TASK, [](Reactor *reactor) { reactor->execute_defer_tasks(); });
 
     set_exit_condition(EXIT_CONDITION_DEFER_TASK,
                        [](Reactor *reactor, size_t &event_num) -> bool { return reactor->defer_tasks == nullptr; });
@@ -209,8 +254,8 @@ bool Reactor::isset_handler(const int fd_type, const int event) const {
 
 bool Reactor::if_exit() {
     size_t _event_num = get_event_num();
-    for (auto &kv : exit_conditions) {
-        if (kv.second(this, _event_num) == false) {
+    for (auto &condition : exit_conditions) {
+        if (condition && !condition(this, _event_num)) {
             return false;
         }
     }
@@ -253,90 +298,102 @@ int Reactor::_close(Reactor *reactor, Socket *socket) {
     return SW_OK;
 }
 
-ssize_t Reactor::write_func(const Reactor *reactor,
-                            Socket *socket,
-                            const size_t _len,
-                            const std::function<ssize_t()> &send_fn,
-                            const std::function<void(Buffer *buffer)> &append_fn) {
+// Return the number of bytes sent now. Zero leaves the whole write for the output buffer.
+template <typename SendFn>
+static ssize_t try_send(Socket *socket, const SendFn &send_fn) {
+    if (socket->ssl_send_) {
+        return 0;
+    }
+    while (true) {
+        const auto sent = send_fn();
+        if (sent > 0) {
+            return sent;
+        }
+        // On Windows the socket error is independent of the C runtime's errno.
+        const int error = sw_errno();
+        if (socket->catch_write_error(error) == SW_WAIT) {
+            return 0;
+        }
+        if (error != EINTR) {
+            swoole_set_last_error(error);
+            return SW_ERR;
+        }
+    }
+}
+
+// These callbacks run synchronously and never escape this call. Keep their concrete
+// types so ordinary writes do not allocate temporary std::function targets.
+template <typename SendFn, typename AppendFn>
+static ssize_t reactor_write_impl(
+    const Reactor *reactor, Socket *socket, const size_t _len, const SendFn &send_fn, const AppendFn &append_fn) {
     Buffer *buffer = socket->out_buffer;
+
+    // Nothing to write. A zero-byte send would otherwise be judged by a stale errno, and Buffer rejects empty chunks.
+    if (sw_unlikely(_len == 0)) {
+        return 0;
+    }
 
     if (socket->buffer_size == 0) {
         socket->set_memory_buffer_size(Socket::default_buffer_size);
     }
 
-    if (socket->nonblock == 0) {
+    if (sw_unlikely(socket->nonblock == 0)) {
         socket->set_fd_option(1, -1);
     }
 
-    if ((uint32_t) _len > socket->buffer_size) {
+    if (sw_unlikely(_len > socket->buffer_size)) {
         swoole_error_log(SW_LOG_WARNING,
                          SW_ERROR_PACKAGE_LENGTH_TOO_LARGE,
                          "data packet is too large, cannot exceed the socket buffer size");
         return SW_ERR;
     }
 
+    size_t offset = 0;
     if (Buffer::empty(buffer)) {
-        ssize_t retval;
-        if (socket->ssl_send_) {
-            goto _alloc_buffer;
+        const auto sent = try_send(socket, send_fn);
+        if (sent < 0 || static_cast<size_t>(sent) == _len) {
+            return sent;
         }
-    _do_send:
-        retval = send_fn();
 
-        if (retval > 0) {
-            if ((ssize_t) _len == retval) {
-                return retval;
-            } else {
-                goto _alloc_buffer;
-            }
-        } else if (socket->catch_write_error(errno) == SW_WAIT) {
-        _alloc_buffer:
-            if (!socket->out_buffer) {
-                buffer = new Buffer(socket->chunk_size);
-                socket->out_buffer = buffer;
-            }
-            if (!socket->isset_writable_event()) {
-                reactor->add_write_event(socket);
-            }
-            /**
-             * Part of the data has been successfully written to the kernel's socket buffer,
-             * and at this point, writing to the memory queue is permitted under any circumstances.
-             * Ensure that the async write operation either succeeds completely or fails entirely.
-             */
-            goto _append_buffer;
-        } else if (errno == EINTR) {
-            goto _do_send;
-        } else {
-            swoole_set_last_error(errno);
-            return SW_ERR;
+        // A short write has already committed its prefix. Always queue the rest.
+        offset = static_cast<size_t>(sent);
+        if (!socket->out_buffer) {
+            buffer = new Buffer(socket->chunk_size);
+            socket->out_buffer = buffer;
         }
-    } else {
-        if (buffer->length() + _len > socket->buffer_size) {
-            swoole_error_log(SW_LOG_WARNING,
-                             SW_ERROR_OUTPUT_BUFFER_OVERFLOW,
-                             "socket#%d output buffer overflow: (%u/%u)",
-                             socket->get_fd(),
-                             buffer->length(),
-                             socket->buffer_size);
-            return SW_ERR;
+        if (!socket->isset_writable_event()) {
+            reactor->add_write_event(socket);
         }
-    _append_buffer:
-        append_fn(buffer);
+    } else if (buffer->length() + _len > socket->buffer_size) {
+        swoole_error_log(SW_LOG_WARNING,
+                         SW_ERROR_OUTPUT_BUFFER_OVERFLOW,
+                         "socket#%d output buffer overflow: (%u/%u)",
+                         socket->get_fd(),
+                         buffer->length(),
+                         socket->buffer_size);
+        return SW_ERR;
     }
+
+    append_fn(buffer, offset);
     return _len;
 }
 
+// Retain the existing C++ entry point for callers that already use type-erased callbacks.
+ssize_t Reactor::write_func(const Reactor *reactor,
+                            Socket *socket,
+                            const size_t _len,
+                            const std::function<ssize_t()> &send_fn,
+                            const std::function<void(Buffer *buffer)> &append_fn) {
+    return reactor_write_impl(
+        reactor, socket, _len, send_fn, [&append_fn](Buffer *buffer, size_t) { append_fn(buffer); });
+}
+
 ssize_t Reactor::_write(Reactor *reactor, Socket *socket, const void *buf, size_t n) {
-    ssize_t send_bytes = 0;
-    auto send_fn = [&send_bytes, socket, buf, n]() -> ssize_t {
-        send_bytes = socket->send(buf, n, 0);
-        return send_bytes;
+    auto send_fn = [socket, buf, n]() { return socket->send(buf, n, 0); };
+    auto append_fn = [socket, buf, n](Buffer *buffer, size_t offset) {
+        buffer->append_data(static_cast<const char *>(buf) + offset, n - offset, socket->is_stream());
     };
-    auto append_fn = [&send_bytes, buf, n](Buffer *buffer) {
-        ssize_t offset = send_bytes > 0 ? send_bytes : 0;
-        buffer->append(static_cast<const char *>(buf) + offset, n - offset);
-    };
-    return write_func(reactor, socket, n, send_fn, append_fn);
+    return reactor_write_impl(reactor, socket, n, send_fn, append_fn);
 }
 
 ssize_t Reactor::_writev(Reactor *reactor, Socket *socket, const iovec *iov, size_t iovcnt) {
@@ -345,20 +402,15 @@ ssize_t Reactor::_writev(Reactor *reactor, Socket *socket, const iovec *iov, siz
         return SW_ERR;
     }
 
-    ssize_t send_bytes = 0;
     size_t n = 0;
     SW_LOOP_N(iovcnt) {
         n += iov[i].iov_len;
     }
-    auto send_fn = [&send_bytes, socket, iov, iovcnt]() -> ssize_t {
-        send_bytes = socket->writev(iov, iovcnt);
-        return send_bytes;
+    auto send_fn = [socket, iov, iovcnt]() { return socket->writev(iov, iovcnt); };
+    auto append_fn = [socket, iov, iovcnt](Buffer *buffer, size_t offset) {
+        buffer->append_iov(iov, iovcnt, offset, socket->is_stream());
     };
-    auto append_fn = [&send_bytes, iov, iovcnt](Buffer *buffer) {
-        ssize_t offset = send_bytes > 0 ? send_bytes : 0;
-        buffer->append(iov, iovcnt, offset);
-    };
-    return write_func(reactor, socket, n, send_fn, append_fn);
+    return reactor_write_impl(reactor, socket, n, send_fn, append_fn);
 }
 
 int Reactor::_writable_callback(Reactor *reactor, Event *ev) {
@@ -433,7 +485,7 @@ void Reactor::set_end_callback(const EndCallback _id, const std::function<void(R
 }
 
 void Reactor::erase_end_callback(const EndCallback _id) {
-    end_callbacks.erase(_id);
+    end_callbacks[_id] = nullptr;
 }
 
 /**
@@ -448,7 +500,7 @@ void Reactor::defer(const Callback &cb, void *data) {
     defer(cb, data, nullptr);
 }
 
-void Reactor::defer(const Callback &cb, void *data, CallbackManager::Cleanup discard) {
+void Reactor::defer(const Callback &cb, void *data, Cleanup discard) {
     if (defer_tasks == nullptr) {
         auto tasks = std::make_unique<CallbackManager>();
         tasks->append(cb, data, discard);
@@ -473,8 +525,12 @@ int Reactor::wait() const {
 
 void Reactor::execute_end_callbacks(bool _timed_out) {
     timed_out = _timed_out;
-    for (auto &kv : end_callbacks) {
-        kv.second(this);
+    // Later registrations run this round; earlier priorities wait until the next round.
+    // Removing or replacing a later callback takes effect immediately.
+    for (auto &callback : end_callbacks) {
+        if (callback) {
+            callback(this);
+        }
     }
     round_++;
 }
@@ -483,6 +539,23 @@ void Reactor::execute_begin_callback() const {
     if (future_task.callback) {
         future_task.callback(future_task.data);
     }
+}
+
+void Reactor::execute_defer_tasks() {
+    std::unique_ptr<CallbackManager> tasks(std::exchange(defer_tasks, nullptr));
+    if (!tasks) {
+        return;
+    }
+    ON_SCOPE_EXIT {
+        if (!tasks->empty()) {
+            if (defer_tasks) {
+                defer_tasks->prepend(*tasks);
+            } else {
+                defer_tasks = tasks.release();
+            }
+        }
+    };
+    tasks->execute();
 }
 
 void Reactor::discard_defer_tasks() {
@@ -496,6 +569,12 @@ Reactor::~Reactor() {
     destroyed = true;
     destroy_callbacks.execute();
     discard_defer_tasks();
+    for (auto *task : {&idle_task, &future_task}) {
+        auto installed = std::exchange(*task, {});
+        if (installed.discard) {
+            installed.discard(installed.data);
+        }
+    }
     impl.reset();
     if (swoole_isset_hook(SW_GLOBAL_HOOK_ON_REACTOR_DESTROY)) {
         swoole_call_hook(SW_GLOBAL_HOOK_ON_REACTOR_DESTROY, this);

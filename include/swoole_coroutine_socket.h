@@ -63,12 +63,26 @@ class Socket {
     virtual bool connect(const sockaddr *addr, socklen_t addrlen);
     bool shutdown(int how = SHUT_RDWR);
     virtual bool cancel(EventType event);
+    /**
+     * Called on the socket's owning reactor thread, including from different coroutines on that thread.
+     * The first caller cancels outstanding I/O, waits for its completion, and releases the descriptor once.
+     * Other close callers wait for that same release and return false with EBADF. They never cancel I/O
+     * or invoke the release callback again. This is a coroutine barrier, not a cross-thread lock.
+     * If the owner's I/O drain fails, its joiners receive that error. New I/O remains disabled until
+     * a later close finishes releasing the socket. A non-coroutine caller cannot join a suspended
+     * release callback; it returns SW_ERROR_CO_CANNOT_CANCEL without interrupting that callback.
+     */
     bool close();
-    // PHP close() retains the socket object while a completion backend drains
-    // cancelled operations. Readiness backends finish cancellation synchronously.
-    bool wait_for_pending_io() {
-        return !has_bound();
+    // The winning caller runs before_release after I/O has drained and before releasing the fd.
+    // A callback can transfer ownership with move_fd(); concurrent closes still wait for it to finish.
+    bool close(void (*before_release)(Socket *));
+    template <typename BeforeRelease>
+    bool close(BeforeRelease before_release) {
+        return close_impl(std::move(before_release));
     }
+    // Wait only for native I/O to unbind; close() additionally waits for the descriptor-release phase.
+    // Completion backends may override non-coroutine pumping, but share the coroutine wait queue.
+    virtual bool wait_for_pending_io();
 
     bool is_connected() const {
         return connected && !is_closed();
@@ -76,6 +90,16 @@ class Socket {
 
     bool is_closed() const {
         return sock_fd == SW_BAD_SOCKET;
+    }
+
+    // Encapsulates the underlying network::Socket::close_wait bit, which is set while
+    // close() drains pending I/O. Callers must not reach through get_socket() for it.
+    bool has_close_wait() const {
+        return socket->close_wait;
+    }
+
+    void set_close_wait() {
+        socket->close_wait = 1;
     }
 
     bool is_port_required() const {
@@ -135,7 +159,7 @@ class Socket {
     bool bind(const std::string &address, int port = 0);
     bool bind(const sockaddr *sa, socklen_t len);
     bool listen(int backlog = 0);
-    virtual bool sendfile(const char *filename, off_t offset, size_t length);
+    virtual bool sendfile(const char *filename, int64_t offset, size_t length);
     virtual ssize_t sendto(const std::string &host, int port, const void *_buf, size_t _n);
     ssize_t recvfrom(void *_buf, size_t _n);
     virtual ssize_t recvfrom(void *_buf, size_t _n, sockaddr *_addr, socklen_t *_socklen);
@@ -256,6 +280,12 @@ class Socket {
         reactor->set_handler(SW_FD_CO_SOCKET, SW_EVENT_ERROR, error_event_callback);
     }
 
+    // A resumed coroutine may hand its fd to another watcher before the readiness callback returns.
+    static bool release_idle_event(network::Socket *sock) {
+        return sock->fd_type == SW_FD_CO_SOCKET && sock->object && !static_cast<Socket *>(sock->object)->has_bound() &&
+               swoole_event_del(sock) == SW_OK;
+    }
+
     SocketType get_type() const {
         return type;
     }
@@ -313,7 +343,7 @@ class Socket {
         return nullptr;
     }
 
-    long get_bound_cid(const EventType event = SW_EVENT_RDWR) const {
+    CoroutineId get_bound_cid(const EventType event = SW_EVENT_RDWR) const {
         Coroutine *co = get_bound_co(event);
         return co ? co->get_cid() : 0;
     }
@@ -354,6 +384,10 @@ class Socket {
 
     const char *get_err() {
         return swoole_strerror(errCode);
+    }
+
+    bool is_timedout() const {
+        return errCode == ETIMEDOUT;
     }
 
     /* set connect read write timeout */
@@ -399,11 +433,13 @@ class Socket {
     }
 
     swSocketFd move_fd() {
+        detach_events();
         sock_fd = SW_BAD_SOCKET;
         return socket->move_fd();
     }
 
     network::Socket *move_socket() {
+        detach_events();
         network::Socket *_socket = socket;
         socket = nullptr;
         return _socket;
@@ -413,13 +449,72 @@ class Socket {
         return socket && ssl_handshaked;
     }
 
-    SSL *get_ssl() const {
-        return socket->ssl;
+    // The SSL object exists during the handshake as well as after it completes.
+    bool has_ssl() const {
+        return get_ssl() != nullptr;
     }
 
-    void ssl_close() const;
+    SSL *get_ssl() const {
+        return socket ? socket->ssl : nullptr;
+    }
+
+    virtual void ssl_close() const;
+
+  private:
+    struct CloseState;
+    // Owner-thread state; absent on the ordinary, idle close path. No atomic operations are needed.
+    // Allocated only when cancellation can suspend or a release callback can reenter close().
+    // A release hook can delete the Socket itself. Active close calls retain this state independently.
+    std::shared_ptr<CloseState> close_state_;
+    bool close_impl(const std::function<void(Socket *)> &before_release);
+    void notify_io_waiters();
 
   protected:
+    // A binding reserves only the requested directions. A non-blocking poll can run without a coroutine.
+    class IoBinding {
+        Socket *owner;
+        EventType events;
+
+      public:
+        IoBinding(Socket *socket, EventType mask, Coroutine *co = nullptr) : owner(socket), events(mask) {
+            if (events == SW_EVENT_NULL) {
+                return;
+            }
+            if (!co) {
+                co = Coroutine::get_current_safe();
+            }
+            if (events & SW_EVENT_READ) {
+                owner->read_co = co;
+            }
+            if (events & SW_EVENT_WRITE) {
+                owner->write_co = co;
+            }
+        }
+
+        ~IoBinding() {
+            if (events != SW_EVENT_NULL) {
+                owner->clear_bound_co(events);
+            }
+        }
+
+        IoBinding(const IoBinding &) = delete;
+        IoBinding &operator=(const IoBinding &) = delete;
+    };
+
+    // Used by readiness waits, DNS cleanup and completion-backend I/O guards. Notification is deferred
+    // so clearing a binding cannot immediately free the native operation's enclosing PHP/C++ frame.
+    void clear_bound_co(EventType events) {
+        if (events & SW_EVENT_READ) {
+            read_co = nullptr;
+        }
+        if (events & SW_EVENT_WRITE) {
+            write_co = nullptr;
+        }
+        if (sw_unlikely(close_state_ != nullptr) && !has_bound()) {
+            notify_io_waiters();
+        }
+    }
+
     SocketType type;
     network::Socket *socket = nullptr;
     int sock_domain = 0;
@@ -430,7 +525,10 @@ class Socket {
     Coroutine *read_co = nullptr;
     Coroutine *write_co = nullptr;
 
-    EventType want_event = SW_EVENT_NULL;
+    // A TLS read may need the socket to become writable, and a TLS write may need it to become readable.
+    // The actual readiness event, or SW_EVENT_NULL when not waiting for the reactor.
+    EventType read_want_event = SW_EVENT_NULL;
+    EventType write_want_event = SW_EVENT_NULL;
 
     std::string connect_host;
     int connect_port = 0;
@@ -453,12 +551,18 @@ class Socket {
     std::string ssl_host_name;
     bool ssl_context_create();
     bool ssl_create(SSLContext *ssl_context);
+    bool ssl_prepare_handshake();
+    bool ssl_finish_handshake();
 
     bool connected = false;
     bool shutdown_read = false;
     bool shutdown_write = false;
 
     bool zero_copy = false;
+
+    // DNS owns its actual wait; read_co/write_co only reserve this Socket during resolution.
+    enum class ResolveState : uint8_t { IDLE, WAITING, CANCELED };
+    ResolveState resolve_state_ = ResolveState::IDLE;
 
     NameResolver::Context *resolve_context_ = nullptr;
     std::function<void(Socket *)> dtor_;
@@ -483,6 +587,17 @@ class Socket {
         }
     }
 
+    // io_uring and IOCP report completion errors through errno. Cancellation and timeout
+    // take precedence over a temporary close-wait error recorded while waking the operation.
+    ssize_t check_completion_result(ssize_t result) {
+        if (result >= 0) {
+            set_err(0);
+        } else if (errno == ECANCELED || errno == ETIMEDOUT || errCode == 0) {
+            set_err(errno);
+        }
+        return result;
+    }
+
     void init_options() {
         if (socket->is_tcp()) {
             set_option(IPPROTO_TCP, TCP_NODELAY, 1);
@@ -495,6 +610,17 @@ class Socket {
         protocol.package_length_offset = 0;
         protocol.package_body_offset = 0;
         protocol.package_max_length = SW_INPUT_BUFFER_SIZE;
+    }
+
+    void detach_events() {
+        if (socket && !socket->removed && swoole_event_is_available() &&
+            sw_reactor()->get_socket(socket->fd) == socket) {
+            swoole_event_del(socket);
+        }
+    }
+
+    bool waiting_for(EventType event) const {
+        return read_want_event == event || write_want_event == event;
     }
 
     bool add_event(EventType event);
@@ -523,7 +649,7 @@ class Socket {
             set_err(EBADF);
             return false;
         }
-        if (sw_unlikely(socket->close_wait)) {
+        if (sw_unlikely(has_close_wait())) {
             set_err(SW_ERROR_CO_SOCKET_CLOSE_WAIT);
             return false;
         }

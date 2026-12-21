@@ -23,6 +23,7 @@
 #include "swoole_async.h"
 
 #include <cassert>
+#include <chrono>
 
 namespace swoole {
 namespace network {
@@ -35,8 +36,8 @@ static ssize_t Client_tcp_send_sync(Client *cli, const char *data, size_t length
 static ssize_t Client_tcp_send_async(Client *cli, const char *data, size_t length, int flags);
 static ssize_t Client_udp_send(Client *cli, const char *data, size_t length, int flags);
 
-static int Client_tcp_sendfile_sync(Client *cli, const char *filename, off_t offset, size_t length);
-static int Client_tcp_sendfile_async(Client *cli, const char *filename, off_t offset, size_t length);
+static int Client_tcp_sendfile_sync(Client *cli, const char *filename, int64_t offset, size_t length);
+static int Client_tcp_sendfile_async(Client *cli, const char *filename, int64_t offset, size_t length);
 
 static ssize_t Client_tcp_recv_sync(Client *cli, char *data, size_t len, int flags);
 static ssize_t Client_udp_recv(Client *cli, char *data, size_t len, int flags);
@@ -46,8 +47,17 @@ static int Client_onStreamRead(Reactor *reactor, Event *event);
 static int Client_onWrite(Reactor *reactor, Event *event);
 static int Client_onError(Reactor *reactor, Event *event);
 static void Client_onTimeout(Timer *timer, TimerNode *tnode);
-static void Client_onResolveCompleted(AsyncEvent *event);
 static int Client_onPackage(const Protocol *proto, Socket *conn, const RecvData *rdata);
+
+struct ClientDnsRequest : GethostbynameRequest {
+    // Only the owner reactor accesses this pointer; the AIO thread uses the inherited DNS payload.
+    Client *client;
+
+    explicit ClientDnsRequest(Client *cli) : GethostbynameRequest(cli->server_host, cli->sock_domain_), client(cli) {}
+
+    static int dispatch(Client *cli);
+    static void on_completed(AsyncEvent *event);
+};
 
 static sw_inline void execute_onConnect(Client *cli) {
     if (cli->timer) {
@@ -139,6 +149,7 @@ int Client::sleep() {
     }
     if (ret == SW_OK) {
         sleep_ = true;
+        socket->recv_paused = 1;
     }
     return ret;
 }
@@ -152,6 +163,24 @@ int Client::wakeup() {
     }
     if (ret == SW_OK) {
         sleep_ = false;
+        socket->recv_paused = 0;
+        if (socket->skip_recv) {
+            // Socket destruction is deferred on this reactor, after this queued read.
+            auto *conn = socket;
+            swoole_event_defer(
+                [conn](void *) {
+                    auto *cli = static_cast<Client *>(conn->object);
+                    if (!cli || cli->closed || conn->is_recv_stopped() || !conn->skip_recv) {
+                        return;
+                    }
+                    Event event{};
+                    event.fd = conn->fd;
+                    event.type = conn->fd_type;
+                    event.socket = conn;
+                    Client_onStreamRead(sw_reactor(), &event);
+                },
+                nullptr);
+        }
     }
     return ret;
 }
@@ -253,6 +282,22 @@ int Client::enable_ssl_encrypt() {
     return SW_OK;
 }
 
+#ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
+static const std::string &Client_tls_peer_name(const Client *cli) {
+    if (!cli->ssl_context->tls_host_name.empty()) {
+        return cli->ssl_context->tls_host_name;
+    }
+    // The transport peer can be a proxy; authenticate the origin inside the tunnel.
+    if (cli->socks5_proxy) {
+        return cli->socks5_proxy->target_host;
+    }
+    if (cli->http_proxy) {
+        return cli->http_proxy->target_host;
+    }
+    return cli->server_host;
+}
+#endif
+
 int Client::ssl_handshake() const {
     if (socket->ssl_state == SW_SSL_STATE_READY) {
         return SW_ERR;
@@ -270,8 +315,13 @@ int Client::ssl_handshake() const {
             return SW_ERR;
         }
 #ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
-        if (!ssl_context->tls_host_name.empty()) {
-            SSL_set_tlsext_host_name(socket->ssl, ssl_context->tls_host_name.c_str());
+        if (!ssl_context->disable_tls_host_name && (ssl_context->verify_peer || !ssl_context->tls_host_name.empty())) {
+            const auto &name = Client_tls_peer_name(this);
+            if (!name.empty() && !Address::verify_ip(AF_INET, name) && !Address::verify_ip(AF_INET6, name) &&
+                !SSL_set_tlsext_host_name(socket->ssl, name.c_str())) {
+                swoole_set_last_error(SW_ERROR_SSL_CREATE_SESSION_FAILED);
+                return SW_ERR;
+            }
         }
 #endif
     }
@@ -291,8 +341,12 @@ int Client::ssl_verify(int allow_self_signed) const {
         return SW_ERR;
     }
 #ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
-    if (!ssl_context->tls_host_name.empty() && !socket->ssl_check_host(ssl_context->tls_host_name.c_str())) {
-        return SW_ERR;
+    if (ssl_context->verify_peer || !ssl_context->tls_host_name.empty()) {
+        const auto &name = Client_tls_peer_name(this);
+        if (name.empty() || !socket->ssl_check_host(name.c_str(), true)) {
+            swoole_set_last_error(SW_ERROR_SSL_VERIFY_FAILED);
+            return SW_ERR;
+        }
     }
 #endif
     return SW_OK;
@@ -367,18 +421,24 @@ int Client::close() {
         return SW_ERR;
     }
     closed = true;
+    socket->close_wait = 1;
     auto _socket = socket;
+
+    if (dns_request_) {
+        // A running resolver cannot be interrupted. Detach before callbacks can destroy this Client.
+        dns_request_->client = nullptr;
+        dns_request_.reset();
+        wait_dns = false;
+    }
 
     if (open_ssl && ssl_context) {
         if (socket->ssl) {
             socket->ssl_close();
         }
     }
-#ifndef _WIN32
-    if (socket->socket_type == SW_SOCK_UNIX_DGRAM) {
-        unlink(socket->info.addr.un.sun_path);
+    if (socket->is_local()) {
+        socket->unlink_unix_path();
     }
-#endif
     if (async) {
         // remove from reactor
         if (!socket->removed) {
@@ -392,7 +452,9 @@ int Client::close() {
         if (active) {
             active = false;
             // In the `onClose` callback, the destructor may be executed and the C++ object will be released
-            onClose(this);
+            if (onClose) {
+                onClose(this);
+            }
         }
     } else {
         active = false;
@@ -409,6 +471,34 @@ int Client::close() {
 
     return sw_close_socket(fd);
 }
+
+namespace {
+// All fragments of a proxy handshake share one read timeout. Restore it before TLS or application I/O.
+class ProxyReadTimeout {
+    using Clock = std::chrono::steady_clock;
+    double &timeout_;
+    const double original_;
+    const Clock::time_point start_;
+
+  public:
+    explicit ProxyReadTimeout(Socket *socket)
+        : timeout_(socket->read_timeout),
+          original_(timeout_),
+          start_(original_ > 0 ? Clock::now() : Clock::time_point{}) {}
+
+    ~ProxyReadTimeout() {
+        timeout_ = original_;
+    }
+
+    bool update() {
+        if (original_ <= 0) {
+            return true;
+        }
+        timeout_ = original_ - std::chrono::duration<double>(Clock::now() - start_).count();
+        return timeout_ > 0;
+    }
+};
+}  // namespace
 
 static int Client_tcp_connect_sync(Client *cli, const char *host, int port, double timeout, int nonblock) {
     cli->set_timeout(timeout);
@@ -442,19 +532,11 @@ static int Client_tcp_connect_sync(Client *cli, const char *host, int port, doub
                 return SW_ERR;
             }
             ctx->state = SW_SOCKS5_STATE_HANDSHAKE;
-            const double read_timeout = cli->socket->read_timeout;
-            const double deadline = read_timeout > 0 ? microtime() + read_timeout : 0;
-            ON_SCOPE_EXIT {
-                cli->socket->read_timeout = read_timeout;
-            };
+            ProxyReadTimeout read_timeout(cli->socket);
             while (true) {
-                if (read_timeout > 0) {
-                    const double remaining = deadline - microtime();
-                    if (remaining <= 0) {
-                        swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
-                        return SW_ERR;
-                    }
-                    cli->socket->read_timeout = remaining;
+                if (!read_timeout.update()) {
+                    swoole_set_last_error(SW_ERROR_SOCKET_POLL_TIMEOUT);
+                    return SW_ERR;
                 }
                 const ssize_t n = cli->recv(recv_buf->str, ctx->get_recv_length(), 0);
                 if (n == 0) {
@@ -473,25 +555,17 @@ static int Client_tcp_connect_sync(Client *cli, const char *host, int port, doub
             auto send_buf = sw_tg_buffer();
             auto target_host = cli->get_http_proxy_host_name();
             const size_t n_write = cli->http_proxy->pack(send_buf, target_host);
-            if (cli->send(send_buf->str, n_write, 0) < 0) {
+            if (n_write == 0 || cli->send(send_buf->str, n_write, 0) < 0) {
                 return SW_ERR;
             }
 
             String recv_buf(cli->input_buffer_size);
             bool response_complete = false;
-            const double read_timeout = cli->socket->read_timeout;
-            const double deadline = read_timeout > 0 ? microtime() + read_timeout : 0;
-            ON_SCOPE_EXIT {
-                cli->socket->read_timeout = read_timeout;
-            };
+            ProxyReadTimeout read_timeout(cli->socket);
             while (recv_buf.length < recv_buf.size) {
-                if (read_timeout > 0) {
-                    const double remaining = deadline - microtime();
-                    if (remaining <= 0) {
-                        swoole_set_last_error(SW_ERROR_HTTP_PROXY_HANDSHAKE_FAILED);
-                        return SW_ERR;
-                    }
-                    cli->socket->read_timeout = remaining;
+                if (!read_timeout.update()) {
+                    swoole_set_last_error(SW_ERROR_HTTP_PROXY_HANDSHAKE_FAILED);
+                    return SW_ERR;
                 }
 
                 const ssize_t n_peek =
@@ -541,14 +615,24 @@ static int Client_tcp_connect_sync(Client *cli, const char *host, int port, doub
     return ret;
 }
 
-static int Client_dns_lookup(Client *cli) {
-    AsyncEvent ev{};
-    ev.data = std::make_shared<GethostbynameRequest>(cli->server_host, cli->sock_domain_);
-    ev.object = cli;
-    ev.handler = async::handler_gethostbyname;
-    ev.callback = Client_onResolveCompleted;
+int ClientDnsRequest::dispatch(Client *cli) {
+    if (cli->closed || cli->dns_request_) {
+        swoole_set_last_error(cli->closed ? EBADF : EALREADY);
+        return SW_ERR;
+    }
 
-    return async::dispatch(&ev) == nullptr ? SW_ERR : SW_OK;
+    AsyncEvent ev{};
+    cli->dns_request_ = std::make_shared<ClientDnsRequest>(cli);
+    ev.data = cli->dns_request_;
+    ev.handler = async::handler_gethostbyname;
+    ev.callback = on_completed;
+
+    if (async::dispatch(&ev) == nullptr) {
+        cli->dns_request_->client = nullptr;
+        cli->dns_request_.reset();
+        return SW_ERR;
+    }
+    return SW_OK;
 }
 
 static int Client_tcp_connect_async(Client *cli, const char *host, int port, double timeout, int nonblock) {
@@ -574,20 +658,17 @@ static int Client_tcp_connect_async(Client *cli, const char *host, int port, dou
     }
 
     if (cli->wait_dns) {
-        return Client_dns_lookup(cli);
+        return ClientDnsRequest::dispatch(cli);
     }
 
     do {
-        ret = cli->socket->connect(cli->server_addr);
-        if (ret < 0 && sw_errno() == EINTR) {
-            continue;
-        }
-        if ((ret < 0 && sw_errno() == EINPROGRESS) || ret == 0) {
+        const auto status = cli->socket->connect_async(cli->server_addr);
+        ret = status == SW_READY ? SW_OK : SW_ERR;
+        if (status == SW_WAIT || status == SW_READY) {
             /**
-             * A return value of 0 indicates that the connection has been successfully established,
-             * and there is no need to add a timer to check for connection timeouts.
+             * An already completed connection does not need a connect timeout timer.
              */
-            if (ret < 0 && timeout > 0) {
+            if (status == SW_WAIT && timeout > 0) {
                 cli->timer = swoole_timer_add(timeout, false, Client_onTimeout, cli);
                 if (!cli->timer) {
                     return SW_ERR;
@@ -634,7 +715,7 @@ static ssize_t Client_tcp_send_sync(Client *cli, const char *data, size_t length
     return cli->socket->send_sync(data, length, flags);
 }
 
-static int Client_tcp_sendfile_sync(Client *cli, const char *filename, off_t offset, size_t length) {
+static int Client_tcp_sendfile_sync(Client *cli, const char *filename, int64_t offset, size_t length) {
     if (cli->socket->sendfile_sync(filename, offset, length) < 0) {
         swoole_set_last_error(sw_errno());
         return SW_ERR;
@@ -642,7 +723,7 @@ static int Client_tcp_sendfile_sync(Client *cli, const char *filename, off_t off
     return SW_OK;
 }
 
-static int Client_tcp_sendfile_async(Client *cli, const char *filename, off_t offset, size_t length) {
+static int Client_tcp_sendfile_async(Client *cli, const char *filename, int64_t offset, size_t length) {
     if (cli->socket->sendfile_async(filename, offset, length) < 0) {
         swoole_set_last_error(sw_errno());
         return SW_ERR;
@@ -693,30 +774,30 @@ static int Client_udp_connect(Client *cli, const char *host, int port, double ti
             swoole_warning("`onError` callback have not set");
             return SW_ERR;
         }
-        return Client_dns_lookup(cli);
+        return ClientDnsRequest::dispatch(cli);
     }
 
-    cli->active = true;
     cli->socket->set_buffer_size(Socket::default_buffer_size);
 
     if (timeout > 0) {
         cli->socket->set_timeout(timeout);
     }
 
-    if (cli->socket->socket_type == SW_SOCK_UNIX_DGRAM) {
 #ifndef _WIN32
+    if (cli->socket->socket_type == SW_SOCK_UNIX_DGRAM && !cli->socket->bound) {
         sockaddr_un *client_addr = &cli->socket->info.addr.un;
         sprintf(client_addr->sun_path, "/tmp/swoole-client.%d.%d.sock", getpid(), cli->socket->fd);
         client_addr->sun_family = AF_UNIX;
         unlink(client_addr->sun_path);
 
-        if (bind(cli->socket->fd, reinterpret_cast<sockaddr *>(client_addr), sizeof(cli->socket->info.addr.un)) < 0) {
+        if (cli->socket->bind(reinterpret_cast<sockaddr *>(client_addr), sizeof(*client_addr)) < 0) {
             swoole_sys_warning("bind(%s) failed", client_addr->sun_path);
             return SW_ERR;
         }
-#endif
     }
+#endif
 
+    cli->active = true;
     if (cli->open_ssl)
 #ifdef SW_SUPPORT_DTLS
     {
@@ -769,10 +850,12 @@ static ssize_t Client_udp_send(Client *cli, const char *data, size_t len, int fl
 }
 
 static ssize_t Client_udp_recv(Client *cli, char *data, size_t length, int flags) {
+    // Async clients return EAGAIN to the reactor; sync clients retain poll-based waiting and timeout handling,
+    // including when their descriptor is nonblocking.
     if (cli->async) {
-        return cli->socket->recvfrom_sync(data, length, flags, &cli->remote_addr);
-    } else {
         return cli->socket->recvfrom(data, length, flags, &cli->remote_addr);
+    } else {
+        return cli->socket->recvfrom_sync(data, length, flags, &cli->remote_addr);
     }
 }
 
@@ -886,6 +969,10 @@ static int Client_onStreamRead(Reactor *reactor, Event *event) {
             n = protocol->recv_with_length_protocol(conn, cli->buffer);
         }
 
+        // onReceive may destroy the Client and its separate receive buffer.
+        if (conn->object == nullptr) {
+            return SW_OK;
+        }
         if (n < 0) {
             if (!cli->closed) {
                 cli->close();
@@ -929,7 +1016,7 @@ static int Client_onDgramRead(Reactor *reactor, Event *event) {
 
     int n = Client_udp_recv(cli, buffer, sizeof(buffer), 0);
     if (n < 0) {
-        return SW_ERR;
+        return cli->socket->catch_read_error(sw_errno()) == SW_WAIT ? SW_OK : SW_ERR;
     } else {
         cli->onReceive(cli, buffer, n);
     }
@@ -967,10 +1054,16 @@ static void Client_onTimeout(Timer *timer, TimerNode *tnode) {
     }
 }
 
-static void Client_onResolveCompleted(AsyncEvent *event) {
-    auto *req = dynamic_cast<GethostbynameRequest *>(event->data.get());
+void ClientDnsRequest::on_completed(AsyncEvent *event) {
+    auto *req = static_cast<ClientDnsRequest *>(event->data.get());
+    auto *cli = req->client;
+    if (!cli) {
+        return;
+    }
 
-    auto *cli = static_cast<Client *>(event->object);
+    // The event retains the request while this callback consumes the result.
+    req->client = nullptr;
+    cli->dns_request_.reset();
     cli->wait_dns = false;
     cli->dns_completed = true;
 
@@ -1032,11 +1125,15 @@ static int Client_onWrite(Reactor *reactor, Event *event) {
     }
 
     ret = _socket->get_option(SOL_SOCKET, SO_ERROR, &err);
-    swoole_set_last_error(err);
     if (ret < 0) {
         swoole_sys_warning("getsockopt(%d) failed", event->fd);
         return SW_ERR;
     }
+#ifdef _WIN32
+    sw_set_errno(err);
+    err = sw_errno();
+#endif
+    swoole_set_last_error(err);
 
     // success
     if (swoole_get_last_error() == 0) {
@@ -1048,7 +1145,10 @@ static int Client_onWrite(Reactor *reactor, Event *event) {
         if (cli->socks5_proxy && cli->socks5_proxy->state == SW_SOCKS5_STATE_WAIT) {
             const auto len = cli->socks5_proxy->pack_negotiate_request();
             cli->socks5_proxy->state = SW_SOCKS5_STATE_HANDSHAKE;
-            return cli->send(cli->socks5_proxy->buf, len, 0);
+            if (cli->send(cli->socks5_proxy->buf, len, 0) < 0) {
+                goto _connect_fail;
+            }
+            return SW_OK;
         }
         // http proxy
         if (cli->http_proxy && cli->http_proxy->state == SW_HTTP_PROXY_STATE_WAIT) {
@@ -1056,7 +1156,10 @@ static int Client_onWrite(Reactor *reactor, Event *event) {
             auto host_name = cli->get_http_proxy_host_name();
             size_t n = cli->http_proxy->pack(proxy_buf, host_name);
             swoole_trace_log(SW_TRACE_HTTP_CLIENT, "proxy request: <<EOF\n%.*sEOF", (int) n, proxy_buf->str);
-            return cli->send(proxy_buf->str, n, 0);
+            if (n == 0 || cli->send(proxy_buf->str, n, 0) < 0) {
+                goto _connect_fail;
+            }
+            return SW_OK;
         }
         if (cli->open_ssl) {
             if (cli->ssl_handshake() < 0) {
@@ -1071,8 +1174,11 @@ static int Client_onWrite(Reactor *reactor, Event *event) {
         execute_onConnect(cli);
     } else {
     _connect_fail:
+        // A proxy is not connected at the application level until its handshake finishes.
+        // Suppress onClose, cancel the connect timer and remove events before reporting onError.
         cli->active = false;
         cli->close();
+        cli->onerror_called = true;
         cli->onError(cli);
     }
 

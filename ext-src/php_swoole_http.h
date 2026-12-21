@@ -18,12 +18,15 @@
 
 #pragma once
 
+#include "swoole_simd.h"
+
 #include "swoole_http.h"
 #include "swoole_http2.h"
 #include "swoole_llhttp.h"
 #include "swoole_websocket.h"
 
 #include "thirdparty/multipart_parser.h"
+#include "thirdparty/php/standard/url.h"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -84,9 +87,14 @@ namespace swoole {
 class Server;
 class Coroutine;
 
+namespace coroutine {
+class Channel;
+}  // namespace coroutine
+
 namespace http2 {
 class Stream;
 class Session;
+class HeaderTurn;
 }  // namespace http2
 
 namespace http {
@@ -100,6 +108,7 @@ struct RequestParserState {
 struct Request {
     int version;
     uint8_t post_form_urlencoded;
+    bool has_uploaded_files;
     zend_string *path;
 
     zval zdata;
@@ -111,15 +120,6 @@ struct Request {
     RequestParserState *parser_state;
 
     zval zobject;
-    // Borrowed property values; the PHP request object owns their references.
-    zval zserver;
-    zval zheader;
-    zval ztrailer;
-    zval zget;
-    zval zpost;
-    zval zcookie;
-    zval zfiles;
-    zval ztmpfiles;
 };
 
 struct Response {
@@ -127,10 +127,6 @@ struct Response {
     zend_string *reason;
 
     zval zobject;
-    // Borrowed property values; the PHP response object owns their references.
-    zval zheader;
-    zval zcookie;
-    zval ztrailer;
 };
 
 struct MultipartState {
@@ -147,6 +143,23 @@ struct MultipartState {
     ~MultipartState();
     void reset_part();
 };
+
+struct Http2HeaderSnapshot {
+    zval headers;
+    zval trailers;
+
+    Http2HeaderSnapshot() {
+        ZVAL_UNDEF(&headers);
+        ZVAL_UNDEF(&trailers);
+    }
+    ~Http2HeaderSnapshot() {
+        zval_ptr_dtor(&headers);
+        zval_ptr_dtor(&trailers);
+    }
+};
+
+// Coroutine servers store a native socket handle, while worker servers store a session ID.
+static_assert(sizeof(SessionId) >= sizeof(swSocketFd), "HTTP socket handles must fit in a session ID");
 
 struct Context {
     SessionId fd;
@@ -174,11 +187,23 @@ struct Context {
 
     zval zsocket;
     uint32_t stream_id;
+    bool http2_send_result = true;
+    std::shared_ptr<Http2HeaderSnapshot> http2_header_snapshot;
     String *write_buffer;
 
 #ifdef SW_HAVE_COMPRESSION
-    int8_t compression_level;
+    int compression_level;
     int8_t compression_method;
+    swHttpCompressMethod compression_preferred = HTTP_COMPRESS_NONE;
+    // Store qvalues (0..1000, -1 for unspecified) per request, never across HTTP/2 streams.
+    struct {
+        int16_t wildcard = 0;
+        int16_t identity = 0;
+        int16_t br = -1;
+        int16_t gzip = -1;
+        int16_t deflate = -1;
+        int16_t zstd = -1;
+    } encoding_quality;
     uint32_t compression_min_length;
     std::shared_ptr<std::unordered_set<std::string>> compression_types;
     std::shared_ptr<String> zlib_buffer;
@@ -205,7 +230,7 @@ struct Context {
     // The `private_data_2` pointer is used to save callback function
     void *private_data_2;
     bool (*send)(Context *ctx, const char *data, size_t length);
-    bool (*sendfile)(Context *ctx, zend_string *file, off_t offset, size_t length, bool &delete_file);
+    bool (*sendfile)(Context *ctx, zend_string *file, int64_t offset, size_t length, bool &delete_file);
     bool (*close)(Context *ctx);
     bool (*onBeforeRequest)(Context *ctx);
     void (*onAfterResponse)(Context *ctx);
@@ -227,9 +252,13 @@ struct Context {
     HTTP_API bool set_header(const char *, size_t, zval *, bool);
     HTTP_API bool set_header(const char *, size_t, const char *, size_t, bool);
     HTTP_API bool set_header(const char *, size_t, const std::string &, bool);
+    // Store an already formatted key without allocating or hashing it again.
+    HTTP_API bool set_header(zend_string *, zval *);
+    HTTP_API bool set_header(zend_string *, const char *, size_t);
+    HTTP_API bool set_header(zend_string *, const std::string &);
     HTTP_API void end(zend_string *sdata, zval *return_value);
     HTTP_API void write(zend_string *sdata, zval *return_value);
-    HTTP_API bool send_file(zend_string *file, off_t offset, size_t length, bool delete_file);
+    HTTP_API bool send_file(zend_string *file, int64_t offset, size_t length, bool delete_file);
 
     String *get_write_buffer();
 
@@ -255,7 +284,7 @@ struct Context {
     }
 
     bool is_co_socket() const {
-        return !ZVAL_IS_NULL(&zsocket);
+        return !Z_ISNULL_P(&zsocket);
     }
 
     Server *get_async_server() const {
@@ -267,7 +296,10 @@ struct Context {
     }
 
 #ifdef SW_HAVE_COMPRESSION
-    void set_compression_method(const char *accept_encoding, size_t length);
+    // Resolve the negotiated codec's level without modifying the configured value.
+    int get_compression_level() const;
+    // Append field lines from the same request, or start a fresh negotiation for a standalone value.
+    void set_compression_method(const char *accept_encoding, size_t length, bool append = false);
     const char *get_content_encoding() const;
     bool compress(const char *data, size_t length);
 #endif
@@ -277,8 +309,7 @@ struct Context {
 
   private:
     void build_header(String *http_buffer, const char *body, size_t length);
-    ssize_t build_trailer(String *http_buffer) const;
-    void send_trailer(zval *return_value);
+    bool send_trailer();
 };
 
 class Cookie {
@@ -319,6 +350,40 @@ class Cookie {
 }  // namespace http
 
 namespace http2 {
+class WriteOperation;
+
+// Request semantics are tracked independently of PHP arrays and HPACK decoding.
+class RequestHeaders {
+  public:
+    enum class Field : uint8_t { INVALID, REGULAR, AUTHORITY, METHOD, PATH, SCHEME, HOST };
+
+    // Validate and classify one initial field, recording pseudo-header presence and order.
+    Field parse(const nghttp2_nv &nv);
+    // Check required pseudo-headers after the entire initial field block has been decoded.
+    bool complete() const;
+    // An explicit :authority takes precedence over an ordinary Host field.
+    bool has_authority() const {
+        return flags_ & AUTHORITY;
+    }
+
+  private:
+    enum Flag : uint16_t {
+        AUTHORITY = 1 << 0,
+        METHOD = 1 << 1,
+        PATH = 1 << 2,
+        SCHEME = 1 << 3,
+        HOST = 1 << 4,
+        REGULAR = 1 << 5,
+        CONNECT = 1 << 6,
+        OPTIONS = 1 << 7,
+        HTTP_SCHEME = 1 << 8,
+        ORIGIN_PATH = 1 << 9,
+        ASTERISK_PATH = 1 << 10,
+        USERINFO = 1 << 11,
+    };
+    uint16_t flags_ = 0;
+};
+
 class Stream {
   public:
     enum class ReceivePhase : uint8_t { HEADERS, BODY, TRAILERS, COMPLETE };
@@ -327,30 +392,45 @@ class Stream {
     // uint8_t priority; // useless now
     uint32_t id;
     // flow control
-    uint32_t remote_window_size;
+    int64_t remote_window_size;
     uint32_t local_window_size;
-    Coroutine *waiting_coroutine = nullptr;
     ReceivePhase receive_phase = ReceivePhase::HEADERS;
     uint32_t header_count = 0;
     uint32_t header_error = SW_HTTP2_ERROR_NO_ERROR;
+    RequestHeaders request_headers;
     bool header_end_stream = false;
+    uint64_t content_length = UINT64_MAX;  // UINT64_MAX when the request declares none.
+    // CID of the opted-in Request coroutine, recorded when it yields to its worker.
+    CoroutineId request_cid = 0;
 
     Stream(const Session *client, uint32_t _id);
     ~Stream();
 
-    bool send_header(const String *body, bool end_stream) const;
+    bool send_header(const String *body,
+                     bool end_stream,
+                     const std::shared_ptr<Session> &session,
+                     const WriteOperation &operation) const;
     bool send_body(const String *body,
                    bool end_stream,
                    const std::shared_ptr<Session> &session,
-                   off_t offset = 0,
+                   const WriteOperation &operation,
+                   int64_t offset = 0,
                    size_t length = 0);
-    bool send_end_stream_data_frame() const;
-    bool send_trailer() const;
+    bool send_end_stream_data_frame(const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
+    bool send_trailer(const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
 
     bool reset(uint32_t error_code) const;
+    bool reset(uint32_t error_code, const std::shared_ptr<Session> &session, const WriteOperation &operation) const;
+
+  private:
+    bool send_header_block(const String *frame,
+                           const std::shared_ptr<Session> &session,
+                           const WriteOperation &operation) const;
+    // A header block passes the connection's turn; DATA passes nullptr
+    bool send_frame(const char *frame, size_t length, HeaderTurn *turn, const WriteOperation &operation) const;
 };
 
-class Session {
+class Session : public std::enable_shared_from_this<Session> {
   public:
     SessionId fd;
     std::unordered_map<uint32_t, std::shared_ptr<Stream>> streams;
@@ -362,7 +442,7 @@ class Session {
     Settings remote_settings = {};
 
     // flow control
-    uint32_t remote_window_size;
+    int64_t remote_window_size;
     uint32_t local_window_size;
 
     uint32_t max_body_size;
@@ -370,6 +450,21 @@ class Session {
     uint32_t continuation_stream_id = 0;
     bool shutting_down;
     bool is_coro;
+    // The coroutine server's write lock, or the async server's header turn
+    std::unique_ptr<coroutine::Channel> write_lock;
+    CoroutineId write_owner = 0;
+    CoroutineId reader_cid = 0;
+    // Capture configuration before a writer temporarily replaces the shared socket's timeout.
+    double write_timeout = 0;
+    std::string queued_frames;
+    bool queued_partial = false;
+    bool terminating = false;
+    bool flow_control_wakeup_scheduled = false;
+    struct FlowControlWaiter {
+        uint32_t stream_id;
+        std::shared_ptr<coroutine::Channel> channel;
+    };
+    std::unordered_map<CoroutineId, FlowControlWaiter> flow_control_waiters;
 
     http::Context *default_ctx = nullptr;
     void *private_data = nullptr;
@@ -380,7 +475,9 @@ class Session {
     ~Session();
     std::shared_ptr<Stream> create_stream(uint32_t stream_id);
     std::shared_ptr<Stream> get_stream(uint32_t stream_id);
+    std::shared_ptr<Stream> take_stream(uint32_t stream_id);
     bool remove_stream(uint32_t stream_id);
+    void notify_flow_control_waiters();
 };
 }  // namespace http2
 }  // namespace swoole
@@ -392,51 +489,24 @@ extern zend_class_entry *swoole_http_cookie_ce;
 swoole::http::Context *swoole_http_context_new(swoole::SessionId fd);
 swoole::http::Cookie *php_swoole_http_get_cooke_safety(const zval *zobject);
 
-/**
- *  These class properties cannot be modified by the user before assignment, such as Swoole\\Http\\Request.
- *  So we can use this function to init property.
- */
-static sw_inline zval *swoole_http_init_and_read_property(
-    const zend_class_entry *ce, const zval *zobject, zval *zproperty_store, zend_string *name, int size = HT_MIN_SIZE) {
-    if (UNEXPECTED(Z_ISUNDEF_P(zproperty_store))) {
-        zval *zv = zend_hash_find(&ce->properties_info, name);
-        auto *property_info = (zend_property_info *) Z_PTR_P(zv);
-        zval *property = OBJ_PROP(Z_OBJ_P(zobject), property_info->offset);
-        array_init_size(property, size);
-        ZVAL_COPY_VALUE(zproperty_store, property);
-    }
-    return zproperty_store;
-}
-
-static sw_inline zval *swoole_http_init_and_read_property(
-    zend_class_entry *ce, const zval *zobject, zval *zproperty_store, const char *name, size_t name_len) {
-    if (UNEXPECTED(Z_ISUNDEF_P(zproperty_store))) {
-        // Notice: swoole http server properties can not be unset anymore, so we can read it without checking
-        zval rv, *property = zend_read_property(ce, Z_OBJ_P(zobject), name, name_len, false, &rv);
-        array_init(property);
-        ZVAL_COPY_VALUE(zproperty_store, property);
-    }
-    return zproperty_store;
-}
-
 static sw_inline bool swoole_http_has_crlf(const char *value, size_t length) {
-    /* new line/NUL character safety check */
-    for (size_t i = 0; i < length; i++) {
-        /* RFC 7230 ch. 3.2.4 deprecates folding support */
-        if (value[i] == '\n' || value[i] == '\r') {
-            php_swoole_error(E_WARNING, "Header may not contain more than a single header, new line detected");
-            return true;
-        }
-        if (value[i] == '\0') {
-            php_swoole_error(E_WARNING, "Header may not contain NUL bytes");
-            return true;
-        }
+    switch (swoole::simd::http_find_header_error(value, length)) {
+    case swoole::simd::HttpHeaderError::Newline:
+        php_swoole_error(E_WARNING, "Header may not contain more than a single header, new line detected");
+        return true;
+    case swoole::simd::HttpHeaderError::Nul:
+        php_swoole_error(E_WARNING, "Header may not contain NUL bytes");
+        return true;
+    case swoole::simd::HttpHeaderError::None:
+        return false;
     }
-
     return false;
 }
 
 void swoole_http_parse_cookie(zval *array, const char *at, size_t length);
+// Copy a request field under its lowercase name; common headers overwrite, other repeated fields become arrays.
+void swoole_http_request_add_header(
+    zval *headers, const char *name, size_t name_length, const char *value, size_t length);
 int swoole_http_token_list_contains_value(const char *at, size_t length, const char *value);
 
 swoole::http::Context *php_swoole_http_request_get_context(const zval *zobject);
@@ -453,6 +523,36 @@ void php_zlib_free(voidpf opaque, voidpf address);
 #ifdef SW_HAVE_BROTLI
 void *php_brotli_alloc(void *opaque, size_t size);
 void php_brotli_free(void *opaque, void *address);
+#endif
+
+#ifdef SW_HAVE_COMPRESSION
+// Bound the PHP integer before conversion. Codec-specific limits apply only after negotiation.
+static sw_inline int php_swoole_http_normalize_compression_level(zend_long level) {
+    return level < 0 ? 0 : (level > INT_MAX ? INT_MAX : static_cast<int>(level));
+}
+
+// @ownership BORROW  Scan an already validated Vary header for accept-encoding or '*'.
+bool swoole_http_response_vary_contains_encoding(const char *value, size_t length);
+
+// Accept automatic negotiation and only the codecs compiled into this extension.
+static sw_inline bool php_swoole_http_compression_method_is_supported(zend_long method) {
+    switch (method) {
+    case HTTP_COMPRESS_NONE:
+#ifdef SW_HAVE_ZLIB
+    case HTTP_COMPRESS_GZIP:
+    case HTTP_COMPRESS_DEFLATE:
+#endif
+#ifdef SW_HAVE_BROTLI
+    case HTTP_COMPRESS_BR:
+#endif
+#ifdef SW_HAVE_ZSTD
+    case HTTP_COMPRESS_ZSTD:
+#endif
+        return true;
+    default:
+        return false;
+    }
+}
 #endif
 
 static sw_inline nghttp2_mem *php_nghttp2_mem() {
@@ -477,8 +577,9 @@ class HeaderSet {
         return nvs;
     }
 
+    // A rejected add() still advances index; never expose more entries than were allocated.
     size_t len() const {
-        return index;
+        return index < size ? index : size;
     }
 
     void reserve_one() {
@@ -491,7 +592,7 @@ class HeaderSet {
              const char *value,
              size_t value_len,
              const uint8_t flags = NGHTTP2_NV_FLAG_NONE) const {
-        if (sw_likely(index < size || nvs[index].name == nullptr)) {
+        if (sw_likely(index < size && nvs[index].name == nullptr)) {
             nghttp2_nv *nv = &nvs[index];
             name = zend_str_tolower_dup(name, name_len);  // auto to lower
             nv->name = (uchar *) name;

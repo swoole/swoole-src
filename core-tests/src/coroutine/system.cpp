@@ -18,7 +18,11 @@
 */
 
 #include "test_coroutine.h"
+#include "swoole_file.h"
 #include "swoole_pipe.h"
+#include "swoole_signal.h"
+
+#include <future>
 
 using namespace swoole;
 using namespace swoole::test;
@@ -146,8 +150,30 @@ TEST(coroutine_system, getaddrinfo_fail) {
 }
 
 TEST(coroutine_system, getaddrinfo_timeout) {
-    test::coroutine::run([](void *arg) {
-        auto ip_list = System::getaddrinfo("w12.baidu.com-not-exists", AF_INET, SOCK_STREAM, 0, "http", 0.005);
+    const auto core_workers = SwooleG.aio_core_worker_num;
+    const auto max_workers = SwooleG.aio_worker_num;
+    SwooleG.aio_core_worker_num = SwooleG.aio_worker_num = 1;
+    ON_SCOPE_EXIT {
+        SwooleG.aio_core_worker_num = core_workers;
+        SwooleG.aio_worker_num = max_workers;
+    };
+
+    std::promise<void> release;
+    auto resume = release.get_future();
+    test::coroutine::run([&](void *) {
+        // Release the worker on every exit, including a failed assertion, before reactor cleanup joins it.
+        ON_SCOPE_EXIT {
+            release.set_value();
+        };
+        AsyncEvent barrier{};
+        barrier.object = &resume;
+        barrier.handler = [](AsyncEvent *event) { static_cast<std::future<void> *>(event->object)->wait(); };
+        ASSERT_NE(async::dispatch(&barrier), nullptr);
+        ASSERT_EQ(sw_async_threads()->get_worker_num(), 1u);
+
+        // Single-worker FIFO keeps the lookup queued until its coroutine times out. A numeric address
+        // and service avoid external DNS, negative caches and /etc/services after the barrier opens.
+        auto ip_list = System::getaddrinfo("127.0.0.1", AF_INET, SOCK_STREAM, 0, "80", 0.005);
         ASSERT_EQ(ip_list.size(), 0);
         ASSERT_ERREQ(SW_ERROR_CO_TIMEDOUT);
     });
@@ -178,6 +204,38 @@ TEST(coroutine_system, wait_signal_fail) {
         ASSERT_ERREQ(EBUSY);
         SwooleG.signal_listener_num = 0;
     });
+}
+
+TEST(coroutine_system, wait_signal_rejects_overlapping_waiters) {
+    int first = SW_ERR;
+    int second = SW_ERR;
+    test::coroutine::run([&](void *) {
+        const auto canceled = Coroutine::create([](void *) {
+            EXPECT_EQ(System::wait_signal(SIGWINCH, 1), SW_ERR);
+            EXPECT_EQ(swoole_get_last_error(), SW_ERROR_CO_CANCELED);
+        });
+        auto *waiter = Coroutine::get_by_cid(canceled);
+        ASSERT_NE(waiter, nullptr);
+        ASSERT_TRUE(waiter->cancel());
+
+        Coroutine::create([&](void *) { first = System::wait_signal(SIGWINCH, 1); });
+        const std::vector<int> overlapping = {SIGURG, SIGWINCH};
+        EXPECT_EQ(System::wait_signal(overlapping, 0.02), SW_ERR);
+        EXPECT_EQ(swoole_get_last_error(), EBUSY);
+        EXPECT_EQ(swoole_signal_get_listener_num(), 1u);
+
+        Coroutine::create([&](void *) { second = System::wait_signal(SIGURG, 1); });
+        EXPECT_EQ(swoole_signal_get_listener_num(), 2u);
+        swoole_event_defer(
+            [](void *) {
+                EXPECT_EQ(kill(getpid(), SIGWINCH), 0);
+                EXPECT_EQ(kill(getpid(), SIGURG), 0);
+            },
+            nullptr);
+    });
+    EXPECT_EQ(first, SIGWINCH);
+    EXPECT_EQ(second, SIGURG);
+    EXPECT_EQ(swoole_signal_get_listener_num(), 0u);
 }
 
 static const char *GREETING = "hello world, hello swoole";
@@ -214,8 +272,8 @@ TEST(coroutine_system, wait_event_readable) {
         // timeout
         auto pipe_sock_2 = p.get_socket(true);
         EXPECT_EQ(System::wait_event(pipe_sock_2->get_fd(), SW_EVENT_READ, 0.1), -1);
-        EXPECT_EQ(errno, SW_ERROR_CO_TIMEDOUT);
-        EXPECT_ERREQ(SW_ERROR_CO_TIMEDOUT);
+        EXPECT_EQ(errno, ETIMEDOUT);
+        EXPECT_ERREQ(ETIMEDOUT);
     });
 }
 
@@ -284,6 +342,42 @@ TEST(coroutine_system, wait_event_fail) {
 
         ASSERT_EQ(System::wait_event(9999, SW_EVENT_WRITE, 1.0), -1);
         ASSERT_ERREQ(EBADF);
+
+        ASSERT_EQ(System::wait_event(-1, SW_EVENT_READ, 0), -1);
+        ASSERT_ERREQ(EBADF);
+
+        ASSERT_EQ(System::wait_event(-1, SW_EVENT_READ, 1.0), -1);
+        ASSERT_ERREQ(EBADF);
+    });
+}
+
+TEST(coroutine_system, wait_event_regular_file) {
+    test::coroutine::run([&](void *arg) {
+        int fd = open(__FILE__, O_RDONLY);
+        ASSERT_GE(fd, 0);
+        // epoll rejects regular files, they are always ready
+        EXPECT_EQ(System::wait_event(fd, SW_EVENT_READ, 1), SW_EVENT_READ);
+        EXPECT_EQ(System::wait_event(fd, SW_EVENT_READ, 0), SW_EVENT_READ);
+        EXPECT_EQ(System::wait_event(fd, SW_EVENT_READ | SW_EVENT_WRITE, -1), SW_EVENT_READ | SW_EVENT_WRITE);
+        close(fd);
+    });
+}
+
+TEST(coroutine_system, wait_event_busy_fd) {
+    UnixSocket p(true, SOCK_DGRAM);
+    ASSERT_TRUE(p.ready());
+
+    test::coroutine::run([&](void *arg) {
+        int fd = p.get_socket(false)->get_fd();
+        Coroutine::create([fd](void *) {
+            EXPECT_EQ(System::wait_event(fd, SW_EVENT_READ, 0.05), SW_ERR);
+            EXPECT_ERREQ(ETIMEDOUT);
+        });
+        // the first waiter is registered with the reactor, the fd cannot be watched twice
+        EXPECT_EQ(System::wait_event(fd, SW_EVENT_READ, 0.05), SW_ERR);
+        EXPECT_EQ(errno, EBUSY);
+        EXPECT_ERREQ(EBUSY);
+        System::sleep(0.1);
     });
 }
 
@@ -324,6 +418,34 @@ TEST(coroutine_system, swoole_stream_select) {
         ASSERT_STREQ(ptr, buffer);
     });
 }
+
+#ifdef HAVE_EPOLL
+TEST(coroutine_system, socket_poll_partial_registration) {
+    // epoll cannot register ordinary files.
+    File file("/dev/null", File::READ);
+    ASSERT_TRUE(file.ready());
+    UnixSocket pipe(true, SOCK_STREAM);
+    const auto *reader = pipe.get_socket(false);
+    ASSERT_EQ(pipe.get_socket(true)->write("x", 1), 1);
+
+    std::unordered_map<swSocketFd, swoole::coroutine::PollSocket> fds;
+    fds.emplace(file.get_fd(), swoole::coroutine::PollSocket(SW_EVENT_READ, nullptr));
+    fds.emplace(reader->fd, swoole::coroutine::PollSocket(SW_EVENT_READ, nullptr));
+
+    test::coroutine::run([&](void *) {
+        ASSERT_TRUE(System::socket_poll(fds, 0.5));
+        EXPECT_EQ(fds.at(file.get_fd()).revents, 0);
+        EXPECT_EQ(fds.at(reader->fd).revents, SW_EVENT_READ);
+        EXPECT_EQ(fds.at(file.get_fd()).socket, nullptr);
+        EXPECT_EQ(fds.at(reader->fd).socket, nullptr);
+
+        char value;
+        EXPECT_EQ(file.read(&value, 1), 0);
+        ASSERT_EQ(reader->read(&value, 1), 1);
+        EXPECT_EQ(value, 'x');
+    });
+}
+#endif
 
 TEST(coroutine_system, timeout_is_zero) {
     UnixSocket p(true, SOCK_STREAM);
@@ -412,3 +534,64 @@ TEST(coroutine_system, write_file_fail) {
         ASSERT_EQ(errno, ENOENT);
     });
 }
+
+#if !SW_USE_IOURING && !defined(_WIN32)
+TEST(coroutine_system, waitpid_rejects_overlapping_waiters) {
+    UnixSocket pipe(true, SOCK_STREAM);
+    ASSERT_TRUE(pipe.ready());
+    auto pid = spawn_exec([&] {
+        char byte;
+        pipe.read(&byte, 1);
+    });
+
+    test::coroutine::run([&](void *) {
+        swoole::coroutine::Channel completed(1);
+        pid_t waited = 0;
+        int status = -1;
+        Coroutine::create([&](void *) {
+            waited = System::waitpid(pid, &status, 0, 1);
+            completed.push(&status);
+        });
+
+        int duplicate_status = -1;
+        EXPECT_EQ(System::waitpid(pid, &duplicate_status, 0, 0.01), -1);
+        EXPECT_EQ(errno, EBUSY);
+        EXPECT_ERREQ(EBUSY);
+        EXPECT_EQ(duplicate_status, -1);
+        EXPECT_EQ(pipe.write("x", 1), 1);
+        EXPECT_EQ(completed.pop(2), &status);
+        EXPECT_EQ(waited, pid);
+        EXPECT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status), 0);
+    });
+}
+#endif
+
+#if !SW_USE_IOURING && !defined(_WIN32)
+TEST(coroutine_system, waitpid_releases_owner_after_timeout_and_cancel) {
+    UnixSocket pipe(true, SOCK_STREAM);
+    ASSERT_TRUE(pipe.ready());
+    auto pid = spawn_exec([&] {
+        char byte;
+        pipe.read(&byte, 1);
+    });
+
+    test::coroutine::run([&](void *) {
+        int status = -1;
+        EXPECT_EQ(System::waitpid(pid, &status, 0, 0.01), -1);
+        EXPECT_EQ(errno, ETIMEDOUT);
+        pid_t canceled = 0;
+        const auto cid = Coroutine::create([&](void *) { canceled = System::waitpid(pid, &status, 0, 1); });
+        auto *co = Coroutine::get_by_cid(cid);
+        EXPECT_NE(co, nullptr);
+        if (co) {
+            EXPECT_TRUE(co->cancel());
+        }
+        EXPECT_EQ(canceled, -1);
+        EXPECT_EQ(pipe.write("x", 1), 1);
+        EXPECT_EQ(System::waitpid(pid, &status, 0, 1), pid);
+        EXPECT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status), 0);
+    });
+}
+#endif

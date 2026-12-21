@@ -1,5 +1,5 @@
 --TEST--
-swoole_server: getClientInfo in callback of close event
+swoole_server: getClientInfo in a peer-initiated close callback
 --SKIPIF--
 <?php
 require __DIR__ . '/../include/skipif.inc';
@@ -22,9 +22,11 @@ $pm->parentFunc = function ($pid) use ($pm) {
         }
         $client->send("close");
         $data = $client->recv();
-        Assert::eq($data, "");
+        Assert::same($data, 'close');
+        $client->close();
         echo "DONE\n";
     });
+    Assert::true($pm->wait());
     $pm->kill();
 };
 
@@ -38,12 +40,15 @@ $pm->childFunc = function () use ($pm) {
         $pm->wakeup();
     });
     $serv->on('receive', function (Server $serv, $fd, $reactor_id, $data) {
-        $serv->close($fd);
+        // A server-initiated close may retire the slot before its deferred PHP callback runs.
+        // A peer-initiated close keeps the metadata available while the worker handles the notification.
+        $serv->send($fd, $data);
     });
-    $serv->on('close', function (Server $serv, $fd, $wid) {
+    $serv->on('close', function (Server $serv, $fd, $wid) use ($pm) {
         $info = $serv->getClientInfo($fd);
         Assert::isArray($info);
         Assert::eq($info['close_errno'], 0);
+        $pm->wakeup();
     });
     $serv->start();
 };

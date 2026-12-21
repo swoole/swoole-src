@@ -16,6 +16,7 @@
 
 #include "swoole_server.h"
 #include "swoole_websocket.h"
+#include "swoole_simd.h"
 
 #include <limits>
 
@@ -29,12 +30,6 @@ namespace swoole {
 namespace websocket {
 static inline uint16_t load_uint16(const char *buf) {
     uint16_t value;
-    memcpy(&value, buf, sizeof(value));
-    return value;
-}
-
-static inline uint32_t load_uint32(const char *buf) {
-    uint32_t value;
     memcpy(&value, buf, sizeof(value));
     return value;
 }
@@ -115,23 +110,6 @@ ssize_t get_package_length(const Protocol *protocol, Socket *conn, PacketLength 
     return get_package_length_impl(pl);
 }
 
-void mask(char *data, size_t len, const char *mask_key) {
-    size_t n = len / 8;
-    uint32_t mask_value = load_uint32(mask_key);
-    uint64_t mask_key64 = ((uint64_t) mask_value << 32) | mask_value;
-    size_t i;
-
-    for (i = 0; i < n; i++) {
-        uint64_t block = load_uint64(data + i * sizeof(uint64_t));
-        block ^= mask_key64;
-        memcpy(data + i * sizeof(uint64_t), &block, sizeof(block));
-    }
-
-    for (i = n * 8; i < len; i++) {
-        data[i] ^= mask_key[i % SW_WEBSOCKET_MASK_LEN];
-    }
-}
-
 bool encode(String *buffer, const char *data, size_t length, uint8_t opcode, uint8_t _flags) {
     if (sw_unlikely(is_control_frame(opcode) &&
                     ((_flags & FLAG_FIN) == 0 || length > SW_WEBSOCKET_CONTROL_FRAME_PAYLOAD_MAX_LEN))) {
@@ -142,7 +120,6 @@ bool encode(String *buffer, const char *data, size_t length, uint8_t opcode, uin
         return false;
     }
 
-    int pos = 0;
     char frame_header[16];
     auto *header = (Header *) frame_header;
     header->FIN = !!(_flags & FLAG_FIN);
@@ -151,7 +128,7 @@ bool encode(String *buffer, const char *data, size_t length, uint8_t opcode, uin
     header->RSV2 = 0;
     header->RSV3 = 0;
     header->MASK = !!(_flags & FLAG_MASK);
-    pos = 2;
+    size_t pos = 2;
 
     if (length < SW_WEBSOCKET_EXT16_LENGTH) {
         header->LENGTH = length;
@@ -166,25 +143,12 @@ bool encode(String *buffer, const char *data, size_t length, uint8_t opcode, uin
         memcpy(frame_header + pos, &ext_length, sizeof(ext_length));
         pos += sizeof(ext_length);
     }
-    buffer->append(frame_header, pos);
-    /**
-     * frame body
-     */
-    if (header->MASK) {
-        buffer->append(SW_WEBSOCKET_MASK_DATA, SW_WEBSOCKET_MASK_LEN);
-        if (_flags & FLAG_ENCODE_HEADER_ONLY) {
-            return true;
-        }
-        if (length > 0) {
-            size_t offset = buffer->length;
-            // Warn: buffer may be extended, string pointer will change
-            buffer->append(data, length);
-            mask(buffer->str + offset, length, SW_WEBSOCKET_MASK_DATA);
-        }
-    } else {
-        if (length > 0 && !(_flags & FLAG_ENCODE_HEADER_ONLY)) {
-            buffer->append(data, length);
-        }
+
+    const size_t mask_length = header->MASK ? SW_WEBSOCKET_MASK_LEN : 0;
+    const size_t payload_length = (_flags & FLAG_ENCODE_HEADER_ONLY) ? 0 : length;
+    buffer->append({{frame_header, pos}, {SW_WEBSOCKET_MASK_DATA, mask_length}, {data, payload_length}});
+    if (header->MASK && payload_length > 0) {
+        simd::websocket_mask(buffer->str + buffer->length - payload_length, payload_length, SW_WEBSOCKET_MASK_DATA);
     }
 
     return true;
@@ -254,7 +218,7 @@ bool decode(Frame *frame, char *data, size_t length) {
     }
 
     if (frame->header.MASK && frame->payload_length > 0) {
-        mask(frame->payload, frame->payload_length, frame->mask_key);
+        simd::websocket_mask(frame->payload, frame->payload_length, frame->mask_key);
     }
 
     return true;
@@ -310,6 +274,17 @@ int dispatch_frame(const Protocol *proto, Socket *_socket, const RecvData *rdata
         return SW_ERR;
     }
 
+    if (sw_unlikely(!ws.has_valid_header(conn->websocket_compression))) {
+        swoole_warning("invalid websocket frame[opcode=%u, rsv1=%u, rsv2=%u, rsv3=%u]. remote_addr=%s:%d",
+                       ws.header.OPCODE,
+                       ws.header.RSV1,
+                       ws.header.RSV2,
+                       ws.header.RSV3,
+                       conn->info.get_addr(),
+                       conn->info.get_port());
+        return SW_ERR;
+    }
+
     String *frame_buffer;
     int frame_length;
     ListenPort *port;
@@ -348,15 +323,15 @@ int dispatch_frame(const Protocol *proto, Socket *_socket, const RecvData *rdata
 
     case OPCODE_TEXT:
     case OPCODE_BINARY: {
+        if (sw_unlikely(conn->websocket_buffer)) {
+            swoole_warning("merging incomplete frame, bad request. remote_addr=%s:%d",
+                           conn->info.get_addr(),
+                           conn->info.get_port());
+            return SW_ERR;
+        }
         offset = length - ws.payload_length;
         uint16_t ext_flags = get_ext_flags(ws.header.OPCODE, ws.get_flags());
         if (!ws.header.FIN) {
-            if (conn->websocket_buffer) {
-                swoole_warning("merging incomplete frame, bad request. remote_addr=%s:%d",
-                               conn->info.get_addr(),
-                               conn->info.get_port());
-                return SW_ERR;
-            }
             conn->websocket_buffer = new String(data + offset, length - offset);
             conn->websocket_buffer->offset = ext_flags;
         } else {

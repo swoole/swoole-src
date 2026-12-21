@@ -53,7 +53,7 @@ static inline void table_data2array(const Table *table, const char *data, zval *
     for (const auto col : *table->column_list) {
         zval value;
         table_data2value(col, data + col->index, &value);
-        add_assoc_zval_ex(return_value, col->name.c_str(), col->name.length(), &value);
+        zend::array_set_adopt(return_value, col->name.c_str(), col->name.length(), &value);
     }
 }
 
@@ -296,7 +296,7 @@ PHP_METHOD(swoole_table, __construct) {
     zend_long table_size;
     double conflict_proportion = SW_TABLE_CONFLICT_PROPORTION;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 2)
+    ZEND_PARSE_PARAMETERS_START(1, 2)
     Z_PARAM_LONG(table_size)
     Z_PARAM_OPTIONAL
     Z_PARAM_DOUBLE(conflict_proportion)
@@ -323,8 +323,8 @@ PHP_METHOD(swoole_table, __construct) {
 PHP_METHOD(swoole_table, column) {
     char *name;
     size_t len;
-    long type;
-    long size = 0;
+    zend_long type;
+    zend_long size = 0;
 
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "sl|l", &name, &len, &type, &size) == FAILURE) {
         RETURN_FALSE;
@@ -377,7 +377,7 @@ static PHP_METHOD(swoole_table, set) {
     char *key;
     size_t keylen;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 2, 2)
+    ZEND_PARSE_PARAMETERS_START(2, 2)
     Z_PARAM_STRING(key, keylen)
     Z_PARAM_ARRAY(array)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
@@ -410,7 +410,7 @@ static PHP_METHOD(swoole_table, add) {
     char *key;
     size_t keylen;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 2, 2)
+    ZEND_PARSE_PARAMETERS_START(2, 2)
     Z_PARAM_STRING(key, keylen)
     Z_PARAM_ARRAY(array)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
@@ -441,7 +441,7 @@ static PHP_METHOD(swoole_table, update) {
     char *key;
     size_t keylen;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 2, 2)
+    ZEND_PARSE_PARAMETERS_START(2, 2)
     Z_PARAM_STRING(key, keylen)
     Z_PARAM_ARRAY(array)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
@@ -468,7 +468,7 @@ static PHP_METHOD(swoole_table, cmpset) {
     char *key;
     size_t keylen;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 3, 3)
+    ZEND_PARSE_PARAMETERS_START(3, 3)
     Z_PARAM_STRING(key, keylen)
     Z_PARAM_ARRAY(expected_array)
     Z_PARAM_ARRAY(values_array)
@@ -664,7 +664,7 @@ static PHP_METHOD(swoole_table, get) {
     size_t keylen;
     zend_string *field = nullptr;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 2)
+    ZEND_PARSE_PARAMETERS_START(1, 2)
     Z_PARAM_STRING(key, keylen)
     Z_PARAM_OPTIONAL
     Z_PARAM_STR_OR_NULL(field)
@@ -699,7 +699,7 @@ static PHP_METHOD(swoole_table, getdel) {
     size_t keylen;
     zend_string *field = nullptr;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 2)
+    ZEND_PARSE_PARAMETERS_START(1, 2)
     Z_PARAM_STRING(key, keylen)
     Z_PARAM_OPTIONAL
     Z_PARAM_STR_OR_NULL(field)
@@ -749,7 +749,7 @@ static PHP_METHOD(swoole_table, del) {
     char *key;
     size_t keylen;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 1)
+    ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_STRING(key, keylen)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
@@ -765,7 +765,7 @@ static PHP_METHOD(swoole_table, cmpdel) {
     char *key;
     size_t keylen;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 2, 2)
+    ZEND_PARSE_PARAMETERS_START(2, 2)
     Z_PARAM_STRING(key, keylen)
     Z_PARAM_ARRAY(expected_array)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);

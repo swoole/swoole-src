@@ -68,8 +68,7 @@ neither individual atomics nor a slot lock on every recv operation.
 | `close_worker_started` | Worker records that close processing started; PROCESS receive handling checks under the same lock |
 | `close_worker_claimed` | Worker claims the close command; only dispatch failure releases the claim |
 | `session_released` | Reactor retires under the lock; other workers read under that lock; owner may read directly |
-| `ssl_client_cert` | Worker installs/removes its private certificate object under the lock; snapshot readers use the same lock |
-| `ssl_client_cert_pid` | Accessed with the certificate pointer under the lock; another process must not dereference private certificate memory |
+| `has_ssl_client_cert` | Owning reactor publishes a certificate-file presence flag under the lock. The file is keyed by session ID within the server namespace. Snapshot readers open it under the lock and read outside it; retirement clears the flag and unlinks it. |
 | `protect` | Worker protect API, background heartbeat snapshots, and owner idle checks share the lock; owner publishes timeout close_reason before unlocking |
 
 These fields do not require separate atomics. Release the slot lock before calling
@@ -345,6 +344,15 @@ the callback claim. No background retry is scheduled.
 An explicitly paused socket with no pending output is removed from polling.
 EOF and HUP can be observed once receiving resumes. Pending output keeps its
 WRITE interest.
+
+The owner publishes its receive policy in `Socket::recv_paused` when updating
+interest. EOF and length framing stop dispatching buffered packets while that
+policy is disabled, even if WRITE keeps the socket registered. A pause retains
+only the undelivered tail; `skip_recv` makes resume parse it on a deferred read
+without waiting for more peer traffic. The native asynchronous Client follows
+the same rule although it owns its receive buffer separately from the Socket.
+Before either owner releases a receive buffer during close, it sets
+`Socket::close_wait`; framing checks this before accessing the buffer again.
 
 Pause removes every read-side event, including EOF and HUP, on purpose. Keeping
 only EOF/HUP interest would depend on epoll's `EPOLLRDHUP`/`EPOLLHUP`; kqueue, poll

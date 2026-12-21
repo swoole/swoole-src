@@ -27,8 +27,10 @@ END_EXTERN_C()
 
 using swoole::ProcessPool;
 using swoole::RecvData;
+using swoole::SignalGuard;
 using swoole::Worker;
 using swoole::coroutine::System;
+using zend::known_strings;
 static zend_class_entry *swoole_process_pool_ce;
 static zend_object_handlers swoole_process_pool_handlers;
 static ProcessPool *current_pool = nullptr;
@@ -67,6 +69,16 @@ static sw_inline ProcessPool *process_pool_get_and_check_pool(const zval *zobjec
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "must call constructor first");
     }
     return pool;
+}
+
+// The coroutine worker loop supports no IPC or Unix datagrams, not the synchronous socket/msgqueue protocols.
+// Use the same rule before construction and before set() can change any pool or global options.
+static bool process_pool_check_coroutine_ipc(zend_long ipc_type, bool enable_coroutine) {
+    if (enable_coroutine && ipc_type > 0 && ipc_type != SW_IPC_UNIXSOCK) {
+        zend_throw_error(nullptr, "the parameter $ipc_type must be SWOOLE_IPC_UNIXSOCK when enable coroutine");
+        return false;
+    }
+    return true;
 }
 
 static sw_inline bool process_pool_set_callback(zend::Callable **target, zval *zfn) {
@@ -180,10 +192,10 @@ static void process_pool_onWorkerStart(ProcessPool *pool, Worker *worker) {
     current_pool = pool;
     current_worker = worker;
 
-    zend_update_property_bool(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("running"), true);
-    zend_update_property_bool(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("workerRunning"), true);
-    zend_update_property_long(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("workerPid"), getpid());
-    zend_update_property_long(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("workerId"), worker->id);
+    zend::object_update(zobject, ZEND_STRL("running"), true);
+    zend::object_update(zobject, ZEND_STRL("workerRunning"), true);
+    zend::object_update(zobject, ZEND_STRL("workerPid"), getpid());
+    zend::object_update(zobject, ZEND_STRL("workerId"), worker->id);
 
     swoole_set_worker_type(SW_WORKER);
     SwooleG.enable_coroutine = pp->enable_coroutine;
@@ -243,8 +255,8 @@ static void process_pool_onWorkerStop(ProcessPool *pool, Worker *worker) {
     ProcessPoolObject *pp = process_pool_fetch_object(zobject);
     zval args[2];
 
-    zend_update_property_bool(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("running"), false);
-    zend_update_property_bool(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("workerRunning"), false);
+    zend::object_update(zobject, ZEND_STRL("running"), false);
+    zend::object_update(zobject, ZEND_STRL("workerRunning"), false);
 
     if (pp->onWorkerStop == nullptr) {
         return;
@@ -263,8 +275,8 @@ static void process_pool_onWorkerExit(ProcessPool *pool, Worker *worker) {
     ProcessPoolObject *pp = process_pool_fetch_object(zobject);
     zval args[2];
 
-    zend_update_property_bool(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("running"), false);
-    zend_update_property_bool(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("workerRunning"), false);
+    zend::object_update(zobject, ZEND_STRL("running"), false);
+    zend::object_update(zobject, ZEND_STRL("workerRunning"), false);
 
     if (pp->onWorkerExit == nullptr) {
         return;
@@ -283,8 +295,8 @@ static void process_pool_onStart(ProcessPool *pool) {
     ProcessPoolObject *pp = process_pool_fetch_object(zobject);
     zval args[1];
 
-    zend_update_property_long(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("master_pid"), getpid());
-    zend_update_property_bool(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("running"), true);
+    zend::object_set(zobject, known_strings.MasterPid, getpid());
+    zend::object_update(zobject, ZEND_STRL("running"), true);
 
     swoole_set_worker_type(SW_MASTER);
     SwooleG.enable_coroutine = false;
@@ -304,8 +316,8 @@ static void process_pool_onShutdown(ProcessPool *pool) {
     ProcessPoolObject *pp = process_pool_fetch_object(zobject);
     zval args[1];
 
-    zend_update_property_bool(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("running"), false);
-    zend_update_property_bool(swoole_process_pool_ce, Z_OBJ_P(zobject), ZEND_STRL("workerRunning"), false);
+    zend::object_update(zobject, ZEND_STRL("running"), false);
+    zend::object_update(zobject, ZEND_STRL("workerRunning"), false);
 
     if (pp->onShutdown == nullptr) {
         return;
@@ -387,7 +399,7 @@ static PHP_METHOD(swoole_process_pool, __construct) {
     }
 #endif
 
-    if (zend_parse_parameters_throw(ZEND_NUM_ARGS(), "l|llb", &worker_num, &ipc_type, &msgq_key, &enable_coroutine) ==
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "l|llb", &worker_num, &ipc_type, &msgq_key, &enable_coroutine) ==
         FAILURE) {
         RETURN_FALSE;
     }
@@ -408,16 +420,8 @@ static PHP_METHOD(swoole_process_pool, __construct) {
         RETURN_FALSE;
     }
 
-    if (enable_coroutine && ipc_type > 0
-#ifndef _WIN32
-        && ipc_type != SW_IPC_UNIXSOCK
-#endif
-    ) {
-#ifndef _WIN32
-        ipc_type = SW_IPC_UNIXSOCK;
-#endif
-        zend_throw_error(nullptr, "the parameter $ipc_type must be SWOOLE_IPC_UNIXSOCK when enable coroutine");
-        RETURN_FALSE;
+    if (!process_pool_check_coroutine_ipc(ipc_type, enable_coroutine)) {
+        RETURN_THROWS();
     }
 
     auto *pool = static_cast<ProcessPool *>(emalloc(sizeof(ProcessPool)));
@@ -428,7 +432,7 @@ static PHP_METHOD(swoole_process_pool, __construct) {
         RETURN_FALSE;
     }
 
-    pool->ptr = sw_zval_dup(zobject);
+    pool->ptr = sw_zval_copy_snapshot(zobject);
     pool->async = enable_coroutine;
 
     pp->enable_coroutine = enable_coroutine;
@@ -449,6 +453,12 @@ static PHP_METHOD(swoole_process_pool, set) try {
     ProcessPoolObject *pp = process_pool_fetch_object(ZEND_THIS);
     ProcessPool *pool = process_pool_get_and_check_pool(ZEND_THIS);
 
+    const bool has_enable_coroutine = swoole::get_setting(vht, "enable_coroutine", ztmp);
+    const bool enable_coroutine = has_enable_coroutine ? zend_is_true(ztmp) : pp->enable_coroutine;
+    if (has_enable_coroutine && !process_pool_check_coroutine_ipc(pool->ipc_mode, enable_coroutine)) {
+        RETURN_THROWS();
+    }
+
     php_swoole_set_global_option(vht);
     if (UNEXPECTED(EG(exception))) {
         RETURN_THROWS();
@@ -462,13 +472,13 @@ static PHP_METHOD(swoole_process_pool, set) try {
         RETURN_THROWS();
     }
 
-    if (php_swoole_array_get_value(vht, "enable_coroutine", ztmp)) {
-        pool->async = pp->enable_coroutine = zval_is_true(ztmp);
+    if (has_enable_coroutine) {
+        pool->async = pp->enable_coroutine = enable_coroutine;
     }
-    if (php_swoole_array_get_value(vht, "enable_message_bus", ztmp)) {
-        pp->enable_message_bus = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "enable_message_bus", ztmp)) {
+        pp->enable_message_bus = zend_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "max_package_size", ztmp)) {
+    if (swoole::get_setting(vht, "max_package_size", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         if (v < 0) {
             php_swoole_throw_setting_exception(
@@ -478,7 +488,7 @@ static PHP_METHOD(swoole_process_pool, set) try {
             pool->set_max_packet_size(swoole::clamp<int64_t>(v, 1, UINT32_MAX));
         }
     }
-    if (php_swoole_array_get_value(vht, "max_wait_time", ztmp)) {
+    if (swoole::get_setting(vht, "max_wait_time", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         pool->max_wait_time = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
@@ -498,7 +508,7 @@ static PHP_METHOD(swoole_process_pool, on) {
         RETURN_FALSE;
     }
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 2, 2)
+    ZEND_PARSE_PARAMETERS_START(2, 2)
     Z_PARAM_STRING(name, l_name)
     Z_PARAM_ZVAL(zfn);
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
@@ -604,16 +614,11 @@ static PHP_METHOD(swoole_process_pool, sendMessage) {
         php_swoole_fatal_error(E_WARNING, "process pool is not started.");
         RETURN_FALSE;
     }
-#ifndef _WIN32
     if (pool->ipc_mode != SW_IPC_UNIXSOCK) {
         php_swoole_fatal_error(
             E_WARNING, "unsupported ipc type[%d], sendMessage requires SWOOLE_IPC_UNIXSOCK", pool->ipc_mode);
         RETURN_FALSE;
     }
-#else
-    php_swoole_fatal_error(E_WARNING, "sendMessage is not supported on Windows");
-    RETURN_FALSE;
-#endif
 
     char *message;
     size_t l_message;
@@ -640,42 +645,12 @@ static PHP_METHOD(swoole_process_pool, start) {
     }
 
     ProcessPoolObject *pp = process_pool_fetch_object(ZEND_THIS);
-    std::unordered_map<int, swSignalHandler> ori_handlers;
-
-    // The reactor must be cleaned up before registering signal
-    swoole_event_free();
-    ori_handlers[SIGTERM] = swoole_signal_set(SIGTERM, process_pool_signal_handler);
-    ori_handlers[SIGUSR1] = swoole_signal_set(SIGUSR1, process_pool_signal_handler);
-    ori_handlers[SIGUSR2] = swoole_signal_set(SIGUSR2, process_pool_signal_handler);
-    ori_handlers[SIGIO] = swoole_signal_set(SIGIO, process_pool_signal_handler);
-    ori_handlers[SIGWINCH] = swoole_signal_set(SIGWINCH, process_pool_signal_handler);
-#ifdef SIGRTMIN
-    ori_handlers[SIGRTMIN] = swoole_signal_set(SIGRTMIN, process_pool_signal_handler);
-#endif
-    auto restore_signal_handlers = [&ori_handlers]() {
-        for (auto &ori_handler : ori_handlers) {
-            swoole_signal_set(ori_handler.first, ori_handler.second);
-        }
-    };
-
-    if (pp->enable_message_bus) {
-        if (pool->message_bus == nullptr && pool->create_message_bus() != SW_OK) {
-            restore_signal_handlers();
-            RETURN_FALSE;
-        }
-        pool->message_bus->set_allocator(sw_zend_string_allocator());
-        pool->set_protocol(SW_PROTOCOL_MESSAGE);
-    } else {
-        pool->set_protocol(SW_PROTOCOL_STREAM);
-    }
 
     if (pp->onWorkerStart == nullptr && pp->onMessage == nullptr) {
         if (pool->async) {
-            restore_signal_handlers();
             php_swoole_fatal_error(E_ERROR, "require 'onWorkerStart' callback");
             RETURN_FALSE;
         } else if (pool->ipc_mode != SW_IPC_NONE && pp->onMessage == nullptr) {
-            restore_signal_handlers();
             php_swoole_fatal_error(E_ERROR, "require 'onMessage' callback");
             RETURN_FALSE;
         }
@@ -684,9 +659,27 @@ static PHP_METHOD(swoole_process_pool, start) {
     if (pp->onWorkerExit && !pp->enable_coroutine) {
         zend_throw_exception(
             swoole_exception_ce, "cannot set `onWorkerExit` without enable_coroutine", SW_ERROR_INVALID_PARAMS);
-        restore_signal_handlers();
         RETURN_FALSE;
     }
+
+    if (pp->enable_message_bus) {
+        if (pool->message_bus == nullptr && pool->create_message_bus() != SW_OK) {
+            RETURN_FALSE;
+        }
+        pool->message_bus->set_allocator(sw_zend_string_allocator());
+        pool->set_protocol(SW_PROTOCOL_MESSAGE);
+    } else {
+        pool->set_protocol(SW_PROTOCOL_STREAM);
+    }
+
+    // The reactor must be cleaned up before registering signal
+    swoole_event_free();
+    std::vector<int> signal_numbers = {SIGTERM, SIGUSR1, SIGUSR2, SIGIO, SIGWINCH};
+#ifdef SIGRTMIN
+    signal_numbers.push_back(SIGRTMIN);
+#endif
+    // reload() and reopen_logger() allocate and log, so they must not run in signal context.
+    SignalGuard signal_guard(signal_numbers, process_pool_signal_handler, true);
 
     if (pp->onMessage) {
         pool->onMessage = process_pool_onMessage;
@@ -725,7 +718,6 @@ static PHP_METHOD(swoole_process_pool, start) {
         swoole_timer_free();
     }
 
-    restore_signal_handlers();
     if (UNEXPECTED(EG(exception))) {
         RETURN_THROWS();
     }
@@ -742,7 +734,7 @@ static PHP_METHOD(swoole_process_pool, detach) {
 }
 
 static PHP_METHOD(swoole_process_pool, getProcess) {
-    long worker_id = -1;
+    zend_long worker_id = -1;
 
     if (current_pool == nullptr) {
         RETURN_FALSE;
@@ -753,29 +745,27 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
     }
 
     if (worker_id >= current_pool->worker_num) {
-        php_swoole_error(E_WARNING, "invalid worker_id[%ld]", worker_id);
+        php_swoole_error(E_WARNING, "invalid worker_id[" ZEND_LONG_FMT "]", worker_id);
         RETURN_FALSE;
     } else if (worker_id < 0) {
         worker_id = swoole_get_worker_id();
     }
 
-    zval *zworkers =
-        sw_zend_read_and_convert_property_array(swoole_process_pool_ce, ZEND_THIS, ZEND_STRL("workers"), 0);
-    zval *zprocess = zend_hash_index_find(Z_ARRVAL_P(zworkers), worker_id);
+    zval *zworkers = zend::object_array(ZEND_THIS, ZEND_STRL("workers"));
+    zval *zprocess = zend::array_get(zworkers, worker_id);
     zval zobject;
 
-    if (zprocess == nullptr || ZVAL_IS_NULL(zprocess)) {
+    if (zprocess == nullptr || Z_ISNULL_P(zprocess)) {
         zprocess = &zobject;
         /**
          * Separation from shared memory
          */
-        auto *worker = static_cast<Worker *>(emalloc(sizeof(Worker)));
-        *worker = current_pool->workers[worker_id];
+        // Process::free_obj releases it with `delete`, so it must come from `new`.
+        auto *worker = new Worker(current_pool->workers[worker_id]);
 
         object_init_ex(zprocess, swoole_process_ce);
-        zend_update_property_long(swoole_process_ce, Z_OBJ_P(zprocess), ZEND_STRL("id"), worker->id);
-        zend_update_property_long(swoole_process_ce, Z_OBJ_P(zprocess), ZEND_STRL("pid"), worker->pid);
-#ifndef _WIN32
+        zend::object_set(zprocess, known_strings.Id, worker->id);
+        zend::object_update(zprocess, ZEND_STRL("pid"), worker->pid);
         if (current_pool->ipc_mode == SW_IPC_UNIXSOCK) {
             // current process
             if (worker->id == swoole_get_worker_id()) {
@@ -788,10 +778,8 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
              */
             worker->pipe_object = nullptr;
             worker->shared = true;
-            zend_update_property_long(
-                swoole_process_ce, Z_OBJ_P(zprocess), ZEND_STRL("pipe"), worker->pipe_current->fd);
+            zend::object_set(zprocess, known_strings.Pipe, worker->pipe_current->fd);
         }
-#endif
         /**
          * The message bus is enabled and forbid to read/write/close the pipeline in the php layer
          */
@@ -808,13 +796,15 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
             worker->msgqueue_mode = SW_MSGQUEUE_BALANCE;
             worker->shared = true;
         }
-        php_swoole_process_set_worker(zprocess, worker, PIPE_TYPE_STREAM, current_pool->async);
+        // Pool pipes are SOCK_DGRAM unix sockets; the arguments used to be swapped (always coroutine, pipe type =
+        // async).
+        php_swoole_process_set_worker(zprocess, worker, current_pool->async, PIPE_TYPE_DGRAM);
         (void) add_index_zval(zworkers, worker_id, zprocess);
     } else {
         auto _worker = php_swoole_process_get_worker(zprocess);
         if (_worker->pid != current_pool->workers[worker_id].pid) {
             _worker->pid = current_pool->workers[worker_id].pid;
-            zend_update_property_long(swoole_process_ce, Z_OBJ_P(zprocess), ZEND_STRL("pid"), _worker->pid);
+            zend::object_update(zprocess, ZEND_STRL("pid"), _worker->pid);
         }
     }
 

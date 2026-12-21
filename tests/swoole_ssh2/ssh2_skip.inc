@@ -51,3 +51,9 @@ function ssh2t_needs_truncated_scp()
     skip('Truncated SCP fixture is not configured',
         !TEST_SSH2_TRUNCATED_SCP_USER || !TEST_SSH2_TRUNCATED_SCP_PASS);
 }
+
+function ssh2t_needs_refused_close()
+{
+    skip('Refused SFTP CLOSE fixture is not configured',
+        !TEST_SSH2_REFUSED_CLOSE_USER || !TEST_SSH2_REFUSED_CLOSE_PASS);
+}

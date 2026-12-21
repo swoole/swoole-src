@@ -47,6 +47,12 @@ void sw_wsacleanup() {
     }
 }
 
+int sw_getpagesize() {
+    SYSTEM_INFO info;
+    GetNativeSystemInfo(&info);
+    return static_cast<int>(info.dwPageSize);
+}
+
 // ============================================================================
 // uname() - get system name information
 // ============================================================================
@@ -345,7 +351,7 @@ char *sw_strndup(const char *s, size_t n) {
 // pread()/pwrite() - positioned file I/O
 // ============================================================================
 
-ssize_t sw_pread(int fd, void *buf, size_t count, off_t offset) {
+ssize_t sw_pread(int fd, void *buf, size_t count, int64_t offset) {
     HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
     if (h == INVALID_HANDLE_VALUE) {
         errno = EBADF;
@@ -371,7 +377,7 @@ ssize_t sw_pread(int fd, void *buf, size_t count, off_t offset) {
     return static_cast<ssize_t>(bytes_read);
 }
 
-ssize_t sw_pwrite(int fd, const void *buf, size_t count, off_t offset) {
+ssize_t sw_pwrite(int fd, const void *buf, size_t count, int64_t offset) {
     HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
     if (h == INVALID_HANDLE_VALUE) {
         errno = EBADF;
@@ -587,7 +593,7 @@ int sw_fsync(int fd) {
 // ftruncate() - truncate file to specified length
 // ============================================================================
 
-int sw_ftruncate(int fd, off_t length) {
+int sw_ftruncate(int fd, int64_t length) {
     HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
     if (h == INVALID_HANDLE_VALUE) {
         errno = EBADF;

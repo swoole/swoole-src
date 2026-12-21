@@ -81,6 +81,32 @@ TEST(protocol, resolve_package_length_status) {
     EXPECT_EQ(protocol.resolve_package_length(nullptr, negative, 4, &length), PackageLengthStatus::MALFORMED);
 }
 
+TEST(protocol, resolve_package_length_uses_limit_from_before_callback) {
+    Protocol protocol{};
+    protocol.package_max_length = 8;
+    protocol.get_package_length = [](const Protocol *current, network::Socket *, PacketLength *) -> ssize_t {
+        const_cast<Protocol *>(current)->package_max_length = 16;
+        return 12;
+    };
+
+    ssize_t length = 0;
+    EXPECT_EQ(protocol.resolve_package_length(nullptr, "x", 1, &length), PackageLengthStatus::TOO_LARGE);
+    EXPECT_EQ(length, 12);
+}
+
+TEST(protocol, set_package_eof) {
+    Protocol protocol{};
+    std::string eof(sizeof(protocol.package_eof), 'x');
+    eof[0] = '\0';
+    ASSERT_TRUE(protocol.set_package_eof(eof.data(), eof.size()));
+
+    EXPECT_FALSE(protocol.set_package_eof("", 0));
+    const std::string oversized(eof.size() + 1, 'y');
+    EXPECT_FALSE(protocol.set_package_eof(oversized.data(), oversized.size()));
+    EXPECT_EQ(protocol.package_eof_len, eof.size());
+    EXPECT_MEMEQ(protocol.package_eof, eof.data(), eof.size());
+}
+
 TEST(protocol, find_eof_end_and_growth) {
     Protocol protocol{};
     protocol.package_eof_len = 2;
@@ -97,6 +123,30 @@ TEST(protocol, find_eof_end_and_growth) {
                   : swoole_size_align(32, swoole_pagesize()));
     protocol.package_max_length = 100;
     EXPECT_EQ(protocol.next_eof_buffer_size(80), 100u);
+}
+
+TEST(protocol, incremental_eof_search_retains_only_possible_prefixes) {
+    Protocol protocol{};
+    const std::string delimiters[] = {std::string(1, '\0'), "\r\n", "abab", "aaaaaaaB"};
+    for (const auto &delimiter : delimiters) {
+        ASSERT_TRUE(protocol.set_package_eof(delimiter.data(), delimiter.size()));
+        const std::string packet = std::string(257, 'a') + delimiter;
+        const std::string input = packet + "next" + delimiter;
+        for (size_t chunk : {1, 2, 3, 7, 63, 64, 65, 128}) {
+            String buffer(16);
+            size_t scan_offset = 0;
+            for (size_t pos = 0; pos < input.size(); pos += chunk) {
+                buffer.append(input.data() + pos, std::min(chunk, input.size() - pos));
+                const auto end = detail::find_eof_incremental(protocol, buffer, scan_offset);
+                if (buffer.length >= packet.size()) {
+                    EXPECT_EQ(end, static_cast<ssize_t>(packet.size()));
+                    break;
+                }
+                ASSERT_EQ(end, -1);
+                EXPECT_EQ(buffer.length - scan_offset, std::min(buffer.length, delimiter.size() - 1));
+            }
+        }
+    }
 }
 
 #ifndef _WIN32
@@ -121,6 +171,10 @@ class ProtocolFramingTest : public testing::Test {
         protocol.onPackage = [](const Protocol *protocol, network::Socket *socket, const RecvData *data) {
             auto *test = static_cast<ProtocolFramingTest *>(protocol->private_data_1);
             test->packets.emplace_back(data->data, data->info.len);
+            if (test->pause_on_package) {
+                socket->recv_paused = 1;
+                socket->events = SW_EVENT_WRITE;
+            }
             socket->removed = test->remove_on_package;
             return test->callback_result;
         };
@@ -166,6 +220,7 @@ class ProtocolFramingTest : public testing::Test {
     String buffer{16};
     std::vector<std::string> packets;
     bool remove_on_package = false;
+    bool pause_on_package = false;
     int callback_result = SW_OK;
 };
 }  // namespace
@@ -289,8 +344,193 @@ TEST_F(ProtocolFramingTest, split_stops_on_callback_failure_or_removal) {
     packets.clear();
     callback_result = SW_OK;
     remove_on_package = true;
-    EXPECT_EQ(protocol.recv_split_by_eof(&socket, &buffer), SW_CLOSE);
+    EXPECT_EQ(protocol.recv_split_by_eof(&socket, &buffer), SW_OK);
     EXPECT_EQ(packets, std::vector<std::string>{"a\r\n"});
+    EXPECT_EQ(buffer.to_std_string(), "b\r\n");
+}
+
+TEST_F(ProtocolFramingTest, length_pause_with_write_retains_undelivered_packets) {
+    pause_on_package = true;
+    const auto first = length_packet("first");
+    const auto second = length_packet("second");
+    buffer.append(first + second);
+    socket.skip_recv = true;
+    ASSERT_EQ(receive_length(), SW_OK);
+    EXPECT_EQ(packets, std::vector<std::string>{first});
+    EXPECT_FALSE(socket.removed);
+    EXPECT_EQ(socket.events, SW_EVENT_WRITE);
+    EXPECT_EQ(buffer.to_std_string(), second);
+    EXPECT_TRUE(socket.skip_recv);
+    EXPECT_EQ(receive_length(), SW_OK);
+    EXPECT_EQ(packets.size(), 1u);
+
+    pause_on_package = false;
+    socket.recv_paused = 0;
+    ASSERT_EQ(receive_length(), SW_OK);
+    EXPECT_EQ(packets, (std::vector<std::string>{first, second}));
+    EXPECT_EQ(buffer.length, 0u);
+    EXPECT_EQ(receive_length(), SW_OK);
+    EXPECT_EQ(packets.size(), 2u);
+}
+
+TEST_F(ProtocolFramingTest, eof_pause_with_write_retains_undelivered_packets) {
+    protocol.split_by_eof = true;
+    pause_on_package = true;
+    buffer.append("a\r\nb\r\n");
+    socket.skip_recv = true;
+    ASSERT_EQ(receive_eof(), SW_OK);
+    EXPECT_EQ(packets, std::vector<std::string>{"a\r\n"});
+    EXPECT_FALSE(socket.removed);
+    EXPECT_EQ(socket.events, SW_EVENT_WRITE);
+    EXPECT_EQ(buffer.to_std_string(), "b\r\n");
+    EXPECT_TRUE(socket.skip_recv);
+    EXPECT_EQ(receive_eof(), SW_OK);
+    EXPECT_EQ(packets.size(), 1u);
+
+    pause_on_package = false;
+    socket.recv_paused = 0;
+    ASSERT_EQ(receive_eof(), SW_OK);
+    EXPECT_EQ(packets, (std::vector<std::string>{"a\r\n", "b\r\n"}));
+    EXPECT_EQ(buffer.length, 0u);
+    EXPECT_EQ(receive_eof(), SW_OK);
+    EXPECT_EQ(packets.size(), 2u);
+}
+
+TEST_F(ProtocolFramingTest, length_resume_uses_packet_length_cached_before_pause) {
+    int length_calls = 0;
+    protocol.private_data_2 = &length_calls;
+    protocol.get_package_length = [](const Protocol *protocol, network::Socket *socket, PacketLength *length) {
+        ++*static_cast<int *>(protocol->private_data_2);
+        socket->recv_paused = 1;
+        return Protocol::default_length_func(protocol, socket, length);
+    };
+    const auto packet = length_packet("first");
+    buffer.append(packet);
+    socket.skip_recv = true;
+    ASSERT_EQ(receive_length(), SW_OK);
+    EXPECT_TRUE(packets.empty());
+    EXPECT_TRUE(socket.skip_recv);
+    EXPECT_EQ(length_calls, 1);
+
+    socket.recv_paused = 0;
+    ASSERT_EQ(receive_length(), SW_OK);
+    EXPECT_EQ(packets, std::vector<std::string>{packet});
+    EXPECT_EQ(length_calls, 1);
+}
+
+TEST_F(ProtocolFramingTest, eof_without_split_clears_delivered_packet_when_paused) {
+    pause_on_package = true;
+    send("a\r\n");
+    ASSERT_EQ(receive_eof(), SW_OK);
+    EXPECT_EQ(buffer.length, 0u);
+    pause_on_package = false;
+    socket.recv_paused = 0;
+    send("b\r\n");
+    ASSERT_EQ(receive_eof(), SW_OK);
+    EXPECT_EQ(packets, (std::vector<std::string>{"a\r\n", "b\r\n"}));
+}
+
+TEST_F(ProtocolFramingTest, eof_resume_reads_after_buffered_partial_packet) {
+    protocol.split_by_eof = true;
+    buffer.append("part\r");
+    socket.skip_recv = true;
+    send("\n");
+    ASSERT_EQ(receive_eof(), SW_OK);
+    EXPECT_EQ(packets, std::vector<std::string>{"part\r\n"});
+    EXPECT_EQ(buffer.length, 0u);
+}
+
+TEST_F(ProtocolFramingTest, closed_callback_may_destroy_its_separate_receive_buffer) {
+    for (int mode : {0, 1, 2}) {
+        SCOPED_TRACE(mode);
+        auto owned_buffer = std::make_unique<String>(64);
+        protocol.private_data_2 = &owned_buffer;
+        protocol.split_by_eof = mode == 1;
+        socket.close_wait = 0;
+        socket.skip_recv = mode != 2;
+        protocol.onPackage = [](const Protocol *protocol, network::Socket *socket, const RecvData *) -> int {
+            socket->close_wait = 1;
+            static_cast<std::unique_ptr<String> *>(protocol->private_data_2)->reset();
+            return SW_OK;
+        };
+        if (mode == 0) {
+            owned_buffer->append(length_packet("first") + length_packet("second"));
+        } else if (mode == 1) {
+            owned_buffer->append("a\r\nb\r\n");
+        } else {
+            send("a\r\n");
+        }
+        const int result = mode == 0 ? protocol.recv_with_length_protocol(&socket, owned_buffer.get())
+                                     : protocol.recv_with_eof_protocol(&socket, owned_buffer.get());
+        EXPECT_EQ(result, SW_ERR);
+        EXPECT_EQ(owned_buffer, nullptr);
+    }
+}
+
+TEST_F(ProtocolFramingTest, client_resumes_buffered_packets_without_peer_data) {
+    for (bool length_protocol : {false, true}) {
+        for (bool keep_write : {false, true}) {
+            SCOPED_TRACE(length_protocol ? "length" : "eof");
+            SCOPED_TRACE(keep_write);
+            ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
+            network::Client cli(SW_SOCK_UNIX_STREAM, true);
+            ON_SCOPE_EXIT {
+                cli.close();
+                if (sw_reactor()) {
+                    swoole_event_free();
+                }
+            };
+            ASSERT_TRUE(cli.ready());
+            cli.socket->close_fd();
+            cli.socket->fd = dup(fds[1]);
+            ASSERT_GE(cli.socket->fd, 0);
+            cli.active = true;
+            cli.open_eof_check = !length_protocol;
+            cli.open_length_check = length_protocol;
+            cli.protocol.get_package_length = Protocol::default_length_func;
+            cli.protocol.package_body_offset = 4;
+            cli.protocol.split_by_eof = true;
+            ASSERT_TRUE(cli.protocol.set_package_eof("\r\n", 2));
+            cli.buffer = new String(64);
+            const auto first = length_protocol ? length_packet("first") : "a\r\n";
+            const auto second = length_protocol ? length_packet("second") : "b\r\n";
+            cli.buffer->append(first + second);
+            cli.socket->skip_recv = true;
+            std::vector<std::string> received;
+            TimerNode *watchdog = nullptr;
+            cli.onClose = [](network::Client *) {};
+            cli.onReceive = [&](network::Client *client, const char *data, size_t length) {
+                received.emplace_back(data, length);
+                if (received.size() == 1) {
+                    EXPECT_EQ(client->sleep(), SW_OK);
+                } else {
+                    if (watchdog) {
+                        swoole_timer_del(watchdog);
+                        watchdog = nullptr;
+                    }
+                    client->close();
+                }
+            };
+            ASSERT_EQ(swoole_event_add(cli.socket, SW_EVENT_READ | (keep_write ? SW_EVENT_WRITE : 0)), SW_OK);
+            Event event{};
+            event.fd = cli.socket->fd;
+            event.socket = cli.socket;
+            auto *reactor = sw_reactor();
+            reactor->get_handler(cli.fd_type, SW_EVENT_READ)(reactor, &event);
+            ASSERT_FALSE(cli.closed);
+            ASSERT_EQ(received, std::vector<std::string>{first});
+            ASSERT_EQ(cli.socket->events, keep_write ? SW_EVENT_WRITE : 0);
+            watchdog = swoole_timer_add(1000L, false, [&](Timer *, TimerNode *) {
+                watchdog = nullptr;
+                ADD_FAILURE() << "buffered packet was not delivered after wakeup";
+                cli.close();
+            });
+            ASSERT_NE(watchdog, nullptr);
+            ASSERT_EQ(cli.wakeup(), SW_OK);
+            ASSERT_EQ(swoole_event_wait(), SW_OK);
+            EXPECT_EQ(received, (std::vector<std::string>{first, second}));
+        }
+    }
 }
 
 TEST_F(ProtocolFramingTest, eof_waits_for_fragments_then_reuses_buffer) {
@@ -344,6 +584,67 @@ TEST_F(ProtocolFramingTest, eof_accepts_terminated_packet_at_limit) {
     EXPECT_EQ(receive_eof(), SW_OK);
     ASSERT_EQ(packets.size(), 1u);
     EXPECT_EQ(packets[0].size(), protocol.package_max_length);
+}
+
+TEST_F(ProtocolFramingTest, eof_rejects_oversized_complete_packet_in_large_buffer) {
+    protocol.package_max_length = 8;
+    ASSERT_GT(buffer.size, protocol.package_max_length);
+    send("1234567\r\n");
+    EXPECT_EQ(receive_eof(), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_PACKAGE_LENGTH_TOO_LARGE);
+    EXPECT_TRUE(packets.empty());
+}
+
+TEST_F(ProtocolFramingTest, eof_split_limits_each_packet_after_fragmented_delimiter) {
+    protocol.split_by_eof = true;
+    protocol.package_max_length = 8;
+    buffer.reserve(64);
+    send("123456\r");
+    ASSERT_EQ(receive_eof(), SW_OK);
+    EXPECT_TRUE(packets.empty());
+
+    send("\nabcdef\r\ntail\r");
+    ASSERT_EQ(receive_eof(), SW_OK);
+    EXPECT_EQ(packets, (std::vector<std::string>{"123456\r\n", "abcdef\r\n"}));
+    EXPECT_EQ(buffer.to_std_string(), "tail\r");
+
+    send("\n");
+    ASSERT_EQ(receive_eof(), SW_OK);
+    EXPECT_EQ(packets, (std::vector<std::string>{"123456\r\n", "abcdef\r\n", "tail\r\n"}));
+}
+
+TEST_F(ProtocolFramingTest, eof_split_stops_at_oversized_complete_packet) {
+    protocol.split_by_eof = true;
+    protocol.package_max_length = 8;
+    buffer.reserve(64);
+    send("valid\r\n1234567\r\nlater\r\n");
+    EXPECT_EQ(receive_eof(), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_PACKAGE_LENGTH_TOO_LARGE);
+    EXPECT_EQ(packets, std::vector<std::string>{"valid\r\n"});
+}
+
+TEST_F(ProtocolFramingTest, eof_split_rejects_unterminated_tail_at_or_above_limit) {
+    protocol.split_by_eof = true;
+    protocol.package_max_length = 8;
+    buffer.reserve(64);
+    for (size_t length : {8u, 9u}) {
+        buffer.clear();
+        packets.clear();
+        send("valid\r\n" + std::string(length, 'x'));
+        EXPECT_EQ(receive_eof(), SW_ERR);
+        EXPECT_EQ(swoole_get_last_error(), SW_ERROR_PACKAGE_LENGTH_TOO_LARGE);
+        EXPECT_EQ(packets, std::vector<std::string>{"valid\r\n"});
+    }
+}
+
+TEST_F(ProtocolFramingTest, eof_split_checks_buffered_packets_on_resume) {
+    protocol.split_by_eof = true;
+    protocol.package_max_length = 8;
+    socket.skip_recv = true;
+    buffer.append("1234567\r\n");
+    EXPECT_EQ(receive_eof(), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_PACKAGE_LENGTH_TOO_LARGE);
+    EXPECT_TRUE(packets.empty());
 }
 
 TEST_F(ProtocolFramingTest, eof_stops_when_callback_removes_socket) {

@@ -17,12 +17,12 @@
 
 #pragma once
 
+#include "swoole_hash_map_impl.h"
 #include "swoole_socket.h"
 
+#include <array>
 #include <list>
-#include <map>
 #include <memory>
-#include <unordered_map>
 #include <utility>
 
 namespace swoole {
@@ -30,6 +30,8 @@ namespace swoole {
 struct DeferCallback {
     Callback callback;
     void *data;
+    // Releases `data` when the reactor is destroyed with the task still installed.
+    Cleanup discard;
 };
 
 class Reactor;
@@ -37,6 +39,10 @@ class Reactor;
 class ReactorImpl {
   protected:
     Reactor *reactor_;
+
+    bool check_add(const network::Socket *socket, int events, int max_events) const;
+    bool check_set(const network::Socket *socket, int events) const;
+    bool check_del(const network::Socket *socket) const;
 
   public:
     explicit ReactorImpl(Reactor *_reactor) {
@@ -53,16 +59,14 @@ class ReactorImpl {
 
 class CallbackManager {
   public:
-    using Cleanup = void (*)(void *);
-
     class Task {
         Callback callback_;
         void *data_;
         Cleanup discard_;
 
       public:
-        Task(const Callback &callback, void *data, Cleanup discard)
-            : callback_(callback), data_(data), discard_(discard) {}
+        Task(Callback &&callback, void *data, Cleanup discard)
+            : callback_(std::move(callback)), data_(data), discard_(discard) {}
         Task(Task &&other) noexcept
             : callback_(std::move(other.callback_)),
               data_(std::exchange(other.data_, nullptr)),
@@ -86,11 +90,11 @@ class CallbackManager {
     CallbackManager(const CallbackManager &) = delete;
     CallbackManager &operator=(const CallbackManager &) = delete;
 
-    void append(const Callback &fn, void *private_data, Cleanup discard = nullptr) {
-        list_.emplace_back(fn, private_data, discard);
+    void append(Callback fn, void *private_data, Cleanup discard = nullptr) {
+        list_.emplace_back(std::move(fn), private_data, discard);
     }
-    void prepend(const Callback &fn, void *private_data) {
-        list_.emplace_front(fn, private_data, nullptr);
+    void prepend(Callback fn, void *private_data, Cleanup discard = nullptr) {
+        list_.emplace_front(std::move(fn), private_data, discard);
     }
     void prepend(CallbackManager &callbacks) {
         list_.splice(list_.begin(), callbacks.list_);
@@ -101,16 +105,43 @@ class CallbackManager {
     void remove(const TaskList::iterator iter) {
         list_.erase(iter);
     }
+    // Tasks run in list order, including those added by the callbacks. A callback may destroy this manager,
+    // then the remaining tasks are dropped and nothing of it is accessed afterwards.
     void execute() {
+        struct Guard {
+            CallbackManager *self;
+            bool *outer;
+            bool destroyed = false;
+            ~Guard() {
+                if (!destroyed) {
+                    // also on exceptions, the flag must not dangle
+                    self->destroyed_ = outer;
+                } else if (outer) {
+                    // let an enclosing execute() of this manager know as well
+                    *outer = true;
+                }
+            }
+        } guard{this, destroyed_};
+        destroyed_ = &guard.destroyed;
         while (!list_.empty()) {
-            auto task = std::move(list_.front());
-            list_.pop_front();
-            task.execute();
+            // relink the node instead of moving the task, no allocation or std::function move
+            TaskList running;
+            running.splice(running.begin(), list_, list_.begin());
+            running.front().execute();
+            if (guard.destroyed) {
+                return;
+            }
+        }
+    }
+    ~CallbackManager() {
+        if (destroyed_) {
+            *destroyed_ = true;
         }
     }
 
   protected:
     TaskList list_;
+    bool *destroyed_ = nullptr;
 };
 
 class Reactor {
@@ -124,7 +155,9 @@ class Reactor {
     };
 
     enum EndCallback {
-        PRIORITY_TIMER = 0,
+        // Collect the rest of an IOCP completion batch before timers or deferred consumers inspect readiness.
+        PRIORITY_IOCP_COMPLETION = 0,
+        PRIORITY_TIMER,
         PRIORITY_DEFER_TASK,
         PRIORITY_IDLE_TASK,
         PRIORITY_SIGNAL_CALLBACK,
@@ -148,11 +181,12 @@ class Reactor {
         EXIT_CONDITION_SIGNAL_LISTENER,
         EXIT_CONDITION_AIO_TASK,
         EXIT_CONDITION_SIGNALFD,
+        EXIT_CONDITION_SERVER_TASK,
         EXIT_CONDITION_USER_BEFORE_DEFAULT,
-        EXIT_CONDITION_FORCED_TERMINATION,
+        EXIT_CONDITION_FORCED_TERMINATION,  // Deprecated.
         EXIT_CONDITION_IOURING,
         EXIT_CONDITION_IOCP,
-        EXIT_CONDITION_DEFAULT = 999,
+        EXIT_CONDITION_DEFAULT,
         EXIT_CONDITION_USER_AFTER_DEFAULT,
     };
 
@@ -227,9 +261,12 @@ class Reactor {
     // Owner thread only. Worker shutdown may set destroyed before deletion; this flag is set
     // only at destructor entry, before any cleanup callback can reenter the event wrappers.
     bool destroying_ = false;
-    std::map<int, std::function<void(Reactor *)>> end_callbacks;
-    std::map<int, std::function<bool(Reactor *, size_t &)>> exit_conditions;
-    std::unordered_map<int, network::Socket *> sockets_;
+    // Internal priorities are dense array indexes. Slots never move when a callback registers
+    // or removes another priority, including lazy Timer/IOCP registration during dispatch.
+    // An empty function denotes an unregistered slot.
+    std::array<std::function<void(Reactor *)>, PRIORITY_IOURING_SUBMIT + 1> end_callbacks;
+    std::array<std::function<bool(Reactor *, size_t &)>, EXIT_CONDITION_USER_AFTER_DEFAULT + 1> exit_conditions;
+    HashMapImpl<swSocketFd, network::Socket *> sockets_;
     void discard_defer_tasks();
 
   public:
@@ -247,7 +284,7 @@ class Reactor {
     bool if_exit();
     void defer(const Callback &cb, void *data = nullptr);
     // On successful enqueue, discard owns data if the task is dropped before execution; it must not throw.
-    void defer(const Callback &cb, void *data, CallbackManager::Cleanup discard);
+    void defer(const Callback &cb, void *data, Cleanup discard);
     void set_end_callback(EndCallback _id, const std::function<void(Reactor *)> &fn);
     void erase_end_callback(EndCallback _id);
     void set_exit_condition(ExitCondition _id, const std::function<bool(Reactor *, size_t &)> &fn);
@@ -256,6 +293,7 @@ class Reactor {
     void add_destroy_callback(const Callback &cb, void *data = nullptr);
     void execute_begin_callback() const;
     void execute_end_callbacks(bool _timed_out = false);
+    void execute_defer_tasks();
     // A nonnegative timeout bounds the entire drain, rather than each individual poll.
     void drain_write_buffer(network::Socket *socket, int timeout_msec = -1);
 
@@ -268,11 +306,13 @@ class Reactor {
     }
 
     size_t remove_exit_condition(const ExitCondition _id) {
-        return exit_conditions.erase(_id);
+        const bool registered = static_cast<bool>(exit_conditions[_id]);
+        exit_conditions[_id] = nullptr;
+        return registered;
     }
 
     bool isset_exit_condition(const ExitCondition _id) {
-        return exit_conditions.find(_id) != exit_conditions.end();
+        return static_cast<bool>(exit_conditions[_id]);
     }
 
     int add_event(network::Socket *_socket, EventType event_type) const {
@@ -291,8 +331,7 @@ class Reactor {
 
     int remove_read_event(network::Socket *_socket) const {
         if (_socket->events & SW_EVENT_WRITE) {
-            _socket->events &= (~SW_EVENT_READ);
-            return set(_socket, _socket->events);
+            return set(_socket, _socket->events & ~SW_EVENT_READ);
         } else {
             return del(_socket);
         }
@@ -300,8 +339,7 @@ class Reactor {
 
     int remove_write_event(network::Socket *_socket) const {
         if (_socket->events & SW_EVENT_READ) {
-            _socket->events &= (~SW_EVENT_WRITE);
-            return set(_socket, _socket->events);
+            return set(_socket, _socket->events & ~SW_EVENT_WRITE);
         } else {
             return del(_socket);
         }
@@ -309,8 +347,7 @@ class Reactor {
 
     int add_read_event(network::Socket *_socket) const {
         if (_socket->events & SW_EVENT_WRITE) {
-            _socket->events |= SW_EVENT_READ;
-            return set(_socket, _socket->events);
+            return set(_socket, _socket->events | SW_EVENT_READ);
         } else {
             return add(_socket, SW_EVENT_READ);
         }
@@ -318,8 +355,7 @@ class Reactor {
 
     int add_write_event(network::Socket *_socket) const {
         if (_socket->events & SW_EVENT_READ) {
-            _socket->events |= SW_EVENT_WRITE;
-            return set(_socket, _socket->events);
+            return set(_socket, _socket->events | SW_EVENT_WRITE);
         } else {
             return add(_socket, SW_EVENT_WRITE);
         }
@@ -329,7 +365,7 @@ class Reactor {
         return !_socket->removed && _socket->events;
     }
 
-    bool exists(const int fd) const {
+    bool exists(swSocketFd fd) const {
         return sockets_.find(fd) != sockets_.end();
     }
 
@@ -345,11 +381,11 @@ class Reactor {
         return sockets_.size();
     }
 
-    const std::unordered_map<int, network::Socket *> &get_sockets() {
+    const auto &get_sockets() const {
         return sockets_;
     }
 
-    network::Socket *get_socket(const int fd) const {
+    network::Socket *get_socket(swSocketFd fd) const {
         auto i = sockets_.find(fd);
         if (i == sockets_.end()) {
             return nullptr;
@@ -357,7 +393,7 @@ class Reactor {
         return i->second;
     }
 
-    void foreach_socket(const std::function<void(int, network::Socket *)> &callback) const {
+    void foreach_socket(const std::function<void(swSocketFd, network::Socket *)> &callback) const {
         for (auto &kv : sockets_) {
             callback(kv.first, kv.second);
         }
@@ -398,7 +434,17 @@ class Reactor {
     }
 
     int trigger_close_event(Event *event) {
-        return get_handler(event->socket->fd_type, SW_EVENT_ERROR)(this, event);
+        // Do not use get_error_handler(): its fallback to the write handler would re-enter the failing writer.
+        auto handler = get_handler(event->socket->fd_type, SW_EVENT_ERROR);
+        if (sw_likely(handler)) {
+            return handler(this, event);
+        }
+        // Nobody registered a way to release this fd type. Stop watching the failed socket, so that it is not
+        // polled again, and leave its ownership to the creator.
+        if (!event->socket->removed) {
+            del(event->socket);
+        }
+        return SW_ERR;
     }
 
     void set_wait_exit(const bool enable) {
@@ -416,7 +462,7 @@ class Reactor {
     }
 
     bool _exists(const network::Socket *_socket) {
-        return sockets_.find(_socket->fd) != sockets_.end();
+        return exists(_socket->fd);
     }
 
     void _del(network::Socket *_socket) {

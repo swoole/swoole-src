@@ -55,6 +55,7 @@
 #include <cstring>
 #include <climits>
 #include <inttypes.h>
+#include "swoole_simd.h"
 
 #include <string>
 #include <memory>
@@ -62,19 +63,25 @@
 #include <list>
 #include <functional>
 #include <mutex>
+#include <utility>
+#include <type_traits>
 
 typedef unsigned long ulong_t;
 
 #if defined(__GNUC__)
 #if __GNUC__ >= 3
 #define sw_inline inline __attribute__((always_inline))
+#define sw_noinline __attribute__((noinline))
 #else
 #define sw_inline inline
+#define sw_noinline
 #endif
 #elif defined(_MSC_VER)
 #define sw_inline __forceinline
+#define sw_noinline __declspec(noinline)
 #else
 #define sw_inline inline
+#define sw_noinline
 #endif
 
 #if defined(__GNUC__) && __GNUC__ >= 4
@@ -209,12 +216,17 @@ void *sw_realloc(void *ptr, size_t size);
 // Evaluates to the number of elements in 'array'
 #define SW_ARRAY_SIZE(array) (sizeof(array) / sizeof(array[0]))
 
-#define SW_DEFAULT_ALIGNMENT sizeof(unsigned long)
+#define SW_DEFAULT_ALIGNMENT alignof(void *)
 #define SW_MEM_ALIGNED_SIZE(size) SW_MEM_ALIGNED_SIZE_EX(size, SW_DEFAULT_ALIGNMENT)
 #define SW_MEM_ALIGNED_SIZE_EX(size, alignment) (((size) + ((alignment) -1LL)) & ~((alignment) -1LL))
 
 /*-------------------------------Declare Struct--------------------------------*/
 namespace swoole {
+// Bindings may unwind a forked native loop back to their VM for orderly process shutdown.
+// This control-flow marker must pass through inherited fork_exec() wrappers, including
+// the manager's wrapper in a worker child. It does not own the VM's exception or exit state.
+struct ProcessExitException {};
+
 class MemoryPool;
 class Reactor;
 class String;
@@ -245,6 +257,8 @@ struct EventData;
 struct DataHead;
 typedef int (*ReactorHandler)(Reactor *reactor, Event *event);
 typedef std::function<void(void *)> Callback;
+// Releases the data of a task that is dropped without running.
+typedef void (*Cleanup)(void *);
 typedef std::function<void(Timer *, TimerNode *)> TimerCallback;
 }  // namespace swoole
 
@@ -352,11 +366,18 @@ static inline const char *swoole_strnstr(const char *haystack,
     assert(needle_length > 0);
 
     if (sw_likely(needle_length <= haystack_length)) {
-        for (uint32_t i = 0; i < haystack_length - needle_length + 1; i++) {
-            if ((haystack[0] == needle[0]) && (0 == memcmp(haystack, needle, needle_length))) {
+        // Preserve the immediate-match path before considering a vector scan.
+        if (haystack[0] == needle[0] && memcmp(haystack, needle, needle_length) == 0) {
+            return haystack;
+        }
+        if (haystack_length >= 64 && needle_length <= 16) {
+            return swoole::simd::string_find(haystack + 1, haystack_length - 1, needle, needle_length);
+        }
+        for (uint32_t i = 1; i < haystack_length - needle_length + 1; i++) {
+            haystack++;
+            if (haystack[0] == needle[0] && memcmp(haystack, needle, needle_length) == 0) {
                 return haystack;
             }
-            haystack++;
         }
     }
 
@@ -462,6 +483,7 @@ enum swFdType {
      * io_uring
      */
     SW_FD_IOURING,
+    SW_FD_TASK_RESULT,
     /**
      * SW_FD_USER or SW_FD_USER+n: for custom event
      */
@@ -503,7 +525,6 @@ enum swEventType {
     SW_EVENT_WRITE = 1u << 10,
     SW_EVENT_RDWR = SW_EVENT_READ | SW_EVENT_WRITE,
     SW_EVENT_ERROR = 1u << 11,
-    SW_EVENT_ONCE = 1u << 12,
 };
 
 enum swForkType {
@@ -612,6 +633,8 @@ pid_t swoole_fork(int flags);
 pid_t swoole_fork_exec(const std::function<void()> &child_fn);
 int swoole_get_available_cpu_num();
 #endif
+void swoole_init_cpu_num();
+int swoole_get_cpu_num_for_limits();
 pid_t swoole_waitpid(pid_t _pid, int *_stat_loc, int _options);
 void swoole_thread_init(bool main_thread = false);
 void swoole_thread_clean(bool main_thread = false);
@@ -620,7 +643,10 @@ void swoole_redirect_stdout(const char *file);
 int swoole_shell_exec(const char *command, pid_t *pid, bool get_error_stream);
 int swoole_daemon(int nochdir, int noclose);
 bool swoole_is_root_user();
-void swoole_set_isolation(const std::string &group_, const std::string &user_, const std::string &chroot_);
+// Returns an empty string when the isolation settings are valid.
+std::string swoole_validate_isolation(const std::string &group, const std::string &user, const std::string &root);
+// Failure may leave the calling process partially isolated. Callers must stop startup on failure.
+bool swoole_set_isolation(const std::string &group, const std::string &user, const std::string &root);
 bool swoole_set_task_tmpdir(const std::string &dir);
 void swoole_set_process_death_signal(int signal);
 std::string swoole_get_task_tmpdir();
@@ -635,11 +661,15 @@ typedef cpuset_t cpu_set_t;
 #endif
 int swoole_set_cpu_affinity(cpu_set_t *set);
 int swoole_get_cpu_affinity(cpu_set_t *set);
+int swoole_get_cpu_id_limit();
+void swoole_get_system_cpu_set(cpu_set_t *set);
 #endif
 
 namespace swoole {
-typedef long SessionId;
-typedef long TaskId;
+typedef int64_t SessionId;
+typedef int64_t TaskId;
+typedef int64_t TimerId;
+typedef int64_t CoroutineId;
 typedef uint8_t ReactorId;
 typedef uint32_t WorkerId;
 typedef swEventType EventType;
@@ -665,7 +695,10 @@ struct DataHead {
     uint8_t flags;
     uint16_t server_fd;
     uint16_t ext_flags;
-    uint32_t reserved;
+    union {
+        uint32_t reserved;
+        uint32_t task_source_pid;
+    };
     double time;
     size_t dump(char *buf, size_t len);
     void print();
@@ -705,18 +738,22 @@ struct NameResolver {
         bool cluster_ = false;
         bool final_ = false;
         bool exhausted = false;
-        std::function<void(Context *ctx)> dtor;
+        // reset() detaches the owned pointer before invoking this, so a destructor that re-enters
+        // the context (PHP destructors can run arbitrary code) cannot free the data twice.
+        std::function<void(void *data)> dtor;
         const void *resolver = nullptr;
         std::string name;
         int family = 0;
         std::shared_ptr<void> resolver_owner;
 
         void reset() {
-            if (private_data && dtor) {
-                dtor(this);
-            }
+            void *data = private_data;
+            auto dtor_fn = std::move(dtor);
             private_data = nullptr;
             dtor = nullptr;
+            if (data && dtor_fn) {
+                dtor_fn(data);
+            }
             resolver = nullptr;
             resolver_owner.reset();
             cluster_ = final_ = false;
@@ -760,6 +797,8 @@ struct ThreadGlobal {
     std::list<NameResolver> name_resolvers;
 };
 
+enum class DnsEdns : uint8_t { Default, Disabled, Enabled };
+
 struct DnsServer {
     std::string host;
     int port;
@@ -793,7 +832,7 @@ struct Global {
     uint32_t signal_listener_num;
     uint32_t signal_async_listener_num;
 
-    long trace_flags;
+    int64_t trace_flags;
 
     void (*fatal_error)(int code, const char *str, ...);
     void (*print_backtrace)();
@@ -816,6 +855,7 @@ struct Global {
     DnsServer dns_server;
     double dns_cache_refresh_time;
     int dns_tries;
+    DnsEdns dns_edns;
     std::string dns_resolvconf_path;
     std::string dns_hosts_path;
     //-----------------------[AIO]----------------------------
@@ -828,7 +868,6 @@ struct Global {
 #endif
     double aio_max_wait_time;
     double aio_max_idle_time;
-    network::Socket *aio_default_socket;
     //-----------------------[Hook]--------------------------
     void *hooks[SW_MAX_HOOK_TYPE];
     std::function<bool(Reactor *reactor, size_t &event_num)> user_exit_condition;
@@ -848,6 +887,11 @@ extern swoole::Global SwooleG;                      // Local Global Variable
 extern thread_local swoole::ThreadGlobal SwooleTG;  // Thread Global Variable
 
 #define SW_CPU_NUM (SwooleG.cpu_num)
+
+static inline pid_t swoole_get_pid() {
+    extern pid_t swoole_cached_pid;
+    return sw_unlikely(swoole_cached_pid == 0) ? getpid() : swoole_cached_pid;
+}
 
 static inline void swoole_set_last_error(int error) {
     SwooleTG.error = error;
@@ -891,7 +935,7 @@ SW_API bool swoole_is_ignored_error(int code);
 SW_API bool swoole_is_main_thread();
 SW_API void swoole_set_log_level(int level);
 SW_API void swoole_set_log_file(const char *file);
-SW_API void swoole_set_trace_flags(long flags);
+SW_API void swoole_set_trace_flags(int64_t flags);
 SW_API void swoole_set_print_backtrace_on_error(bool enable = true);
 SW_API void swoole_set_stdout_stream(FILE *fp);
 SW_API void swoole_set_dns_server(const std::string &server);
@@ -915,21 +959,35 @@ enum swEventInitFlag {
  * instead, it will be managed directly at the user space.
  */
 SW_API swoole::Timer *swoole_timer_create(bool manually_trigger = false);
-SW_API long swoole_timer_after(long ms, const swoole::TimerCallback &callback, void *private_data = nullptr);
-SW_API long swoole_timer_tick(long ms, const swoole::TimerCallback &callback, void *private_data = nullptr);
-SW_API swoole::TimerNode *swoole_timer_add(double ms,
+SW_API swoole::TimerId swoole_timer_after(int64_t ms,
+                                          const swoole::TimerCallback &callback,
+                                          void *private_data = nullptr);
+SW_API swoole::TimerId swoole_timer_tick(int64_t ms,
+                                         const swoole::TimerCallback &callback,
+                                         void *private_data = nullptr);
+SW_API swoole::TimerNode *swoole_timer_add(double timeout,
                                            bool persistent,
                                            const swoole::TimerCallback &callback,
                                            void *private_data = nullptr);
-SW_API swoole::TimerNode *swoole_timer_add(long ms,
+SW_API swoole::TimerNode *swoole_timer_add(int64_t ms,
                                            bool persistent,
                                            const swoole::TimerCallback &callback,
                                            void *private_data = nullptr);
+
+// Integer arguments are milliseconds. Keep them distinct from the seconds overload even when long is 32 bits.
+template <typename T, std::enable_if_t<std::is_integral<T>::value, int> = 0>
+inline swoole::TimerNode *swoole_timer_add(T ms,
+                                           bool persistent,
+                                           const swoole::TimerCallback &callback,
+                                           void *private_data = nullptr) {
+    return swoole_timer_add(static_cast<int64_t>(ms), persistent, callback, private_data);
+}
+
 SW_API bool swoole_timer_del(swoole::TimerNode *tnode);
-SW_API bool swoole_timer_exists(long timer_id);
-SW_API void swoole_timer_delay(swoole::TimerNode *tnode, long delay_ms);
-SW_API swoole::TimerNode *swoole_timer_get(long timer_id);
-SW_API bool swoole_timer_clear(long timer_id);
+SW_API bool swoole_timer_exists(swoole::TimerId timer_id);
+SW_API void swoole_timer_delay(swoole::TimerNode *tnode, int64_t delay_ms);
+SW_API swoole::TimerNode *swoole_timer_get(swoole::TimerId timer_id);
+SW_API bool swoole_timer_clear(swoole::TimerId timer_id);
 SW_API void swoole_timer_free();
 SW_API void swoole_timer_select();
 SW_API int64_t swoole_timer_get_next_msec();
@@ -940,7 +998,8 @@ SW_API int swoole_event_add(swoole::network::Socket *socket, int events);
 SW_API int swoole_event_set(swoole::network::Socket *socket, int events);
 SW_API int swoole_event_add_or_update(swoole::network::Socket *socket, int event);
 SW_API int swoole_event_del(swoole::network::Socket *socket);
-SW_API void swoole_event_defer(const swoole::Callback &cb, void *private_data);
+// discard is called instead of cb if the task is dropped without running (e.g. the reactor is destroyed first)
+SW_API void swoole_event_defer(const swoole::Callback &cb, void *private_data, swoole::Cleanup discard = nullptr);
 SW_API ssize_t swoole_event_write(swoole::network::Socket *socket, const void *data, size_t len);
 SW_API ssize_t swoole_event_writev(swoole::network::Socket *socket, const iovec *iov, size_t iovcnt);
 SW_API swoole::network::Socket *swoole_event_get_socket(int fd);

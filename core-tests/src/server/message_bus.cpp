@@ -29,6 +29,25 @@ using namespace swoole;
 
 constexpr int DATA_SIZE = 2 * SW_NUM_MILLION;
 
+TEST(message_bus, pass_preserves_pop_ptr) {
+    MessageBus bus;
+    bus.alloc_buffer();
+    SendData task{};
+    task.data = "packet";
+    task.info.len = strlen(task.data);
+    task.info.flags = SW_EVENT_DATA_POP_PTR;
+    bus.pass(&task);
+
+    ASSERT_EQ(bus.get_buffer()->info.flags, SW_EVENT_DATA_PTR | SW_EVENT_DATA_POP_PTR);
+    auto packet = bus.get_packet();
+    ASSERT_EQ(packet.data, task.data);
+    ASSERT_EQ(packet.length, task.info.len);
+
+    task.info.flags = SW_EVENT_DATA_NORMAL;
+    bus.pass(&task);
+    ASSERT_EQ(bus.get_buffer()->info.flags, SW_EVENT_DATA_PTR);
+}
+
 TEST(message_bus, release_pipe_sockets) {
     UnixSocket pipe(true, SOCK_DGRAM);
     ASSERT_TRUE(pipe.ready());
@@ -44,6 +63,100 @@ TEST(message_bus, release_pipe_sockets) {
     ASSERT_TRUE(test::is_valid_fd(fd));
 
     message_bus.release_pipe_sockets();
+}
+
+TEST(message_bus, chunk_budget_preserves_partial_packet) {
+    constexpr size_t chunk_size = 16;
+    constexpr size_t chunks = (SW_WORKER_MAX_RECV_CHUNK_COUNT + 1) / 2 + 1;
+    const std::string payload(chunks * chunk_size, 'x');
+    for (bool buffered : {false, true}) {
+        SCOPED_TRACE(buffered);
+        UnixSocket pipe(false, SOCK_DGRAM);
+        ASSERT_TRUE(pipe.ready());
+        MessageBus bus;
+        bus.set_buffer_size(sizeof(DataHead) + chunk_size);
+        bus.set_id_generator([] { return 1; });
+        bus.alloc_buffer();
+        SendData data{};
+        data.info.len = payload.size();
+        data.data = payload.data();
+        ASSERT_TRUE(bus.write(pipe.get_socket(true), &data));
+
+        auto *reader = pipe.get_socket(false);
+        if (buffered) {
+            ASSERT_EQ(bus.read_with_buffer(reader), SW_OK);
+            EXPECT_FALSE(bus.empty());
+            ASSERT_GT(bus.read_with_buffer(reader), 0);
+        } else {
+            ASSERT_GT(bus.read(reader), 0);
+        }
+        auto packet = bus.get_packet();
+        EXPECT_EQ(std::string(packet.data, packet.length), payload);
+        bus.pop();
+        EXPECT_TRUE(bus.empty());
+    }
+}
+
+TEST(message_bus, interleaved_chunks_survive_packet_pool_growth) {
+    constexpr uint64_t count = 257;
+    for (bool buffered : {false, true}) {
+        SCOPED_TRACE(buffered);
+        UnixSocket pipe(false, SOCK_DGRAM);
+        ASSERT_TRUE(pipe.ready());
+        MessageBus bus;
+        bus.alloc_buffer();
+        auto *reader = pipe.get_socket(false);
+        auto *writer = pipe.get_socket(true);
+        EventData chunk{};
+        chunk.info.len = 2 * sizeof(uint64_t);
+        auto send_chunk = [&](uint64_t id, uint8_t flag) {
+            chunk.info.msg_id = id << 32;
+            chunk.info.flags = SW_EVENT_DATA_CHUNK | flag;
+            memcpy(chunk.data, &id, sizeof(id));
+            constexpr size_t size = sizeof(DataHead) + sizeof(id);
+            ASSERT_EQ(writer->write(&chunk, size), size);
+        };
+        auto read = [&]() { return buffered ? bus.read_with_buffer(reader) : bus.read(reader); };
+        for (uint64_t id = 1; id <= count; ++id) {
+            send_chunk(id, SW_EVENT_DATA_BEGIN);
+            ASSERT_EQ(read(), SW_OK);
+        }
+        ASSERT_EQ(bus.count(), count);
+        for (uint64_t id = count; id > 0; --id) {
+            send_chunk(id, SW_EVENT_DATA_END);
+            ASSERT_GT(read(), 0);
+            auto packet = bus.get_packet();
+            const uint64_t expected[] = {id, id};
+            ASSERT_EQ(packet.length, sizeof(expected));
+            EXPECT_EQ(memcmp(packet.data, expected, sizeof(expected)), 0);
+            bus.pop();
+            ASSERT_EQ(bus.count(), id - 1);
+        }
+    }
+}
+
+TEST(message_bus, missing_begin_consumes_only_the_invalid_datagram) {
+    for (bool buffered : {false, true}) {
+        SCOPED_TRACE(buffered);
+        UnixSocket pipe(false, SOCK_DGRAM);
+        ASSERT_TRUE(pipe.ready());
+        MessageBus bus;
+        bus.alloc_buffer();
+        auto *writer = pipe.get_socket(true);
+        auto *reader = pipe.get_socket(false);
+        DataHead info{};
+        info.flags = SW_EVENT_DATA_CHUNK | SW_EVENT_DATA_END;
+        ASSERT_EQ(writer->write(&info, sizeof(info)), sizeof(info));
+        info.flags = 0;
+        info.msg_id = 42;
+        ASSERT_EQ(writer->write(&info, sizeof(info)), sizeof(info));
+
+        auto read = [&]() { return buffered ? bus.read_with_buffer(reader) : bus.read(reader); };
+        EXPECT_EQ(read(), buffered ? SW_ERR : SW_OK);
+        EXPECT_TRUE(bus.empty());
+        ASSERT_EQ(read(), sizeof(info));
+        EXPECT_EQ(bus.get_buffer()->info.msg_id, 42);
+    }
 }
 
 struct TestPacket {

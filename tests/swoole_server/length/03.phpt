@@ -34,7 +34,7 @@ $pm->childFunc = function () use ($pm, $port, $size, $_g_data) {
         'package_length_offset' => 0,
         'package_body_offset' => 4,
     ]);
-    $serv->on("WorkerStart", function (Server $serv) use ($pm) {
+    $serv->on("Start", function (Server $serv) use ($pm) {
         $pm->wakeup();
     });
     $serv->on("receive", function ($serv, $fd, $rid, $data) use ($size, $_g_data) {

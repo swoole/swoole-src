@@ -25,6 +25,7 @@ class ReactorPoll final : public ReactorImpl {
     std::unique_ptr<Socket *[]> event_sockets_;
     int max_events_;
     int set_events() const;
+    void handle_invalid_fd(swSocketFd fd, Socket *socket);
 
   public:
     ReactorPoll(Reactor *_reactor, int max_events);
@@ -65,24 +66,7 @@ int ReactorPoll::set_events() const {
 }
 
 int ReactorPoll::add(Socket *socket, const int events) {
-    if (reactor_->_exists(socket)) {
-        swoole_error_log(
-            SW_LOG_WARNING,
-            SW_ERROR_EVENT_ADD_FAILED,
-            "[Reactor#%d] failed to add events[fd=%d, fd_type=%d, events=%d], the socket#%d is already exists",
-            reactor_->id,
-            socket->fd,
-            socket->fd_type,
-            events,
-            socket->fd);
-        swoole_print_backtrace_on_error();
-        return SW_ERR;
-    }
-
-    if (reactor_->get_event_num() == static_cast<size_t>(max_events_)) {
-        swoole_error_log(
-            SW_LOG_WARNING, SW_ERROR_EVENT_ADD_FAILED, "too many sockets, the max events is %d", max_events_);
-        swoole_print_backtrace_on_error();
+    if (!check_add(socket, events, max_events_)) {
         return SW_ERR;
     }
 
@@ -93,17 +77,7 @@ int ReactorPoll::add(Socket *socket, const int events) {
 }
 
 int ReactorPoll::set(Socket *socket, int events) {
-    if (!reactor_->_exists(socket)) {
-        swoole_error_log(
-            SW_LOG_WARNING,
-            SW_ERROR_SOCKET_NOT_EXISTS,
-            "[Reactor#%d] failed to set events[fd=%d, fd_type=%d, events=%d], the socket#%d has already been removed",
-            reactor_->id,
-            socket->fd,
-            socket->fd_type,
-            events,
-            socket->fd);
-        swoole_print_backtrace_on_error();
+    if (!check_set(socket, events)) {
         return SW_ERR;
     }
 
@@ -114,33 +88,28 @@ int ReactorPoll::set(Socket *socket, int events) {
 }
 
 int ReactorPoll::del(Socket *socket) {
-    if (socket->removed) {
-        swoole_error_log(
-            SW_LOG_WARNING,
-            SW_ERROR_SOCKET_NOT_EXISTS,
-            "[Reactor#%d] failed to delete events[fd=%d, fd_type=%d], the socket#%d has already been removed",
-            reactor_->id,
-            socket->fd,
-            socket->fd_type,
-            socket->fd);
-        swoole_print_backtrace_on_error();
+    if (!check_del(socket)) {
         return SW_ERR;
     }
 
-    if (!reactor_->_exists(socket)) {
-        swoole_error_log(SW_LOG_WARNING,
-                         SW_ERROR_SOCKET_NOT_EXISTS,
-                         "[Reactor#%d] failed to delete events[fd=%d, fd_type=%d], the socket#%d is not exists",
-                         reactor_->id,
-                         socket->fd,
-                         socket->fd_type,
-                         socket->fd);
-        swoole_print_backtrace_on_error();
-        return SW_ERR;
-    }
     swoole_trace("fd=%d", socket->fd);
     reactor_->_del(socket);
     return SW_OK;
+}
+
+void ReactorPoll::handle_invalid_fd(swSocketFd fd, Socket *socket) {
+    if (reactor_->get_socket(fd) != socket) {
+        return;
+    }
+
+    socket->event_hup = 1;
+    Event event{fd, static_cast<int16_t>(reactor_->id), socket->fd_type, socket};
+    reactor_->trigger_close_event(&event);
+
+    // POLLNVAL persists until removal. The handler may have registered another socket on this fd.
+    if (reactor_->get_socket(fd) == socket) {
+        del(socket);
+    }
 }
 
 int ReactorPoll::wait() {
@@ -173,6 +142,10 @@ int ReactorPoll::wait() {
                 if (events_[i].revents == 0) {
                     continue;
                 }
+                if (sw_unlikely(events_[i].revents & POLLNVAL)) {
+                    handle_invalid_fd(events_[i].fd, event_sockets_[i]);
+                    continue;
+                }
 
                 // An earlier handler may remove a socket and register a new one on the same fd, so dispatch the
                 // socket this entry was built from rather than whichever socket now holds that fd.
@@ -203,21 +176,15 @@ int ReactorPoll::wait() {
                         swoole_print_backtrace_on_error();
                     }
                 }
-                // error
-                if ((events_[i].revents & (POLLHUP | POLLERR)) && !event.socket->removed) {
-                    // ignore ERR and HUP, because event is already processed at IN and OUT handler.
-                    if ((events_[i].revents & POLLIN) || (events_[i].revents & POLLOUT)) {
-                        continue;
-                    }
+                // Read/write handlers already handle a simultaneous error or hangup.
+                if ((events_[i].revents & (POLLHUP | POLLERR)) && !(events_[i].revents & (POLLIN | POLLOUT)) &&
+                    !event.socket->removed) {
                     handler = reactor_->get_error_handler(event.type);
                     ret = handler(reactor_, &event);
                     if (ret < 0) {
                         swoole_sys_warning("POLLERR handle failed. fd=%d", event.fd);
                         swoole_print_backtrace_on_error();
                     }
-                }
-                if (!event.socket->removed && (event.socket->events & SW_EVENT_ONCE)) {
-                    del(event.socket);
                 }
             }
         }

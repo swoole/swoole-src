@@ -42,10 +42,15 @@ typedef swoole::network::Client NetClient;
 
 struct ClientObject {
     NetClient *cli;
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
     zval *zsocket;
 #endif
     AsyncClientObject *async;
+    // Bumped when the native client is detached or freed, so a caller can detect closure during a callback.
+    uint32_t generation;
+    bool pool_shared;
+    bool reading_length;
+    bool connecting;
     zend_object std;
 };
 
@@ -61,11 +66,13 @@ static inline NetClient *php_swoole_client_get_cli(const zval *zobject) {
     return php_swoole_client_fetch_object(Z_OBJ_P(zobject))->cli;
 }
 
-static inline enum swSocketType php_swoole_client_get_type(long type) {
+static inline enum swSocketType php_swoole_client_get_type(zend_long type) {
     return (enum swSocketType)(type & (~SW_FLAG_SYNC) & (~SW_FLAG_ASYNC) & (~SW_FLAG_KEEP) & (~SW_SOCK_SSL));
 }
 
 NetClient *php_swoole_client_get_cli_safe(const zval *zobject);
+void php_swoole_client_rshutdown();
+void php_swoole_client_mshutdown();
 void php_swoole_client_free(const zval *zobject, NetClient *cli);
 void php_swoole_client_async_free_object(const ClientObject *client_obj);
 bool php_swoole_client_check_setting(NetClient *cli, const zval *zset);

@@ -34,6 +34,7 @@ using swoole::Reactor;
 using swoole::Server;
 using swoole::UnixSocket;
 using swoole::Worker;
+using zend::known_strings;
 
 zend_class_entry *swoole_process_ce;
 static zend_object_handlers swoole_process_handlers;
@@ -253,8 +254,8 @@ void php_swoole_process_minit(int module_number) {
         REGISTER_LONG_CONSTANT("PRIO_USER", PRIO_USER, CONST_CS | CONST_PERSISTENT);
     }
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_MSGQUEUE_ORIENT", SW_MSGQUEUE_ORIENT);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_MSGQUEUE_BALANCE", SW_MSGQUEUE_BALANCE);
+    zend::add_constant("SWOOLE_MSGQUEUE_ORIENT", SW_MSGQUEUE_ORIENT);
+    zend::add_constant("SWOOLE_MSGQUEUE_BALANCE", SW_MSGQUEUE_BALANCE);
 }
 
 static PHP_METHOD(swoole_process, __construct) {
@@ -263,7 +264,7 @@ static PHP_METHOD(swoole_process, __construct) {
     zend_long pipe_type = PIPE_TYPE_DGRAM;
     zend_bool enable_coroutine = false;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 4)
+    ZEND_PARSE_PARAMETERS_START(1, 4)
     Z_PARAM_FUNC(func.fci, func.fci_cache);
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(redirect_stdin_and_stdout)
@@ -350,13 +351,13 @@ static PHP_METHOD(swoole_process, __construct) {
             process->pipe_object = _pipe;
             process->pipe_current = process->pipe_master;
 
-            zend_update_property_long(
-                swoole_process_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("pipe"), process->pipe_master->fd);
+            zend::object_set(ZEND_THIS, known_strings.Pipe, process->pipe_master->fd);
         }
     }
 
-    zend_update_property_long(swoole_process_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("id"), process->id);
-    zend_update_property(swoole_process_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("callback"), ZEND_CALL_ARG(execute_data, 1));
+    zend::object_set(ZEND_THIS, known_strings.Id, process->id);
+    zend_update_property_ex(
+        swoole_process_ce, Z_OBJ_P(ZEND_THIS), known_strings.Callback, ZEND_CALL_ARG(execute_data, 1));
     php_swoole_process_set_worker(ZEND_THIS, process, enable_coroutine, pipe_type);
 }
 
@@ -372,18 +373,18 @@ static PHP_METHOD(swoole_process, wait) {
     auto exit_status = swoole::wait_process(-1, blocking ? 0 : WNOHANG);
     if (exit_status.get_pid() > 0) {
         array_init(return_value);
-        add_assoc_long(return_value, "pid", exit_status.get_pid());
-        add_assoc_long(return_value, "code", exit_status.get_code());
-        add_assoc_long(return_value, "signal", exit_status.get_signal());
+        zend::array_set(return_value, known_strings.Pid, exit_status.get_pid());
+        zend::array_set(return_value, known_strings.Code, exit_status.get_code());
+        zend::array_set(return_value, known_strings.Signal, exit_status.get_signal());
     } else {
         RETURN_FALSE;
     }
 }
 
 static PHP_METHOD(swoole_process, useQueue) {
-    long msgkey = 0;
-    long mode = SW_MSGQUEUE_BALANCE;
-    long capacity = -1;
+    zend_long msgkey = 0;
+    zend_long mode = SW_MSGQUEUE_BALANCE;
+    zend_long capacity = -1;
 
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "|lll", &msgkey, &mode, &capacity) == FAILURE) {
         RETURN_FALSE;
@@ -415,8 +416,8 @@ static PHP_METHOD(swoole_process, useQueue) {
     delete process->queue;
     process->queue = queue;
     process->msgqueue_mode = mode;
-    zend_update_property_long(swoole_process_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("msgQueueId"), queue->get_id());
-    zend_update_property_long(swoole_process_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("msgQueueKey"), msgkey);
+    zend::object_update(ZEND_THIS, ZEND_STRL("msgQueueId"), queue->get_id());
+    zend::object_update(ZEND_THIS, ZEND_STRL("msgQueueKey"), msgkey);
     RETURN_TRUE;
 }
 
@@ -456,6 +457,11 @@ static PHP_METHOD(swoole_process, kill) {
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "l|l", &pid, &sig) == FAILURE) {
         RETURN_FALSE;
     }
+    // pid_t is int; a larger value would wrap to another process's id (or to a process group).
+    if (pid < INT_MIN || pid > INT_MAX || sig < 0 || sig > INT_MAX) {
+        php_swoole_fatal_error(E_WARNING, "invalid pid[" ZEND_LONG_FMT "] or signal[" ZEND_LONG_FMT "]", pid, sig);
+        RETURN_FALSE;
+    }
 
     int ret = swoole_kill((int) pid, (int) sig);
     if (ret < 0) {
@@ -484,8 +490,12 @@ static PHP_METHOD(swoole_process, signal) {
         RETURN_FALSE;
     }
 
-    if (signo < 0 || signo >= SW_SIGNO_MAX) {
-        php_swoole_fatal_error(E_WARNING, "invalid signal number [" ZEND_LONG_FMT "]", signo);
+    if (!swoole_signal_is_valid(signo)) {
+        if (signo == SIGKILL || signo == SIGSTOP) {
+            php_swoole_fatal_error(E_WARNING, "signal [" ZEND_LONG_FMT "] cannot be caught or ignored", signo);
+        } else {
+            php_swoole_fatal_error(E_WARNING, "invalid signal number [" ZEND_LONG_FMT "]", signo);
+        }
         RETURN_FALSE;
     }
 
@@ -512,6 +522,18 @@ static PHP_METHOD(swoole_process, signal) {
                 swoole_signal_set(signo, nullptr);
                 sw_callable_free(fci_cache);
             }
+            RETURN_TRUE;
+        } else if (handler == SIG_IGN) {
+            // The signal was ignored by Process::signal($signo, SIG_IGN), restore its original action.
+#ifdef SW_USE_THREAD_CONTEXT
+            if (swoole_event_is_available()) {
+                swoole_event_defer([signo](void *) { swoole_signal_set(signo, nullptr); }, nullptr);
+            } else {
+                swoole_signal_set(signo, nullptr);
+            }
+#else
+            swoole_signal_set(signo, nullptr);
+#endif
             RETURN_TRUE;
         } else {
             php_swoole_error(E_WARNING, "unable to find the callback of signal [" ZEND_LONG_FMT "]", signo);
@@ -554,12 +576,6 @@ static PHP_METHOD(swoole_process, signal) {
     }
 
     php_swoole_check_reactor();
-    if (!SwooleTG.reactor->isset_exit_condition(Reactor::EXIT_CONDITION_SIGNAL_LISTENER)) {
-        SwooleTG.reactor->set_exit_condition(Reactor::EXIT_CONDITION_SIGNAL_LISTENER,
-                                             [](Reactor *reactor, size_t &event_num) -> bool {
-                                                 return SwooleG.signal_listener_num == 0 or !SwooleG.wait_signal;
-                                             });
-    }
 
     if (signal_fci_caches[signo]) {
         // free the old fci_cache
@@ -601,8 +617,8 @@ static PHP_METHOD(swoole_process, alarm) {
     struct itimerval timer_set = {};
 
     if (usec > 0) {
-        long _sec = usec / 1000000;
-        long _usec = usec - (_sec * 1000000);
+        auto _sec = usec / 1000000;
+        auto _usec = usec - (_sec * 1000000);
 
         timer_set.it_interval.tv_sec = _sec;
         timer_set.it_interval.tv_usec = _usec;
@@ -680,7 +696,7 @@ void php_swoole_process_rshutdown() {
 }
 
 int php_swoole_process_start(Worker *process, zval *zobject) {
-    zval *zcallback = sw_zend_read_property_ex(swoole_process_ce, zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_CALLBACK), 0);
+    zval *zcallback = zend::object_get(zobject, known_strings.Callback);
     auto fci_cache = sw_callable_create(zcallback);
     if (!fci_cache) {
         return SW_ERR;
@@ -713,9 +729,9 @@ int php_swoole_process_start(Worker *process, zval *zobject) {
     swoole_set_worker_pid(getpid());
     SwooleWG.worker = process;
 
-    zend_update_property_long(swoole_process_ce, Z_OBJ_P(zobject), ZEND_STRL("pid"), process->pid);
+    zend::object_update(zobject, ZEND_STRL("pid"), process->pid);
     if (process->pipe_current) {
-        zend_update_property_long(swoole_process_ce, Z_OBJ_P(zobject), ZEND_STRL("pipe"), process->pipe_current->fd);
+        zend::object_set(zobject, known_strings.Pipe, process->pipe_current->fd);
     }
     auto po = php_swoole_process_fetch_object(zobject);
     // eventloop create
@@ -753,7 +769,7 @@ static PHP_METHOD(swoole_process, start) {
     } else if (pid > 0) {
         process->pid = pid;
         process->child_process = 0;
-        zend_update_property_long(swoole_process_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("pid"), process->pid);
+        zend::object_update(ZEND_THIS, ZEND_STRL("pid"), process->pid);
         RETURN_LONG(pid);
     } else {
         process->child_process = 1;
@@ -941,7 +957,7 @@ static PHP_METHOD(swoole_process, exec) {
         RETURN_FALSE;
     }
 
-    int exec_argc = php_swoole_array_length(args);
+    int exec_argc = zend::array_count(args);
     char **exec_args = (char **) emalloc(sizeof(char *) * (exec_argc + 2));
 
     zval *value = nullptr;
@@ -999,7 +1015,7 @@ static PHP_METHOD(swoole_process, daemon) {
         int fd = 0;
         zval *elem;
         ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(zpipes), elem) {
-            if (!ZVAL_IS_NULL(elem)) {
+            if (!Z_ISNULL_P(elem)) {
                 int new_fd = php_swoole_convert_to_fd(elem);
                 if (new_fd >= 0) {
                     if (dup2(new_fd, fd) < 0) {
@@ -1047,7 +1063,7 @@ static PHP_METHOD(swoole_process, getAffinity) {
 #endif
 
 static PHP_METHOD(swoole_process, exit) {
-    long ret_code = 0;
+    zend_long ret_code = 0;
 
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "|l", &ret_code) == FAILURE) {
         RETURN_FALSE;
@@ -1073,7 +1089,7 @@ static PHP_METHOD(swoole_process, exit) {
 }
 
 static PHP_METHOD(swoole_process, close) {
-    long which = 0;
+    zend_long which = 0;
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "|l", &which) == FAILURE) {
         RETURN_FALSE;
     }
@@ -1123,8 +1139,8 @@ static PHP_METHOD(swoole_process, set) {
     if (UNEXPECTED(!po->worker)) {
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "must call constructor first");
     }
-    if (php_swoole_array_get_value(vht, "enable_coroutine", ztmp)) {
-        po->enable_coroutine = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "enable_coroutine", ztmp)) {
+        po->enable_coroutine = zend_is_true(ztmp);
     }
 }
 

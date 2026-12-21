@@ -17,10 +17,14 @@
 #include "php_swoole_cxx.h"
 #include "php_swoole_http.h"
 
+#include "swoole_coroutine_channel.h"
+#include "swoole_hash_map_impl.h"
 #include "swoole_string.h"
 #include "swoole_protocol.h"
 #include "swoole_socket.h"
 #include "swoole_util.h"
+
+#include <queue>
 
 BEGIN_EXTERN_C()
 #include "stubs/php_swoole_http2_client_coro_arginfo.h"
@@ -28,14 +32,13 @@ END_EXTERN_C()
 
 #include "swoole_http2.h"
 
-#define HTTP2_CLIENT_HOST_HEADER_INDEX 3
-
 using swoole::ReturnCode;
 using swoole::SocketType;
 using swoole::String;
 using swoole::http2::get_default_setting;
 using swoole::network::Address;
 using swoole::network::Socket;
+using zend::known_strings;
 
 namespace Http2 = swoole::http2;
 
@@ -55,20 +58,176 @@ namespace swoole {
 namespace coroutine {
 namespace http2 {
 
+struct Upload;
+
+// Trivial state, zero-initialized with Stream; validation does not allocate PHP values.
+class ResponseState {
+  public:
+    enum class Method : uint8_t { OTHER, HEAD, CONNECT };
+
+    static Method request_method(const zval *value) {
+        if (ZVAL_IS_STRING(value)) {
+            if (SW_STREQ(Z_STRVAL_P(value), Z_STRLEN_P(value), "HEAD")) {
+                return Method::HEAD;
+            }
+            if (SW_STREQ(Z_STRVAL_P(value), Z_STRLEN_P(value), "CONNECT")) {
+                return Method::CONNECT;
+            }
+        }
+        return Method::OTHER;
+    }
+
+    void set_method(Method method) {
+        method_ = method;
+    }
+
+    void begin_headers() {
+        flags_ &= FINAL | HAS_LENGTH;
+        if (flags_ & FINAL) {
+            flags_ |= TRAILERS;
+        }
+    }
+
+    bool parse_field(const nghttp2_nv &nv) {
+        if ((flags_ & INVALID) || nv.namelen == 0) {
+            return invalidate();
+        }
+        const auto *name = reinterpret_cast<const char *>(nv.name);
+        const auto *value = reinterpret_cast<const char *>(nv.value);
+        if (nv.name[0] == ':') {
+            if ((flags_ & (TRAILERS | STATUS | REGULAR)) || !SW_STREQ(name, nv.namelen, ":status") ||
+                !Http2::parse_status_code(value, nv.valuelen, &status_) || status_ == 101) {
+                return invalidate();
+            }
+            flags_ |= STATUS;
+            flags_ &= ~HAS_LENGTH;
+            mode_ = method_ == Method::HEAD || status_ < 200 || status_ == SW_HTTP_NO_CONTENT ||
+                            status_ == SW_HTTP_NOT_MODIFIED
+                        ? Mode::NO_CONTENT
+                        : (method_ == Method::CONNECT && status_ < 300 ? Mode::TUNNEL : Mode::CONTENT);
+            return true;
+        }
+        flags_ |= REGULAR;
+        if (!(flags_ & (TRAILERS | STATUS))) {
+            return invalidate();
+        }
+        if (SW_STRCASEEQ(name, nv.namelen, "content-length")) {
+            if (flags_ & TRAILERS) {
+                return invalidate();
+            }
+            // RFC 9110 §9.3.6: a successful CONNECT switches to tunnel data, ignoring this field.
+            if (mode_ == Mode::TUNNEL) {
+                return true;
+            }
+            uint64_t length;
+            if (!Http2::parse_content_length(value, nv.valuelen, UINT64_MAX, &length) ||
+                ((flags_ & HAS_LENGTH) && length != remaining_)) {
+                return invalidate();
+            }
+            remaining_ = length;
+            flags_ |= HAS_LENGTH;
+        }
+        return true;
+    }
+
+    bool end_headers(bool end_stream) {
+        if (flags_ & INVALID) {
+            return false;
+        }
+        if (trailers()) {
+            return end_stream;
+        }
+        if (!(flags_ & STATUS) || (status_ < 200 && end_stream)) {
+            return false;
+        }
+        if (status_ >= 200) {
+            flags_ |= FINAL;
+        }
+        return true;
+    }
+
+    bool receive(size_t length) {
+        if (!(flags_ & FINAL)) {
+            return false;
+        }
+        if (mode_ == Mode::NO_CONTENT) {
+            return length == 0;
+        }
+        if (mode_ == Mode::CONTENT && (flags_ & HAS_LENGTH)) {
+            if (length > remaining_) {
+                return false;
+            }
+            remaining_ -= length;
+        }
+        return true;
+    }
+
+    bool complete() const {
+        return mode_ != Mode::CONTENT || !(flags_ & HAS_LENGTH) || remaining_ == 0;
+    }
+    bool has_content() const {
+        return mode_ == Mode::CONTENT;
+    }
+    bool trailers() const {
+        return flags_ & TRAILERS;
+    }
+    uint16_t status() const {
+        return status_;
+    }
+
+  private:
+    enum Flag : uint8_t { FINAL = 1, TRAILERS = 2, STATUS = 4, REGULAR = 8, INVALID = 16, HAS_LENGTH = 32 };
+    enum class Mode : uint8_t { CONTENT, NO_CONTENT, TUNNEL };
+
+    uint64_t remaining_;
+    uint16_t status_;
+    uint8_t flags_;
+    Method method_;
+    Mode mode_;
+
+    bool invalidate() {
+        flags_ |= INVALID;
+        return false;
+    }
+};
+
 struct Stream {
     uint32_t stream_id;
     uint8_t gzip;
     uint8_t flags;
+#ifdef SW_HAVE_ZLIB
+    // Z_STREAM_END completes one gzip member, not necessarily the HTTP response.
+    bool gzip_finished;
+#endif
+
+    // State of the current received header block, shared by its HEADERS and CONTINUATION frames.
+    bool header_block_end_stream;
+    bool response_ended;
+
     String *buffer;
+    // The sending coroutine owns this state until send() or write() returns.
+    Upload *upload;
 #ifdef SW_HAVE_ZLIB
     z_stream gzip_stream;
-    String *gzip_buffer;
 #endif
     zval zresponse;
+    size_t response_bytes;
+    ResponseState response;
 
     // flow control
-    uint32_t remote_window_size;
-    uint32_t local_window_size;
+    int32_t remote_window_size;  // A SETTINGS reduction may leave this stream in debt.
+    uint32_t local_window_size;  // Remaining receive credit, checked before subtracting DATA.
+
+    void release_receive_buffers() {
+        delete buffer;
+        buffer = nullptr;
+#ifdef SW_HAVE_ZLIB
+        if (gzip) {
+            inflateEnd(&gzip_stream);
+            gzip = 0;
+        }
+#endif
+    }
 };
 
 class Client {
@@ -81,6 +240,9 @@ class Client {
 
     uint32_t stream_id = 0;       // the next send stream id
     uint32_t last_stream_id = 0;  // the last received stream id
+    uint32_t continuation_stream_id = 0;
+    // All promised streams are declined; this upper bound distinguishes closed IDs from idle ones.
+    uint32_t last_promised_stream_id = 0;
 
     Http2::Settings local_settings = {};
     Http2::Settings remote_settings = {};
@@ -89,7 +251,7 @@ class Client {
     uint32_t remote_window_size = 0;
     uint32_t local_window_size = 0;
 
-    std::unordered_map<uint32_t, Stream *> streams;
+    HashMapImpl<uint32_t, Stream *> streams;
     std::queue<zend_string *> send_queue;
     // The HEADERS frame being sent, which send() may still be writing while its coroutine waits.
     String header_frame;
@@ -121,8 +283,6 @@ class Client {
         }
     }
 
-    ssize_t build_header(const zval *zobj, zval *zrequest, String *buffer);
-
     void update_error_properties(int code, const char *msg) const {
         php_swoole_socket_set_error_properties(zobject, code, msg);
     }
@@ -143,19 +303,26 @@ class Client {
         return true;
     }
 
-    bool apply_setting(const zval *zset) const {
-        if (socket_ && ZVAL_IS_ARRAY(zset)) {
-            return php_swoole_socket_set(socket_, zset);
+    bool apply_setting(const zval *zset) try {
+        if (!ZVAL_IS_ARRAY(zset)) {
+            return true;
         }
-        return true;
-    }
-
-    bool recv_packet(double _timeout) const {
-        if (sw_unlikely(socket_->recv_packet(_timeout) <= 0)) {
-            io_error();
+        size_t limit = max_buffered_response_bytes;
+        zval *value;
+        if (swoole::get_setting(Z_ARRVAL_P(zset), "http2_max_buffered_response_bytes", value)) {
+            const auto size = zend::setting::get_size(value);
+            if (size <= 0) {
+                return php_swoole_throw_setting_exception("http2_max_buffered_response_bytes must be positive");
+            }
+            limit = size;
+        }
+        if (socket_ && !php_swoole_socket_set(socket_, zset)) {
             return false;
         }
+        max_buffered_response_bytes = limit;
         return true;
+    } catch (const zend::setting::ParseError &) {
+        return false;
     }
 
     bool connect();
@@ -176,24 +343,124 @@ class Client {
 
     bool send_window_update(int _stream_id, uint32_t size);
     bool send_ping_frame();
-    bool send_data(uint32_t _stream_id, const char *p, size_t len, int flag);
     uint32_t send_request(zval *zrequest);
     bool write_data(uint32_t _stream_id, zval *zdata, bool end);
     bool send_goaway_frame(zend_long error_code, const char *debug_data, size_t debug_data_len);
-    ReturnCode parse_frame(zval *return_value, bool pipeline_read = false);
+    ReturnCode receive_frame(
+        SocketImpl *socket, double timeout, zval *return_value, bool pipeline_read, uint32_t upload = 0);
+    bool pop_pending_response(zval *return_value);
+    void discard_pending_responses() {
+        for (const auto &pending : pending_responses) {
+            buffered_response_bytes -= pending.bytes;
+        }
+        pending_responses.clear();
+        pending_upload_responses = 0;
+        preserve_disconnect_error = false;
+        peer_goaway_message.release();
+    }
+    bool can_receive() const {
+        if (sw_unlikely(preserve_disconnect_error)) {
+            // An upload may have reported a stream reset after the connection drained.
+            restore_goaway_diagnostic();
+            return false;
+        }
+        return is_available();
+    }
+    bool has_connection_error() const {
+        return connection_error;
+    }
+    // After close(), the caller can still report errors unless another coroutine has reconnected.
+    bool socket_replaced(const SocketImpl *socket) const {
+        return socket_ && socket_ != socket;
+    }
     bool close() const;
+    bool request_close();
     void socket_dtor();
 
     ~Client() {
+        cancel_drain_timer();
         close();
     }
 
   private:
+    struct PendingResponse {
+        zend::Variable response;
+        size_t bytes;
+        bool buffered_by_upload;
+    };
+    static constexpr size_t MAX_PENDING_RESPONSES = 128;
+    static constexpr size_t SEND_QUEUE_LIMIT = 128;
+    size_t max_buffered_response_bytes = 64 * 1024 * 1024;
+    // Track responses held by both open streams and the delivery queue. Only upload-driven reads enforce the limit.
+    size_t buffered_response_bytes = 0;
     nghttp2_hd_inflater *inflater = nullptr;
     nghttp2_hd_deflater *deflater = nullptr;
+    // The public receiver and writers waiting for credit share the frame reader.
+    std::unique_ptr<Channel> read_lock;
+#ifdef SW_HAVE_ZLIB
+    // Frame decoding is serialized by read_lock, so streams share the decompression scratch space.
+    std::unique_ptr<String> gzip_buffer;
+#endif
+    std::list<PendingResponse> pending_responses;
+    size_t pending_upload_responses = 0;
+    // GOAWAY carries a 31-bit ID. UINT32_MAX indicates that the peer has not sent one.
+    uint32_t peer_last_stream_id = UINT32_MAX;
+    zend::String peer_goaway_message;
+    TimerId drain_timer = 0;
+    bool buffered_pipeline_data = false;
+    bool preserve_disconnect_error = false;
+    bool drain_timed_out = false;
+    bool settings_acknowledged = false;
+    // A continued PUSH_PROMISE uses its parent stream ID, but none of its fields belong to that response.
+    bool discard_header_block = false;
+    bool connection_error = false;
 
+    bool is_draining() const {
+        return peer_last_stream_id != UINT32_MAX;
+    }
+    void restore_goaway_diagnostic() const {
+        if (peer_goaway_message.get()) {
+            swoole_set_last_error(SW_HTTP2_ERROR_NO_ERROR);
+            zend::object_update(zobject, known_strings.ErrCode, static_cast<zend_long>(SW_HTTP2_ERROR_NO_ERROR));
+            zend::object_update(zobject, known_strings.ErrMsg, peer_goaway_message.get());
+        }
+    }
+    bool is_known_stream_id(uint32_t id) const {
+        return id != 0 && ((id & 1) ? id < stream_id : id <= last_promised_stream_id);
+    }
+    bool can_open_stream() const {
+        if (sw_unlikely(is_draining())) {
+            update_error_properties(SW_ERROR_SESSION_CLOSING, "HTTP/2 connection is draining after GOAWAY");
+            return false;
+        }
+        if (sw_unlikely(streams.size() >= remote_settings.max_concurrent_streams)) {
+            update_error_properties(SW_ERROR_HTTP2_TOO_MANY_STREAMS, "HTTP/2 peer concurrent stream limit reached");
+            return false;
+        }
+        return true;
+    }
+    ssize_t build_header(zval *zrequest, SocketImpl *socket, String *&buffer);
+    void cancel_drain_timer();
+    void on_drain_timeout();
+    bool close_if_drained();
+    ReturnCode receive_goaway(const char *payload, size_t length, zval *return_value, bool upload_read);
+    bool send_data(const Upload &upload, const char *p, size_t len, int flag);
+    void finish_request(const Upload &upload);
+    ReturnCode reset_stream(uint32_t id, uint32_t error, zval *return_value, size_t *pending_bytes);
     bool send_setting();
-    int parse_header(Stream *stream, int flags, char *in, size_t inlen) const;
+    bool replenish_connection_window(uint32_t length);
+    ReturnCode parse_header(Stream *stream, int flags, char *in, size_t inlen, bool upload_read);
+    ReturnCode parse_frame(zval *return_value, bool pipeline_read, size_t *pending_bytes = nullptr);
+    ReturnCode reject_connection(uint32_t error, const char *reason);
+    ReturnCode reject_response_buffer();
+    ReturnCode reject_stream(uint32_t id, uint32_t error, zval *return_value, size_t *pending_bytes);
+#ifdef SW_HAVE_ZLIB
+    ReturnCode reject_compressed_response();
+#endif
+    size_t remaining_response_bytes(bool upload_read) const;
+    bool reserve_response_bytes(Stream *stream, size_t bytes, bool upload_read);
+    void transfer_response(Stream *stream, zval *return_value, size_t *pending_bytes);
+    void return_response(Stream *stream, zval *return_value, bool end, size_t *pending_bytes = nullptr);
 
     void clean_send_queue() {
         while (!send_queue.empty()) {
@@ -206,10 +473,8 @@ class Client {
     // Checked before a request or DATA write starts: dropping part of one would break the connection's HPACK state or
     // leave the stream unfinished.
     bool check_send_queue() const {
-        if (socket_->has_bound(SW_EVENT_WRITE) && send_queue.size() > remote_settings.max_concurrent_streams) {
-            socket_->errCode = SW_ERROR_QUEUE_FULL;
-            socket_->errMsg = "the send queue is full, try again later";
-            io_error();
+        if (socket_->has_bound(SW_EVENT_WRITE) && send_queue.size() >= SEND_QUEUE_LIMIT) {
+            update_error_properties(SW_ERROR_QUEUE_FULL, "the send queue is full, try again later");
             return false;
         }
         return true;
@@ -219,6 +484,7 @@ class Client {
     void send_error() {
         int code = socket_->errCode;
         std::string msg = socket_->errMsg;
+        connection_error = true;
         close();
         // close() resumes coroutines bound to the socket, and they record their own errors.
         update_error_properties(code, msg.c_str());
@@ -246,6 +512,42 @@ class Client {
             zend_string_release(frame);
         }
         return true;
+    }
+};
+
+struct Upload {
+    Client &client;
+    SocketImpl *const socket;
+    const uint32_t stream_id;
+    bool reset_received = false;
+    bool completed_by_peer = false;
+    bool refused_by_goaway = false;
+
+    Upload(Client &client, Stream *stream) : client(client), socket(client.socket_), stream_id(stream->stream_id) {
+        stream->upload = this;
+    }
+
+    Upload(const Upload &) = delete;
+    Upload &operator=(const Upload &) = delete;
+
+    ~Upload() {
+        if (auto *stream = get_stream()) {
+            stream->upload = nullptr;
+        }
+    }
+
+    Stream *get_stream() const {
+        return client.socket_ == socket ? client.get_stream(stream_id) : nullptr;
+    }
+
+    void report_reset() const {
+        if (refused_by_goaway || client.has_connection_error() || client.socket_replaced(socket)) {
+            return;
+        } else if (completed_by_peer) {
+            client.update_error_properties(ECANCELED, "peer stopped the HTTP/2 upload after sending the response");
+        } else {
+            client.update_error_properties(SW_ERROR_HTTP2_STREAM_NOT_FOUND, "HTTP/2 upload stream is closed");
+        }
     }
 };
 
@@ -387,36 +689,44 @@ void php_swoole_http2_client_coro_minit(int module_number) {
      * phase, independent of any application protocol (gRPC or otherwise). */
     zend_declare_property_null(swoole_http2_response_ce, ZEND_STRL("trailers"), ZEND_ACC_PUBLIC);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_TYPE_DATA", SW_HTTP2_TYPE_DATA);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_TYPE_HEADERS", SW_HTTP2_TYPE_HEADERS);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_TYPE_PRIORITY", SW_HTTP2_TYPE_PRIORITY);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_TYPE_RST_STREAM", SW_HTTP2_TYPE_RST_STREAM);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_TYPE_SETTINGS", SW_HTTP2_TYPE_SETTINGS);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_TYPE_PUSH_PROMISE", SW_HTTP2_TYPE_PUSH_PROMISE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_TYPE_PING", SW_HTTP2_TYPE_PING);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_TYPE_GOAWAY", SW_HTTP2_TYPE_GOAWAY);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_TYPE_WINDOW_UPDATE", SW_HTTP2_TYPE_WINDOW_UPDATE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_TYPE_CONTINUATION", SW_HTTP2_TYPE_CONTINUATION);
+    zend::add_constant("SWOOLE_HTTP2_TYPE_DATA", SW_HTTP2_TYPE_DATA);
+    zend::add_constant("SWOOLE_HTTP2_TYPE_HEADERS", SW_HTTP2_TYPE_HEADERS);
+    zend::add_constant("SWOOLE_HTTP2_TYPE_PRIORITY", SW_HTTP2_TYPE_PRIORITY);
+    zend::add_constant("SWOOLE_HTTP2_TYPE_RST_STREAM", SW_HTTP2_TYPE_RST_STREAM);
+    zend::add_constant("SWOOLE_HTTP2_TYPE_SETTINGS", SW_HTTP2_TYPE_SETTINGS);
+    zend::add_constant("SWOOLE_HTTP2_TYPE_PUSH_PROMISE", SW_HTTP2_TYPE_PUSH_PROMISE);
+    zend::add_constant("SWOOLE_HTTP2_TYPE_PING", SW_HTTP2_TYPE_PING);
+    zend::add_constant("SWOOLE_HTTP2_TYPE_GOAWAY", SW_HTTP2_TYPE_GOAWAY);
+    zend::add_constant("SWOOLE_HTTP2_TYPE_WINDOW_UPDATE", SW_HTTP2_TYPE_WINDOW_UPDATE);
+    zend::add_constant("SWOOLE_HTTP2_TYPE_CONTINUATION", SW_HTTP2_TYPE_CONTINUATION);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_NO_ERROR", SW_HTTP2_ERROR_NO_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR", SW_HTTP2_ERROR_PROTOCOL_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_INTERNAL_ERROR", SW_HTTP2_ERROR_INTERNAL_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_FLOW_CONTROL_ERROR", SW_HTTP2_ERROR_FLOW_CONTROL_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_SETTINGS_TIMEOUT", SW_HTTP2_ERROR_SETTINGS_TIMEOUT);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_STREAM_CLOSED", SW_HTTP2_ERROR_STREAM_CLOSED);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_FRAME_SIZE_ERROR", SW_HTTP2_ERROR_FRAME_SIZE_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_REFUSED_STREAM", SW_HTTP2_ERROR_REFUSED_STREAM);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_CANCEL", SW_HTTP2_ERROR_CANCEL);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_COMPRESSION_ERROR", SW_HTTP2_ERROR_COMPRESSION_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_CONNECT_ERROR", SW_HTTP2_ERROR_CONNECT_ERROR);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_ENHANCE_YOUR_CALM", SW_HTTP2_ERROR_ENHANCE_YOUR_CALM);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_INADEQUATE_SECURITY", SW_HTTP2_ERROR_INADEQUATE_SECURITY);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_HTTP2_ERROR_HTTP_1_1_REQUIRED", SW_HTTP2_ERROR_HTTP_1_1_REQUIRED);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_NO_ERROR", SW_HTTP2_ERROR_NO_ERROR);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR", SW_HTTP2_ERROR_PROTOCOL_ERROR);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_INTERNAL_ERROR", SW_HTTP2_ERROR_INTERNAL_ERROR);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_FLOW_CONTROL_ERROR", SW_HTTP2_ERROR_FLOW_CONTROL_ERROR);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_SETTINGS_TIMEOUT", SW_HTTP2_ERROR_SETTINGS_TIMEOUT);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_STREAM_CLOSED", SW_HTTP2_ERROR_STREAM_CLOSED);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_FRAME_SIZE_ERROR", SW_HTTP2_ERROR_FRAME_SIZE_ERROR);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_REFUSED_STREAM", SW_HTTP2_ERROR_REFUSED_STREAM);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_CANCEL", SW_HTTP2_ERROR_CANCEL);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_COMPRESSION_ERROR", SW_HTTP2_ERROR_COMPRESSION_ERROR);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_CONNECT_ERROR", SW_HTTP2_ERROR_CONNECT_ERROR);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_ENHANCE_YOUR_CALM", SW_HTTP2_ERROR_ENHANCE_YOUR_CALM);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_INADEQUATE_SECURITY", SW_HTTP2_ERROR_INADEQUATE_SECURITY);
+    zend::add_constant("SWOOLE_HTTP2_ERROR_HTTP_1_1_REQUIRED", SW_HTTP2_ERROR_HTTP_1_1_REQUIRED);
 }
 
 void Client::socket_dtor() {
+    cancel_drain_timer();
     socket_ = nullptr;
     clean_send_queue();
+    // Responses already parsed by a writer belong to the application even after a transport failure.
+    preserve_disconnect_error = is_draining() || !pending_responses.empty();
+    peer_goaway_message.release();
+    buffered_pipeline_data = false;
+#ifdef SW_HAVE_ZLIB
+    gzip_buffer.reset();
+#endif
     auto i = streams.begin();
     while (i != streams.end()) {
         destroy_stream(i->second);
@@ -430,8 +740,8 @@ void Client::socket_dtor() {
         nghttp2_hd_deflate_del(deflater);
         deflater = nullptr;
     }
-    zend_update_property_bool(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("connected"), 0);
-    zend_update_property_null(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("socket"));
+    zend::object_update(zobject, known_strings.Connected, false);
+    zend::object_set(zobject, known_strings.Socket, nullptr);
     zval_ptr_dtor(&zsocket);
     ZVAL_NULL(&zsocket);
 }
@@ -442,6 +752,10 @@ bool Client::connect() {
         return false;
     }
 
+    discard_pending_responses();
+    peer_last_stream_id = UINT32_MAX;
+    drain_timed_out = false;
+    connection_error = false;
     auto object = php_swoole_create_socket(socket_type);
     if (UNEXPECTED(!object)) {
         php_swoole_socket_set_error_properties(zobject, errno, strerror(errno));
@@ -464,8 +778,7 @@ bool Client::connect() {
     socket_->protocol.package_body_offset = 0;
     socket_->protocol.get_package_length = Http2::get_frame_length;
 
-    if (!apply_setting(
-            sw_zend_read_property_ex(swoole_http2_client_coro_ce, zobject, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0))) {
+    if (!apply_setting(zend::object_get(zobject, known_strings.Setting))) {
         close();
         return false;
     }
@@ -477,9 +790,19 @@ bool Client::connect() {
     }
 
     stream_id = 1;
+    continuation_stream_id = 0;
+    last_promised_stream_id = 0;
+    settings_acknowledged = false;
+    discard_header_block = false;
     // [init]: we must set default value, server is not always send all the settings
     Http2::init_settings(&remote_settings);
-    remote_window_size = remote_settings.init_window_size;
+    // Local configuration does not change the peer's protocol-defined initial HPACK capacity.
+    remote_settings.header_table_size = SW_HTTP2_DEFAULT_HEADER_TABLE_SIZE;
+    // The peer's initial limit is unlimited until it advertises MAX_CONCURRENT_STREAMS.
+    remote_settings.max_concurrent_streams = UINT32_MAX;
+    remote_settings.init_window_size = SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE;
+    remote_settings.max_frame_size = SW_HTTP2_DEFAULT_MAX_FRAME_SIZE;
+    remote_window_size = SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE;
     local_window_size = SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE;
 
     int ret = nghttp2_hd_inflate_new2(&inflater, php_nghttp2_mem());
@@ -487,6 +810,16 @@ bool Client::connect() {
         nghttp2_error(ret, "nghttp2_hd_inflate_new2() failed");
         close();
         return false;
+    }
+    // Allow an enlarged table as soon as our SETTINGS is sent: the peer may use it before its ACK arrives.
+    // A smaller limit must wait for the ACK, since header blocks using the old capacity can be in flight.
+    if (local_settings.header_table_size > SW_HTTP2_DEFAULT_HEADER_TABLE_SIZE) {
+        ret = nghttp2_hd_inflate_change_table_size(inflater, local_settings.header_table_size);
+        if (ret != 0) {
+            nghttp2_error(ret, "nghttp2_hd_inflate_change_table_size() failed");
+            close();
+            return false;
+        }
     }
     ret = nghttp2_hd_deflate_new2(&deflater, local_settings.header_table_size, php_nghttp2_mem());
     if (ret != 0) {
@@ -499,8 +832,8 @@ bool Client::connect() {
         return false;
     }
 
-    zend_update_property(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("socket"), &zsocket);
-    zend_update_property_bool(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("connected"), 1);
+    zend::object_update(zobject, known_strings.Socket, &zsocket);
+    zend::object_update(zobject, known_strings.Connected, true);
 
     return true;
 }
@@ -515,7 +848,10 @@ bool Client::close() const {
         update_error_properties(EBADF, strerror(EBADF));
         return false;
     }
-    zend_update_property_bool(Z_OBJCE_P(zobject), Z_OBJ_P(zobject), ZEND_STRL("connected"), 0);
+    // Retain the PHP Socket until the close barrier and error-property updates have completed.
+    zend::Variable socket_guard;
+    ZVAL_COPY(socket_guard.ptr(), &zsocket);
+    zend::object_update(zobject, known_strings.Connected, false);
     if (!_socket->close()) {
         update_error_properties(_socket->errCode, _socket->errMsg);
         return false;
@@ -523,11 +859,294 @@ bool Client::close() const {
     return true;
 }
 
-ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read) {
+void Client::cancel_drain_timer() {
+    if (drain_timer > 0 && swoole_timer_is_available()) {
+        swoole_timer_clear(drain_timer);
+    }
+    drain_timer = 0;
+}
+
+bool Client::request_close() {
+    if (!drain_timed_out || !socket_) {
+        discard_pending_responses();
+        return close();
+    }
+
+    auto *socket = socket_;
+    const bool ret = close();
+    if (!socket_replaced(socket)) {
+        update_error_properties(ETIMEDOUT, "HTTP/2 GOAWAY drain timed out");
+    }
+    return ret;
+}
+
+void Client::on_drain_timeout() {
+    drain_timer = 0;
+    drain_timed_out = true;
+    update_error_properties(ETIMEDOUT, "HTTP/2 GOAWAY drain timed out");
+
+    // A completion backend can suspend during close and needs a PHP coroutine to resume its I/O waiters.
+    zend::Variable client(zobject);
+    zend_fcall_info_cache fci{};
+    fci.function_handler = static_cast<zend_function *>(
+        zend_hash_str_find_ptr(&swoole_http2_client_coro_ce->function_table, ZEND_STRL("close")));
+    fci.object = Z_OBJ_P(zobject);
+    fci.called_scope = swoole_http2_client_coro_ce;
+    if (swoole::PHPCoroutine::create(&fci, 0, nullptr, nullptr) < 0 && socket_) {
+        if (socket_->has_bound()) {
+            // Wake the existing I/O coroutine if we cannot create a separate closer.
+            ::shutdown(socket_->get_socket()->fd, SHUT_RDWR);
+        } else {
+            request_close();
+        }
+    }
+}
+
+bool Client::close_if_drained() {
+    if (!is_draining() || !streams.empty() || !socket_) {
+        return false;
+    }
+
+    // socket_dtor() clears the message on every disconnect. Retain it only for a clean drain.
+    auto *socket = socket_;
+    auto message = std::move(peer_goaway_message);
+    cancel_drain_timer();
+    if (close() && !drain_timed_out && !connection_error && !socket_replaced(socket)) {
+        peer_goaway_message = std::move(message);
+        restore_goaway_diagnostic();
+    }
+    return true;
+}
+
+ReturnCode Client::receive_goaway(const char *payload, size_t length, zval *return_value, bool upload_read) {
+    uint32_t last, error;
+    memcpy(&last, payload, sizeof(last));
+    memcpy(&error, payload + sizeof(last), sizeof(error));
+    last = std::min<uint32_t>(ntohl(last) & 0x7fffffffU, peer_last_stream_id);
+    error = ntohl(error);
+    zend::String message(payload + SW_HTTP2_GOAWAY_SIZE, length - SW_HTTP2_GOAWAY_SIZE);
+    swoole_http2_recv_trace_log("GOAWAY length=%zu, last_stream_id=%u, error_code=%u, opaque_data=[%.*s]",
+                                length,
+                                last,
+                                error,
+                                static_cast<int>(message.len()),
+                                message.val());
+
+    bool closed = error != SW_HTTP2_ERROR_NO_ERROR;
+    if (closed) {
+        close();
+    } else {
+        const bool first_goaway = !is_draining();
+        peer_goaway_message = message;
+        peer_last_stream_id = last;
+        for (auto iter = streams.begin(); iter != streams.end();) {
+            auto *stream = (iter++)->second;
+            if (stream->stream_id <= last) {
+                continue;
+            }
+            if (stream->upload) {
+                stream->upload->refused_by_goaway = true;
+            }
+            zend::Variable response;
+            size_t bytes = 0;
+            if (reset_stream(stream->stream_id, SW_HTTP2_ERROR_REFUSED_STREAM, response.ptr(), &bytes) == SW_READY) {
+                pending_responses.push_back({std::move(response), bytes, false});
+            }
+        }
+        if (first_goaway && !streams.empty()) {
+            double timeout = socket_->get_timeout(SW_TIMEOUT_READ);
+            if (!(timeout > 0 && timeout < SW_SOCKET_DEFAULT_READ_TIMEOUT)) {
+                timeout = SW_SOCKET_DEFAULT_READ_TIMEOUT;
+            }
+            drain_timer = swoole_timer_after(std::max<int64_t>(SW_TIMER_MIN_MS, sec2msec(timeout)),
+                                             [this](Timer *, TimerNode *) { on_drain_timeout(); });
+            if (drain_timer <= 0) {
+                close();
+                closed = true;
+            }
+        }
+    }
+
+    zend::object_update(zobject, known_strings.ErrCode, error);
+    zend::object_update(zobject, known_strings.ErrMsg, message.get());
+    zend::object_update(zobject, known_strings.ServerLastStreamId, last);
+    if (!upload_read && pop_pending_response(return_value)) {
+        return SW_READY;
+    }
+    return closed ? SW_CLOSE : SW_CONTINUE;
+}
+
+static double http2_client_now() {
+    return swoole::time<std::chrono::microseconds>(true) / 1000000.0;
+}
+
+ReturnCode Client::reject_connection(uint32_t error, const char *reason) {
+    auto *socket = socket_;
+    // Try GOAWAY without interrupting a partially written frame or blocking on a stalled peer.
+    if (!socket->has_bound(SW_EVENT_WRITE)) {
+        SocketImpl::TimeoutSetter timeout(socket, 0.1, SW_TIMEOUT_WRITE);
+        send_goaway_frame(error, reason, strlen(reason));
+    }
+    if (socket_ == socket) {
+        close();
+    }
+    update_error_properties(error, reason);
+    return SW_CLOSE;
+}
+
+bool Client::pop_pending_response(zval *return_value) {
+    if (pending_responses.empty()) {
+        return false;
+    }
+    auto &pending = pending_responses.front();
+    ZVAL_COPY_VALUE(return_value, pending.response.ptr());
+    pending.response.reset();
+    buffered_response_bytes -= pending.bytes;
+    pending_upload_responses -= pending.buffered_by_upload;
+    pending_responses.pop_front();
+    return true;
+}
+
+size_t Client::remaining_response_bytes(bool upload_read) const {
+    const size_t limit = upload_read ? max_buffered_response_bytes : SIZE_MAX;
+    return buffered_response_bytes < limit ? limit - buffered_response_bytes : 0;
+}
+
+bool Client::reserve_response_bytes(Stream *stream, size_t bytes, bool upload_read) {
+    if (sw_unlikely(bytes > remaining_response_bytes(upload_read))) {
+        return false;
+    }
+    buffered_response_bytes += bytes;
+    stream->response_bytes += bytes;
+    return true;
+}
+
+ReturnCode Client::reject_response_buffer() {
+    connection_error = true;
+    close();
+    update_error_properties(ENOBUFS, "HTTP/2 response buffering limit reached during upload");
+    return SW_CLOSE;
+}
+
+#ifdef SW_HAVE_ZLIB
+ReturnCode Client::reject_compressed_response() {
+    // Do not retain a decoder or deliver buffered partial content after a corrupt representation.
+    close();
+    update_error_properties(SW_ERROR_HTTP_INVALID_PROTOCOL, "invalid or incomplete HTTP/2 gzip response");
+    return SW_CLOSE;
+}
+#endif
+
+ReturnCode Client::receive_frame(
+    SocketImpl *socket, double timeout, zval *return_value, bool pipeline_read, uint32_t upload) {
+    if (socket != socket_ || !socket->is_connected()) {
+        return SW_CLOSE;
+    }
+    if (!read_lock) {
+        read_lock = std::make_unique<Channel>();
+    }
+    if (timeout == 0) {
+        timeout = socket->get_timeout(SW_TIMEOUT_READ);
+    }
+    const double deadline = timeout > 0 && read_lock->is_full() ? http2_client_now() + timeout : 0;
+    if (!read_lock->push(nullptr, timeout)) {
+        if (socket != socket_ || !socket->is_connected()) {
+            return SW_CLOSE;
+        }
+        socket->set_err(read_lock->get_error() == Channel::ERROR_CANCELED ? ECANCELED : ETIMEDOUT);
+        io_error();
+        return SW_ERROR;
+    }
+    ON_SCOPE_EXIT {
+        read_lock->pop();
+    };
+
+    if (upload == 0 && pop_pending_response(return_value)) {
+        return SW_READY;
+    }
+    if (socket != socket_ || !socket->is_connected()) {
+        return SW_CLOSE;
+    }
+    if (upload != 0) {
+        auto *stream = get_stream(upload);
+        if (!stream || (remote_window_size > 0 && stream->remote_window_size > 0)) {
+            return SW_CONTINUE;
+        }
+    } else if (pipeline_read && buffered_pipeline_data) {
+        for (const auto &entry : streams) {
+            auto *stream = entry.second;
+            if ((stream->flags & SW_HTTP2_STREAM_PIPELINE_RESPONSE) && stream->buffer && !stream->buffer->empty()) {
+                return_response(stream, return_value, false);
+                return SW_READY;
+            }
+        }
+        buffered_pipeline_data = false;
+    }
+    if (deadline > 0) {
+        timeout = deadline - http2_client_now();
+        if (timeout <= 0) {
+            socket->set_err(ETIMEDOUT);
+            io_error();
+            return SW_ERROR;
+        }
+    }
+    const auto received = socket->recv_packet(timeout);
+    if (received <= 0) {
+        if (drain_timed_out) {
+            close();
+            update_error_properties(ETIMEDOUT, "HTTP/2 GOAWAY drain timed out");
+            return SW_CLOSE;
+        }
+        if (upload != 0 && socket->errCode == 0) {
+            socket->set_err(ECONNRESET);
+        }
+        io_error();
+        if (socket->has_close_wait() || (is_draining() && (received == 0 || socket->errCode != ECANCELED))) {
+            close();
+            return SW_CLOSE;
+        }
+        return SW_ERROR;
+    }
+
+    if (upload == 0) {
+        const auto ret = parse_frame(return_value, pipeline_read);
+        if (ret != SW_CLOSE && close_if_drained() && ret == SW_CONTINUE) {
+            return SW_CLOSE;
+        }
+        return ret;
+    }
+
+    // Uploads may receive response frames before the application calls recv() or read().
+    zend::Variable response;
+    size_t bytes = 0;
+    const bool data = socket->get_read_buffer()->str[3] == SW_HTTP2_TYPE_DATA;
+    auto ret = parse_frame(response.ptr(), false, &bytes);
+    if (ret == SW_READY) {
+        if (sw_unlikely(pending_upload_responses >= MAX_PENDING_RESPONSES)) {
+            buffered_response_bytes -= bytes;
+            return reject_response_buffer();
+        }
+        pending_responses.push_back({std::move(response), bytes, true});
+        ++pending_upload_responses;
+        ret = SW_CONTINUE;
+    } else if (ret == SW_CONTINUE && data) {
+        buffered_pipeline_data = true;
+    }
+    if (ret != SW_CLOSE && close_if_drained() && ret == SW_CONTINUE) {
+        return SW_CLOSE;
+    }
+    return ret;
+}
+
+#ifdef SW_HAVE_ZLIB
+static ReturnCode http2_client_decompress(Stream *response, String *buffer, char *body, size_t length, size_t limit);
+#endif
+
+ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read, size_t *pending_bytes) {
+    const bool upload_read = pending_bytes != nullptr;
     char *buf = socket_->get_read_buffer()->str;
     uint8_t type = buf[3];
     uint8_t flags = buf[4];
-    uint32_t stream_error = 0;
     uint32_t _stream_id = ntohl((*(int *) (buf + 5))) & 0x7fffffff;
     ssize_t length = Http2::get_length(buf);
     buf += SW_HTTP2_FRAME_HEADER_SIZE;
@@ -538,9 +1157,31 @@ ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read) {
         last_stream_id = _stream_id;
     }
 
+    // A header block's CONTINUATION frames must follow it with no other frames in between
+    if (continuation_stream_id != 0 ? type != SW_HTTP2_TYPE_CONTINUATION || _stream_id != continuation_stream_id
+                                    : type == SW_HTTP2_TYPE_CONTINUATION) {
+        // close() records its own error when it has to wait for another coroutine
+        close();
+        update_error_properties(SW_HTTP2_ERROR_PROTOCOL_ERROR, "invalid CONTINUATION frame sequence");
+        return SW_CLOSE;
+    }
+
     switch (type) {
     case SW_HTTP2_TYPE_SETTINGS: {
         if (flags & SW_HTTP2_FLAG_ACK) {
+            if (length != 0) {
+                return reject_connection(SW_HTTP2_ERROR_FRAME_SIZE_ERROR, "invalid SETTINGS acknowledgement");
+            }
+            if (!settings_acknowledged) {
+                // The ACK orders subsequent header blocks after the peer has applied our receive limit.
+                // CONTINUATION validation above ensures that no HPACK block is currently being decoded.
+                int ret = nghttp2_hd_inflate_change_table_size(inflater, local_settings.header_table_size);
+                if (ret != 0) {
+                    return reject_connection(SW_HTTP2_ERROR_INTERNAL_ERROR,
+                                             "failed to configure HPACK receive capacity");
+                }
+            }
+            settings_acknowledged = true;
             swoole_http2_frame_trace_log("ACK");
             return SW_CONTINUE;
         }
@@ -563,10 +1204,23 @@ ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read) {
                 remote_settings.max_concurrent_streams = value;
                 swoole_trace_log(SW_TRACE_HTTP2, "setting: max_concurrent_streams=%u", value);
                 break;
-            case SW_HTTP2_SETTINGS_INIT_WINDOW_SIZE:
-                remote_window_size = remote_settings.init_window_size = value;
+            case SW_HTTP2_SETTINGS_INIT_WINDOW_SIZE: {
+                if (value > INT32_MAX) {
+                    return reject_connection(SW_HTTP2_ERROR_FLOW_CONTROL_ERROR, "invalid initial send window");
+                }
+                const int64_t delta = int64_t(value) - remote_settings.init_window_size;
+                for (const auto &entry : streams) {
+                    if (entry.second->remote_window_size + delta > INT32_MAX) {
+                        return reject_connection(SW_HTTP2_ERROR_FLOW_CONTROL_ERROR, "stream send window overflow");
+                    }
+                }
+                for (const auto &entry : streams) {
+                    entry.second->remote_window_size += delta;
+                }
+                remote_settings.init_window_size = value;
                 swoole_trace_log(SW_TRACE_HTTP2, "setting: init_send_window=%u", value);
                 break;
+            }
             case SW_HTTP2_SETTINGS_MAX_FRAME_SIZE:
                 if (value < SW_HTTP2_DEFAULT_MAX_FRAME_SIZE || value > SW_HTTP2_MAX_FRAME_SIZE) {
                     close();
@@ -616,15 +1270,24 @@ ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read) {
             update_error_properties(SW_HTTP2_ERROR_FRAME_SIZE_ERROR, "invalid WINDOW_UPDATE frame length");
             return SW_CLOSE;
         }
-        uint32_t value = ntohl(*(uint32_t *) buf);
+        uint32_t value;
+        memcpy(&value, buf, sizeof(value));
+        value = ntohl(value) & 0x7fffffff;
         swoole_trace_log(
-            SW_TRACE_HTTP2, "[" SW_ECHO_YELLOW "] stream_id=%d, size=%d", "WINDOW_UPDATE", stream_id, value);
+            SW_TRACE_HTTP2, "[" SW_ECHO_YELLOW "] stream_id=%u, size=%u", "WINDOW_UPDATE", _stream_id, value);
         if (_stream_id == 0) {
+            if (value == 0 || int64_t(remote_window_size) + value > INT32_MAX) {
+                return reject_connection(value == 0 ? SW_HTTP2_ERROR_PROTOCOL_ERROR : SW_HTTP2_ERROR_FLOW_CONTROL_ERROR,
+                                         "invalid connection WINDOW_UPDATE");
+            }
             remote_window_size += value;
-        } else {
-            Stream *stream = get_stream(_stream_id);
-            if (stream) {
-                stream->remote_window_size += value;
+        } else if (auto *stream = get_stream(_stream_id)) {
+            if (value == 0 || int64_t(stream->remote_window_size) + value > INT32_MAX) {
+                const uint32_t error_code =
+                    value == 0 ? SW_HTTP2_ERROR_PROTOCOL_ERROR : SW_HTTP2_ERROR_FLOW_CONTROL_ERROR;
+                return reject_stream(_stream_id, error_code, return_value, pending_bytes);
+            } else {
+                stream->remote_window_size += static_cast<int32_t>(value);
             }
         }
         return SW_CONTINUE;
@@ -654,25 +1317,12 @@ ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read) {
             update_error_properties(SW_HTTP2_ERROR_FRAME_SIZE_ERROR, "invalid GOAWAY frame length");
             return SW_CLOSE;
         }
-        uint32_t server_last_stream_id = ntohl(*(uint32_t *) (buf));
-        buf += 4;
-        uint32_t value = ntohl(*(uint32_t *) (buf));
-        buf += 4;
-        swoole_http2_frame_trace_log("last_stream_id=%d, error_code=%d, opaque_data=[%.*s]",
-                                     server_last_stream_id,
-                                     value,
-                                     (int) (length - SW_HTTP2_GOAWAY_SIZE),
-                                     buf);
-
-        // close() can resume a coroutine waiting to write, which records its own error.
-        close();
-        // update goaway error code and error msg
-        zend_update_property_long(swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("errCode"), value);
-        zend_update_property_stringl(
-            swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("errMsg"), buf, length - SW_HTTP2_GOAWAY_SIZE);
-        zend_update_property_long(
-            swoole_http2_client_coro_ce, Z_OBJ_P(zobject), ZEND_STRL("serverLastStreamId"), server_last_stream_id);
-        return SW_CLOSE;
+        if (_stream_id != 0) {
+            close();
+            update_error_properties(SW_HTTP2_ERROR_PROTOCOL_ERROR, "invalid GOAWAY stream ID");
+            return SW_CLOSE;
+        }
+        return receive_goaway(buf, length, return_value, upload_read);
     }
     case SW_HTTP2_TYPE_RST_STREAM: {
         if (length != SW_HTTP2_RST_STREAM_SIZE) {
@@ -681,74 +1331,183 @@ ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read) {
             update_error_properties(SW_HTTP2_ERROR_FRAME_SIZE_ERROR, "invalid RST_STREAM frame length");
             return SW_CLOSE;
         }
-        stream_error = ntohl(*(uint32_t *) (buf));
-        swoole_http2_frame_trace_log("error_code=%d", stream_error);
-
-        // delete and free quietly
-        delete_stream(_stream_id);
-
-        return SW_CONTINUE;
+        uint32_t error;
+        memcpy(&error, buf, sizeof(error));
+        error = ntohl(error);
+        swoole_http2_frame_trace_log("error_code=%u", error);
+        return reset_stream(_stream_id, error, return_value, pending_bytes);
     }
-    /**
-     * TODO not support push_promise
-     */
     case SW_HTTP2_TYPE_PUSH_PROMISE: {
-#ifdef SW_DEBUG
-        uint32_t promise_stream_id = ntohl(*(uint32_t *) (buf)) & 0x7fffffff;
-        swoole_http2_frame_trace_log("promise_stream_id=%d", promise_stream_id);
-#endif
-        // auto promise_stream = create_stream(promise_stream_id, false);
-        // RETVAL_ZVAL(promise_stream->response_object, 0, 0);
-        // return SW_READY;
-        return SW_CONTINUE;
+        // Before the peer acknowledges ENABLE_PUSH=0, a promise can already be in flight. Decode
+        // its field block to preserve the shared HPACK context, then decline the promised stream.
+        if ((settings_acknowledged && !local_settings.enable_push) || !(_stream_id & 1) ||
+            !is_known_stream_id(_stream_id)) {
+            return reject_connection(SW_HTTP2_ERROR_PROTOCOL_ERROR, "unexpected PUSH_PROMISE");
+        }
+        if (flags & SW_HTTP2_FLAG_PADDED) {
+            if (length < 1 || (uint8_t) buf[0] >= length) {
+                return reject_connection(SW_HTTP2_ERROR_PROTOCOL_ERROR, "invalid PUSH_PROMISE padding");
+            }
+            length -= 1 + (uint8_t) buf[0];
+            buf++;
+        }
+        if (length < sizeof(uint32_t)) {
+            return reject_connection(SW_HTTP2_ERROR_FRAME_SIZE_ERROR, "invalid PUSH_PROMISE length");
+        }
+        uint32_t promised_id;
+        memcpy(&promised_id, buf, sizeof(promised_id));
+        promised_id = ntohl(promised_id) & 0x7fffffff;
+        if (promised_id == 0 || (promised_id & 1) || promised_id <= last_promised_stream_id) {
+            return reject_connection(SW_HTTP2_ERROR_PROTOCOL_ERROR, "invalid promised stream ID");
+        }
+        last_promised_stream_id = promised_id;
+        auto ret = parse_header(nullptr, flags, buf + sizeof(promised_id), length - sizeof(promised_id), upload_read);
+        if (ret != SW_SUCCESS) {
+            return ret;
+        }
+        discard_header_block = !(flags & SW_HTTP2_FLAG_END_HEADERS);
+        continuation_stream_id = discard_header_block ? _stream_id : 0;
+        const uint32_t error = htonl(SW_HTTP2_ERROR_CANCEL);
+        Http2::set_frame_header(frame, SW_HTTP2_TYPE_RST_STREAM, sizeof(error), 0, promised_id);
+        memcpy(frame + SW_HTTP2_FRAME_HEADER_SIZE, &error, sizeof(error));
+        return send(frame, SW_HTTP2_FRAME_HEADER_SIZE + sizeof(error)) ? SW_CONTINUE : SW_ERROR;
     }
     default: {
         swoole_http2_frame_trace_log("");
     }
     }
 
-    Stream *stream = get_stream(_stream_id);
-    // The stream is not found or has closed
-    if (stream == nullptr) {
-        swoole_notice("http2 stream#%d belongs to an unknown type or it never registered", _stream_id);
+    // END_STREAM is meaningful only on DATA and HEADERS, not on unknown extension frames.
+    if (type != SW_HTTP2_TYPE_DATA && type != SW_HTTP2_TYPE_HEADERS && type != SW_HTTP2_TYPE_CONTINUATION) {
         return SW_CONTINUE;
     }
-    if (type == SW_HTTP2_TYPE_HEADERS) {
-        if (parse_header(stream, flags, buf, length) < 0) {
-            return SW_ERROR;
+
+    Stream *stream = get_stream(_stream_id);
+    if (type == SW_HTTP2_TYPE_DATA) {
+        if (!stream && !is_known_stream_id(_stream_id)) {
+            return reject_connection(SW_HTTP2_ERROR_PROTOCOL_ERROR, "DATA on an idle stream");
         }
+        if (length > local_window_size) {
+            return reject_connection(SW_HTTP2_ERROR_FLOW_CONTROL_ERROR, "response DATA exceeded connection window");
+        }
+        if ((flags & SW_HTTP2_FLAG_PADDED) && (length < 1 || (uint8_t) buf[0] >= length)) {
+            return reject_connection(SW_HTTP2_ERROR_PROTOCOL_ERROR, "invalid DATA frame padding");
+        }
+        if (!stream || stream->response_ended) {
+            // A reset does not undo DATA already in flight. Its full payload, including padding,
+            // still consumes connection credit, but must not grant new credit to this closed stream.
+            return replenish_connection_window(length) ? SW_CONTINUE : SW_ERROR;
+        }
+    }
+    if (type == SW_HTTP2_TYPE_HEADERS || type == SW_HTTP2_TYPE_CONTINUATION) {
+        if (!stream && !is_known_stream_id(_stream_id)) {
+            return reject_connection(SW_HTTP2_ERROR_PROTOCOL_ERROR, "HEADERS on an idle stream");
+        }
+        if (type == SW_HTTP2_TYPE_HEADERS) {
+            discard_header_block = !stream || stream->response_ended;
+        }
+        if (discard_header_block || (stream && stream->response_ended)) {
+            stream = nullptr;
+        }
+        if (type == SW_HTTP2_TYPE_HEADERS) {
+            if (stream) {
+                stream->header_block_end_stream = flags & SW_HTTP2_FLAG_END_STREAM;
+                stream->response.begin_headers();
+            }
+            if (flags & SW_HTTP2_FLAG_PADDED) {
+                if (length < 1 || (uint8_t) buf[0] >= length) {
+                    close();
+                    update_error_properties(SW_HTTP2_ERROR_PROTOCOL_ERROR, "invalid HEADERS frame padding");
+                    return SW_CLOSE;
+                }
+                length -= 1 + (uint8_t) buf[0];
+                buf++;
+            }
+            if (flags & SW_HTTP2_FLAG_PRIORITY) {
+                if (length < SW_HTTP2_PRIORITY_SIZE) {
+                    close();
+                    update_error_properties(SW_HTTP2_ERROR_FRAME_SIZE_ERROR, "invalid HEADERS frame length");
+                    return SW_CLOSE;
+                }
+                buf += SW_HTTP2_PRIORITY_SIZE;
+                length -= SW_HTTP2_PRIORITY_SIZE;
+            }
+        }
+        const auto ret = parse_header(stream, flags, buf, length, upload_read);
+        if (ret != SW_SUCCESS) {
+            return ret;
+        }
+        if (!(flags & SW_HTTP2_FLAG_END_HEADERS)) {
+            continuation_stream_id = _stream_id;
+            return SW_CONTINUE;
+        }
+        continuation_stream_id = 0;
+        discard_header_block = false;
+        if (!stream) {
+            return SW_CONTINUE;
+        }
+        if (!stream->response.end_headers(stream->header_block_end_stream)) {
+            return reject_stream(_stream_id, SW_HTTP2_ERROR_PROTOCOL_ERROR, return_value, pending_bytes);
+        }
+    } else if (!stream || stream->response_ended) {
+        return SW_CONTINUE;
     } else if (type == SW_HTTP2_TYPE_DATA) {
         if (!(flags & SW_HTTP2_FLAG_END_STREAM)) {
             stream->flags |= SW_HTTP2_STREAM_PIPELINE_RESPONSE;
         }
-        if (length > 0) {
-            if (!stream->buffer) {
-                stream->buffer = make_string(SW_HTTP2_DATA_BUFFER_SIZE);
+        if (length > stream->local_window_size) {
+            close();
+            update_error_properties(SW_HTTP2_ERROR_FLOW_CONTROL_ERROR, "response DATA exceeded receive window");
+            return SW_CLOSE;
+        }
+        char *data = buf;
+        ssize_t data_length = length;
+        if (flags & SW_HTTP2_FLAG_PADDED) {
+            data_length -= 1 + (uint8_t) buf[0];
+            data++;
+        }
+        // Check wire bytes before decompression or buffering. Rejected DATA still consumes connection credit.
+        if (!stream->response.receive(data_length)) {
+            if (!replenish_connection_window(length)) {
+                return SW_ERROR;
             }
+            return reject_stream(_stream_id, SW_HTTP2_ERROR_PROTOCOL_ERROR, return_value, pending_bytes);
+        }
+        if (data_length > 0) {
 #ifdef SW_HAVE_ZLIB
             if (stream->gzip) {
-                if (php_swoole_zlib_decompress(&stream->gzip_stream, stream->gzip_buffer, buf, length) == SW_ERR) {
-                    swoole_warning("decompress failed");
-                    return SW_ERROR;
+                if (!gzip_buffer) {
+                    gzip_buffer.reset(make_string(SW_HTTP2_DATA_BUFFER_SIZE));
                 }
-                stream->buffer->append(stream->gzip_buffer->str, stream->gzip_buffer->length);
-            } else
+                const auto ret = http2_client_decompress(
+                    stream, gzip_buffer.get(), data, data_length, remaining_response_bytes(upload_read));
+                if (ret == SW_CLOSE) {
+                    return reject_response_buffer();
+                }
+                if (ret == SW_ERROR) {
+                    return reject_compressed_response();
+                }
+                data = gzip_buffer->str;
+                data_length = gzip_buffer->length;
+            }
 #endif
-            {
-                stream->buffer->append(buf, length);
+            if (!reserve_response_bytes(stream, data_length, upload_read)) {
+                return reject_response_buffer();
             }
-
-            // now we control the connection flow only (not stream)
-            // our window size is unlimited, so we don't worry about subtraction overflow
-            local_window_size -= length;
-            stream->local_window_size -= length;
-            if (local_window_size < (local_settings.init_window_size / 4)) {
-                if (!send_window_update(0, local_settings.init_window_size - local_window_size)) {
-                    return SW_ERROR;
+            if (data_length > 0) {
+                if (!stream->buffer) {
+                    stream->buffer = make_string(SW_HTTP2_DATA_BUFFER_SIZE);
                 }
-                local_window_size = local_settings.init_window_size;
+                stream->buffer->append(data, data_length);
             }
-            if (stream->local_window_size < (local_settings.init_window_size / 4)) {
+        }
+        // The padding counts against the flow-control windows too
+        if (length > 0) {
+            stream->local_window_size -= length;
+            if (!replenish_connection_window(length)) {
+                return SW_ERROR;
+            }
+            if (stream->local_window_size <= (local_settings.init_window_size / 2)) {
                 if (!send_window_update(_stream_id, local_settings.init_window_size - stream->local_window_size)) {
                     return SW_ERROR;
                 }
@@ -757,50 +1516,81 @@ ReturnCode Client::parse_frame(zval *return_value, bool pipeline_read) {
         }
     }
 
-    bool end = (flags & SW_HTTP2_FLAG_END_STREAM) || type == SW_HTTP2_TYPE_RST_STREAM || type == SW_HTTP2_TYPE_GOAWAY;
+    bool end =
+        type == SW_HTTP2_TYPE_CONTINUATION ? stream->header_block_end_stream : (flags & SW_HTTP2_FLAG_END_STREAM);
     pipeline_read = ((pipeline_read || (stream->flags & SW_HTTP2_STREAM_USE_PIPELINE_READ)) &&
                      (stream->flags & SW_HTTP2_STREAM_PIPELINE_RESPONSE));
+    if (end && !stream->response.complete()) {
+        return reject_stream(_stream_id, SW_HTTP2_ERROR_PROTOCOL_ERROR, return_value, pending_bytes);
+    }
+#ifdef SW_HAVE_ZLIB
+    if (end && stream->gzip && !stream->gzip_finished) {
+        return reject_compressed_response();
+    }
+#endif
     if (end || pipeline_read) {
-        zval *zresponse = &stream->zresponse;
-        if (type == SW_HTTP2_TYPE_RST_STREAM) {
-            zend::object_set(zresponse, ZEND_STRL("statusCode"), HTTP_ESTATUS_SERVER_RESET);
-            zend::object_set(zresponse, ZEND_STRL("errCode"), stream_error);
-        }
-        if (stream->buffer && stream->buffer->length > 0) {
-            zend_update_property_stringl(swoole_http2_response_ce,
-                                         Z_OBJ_P(zresponse),
-                                         ZEND_STRL("data"),
-                                         stream->buffer->str,
-                                         stream->buffer->length);
-            stream->buffer->clear();
-        }
-        if (!end) {
-            zend_update_property_bool(swoole_http2_response_ce, Z_OBJ_P(&stream->zresponse), ZEND_STRL("pipeline"), 1);
-        }
-        RETVAL_ZVAL(zresponse, end, 0);
-        if (!end) {
-            // reinit response object for the following frames
-            object_init_ex(zresponse, swoole_http2_response_ce);
-            zend_update_property_long(
-                swoole_http2_response_ce, Z_OBJ_P(&stream->zresponse), ZEND_STRL("streamId"), _stream_id);
-        } else {
-            delete_stream(_stream_id);
-        }
-
+        return_response(stream, return_value, end, pending_bytes);
         return SW_READY;
     }
 
     return SW_CONTINUE;
 }
 
+bool Client::replenish_connection_window(uint32_t length) {
+    // parse_frame() validates the connection window before calling this, for live and discarded DATA alike.
+    local_window_size -= length;
+    const uint32_t target = std::max(local_settings.init_window_size, uint32_t(SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE));
+    if (local_window_size <= target / 2) {
+        if (!send_window_update(0, target - local_window_size)) {
+            return false;
+        }
+        local_window_size = target;
+    }
+    return true;
+}
+
+void Client::transfer_response(Stream *stream, zval *return_value, size_t *pending_bytes) {
+    zval *zresponse = &stream->zresponse;
+    if (stream->buffer && !stream->buffer->empty()) {
+        zend::object_set(zresponse, known_strings.Data, stream->buffer->str, stream->buffer->length);
+        stream->buffer->clear();
+    }
+    if (pending_bytes) {
+        *pending_bytes = stream->response_bytes;
+        delete stream->buffer;
+        stream->buffer = nullptr;
+    } else {
+        buffered_response_bytes -= stream->response_bytes;
+    }
+    stream->response_bytes = 0;
+    ZVAL_COPY_VALUE(return_value, zresponse);
+    ZVAL_UNDEF(zresponse);
+}
+
+void Client::return_response(Stream *stream, zval *return_value, bool end, size_t *pending_bytes) {
+    transfer_response(stream, return_value, pending_bytes);
+    if (end) {
+        // The response can end before the request. Keep the send window alive until END_STREAM or RST_STREAM.
+        stream->response_ended = true;
+        if (stream->flags & SW_HTTP2_STREAM_REQUEST_END) {
+            delete_stream(stream->stream_id);
+        } else {
+            stream->release_receive_buffers();
+        }
+    } else {
+        zend::object_set(return_value, known_strings.Pipeline, (bool) (1));
+        object_init_ex(&stream->zresponse, swoole_http2_response_ce);
+        zend::object_update(&stream->zresponse, known_strings.StreamId, stream->stream_id);
+    }
+}
+
 #ifdef SW_HAVE_ZLIB
-int php_swoole_zlib_decompress(z_stream *stream, String *buffer, char *body, int length) {
+static ReturnCode http2_client_decompress(Stream *response, String *buffer, char *body, size_t length, size_t limit) {
+    auto *stream = &response->gzip_stream;
     int status = 0;
 
     stream->avail_in = length;
     stream->next_in = (Bytef *) body;
-    stream->total_in = 0;
-    stream->total_out = 0;
 
     swoole_trace_log(SW_TRACE_ZLIB,
                      SW_START_LINE "\nstatus=%d\tavail_in=%u,\tavail_out=%u,\ttotal_in=%lu,\ttotal_out=%lu\n",
@@ -812,8 +1602,22 @@ int php_swoole_zlib_decompress(z_stream *stream, String *buffer, char *body, int
 
     buffer->clear();
 
+    // Allow one byte beyond the limit to detect when the decoded body needs more space.
+    const size_t capacity = limit < SIZE_MAX ? limit + 1 : SIZE_MAX;
     while (true) {
-        stream->avail_out = buffer->size - buffer->length;
+        if (response->gzip_finished) {
+            // A following member may start in this DATA frame or a later one. Preserve unconsumed input.
+            auto *next_in = stream->next_in;
+            const auto avail_in = stream->avail_in;
+            if (inflateReset2(stream, MAX_WBITS + 16) != Z_OK) {
+                return SW_ERROR;
+            }
+            stream->next_in = next_in;
+            stream->avail_in = avail_in;
+            response->gzip_finished = false;
+        }
+        const auto space = std::min({buffer->size - buffer->length, capacity - buffer->length, size_t(UINT_MAX)});
+        stream->avail_out = space;
         stream->next_out = (Bytef *) (buffer->str + buffer->length);
 
         status = inflate(stream, Z_SYNC_FLUSH);
@@ -827,23 +1631,30 @@ int php_swoole_zlib_decompress(z_stream *stream, String *buffer, char *body, int
                          stream->total_out,
                          buffer->length);
 
-        if (status >= 0) {
-            buffer->length = stream->total_out;
+        buffer->length += space - stream->avail_out;
+        if (buffer->length > limit) {
+            return SW_CLOSE;
         }
         if (status == Z_STREAM_END) {
-            return SW_OK;
-        } else if (status == Z_OK) {
-            if (buffer->length + 4096 >= buffer->size) {
-                buffer->extend();
-            }
+            response->gzip_finished = true;
             if (stream->avail_in == 0) {
-                return SW_OK;
+                return SW_SUCCESS;
             }
-        } else {
-            return SW_ERR;
+            continue;
+        }
+        if (status == Z_BUF_ERROR && stream->avail_in == 0) {
+            return SW_SUCCESS;
+        }
+        if (status != Z_OK) {
+            return SW_ERROR;
+        }
+        if (stream->avail_in == 0 && stream->avail_out != 0) {
+            return SW_SUCCESS;
+        }
+        if (buffer->length == buffer->size) {
+            buffer->reserve(buffer->size + std::min(buffer->size, capacity - buffer->size));
         }
     }
-    return SW_ERR;
 }
 #endif
 
@@ -853,7 +1664,7 @@ static PHP_METHOD(swoole_http2_client_coro, __construct) {
     zend_long port = 80;
     zend_bool ssl = false;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 3)
+    ZEND_PARSE_PARAMETERS_START(1, 3)
     Z_PARAM_STRING(host, host_len)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(port)
@@ -879,8 +1690,8 @@ static PHP_METHOD(swoole_http2_client_coro, __construct) {
     auto *client = new Client(type, std::move(host_string), port, ssl, ZEND_THIS);
     http2_client_coro_fetch_object(Z_OBJ_P(ZEND_THIS))->client = client;
 
-    zend_update_property_stringl(swoole_http2_client_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("host"), host, host_len);
-    zend_update_property_long(swoole_http2_client_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("port"), client->port);
+    zend::object_set(ZEND_THIS, known_strings.Host, host, host_len);
+    zend::object_set(ZEND_THIS, known_strings.Port, client->port);
     zend_update_property_bool(swoole_http2_client_coro_ce, Z_OBJ_P(ZEND_THIS), ZEND_STRL("ssl"), ssl);
 }
 
@@ -897,9 +1708,7 @@ static PHP_METHOD(swoole_http2_client_coro, set) {
         RETURN_THROWS();
     }
 
-    zval *zsetting =
-        sw_zend_read_and_convert_property_array(swoole_http2_client_coro_ce, ZEND_THIS, ZEND_STRL("setting"), 0);
-    SEPARATE_ARRAY(zsetting);
+    zval *zsetting = zend::object_array(ZEND_THIS, known_strings.Setting);
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
 
     RETURN_TRUE;
@@ -932,52 +1741,58 @@ bool Client::send_setting() {
                                 local_settings.init_window_size,
                                 local_settings.max_frame_size,
                                 local_settings.max_header_list_size);
-    return send(frame, n);
+    if (!send(frame, n)) {
+        return false;
+    }
+    // SETTINGS changes stream windows only. Advertise a larger connection window explicitly, and account for
+    // that grant locally so later WINDOW_UPDATE increments describe the same credit at both endpoints.
+    if (local_settings.init_window_size > SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE) {
+        uint32_t increment = local_settings.init_window_size - SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE;
+        if (!send_window_update(0, increment)) {
+            return false;
+        }
+        local_window_size += increment;
+    }
+    return true;
 }
 
 void php_swoole_http_parse_set_cookies(const char *at, size_t length, zval *zcookies, zval *zset_cookie_headers);
 
-int Client::parse_header(Stream *stream, int flags, char *in, size_t inlen) const {
-    zval *zresponse = &stream->zresponse;
-
-    if (flags & SW_HTTP2_FLAG_PRIORITY) {
-        // int stream_deps = ntohl(*(int *) (in));
-        // uint8_t weight = in[4];
-        in += 5;
-        inlen -= 5;
+ReturnCode Client::parse_header(Stream *stream, int flags, char *in, size_t inlen, bool upload_read) {
+    // A null stream still consumes the whole field block; HPACK state belongs to the connection.
+    zval *zresponse = nullptr;
+    zval *zheaders = nullptr;
+    zval *zcookies = nullptr;
+    zval *zset_cookie_headers = nullptr;
+    if (stream) {
+        zresponse = &stream->zresponse;
+        zheaders = zend::object_array(zresponse, known_strings.Headers);
+        zcookies = zend::object_array(zresponse, known_strings.Cookies);
+        zset_cookie_headers = zend::object_array(zresponse, ZEND_STRL("set_cookie_headers"));
     }
 
-    zval *zheaders =
-        sw_zend_read_and_convert_property_array(swoole_http2_response_ce, zresponse, ZEND_STRL("headers"), 0);
-    zval *zcookies =
-        sw_zend_read_and_convert_property_array(swoole_http2_response_ce, zresponse, ZEND_STRL("cookies"), 0);
-    zval *zset_cookie_headers = sw_zend_read_and_convert_property_array(
-        swoole_http2_response_ce, zresponse, ZEND_STRL("set_cookie_headers"), 0);
-
-    /* RFC 7540 sec 8.1: the initial response HEADERS frame carries the :status pseudo-header;
-     * any later HEADERS frame on the same stream is a trailers frame and, per sec 8.1.2, MUST
-     * NOT contain pseudo-headers. Classify by receive phase (a stream flag) plus the presence
-     * of :status -- never by header names. This is a generic HTTP/2 facility, not gRPC-specific.
-     * "headers" keeps receiving every header unchanged; "trailers" is only an additional view
-     * of the trailing frame(s). */
-    bool is_trailers_frame = (stream->flags & SW_HTTP2_STREAM_RESPONSE_HEADERS_RECEIVED) != 0;
-    bool has_status_pseudo_header = false;
+    // ResponseState records semantic errors without stopping HPACK decoding; reset after END_HEADERS.
     zval *ztrailers = nullptr;
 
     for (;;) {
         nghttp2_nv nv;
         int inflate_flags = 0;
 
-        ssize_t rv = nghttp2_hd_inflate_hd(inflater, &nv, &inflate_flags, (uchar *) in, inlen, 1);
+        ssize_t rv = nghttp2_hd_inflate_hd(
+            inflater, &nv, &inflate_flags, (uchar *) in, inlen, (flags & SW_HTTP2_FLAG_END_HEADERS) != 0);
         if (rv < 0) {
             nghttp2_error(rv, "nghttp2_hd_inflate_hd failed");
-            return SW_ERR;
+            return reject_connection(SW_HTTP2_ERROR_COMPRESSION_ERROR, "invalid HPACK field block");
         }
 
         in += (size_t) rv;
         inlen -= (size_t) rv;
 
-        if (inflate_flags & NGHTTP2_HD_INFLATE_EMIT) {
+        if ((inflate_flags & NGHTTP2_HD_INFLATE_EMIT) && stream && stream->response.parse_field(nv)) {
+            // Include per-field overhead so small, decoded headers count toward the buffering limit too.
+            if (!reserve_response_bytes(stream, nv.namelen + nv.valuelen + 32, upload_read)) {
+                return reject_response_buffer();
+            }
             swoole_trace_log(SW_TRACE_HTTP2,
                              "[" SW_ECHO_GREEN "] %.*s[%lu]: %.*s[%lu]",
                              "HEADER",
@@ -989,28 +1804,18 @@ int Client::parse_header(Stream *stream, int flags, char *in, size_t inlen) cons
                              nv.valuelen);
 
             if (nv.name[0] == ':') {
-                // Pseudo-headers only appear on the initial/informational response HEADERS
-                // frame, never on a trailers frame. Encountering :status therefore proves this
-                // frame is response headers, so its ordinary headers belong to "headers" only.
-                if (SW_STRCASEEQ((char *) nv.name + 1, nv.namelen - 1, "status")) {
-                    uint16_t status_code = 0;
-                    if (!Http2::parse_status_code((char *) nv.value, nv.valuelen, &status_code)) {
-                        return SW_ERR;
-                    }
-                    zend::object_set(zresponse, ZEND_STRL("statusCode"), status_code);
-                    has_status_pseudo_header = true;
-                    is_trailers_frame = false;
-                }
+                zend::object_set(zresponse, known_strings.StatusCode, stream->response.status());
             } else {
 #ifdef SW_HAVE_ZLIB
-                if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-encoding") &&
+                // A repeated field must not re-initialise the inflater, and trailers cannot change the encoding.
+                if (!stream->gzip && !stream->response.trailers() && stream->response.has_content() &&
+                    SW_STRCASEEQ((char *) nv.name, nv.namelen, "content-encoding") &&
                     SW_STR_ISTARTS_WITH((char *) nv.value, nv.valuelen, "gzip")) {
                     /**
                      * init zlib stream
                      */
                     stream->gzip = 1;
                     memset(&stream->gzip_stream, 0, sizeof(stream->gzip_stream));
-                    stream->gzip_buffer = make_string(8192);
                     stream->gzip_stream.zalloc = php_zlib_alloc;
                     stream->gzip_stream.zfree = php_zlib_free;
                     /**
@@ -1018,23 +1823,30 @@ int Client::parse_header(Stream *stream, int flags, char *in, size_t inlen) cons
                      */
                     if (Z_OK != inflateInit2(&stream->gzip_stream, MAX_WBITS + 16)) {
                         swoole_warning("inflateInit2() failed");
-                        return SW_ERR;
+                        return SW_ERROR;
                     }
                 } else
 #endif
                     if (SW_STRCASEEQ((char *) nv.name, nv.namelen, "set-cookie")) {
                     php_swoole_http_parse_set_cookies((char *) nv.value, nv.valuelen, zcookies, zset_cookie_headers);
                 }
-                add_assoc_stringl_ex(zheaders, (char *) nv.name, nv.namelen, (char *) nv.value, nv.valuelen);
+                zend::array_set(zheaders,
+                                reinterpret_cast<const char *>(nv.name),
+                                nv.namelen,
+                                reinterpret_cast<const char *>(nv.value),
+                                nv.valuelen);
 
                 // "headers" still receives every header above (backward compatible). Only a
                 // trailing HEADERS frame additionally feeds the separate "trailers" view.
-                if (is_trailers_frame) {
+                if (stream->response.trailers()) {
                     if (ztrailers == nullptr) {
-                        ztrailers = sw_zend_read_and_convert_property_array(
-                            swoole_http2_response_ce, zresponse, ZEND_STRL("trailers"), 0);
+                        ztrailers = zend::object_array(zresponse, ZEND_STRL("trailers"));
                     }
-                    add_assoc_stringl_ex(ztrailers, (char *) nv.name, nv.namelen, (char *) nv.value, nv.valuelen);
+                    zend::array_set(ztrailers,
+                                    reinterpret_cast<const char *>(nv.name),
+                                    nv.namelen,
+                                    reinterpret_cast<const char *>(nv.value),
+                                    nv.valuelen);
                 }
             }
         }
@@ -1049,23 +1861,15 @@ int Client::parse_header(Stream *stream, int flags, char *in, size_t inlen) cons
         }
     }
 
-    // Only a frame carrying :status marks the initial response headers as received. A trailers
-    // frame has no pseudo-headers, so it leaves the flag untouched and is classified correctly
-    // on the next HEADERS frame (if any).
-    if (has_status_pseudo_header) {
-        stream->flags |= SW_HTTP2_STREAM_RESPONSE_HEADERS_RECEIVED;
-    }
-
-    return SW_OK;
+    return SW_SUCCESS;
 }
 
-ssize_t Client::build_header(const zval *zobj, zval *zrequest, String *buffer) {
-    Client *h2c = http2_client_coro_get_client(zobj);
-    zval *zmethod = sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_METHOD), 0);
-    zval *zpath = sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_PATH), 0);
-    zval *zheaders = sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_HEADERS), 0);
-    zval *zcookies = sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_COOKIES), 0);
-    HeaderSet headers(8 + php_swoole_array_length_safe(zheaders) + php_swoole_array_length_safe(zcookies));
+ssize_t Client::build_header(zval *zrequest, SocketImpl *socket, String *&buffer) {
+    zval *zmethod = zend::object_get(zrequest, known_strings.Method);
+    zval *zpath = zend::object_get(zrequest, known_strings.Path);
+    zval *zheaders = zend::object_get(zrequest, known_strings.Headers);
+    zval *zcookies = zend::object_get(zrequest, known_strings.Cookies);
+    HeaderSet headers(8 + zend::array_count_safe(zheaders) + zend::array_count_safe(zcookies));
     bool find_host = false;
 
     if (Z_TYPE_P(zmethod) != IS_STRING || Z_STRLEN_P(zmethod) == 0) {
@@ -1073,17 +1877,20 @@ ssize_t Client::build_header(const zval *zobj, zval *zrequest, String *buffer) {
     } else {
         headers.add(ZEND_STRL(":method"), Z_STRVAL_P(zmethod), Z_STRLEN_P(zmethod));
     }
-    if (Z_TYPE_P(zpath) != IS_STRING || Z_STRLEN_P(zpath) == 0) {
-        headers.add(ZEND_STRL(":path"), "/", 1);
-    } else {
-        headers.add(ZEND_STRL(":path"), Z_STRVAL_P(zpath), Z_STRLEN_P(zpath));
+    if (ResponseState::request_method(zmethod) != ResponseState::Method::CONNECT) {
+        if (Z_TYPE_P(zpath) != IS_STRING || Z_STRLEN_P(zpath) == 0) {
+            headers.add(ZEND_STRL(":path"), "/", 1);
+        } else {
+            headers.add(ZEND_STRL(":path"), Z_STRVAL_P(zpath), Z_STRLEN_P(zpath));
+        }
+        if (open_ssl) {
+            headers.add(ZEND_STRL(":scheme"), ZEND_STRL("https"));
+        } else {
+            headers.add(ZEND_STRL(":scheme"), ZEND_STRL("http"));
+        }
     }
-    if (h2c->open_ssl) {
-        headers.add(ZEND_STRL(":scheme"), ZEND_STRL("https"));
-    } else {
-        headers.add(ZEND_STRL(":scheme"), ZEND_STRL("http"));
-    }
-    // Host
+    // Reserve authority before ordinary fields; CONNECT has fewer pseudo-headers.
+    const auto authority_index = headers.len();
     headers.reserve_one();
 
     if (ZVAL_IS_ARRAY(zheaders)) {
@@ -1091,12 +1898,12 @@ ssize_t Client::build_header(const zval *zobj, zval *zrequest, String *buffer) {
         zval *zvalue;
 
         ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(zheaders), key, zvalue) {
-            if (UNEXPECTED(!key || *ZSTR_VAL(key) == ':' || ZVAL_IS_NULL(zvalue))) {
+            if (UNEXPECTED(!key || *ZSTR_VAL(key) == ':' || Z_ISNULL_P(zvalue))) {
                 continue;
             }
             zend::String str_value(zvalue);
             if (SW_STRCASEEQ(ZSTR_VAL(key), ZSTR_LEN(key), "host")) {
-                headers.add(HTTP2_CLIENT_HOST_HEADER_INDEX, ZEND_STRL(":authority"), str_value.val(), str_value.len());
+                headers.add(authority_index, ZEND_STRL(":authority"), str_value.val(), str_value.len());
                 find_host = true;
             } else {
                 headers.add(ZSTR_VAL(key), ZSTR_LEN(key), str_value.val(), str_value.len());
@@ -1105,15 +1912,15 @@ ssize_t Client::build_header(const zval *zobj, zval *zrequest, String *buffer) {
         ZEND_HASH_FOREACH_END();
     }
     if (!find_host) {
-        const std::string *host_ptr;
-        std::string _host;
-        if (!h2c->open_ssl ? h2c->port != 80 : h2c->port != 443) {
-            _host = std_string::format("%s:%d", h2c->host.c_str(), h2c->port);
-            host_ptr = &_host;
+        if (NetSocket::is_local(socket_type)) {
+            // A Unix socket path is not a valid HTTP authority.
+            headers.add(authority_index, ZEND_STRL(":authority"), ZEND_STRL("localhost"));
+        } else if (port != (open_ssl ? 443 : 80)) {
+            auto authority = std_string::format("%s:%d", host.c_str(), port);
+            headers.add(authority_index, ZEND_STRL(":authority"), authority.c_str(), authority.length());
         } else {
-            host_ptr = &h2c->host;
+            headers.add(authority_index, ZEND_STRL(":authority"), host.c_str(), host.length());
         }
-        headers.add(HTTP2_CLIENT_HOST_HEADER_INDEX, ZEND_STRL(":authority"), host_ptr->c_str(), host_ptr->length());
     }
     // http cookies
     if (ZVAL_IS_ARRAY(zcookies)) {
@@ -1123,7 +1930,7 @@ ssize_t Client::build_header(const zval *zobj, zval *zrequest, String *buffer) {
         String *header_buffer = sw_tg_buffer();
 
         ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(zcookies), key, zvalue) {
-            if (UNEXPECTED(!key || ZVAL_IS_NULL(zvalue))) {
+            if (UNEXPECTED(!key || Z_ISNULL_P(zvalue))) {
                 continue;
             }
             zend::String str_value(zvalue);
@@ -1132,20 +1939,25 @@ ssize_t Client::build_header(const zval *zobj, zval *zrequest, String *buffer) {
                     swoole_http2_client_coro_exception_ce, SW_ERROR_INVALID_PARAMS, "HTTP cookie header is too large");
                 return -1;
             }
-            header_buffer->clear();
-            header_buffer->append(ZSTR_VAL(key), ZSTR_LEN(key));
-            header_buffer->append("=", 1);
-            char *encoded_value = php_swoole_url_encode(str_value.val(), str_value.len(), &encoded_value_len);
+            zend::MemoryPtr<char> encoded_value(
+                php_swoole_url_encode(str_value.val(), str_value.len(), &encoded_value_len));
             if (encoded_value) {
-                header_buffer->append(encoded_value, encoded_value_len);
-                efree(encoded_value);
+                header_buffer->clear();
+                header_buffer->append({{ZSTR_VAL(key), ZSTR_LEN(key)}, "=", {encoded_value.get(), encoded_value_len}});
                 headers.add(ZEND_STRL("cookie"), header_buffer->str, header_buffer->length);
             }
         }
         ZEND_HASH_FOREACH_END();
     }
 
-    size_t buflen = nghttp2_hd_deflate_bound(h2c->deflater, headers.get(), headers.len());
+    // PHP conversions above can run user code. Recheck admission before changing the HPACK state.
+    if (sw_unlikely(EG(exception) || socket_ != socket || !socket->is_connected()) || !can_open_stream() ||
+        !check_send_queue()) {
+        return -1;
+    }
+    // send() copies queued frames. A direct write can yield, so keep its HEADERS frame in the client buffer.
+    buffer = socket->has_bound(SW_EVENT_WRITE) ? sw_tg_buffer() : &header_frame;
+    size_t buflen = nghttp2_hd_deflate_bound(deflater, headers.get(), headers.len());
     size_t buffer_size = SW_HTTP2_FRAME_HEADER_SIZE + buflen;
     // HeaderSet::add() copies cookie scratch values before this shared buffer is reused for encoding.
     buffer->clear();
@@ -1154,14 +1966,14 @@ ssize_t Client::build_header(const zval *zobj, zval *zrequest, String *buffer) {
     }
 
     ssize_t rv = nghttp2_hd_deflate_hd(
-        h2c->deflater, (uchar *) buffer->str + SW_HTTP2_FRAME_HEADER_SIZE, buflen, headers.get(), headers.len());
+        deflater, (uchar *) buffer->str + SW_HTTP2_FRAME_HEADER_SIZE, buflen, headers.get(), headers.len());
     if (rv < 0) {
-        h2c->nghttp2_error(rv, "nghttp2_hd_deflate_hd() failed");
-        h2c->close();
+        nghttp2_error(rv, "nghttp2_hd_deflate_hd() failed");
+        close();
         return rv;
     }
-    if ((uint64_t) rv > h2c->remote_settings.max_frame_size) {
-        h2c->close();
+    if ((uint64_t) rv > remote_settings.max_frame_size) {
+        close();
         zend_throw_exception_ex(
             swoole_http2_client_coro_exception_ce, SW_ERROR_INVALID_PARAMS, "HTTP/2 header block is too large");
         return NGHTTP2_ERR_FRAME_SIZE_ERROR;
@@ -1172,13 +1984,8 @@ ssize_t Client::build_header(const zval *zobj, zval *zrequest, String *buffer) {
 }
 
 void Client::destroy_stream(Stream *stream) {
-    delete (stream->buffer);
-#ifdef SW_HAVE_ZLIB
-    if (stream->gzip) {
-        inflateEnd(&stream->gzip_stream);
-    }
-    delete (stream->gzip_buffer);
-#endif
+    buffered_response_bytes -= stream->response_bytes;
+    stream->release_receive_buffers();
     zval_ptr_dtor(&stream->zresponse);
     efree(stream);
 }
@@ -1194,7 +2001,7 @@ Stream *Client::create_stream(uint32_t _stream_id, uint8_t flags) {
     streams.emplace(_stream_id, stream);
     // create response object
     object_init_ex(&stream->zresponse, swoole_http2_response_ce);
-    zend_update_property_long(swoole_http2_response_ce, Z_OBJ_P(&stream->zresponse), ZEND_STRL("streamId"), _stream_id);
+    zend::object_update(&stream->zresponse, known_strings.StreamId, _stream_id);
 
     return stream;
 }
@@ -1209,24 +2016,118 @@ bool Client::send_ping_frame() {
     return send(frame, SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_FRAME_PING_PAYLOAD_SIZE);
 }
 
-bool Client::send_data(uint32_t _stream_id, const char *p, size_t len, int flag) {
-    uint8_t send_flag;
-    uint32_t send_len;
+ReturnCode Client::reset_stream(uint32_t id, uint32_t error, zval *return_value, size_t *pending_bytes) {
+    auto *stream = get_stream(id);
+    if (!stream) {
+        return SW_CONTINUE;
+    }
+    if (auto *upload = stream->upload) {
+        upload->reset_received = true;
+        upload->completed_by_peer = stream->response_ended && error == SW_HTTP2_ERROR_NO_ERROR;
+    }
+
+    // An early complete response can be followed by a reset that stops the request body.
+    const bool deliver_reset = !stream->response_ended;
+    if (deliver_reset) {
+        zend::object_set(&stream->zresponse, ZEND_STRL("statusCode"), HTTP_ESTATUS_SERVER_RESET);
+        zend::object_set(&stream->zresponse, ZEND_STRL("errCode"), error);
+        transfer_response(stream, return_value, pending_bytes);
+    }
+    delete_stream(id);
+    return deliver_reset ? SW_READY : SW_CONTINUE;
+}
+
+ReturnCode Client::reject_stream(uint32_t id, uint32_t error_code, zval *return_value, size_t *pending_bytes) {
+    auto *socket = socket_;
+    // Remove the stream before the send can yield, so another writer cannot queue further request DATA.
+    const auto ret = reset_stream(id, error_code, return_value, pending_bytes);
+    char frame[SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_RST_STREAM_SIZE];
+    const uint32_t error = htonl(error_code);
+    Http2::set_frame_header(frame, SW_HTTP2_TYPE_RST_STREAM, SW_HTTP2_RST_STREAM_SIZE, 0, id);
+    memcpy(frame + SW_HTTP2_FRAME_HEADER_SIZE, &error, sizeof(error));
+    if (!send(frame, sizeof(frame))) {
+        if (ret != SW_READY) {
+            return SW_CLOSE;
+        }
+        const bool replaced = socket_replaced(socket);
+        if (!replaced) {
+            preserve_disconnect_error = true;
+        }
+        if (pending_bytes && (replaced || pending_upload_responses >= MAX_PENDING_RESPONSES)) {
+            buffered_response_bytes -= *pending_bytes;
+            return SW_CLOSE;
+        }
+    }
+    return ret;
+}
+
+void Client::finish_request(const Upload &upload) {
+    if (auto *stream = upload.get_stream()) {
+        stream->flags |= SW_HTTP2_STREAM_REQUEST_END;
+        if (stream->response_ended) {
+            delete_stream(stream->stream_id);
+            close_if_drained();
+        }
+    }
+}
+
+bool Client::send_data(const Upload &upload, const char *p, size_t len, int flag) {
+    auto *socket = upload.socket;
+    const auto _stream_id = upload.stream_id;
+    if (socket != socket_ || !socket->is_connected() || upload.reset_received) {
+        return false;
+    }
+
     char header[SW_HTTP2_FRAME_HEADER_SIZE];
     if (len == 0) {
+        if (!(flag & SW_HTTP2_FLAG_END_STREAM)) {
+            return true;
+        }
         Http2::set_frame_header(header, SW_HTTP2_TYPE_DATA, 0, flag, _stream_id);
         swoole_trace_log(
             SW_TRACE_HTTP2, "send [" SW_ECHO_YELLOW "] stream_id=%u, flags=%d, send_n=0", "DATA", _stream_id, flag);
-        return send(header, SW_HTTP2_FRAME_HEADER_SIZE);
+        return send(header, SW_HTTP2_FRAME_HEADER_SIZE) && !upload.reset_received;
     }
+    double deadline = 0;
     while (len > 0) {
-        if (len > remote_settings.max_frame_size) {
-            send_len = remote_settings.max_frame_size;
-            send_flag = 0;
-        } else {
-            send_len = len;
-            send_flag = flag;
+        if (socket != socket_ || !socket->is_connected() || upload.reset_received) {
+            return false;
         }
+        // A read can remove the stream while the frame write or flow-control wait is suspended.
+        auto *stream = get_stream(_stream_id);
+        if (!stream) {
+            update_error_properties(SW_ERROR_HTTP2_STREAM_NOT_FOUND, "HTTP/2 upload stream is closed");
+            return false;
+        }
+        const auto window = std::min(static_cast<int32_t>(remote_window_size), stream->remote_window_size);
+        if (window <= 0) {
+            const double now = http2_client_now();
+            if (deadline == 0) {
+                const double timeout = socket->get_timeout(SW_TIMEOUT_WRITE);
+                deadline = now + (timeout > 0 ? timeout : SW_SOCKET_DEFAULT_WRITE_TIMEOUT);
+            }
+            if (deadline <= now) {
+                socket->set_err(ETIMEDOUT);
+                send_error();
+                return false;
+            }
+            auto ret = receive_frame(socket, deadline - now, nullptr, false, _stream_id);
+            if (ret == SW_ERROR && socket == socket_ && socket->is_connected()) {
+                if (socket->errCode == 0) {
+                    socket->set_err(SW_ERROR_HTTP2_INTERNAL_ERROR, "failed to receive HTTP/2 upload credit");
+                }
+                send_error();
+            }
+            if (ret != SW_CONTINUE) {
+                return false;
+            }
+            continue;
+        }
+        const uint32_t send_len = std::min({len, size_t(remote_settings.max_frame_size), size_t(window)});
+        const int send_flag = send_len == len ? flag : 0;
+        // Reserve credit before send() can yield or queue DATA behind another frame.
+        remote_window_size -= send_len;
+        stream->remote_window_size -= static_cast<int32_t>(send_len);
         Http2::set_frame_header(header, SW_HTTP2_TYPE_DATA, send_len, send_flag, _stream_id);
         swoole_trace_log(SW_TRACE_HTTP2,
                          "send [" SW_ECHO_YELLOW "] stream_id=%u, flags=%d, send_n=%u",
@@ -1244,56 +2145,65 @@ bool Client::send_data(uint32_t _stream_id, const char *p, size_t len, int flag)
         len -= send_len;
         p += send_len;
     }
-    return true;
+    return !upload.reset_received;
 }
 
 /**
  * called in write channel
  */
 uint32_t Client::send_request(zval *zrequest) {
-    zval *zheaders =
-        sw_zend_read_and_convert_property_array(swoole_http2_request_ce, zrequest, ZEND_STRL("headers"), 0);
-    zval *zdata = sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_DATA), 0);
-    zval *zpipeline =
-        sw_zend_read_property_ex(swoole_http2_request_ce, zrequest, SW_ZSTR_KNOWN(SW_ZEND_STR_PIPELINE), 0);
-    zval ztmp, *zuse_pipeline_read = zend_read_property_ex(
-                   Z_OBJCE_P(zrequest), Z_OBJ_P(zrequest), SW_ZSTR_KNOWN(SW_ZEND_STR_USE_PIPELINE_READ), true, &ztmp);
-    bool is_data_empty = Z_TYPE_P(zdata) == IS_STRING ? Z_STRLEN_P(zdata) == 0 : !zval_is_true(zdata);
-
-    if (ZVAL_IS_ARRAY(zdata)) {
-        add_assoc_stringl_ex(
-            zheaders, ZEND_STRL("content-type"), (char *) ZEND_STRL("application/x-www-form-urlencoded"));
-    }
-
-    if (!check_send_queue()) {
+    if (!can_open_stream()) {
         return 0;
     }
+    auto *socket = socket_;
 
-    /**
-     * send headers
-     */
-    // While another write waits, send() queues a copy, so the shared buffer is enough. Otherwise send() may wait with
-    // the frame unsent, and other coroutines can reuse the shared buffer meanwhile.
-    String *buffer = socket_->has_bound(SW_EVENT_WRITE) ? sw_tg_buffer() : &header_frame;
-    ssize_t bytes = build_header(zobject, zrequest, buffer);
+    zval *zheaders = zend::object_array(zrequest, known_strings.Headers);
+    zval *zdata = zend::object_get(zrequest, known_strings.Data);
+    zval *zpipeline = zend::object_get(zrequest, known_strings.Pipeline);
+    zval *zuse_pipeline_read = zend::object_get(zrequest, known_strings.UsePipelineRead);
+    bool is_data_empty = Z_TYPE_P(zdata) == IS_STRING ? Z_STRLEN_P(zdata) == 0 : !zend_is_true(zdata);
 
-    if (bytes < 0) {
-        return 0;
+    smart_str formstr_s = {};
+    ON_SCOPE_EXIT {
+        smart_str_free(&formstr_s);
+    };
+    const bool is_form_data = ZVAL_IS_ARRAY(zdata);
+    if (is_form_data) {
+        size_t length = 0;
+        php_swoole_http_build_query(zdata, &length, &formstr_s);
+        if (UNEXPECTED(EG(exception))) {
+            return 0;
+        }
+        // A nonempty PHP array can encode to an empty form (for example ['field' => null]).
+        // Decide END_STREAM before changing HPACK state or publishing a request stream.
+        is_data_empty = length == 0;
+        zend::array_set(zheaders, known_strings.ContentType, ZEND_STRL("application/x-www-form-urlencoded"));
     }
 
     uint8_t flags = 0;
-    if (zval_is_true(zpipeline)) {
+    if (zend_is_true(zpipeline)) {
         flags |= SW_HTTP2_STREAM_PIPELINE_REQUEST;
     }
-    if (zval_is_true(zuse_pipeline_read)) {
+    if (zend_is_true(zuse_pipeline_read)) {
         flags |= SW_HTTP2_STREAM_USE_PIPELINE_READ;
+    }
+
+    // Capture the method before header value conversions can mutate the request.
+    zval *zmethod = zend::object_get(zrequest, known_strings.Method);
+    const auto method = ResponseState::request_method(zmethod);
+    String *buffer;
+    ssize_t bytes = build_header(zrequest, socket, buffer);
+    if (sw_unlikely(bytes < 0)) {
+        return 0;
     }
 
     // Reserve the id before sending: other coroutines can send while send() waits. A concurrent recv() can also delete
     // the stream meanwhile, so only its id is used after this.
     uint32_t _stream_id = stream_id;
     bool pipeline = flags & SW_HTTP2_STREAM_PIPELINE_REQUEST;
-    create_stream(_stream_id, flags);
+    auto *stream = create_stream(_stream_id, flags);
+    stream->response.set_method(method);
+    Upload upload(*this, stream);
     stream_id += 2;
 
     flags = SW_HTTP2_FLAG_END_HEADERS;
@@ -1309,6 +2219,9 @@ uint32_t Client::send_request(zval *zrequest) {
     if (!send(buffer->str, buffer->length)) {
         return 0;
     }
+    if (flags & SW_HTTP2_FLAG_END_STREAM) {
+        finish_request(upload);
+    }
 
     /**
      * send body
@@ -1316,16 +2229,12 @@ uint32_t Client::send_request(zval *zrequest) {
     if (!is_data_empty) {
         char *p;
         size_t len;
-        smart_str formstr_s = {};
         zend::String str_zpost_data;
 
         int flag = pipeline ? 0 : SW_HTTP2_FLAG_END_STREAM;
-        if (ZVAL_IS_ARRAY(zdata)) {
-            p = php_swoole_http_build_query(zdata, &len, &formstr_s);
-            if (p == nullptr) {
-                php_swoole_error(E_WARNING, "http_build_query failed");
-                return 0;
-            }
+        if (is_form_data) {
+            p = ZSTR_VAL(formstr_s.s);
+            len = ZSTR_LEN(formstr_s.s);
         } else {
             str_zpost_data = zdata;
             p = str_zpost_data.val();
@@ -1335,10 +2244,18 @@ uint32_t Client::send_request(zval *zrequest) {
         swoole_http2_send_trace_log(
             "[" SW_ECHO_GREEN ", END, STREAM#%d] length=%zu", Http2::get_type(SW_HTTP2_TYPE_DATA), _stream_id, len);
 
-        bool sent = send_data(_stream_id, p, len, flag);
-        smart_str_free(&formstr_s);
+        bool sent = send_data(upload, p, len, flag);
         if (!sent) {
+            if (upload.completed_by_peer) {
+                return _stream_id;
+            }
+            if (upload.reset_received) {
+                upload.report_reset();
+            }
             return 0;
+        }
+        if (flag & SW_HTTP2_FLAG_END_STREAM) {
+            finish_request(upload);
         }
     }
 
@@ -1358,17 +2275,25 @@ bool Client::write_data(uint32_t _stream_id, zval *zdata, bool end) {
                                 std_string::format("unable to found active pipeline stream#%u", _stream_id).c_str());
         return false;
     }
+    if (stream->upload) {
+        update_error_properties(EBUSY, "another write is pending on this HTTP/2 stream");
+        return false;
+    }
 
     if (!check_send_queue()) {
         return false;
     }
+    Upload upload(*this, stream);
 
+    bool sent;
     if (ZVAL_IS_ARRAY(zdata)) {
-        size_t len;
+        size_t len = 0;
         smart_str formstr_s = {};
+        ON_SCOPE_EXIT {
+            smart_str_free(&formstr_s);
+        };
         char *formstr = php_swoole_http_build_query(zdata, &len, &formstr_s);
-        if (formstr == nullptr) {
-            php_swoole_error(E_WARNING, "http_build_query failed");
+        if (UNEXPECTED(EG(exception))) {
             return false;
         }
         swoole_trace_log(SW_TRACE_HTTP2,
@@ -1377,11 +2302,7 @@ bool Client::write_data(uint32_t _stream_id, zval *zdata, bool end) {
                          end ? " END," : "",
                          stream_id,
                          len);
-        bool retval = send_data(_stream_id, formstr, len, flag);
-        smart_str_free(&formstr_s);
-        if (!retval) {
-            return false;
-        }
+        sent = send_data(upload, formstr ? formstr : "", len, flag);
     } else {
         zend::String data(zdata);
         swoole_trace_log(SW_TRACE_HTTP2,
@@ -1390,17 +2311,17 @@ bool Client::write_data(uint32_t _stream_id, zval *zdata, bool end) {
                          end ? " END," : "",
                          stream_id,
                          data.len());
-        if (!send_data(_stream_id, data.val(), data.len(), flag)) {
-            return false;
-        }
+        sent = send_data(upload, data.val(), data.len(), flag);
     }
 
-    if (end) {
-        // A concurrent recv() can delete the stream while send_data() waits.
-        stream = get_stream(_stream_id);
-        if (stream) {
-            stream->flags |= SW_HTTP2_STREAM_REQUEST_END;
+    if (!sent) {
+        if (upload.reset_received) {
+            upload.report_reset();
         }
+        return false;
+    }
+    if (end) {
+        finish_request(upload);
     }
 
     return true;
@@ -1416,19 +2337,19 @@ bool Client::send_goaway_frame(zend_long error_code, const char *debug_data, siz
         return false;
     }
     size_t length = SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_GOAWAY_SIZE + debug_data_len;
-    auto frame = (char *) ecalloc(1, length);
-    Http2::set_frame_header(frame, SW_HTTP2_TYPE_GOAWAY, SW_HTTP2_GOAWAY_SIZE + debug_data_len, SW_HTTP2_FLAG_NONE, 0);
-    *(uint32_t *) (frame + SW_HTTP2_FRAME_HEADER_SIZE) = htonl(last_stream_id);
-    *(uint32_t *) (frame + SW_HTTP2_FRAME_HEADER_SIZE + 4) = htonl(error_code);
+    zend::MemoryPtr<char[]> frame(static_cast<char *>(ecalloc(1, length)));
+    Http2::set_frame_header(
+        frame.get(), SW_HTTP2_TYPE_GOAWAY, SW_HTTP2_GOAWAY_SIZE + debug_data_len, SW_HTTP2_FLAG_NONE, 0);
+    *(uint32_t *) (frame.get() + SW_HTTP2_FRAME_HEADER_SIZE) = htonl(last_stream_id);
+    *(uint32_t *) (frame.get() + SW_HTTP2_FRAME_HEADER_SIZE + 4) = htonl(error_code);
     if (debug_data_len > 0) {
-        memcpy(frame + SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_GOAWAY_SIZE, debug_data, debug_data_len);
+        memcpy(frame.get() + SW_HTTP2_FRAME_HEADER_SIZE + SW_HTTP2_GOAWAY_SIZE, debug_data, debug_data_len);
     }
     swoole_http2_send_trace_log("[" SW_ECHO_RED "] last-sid=%u, error-code=" ZEND_LONG_FMT,
                                 Http2::get_type(SW_HTTP2_TYPE_GOAWAY),
                                 last_stream_id,
                                 error_code);
-    bool ret = send(frame, length);
-    efree(frame);
+    bool ret = send(frame.get(), length);
     return ret;
 }
 
@@ -1464,20 +2385,29 @@ static void http2_client_coro_recv(INTERNAL_FUNCTION_PARAMETERS, bool pipeline_r
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    if (h2c->pop_pending_response(return_value)) {
+        return;
+    }
+    if (!h2c->can_receive()) {
+        RETURN_FALSE;
+    }
+    auto *socket = h2c->socket_;
     SW_CLIENT_PRESERVE_SOCKET(&h2c->zsocket);
 
+    // One recv() call has one deadline, control frames must not restart the wait.
+    const double budget = timeout == 0 ? socket->get_timeout(SW_TIMEOUT_READ) : timeout;
+    const double deadline = budget > 0 ? http2_client_now() + budget : 0;
     while (true) {
-        if (!h2c->is_available()) {
-            RETURN_FALSE;
-        }
-        if (!h2c->recv_packet(timeout)) {
-            // A close() that had to wait for this read finishes here.
-            if (h2c->socket_->get_socket()->close_wait) {
-                h2c->close();
+        double remaining = timeout;
+        if (deadline > 0) {
+            remaining = deadline - http2_client_now();
+            if (remaining <= 0) {
+                socket->set_err(ETIMEDOUT);
+                h2c->io_error();
+                RETURN_FALSE;
             }
-            RETURN_FALSE;
         }
-        ReturnCode ret = h2c->parse_frame(return_value, pipeline_read);
+        ReturnCode ret = h2c->receive_frame(socket, remaining, return_value, pipeline_read);
         if (ret == SW_CONTINUE) {
             continue;
         } else if (ret == SW_READY) {
@@ -1497,7 +2427,7 @@ static PHP_METHOD(swoole_http2_client_coro, __destruct) {}
 static PHP_METHOD(swoole_http2_client_coro, close) {
     Client *h2c = http2_client_coro_get_client(ZEND_THIS);
     SW_CLIENT_PRESERVE_SOCKET(&h2c->zsocket);
-    RETURN_BOOL(h2c->close());
+    RETURN_BOOL(h2c->request_close());
 }
 
 static PHP_METHOD(swoole_http2_client_coro, connect) {

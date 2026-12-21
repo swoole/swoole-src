@@ -33,6 +33,12 @@
 #include "zend_exceptions.h"
 #include "zend_interfaces.h"
 #include "zend_smart_str.h"
+// Declare COPY entry points before arginfo so its declarations inherit internal linkage.
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray);
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile);
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray);
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile);
+
 #include "pgsql_driver_arginfo.h"
 
 static bool pgsql_handle_in_transaction(pdo_dbh_t *dbh);
@@ -290,7 +296,16 @@ static bool pgsql_handle_preparer(pdo_dbh_t *dbh, zend_string *sql, pdo_stmt_t *
 	scrollable = pdo_attr_lval(driver_options, PDO_ATTR_CURSOR,
 		PDO_CURSOR_FWDONLY) == PDO_CURSOR_SCROLL;
 
+	S->is_unbuffered =
+		driver_options
+		&& (val = zend_hash_index_find(Z_ARRVAL_P(driver_options), PDO_ATTR_PREFETCH))
+		&& pdo_get_long_param(&lval, val)
+		? !lval
+		: H->default_fetching_laziness
+	;
+
 	if (scrollable) {
+		S->is_unbuffered = false;
 		if (S->cursor_name) {
 			efree(S->cursor_name);
 		}
@@ -314,14 +329,6 @@ static bool pgsql_handle_preparer(pdo_dbh_t *dbh, zend_string *sql, pdo_stmt_t *
 		stmt->supports_placeholders = PDO_PLACEHOLDER_NAMED;
 		stmt->named_rewrite_template = "$%d";
 	}
-
-	S->is_unbuffered =
-		driver_options
-		&& (val = zend_hash_index_find(Z_ARRVAL_P(driver_options), PDO_ATTR_PREFETCH))
-		&& pdo_get_long_param(&lval, val)
-		? !lval
-		: H->default_fetching_laziness
-	;
 
 	ret = pdo_parse_params(stmt, sql, &nsql);
 
@@ -630,7 +637,8 @@ static bool pgsql_handle_rollback(pdo_dbh_t *dbh)
 	return ret;
 }
 
-static bool _pdo_pgsql_send_copy_data(pdo_pgsql_db_handle *H, zval *line) {
+static bool _pdo_pgsql_send_copy_data(pdo_dbh_t *dbh, zval *line) {
+	pdo_pgsql_db_handle *H = (pdo_pgsql_db_handle *)dbh->driver_data;
 	size_t query_len;
 	zend_string *query;
 
@@ -651,6 +659,8 @@ static bool _pdo_pgsql_send_copy_data(pdo_pgsql_db_handle *H, zval *line) {
 
 	if (PQputCopyData(H->server, ZSTR_VAL(query), ZSTR_LEN(query)) != 1) {
 		zend_string_release_ex(query, false);
+		/* Callers return early on a pending exception, such as a coroutine cancellation, so record the failure here */
+		pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
 		return false;
 	}
 
@@ -718,8 +728,10 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS)
 
 		if (Z_TYPE_P(pg_rows) == IS_ARRAY) {
 			ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(pg_rows), tmp) {
-				if (!_pdo_pgsql_send_copy_data(H, tmp)) {
-					pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
+				if (!_pdo_pgsql_send_copy_data(dbh, tmp)) {
+					if (EG(exception)) {
+						RETURN_THROWS();
+					}
 					PDO_HANDLE_DBH_ERR();
 					RETURN_FALSE;
 				}
@@ -739,9 +751,11 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS)
 
 			for (; iter->funcs->valid(iter) == SUCCESS && EG(exception) == NULL; iter->funcs->move_forward(iter)) {
 				tmp = iter->funcs->get_current_data(iter);
-				if (!_pdo_pgsql_send_copy_data(H, tmp)) {
+				if (!_pdo_pgsql_send_copy_data(dbh, tmp)) {
 					zend_iterator_dtor(iter);
-					pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
+					if (EG(exception)) {
+						RETURN_THROWS();
+					}
 					PDO_HANDLE_DBH_ERR();
 					RETURN_FALSE;
 				}
@@ -755,13 +769,7 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS)
 			RETURN_FALSE;
 		}
 
-		while ((pgsql_result = PQgetResult(H->server))) {
-			if (PGRES_COMMAND_OK != PQresultStatus(pgsql_result)) {
-				pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(pgsql_result));
-				command_failed = 1;
-			}
-			PQclear(pgsql_result);
-		}
+		command_failed = !php_swoole_pgsql_copy_complete(dbh);
 
 		PDO_HANDLE_DBH_ERR();
 		RETURN_BOOL(!command_failed);
@@ -774,7 +782,7 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS)
 }
 
 /* {{{ Returns true if the copy worked fine or false if error */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray)
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray)
 {
 	pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
@@ -856,13 +864,7 @@ void pgsqlCopyFromFile_internal(INTERNAL_FUNCTION_PARAMETERS)
 			RETURN_FALSE;
 		}
 
-		while ((pgsql_result = PQgetResult(H->server))) {
-			if (PGRES_COMMAND_OK != PQresultStatus(pgsql_result)) {
-				pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(pgsql_result));
-				command_failed = 1;
-			}
-			PQclear(pgsql_result);
-		}
+		command_failed = !php_swoole_pgsql_copy_complete(dbh);
 
 		PDO_HANDLE_DBH_ERR();
 		RETURN_BOOL(!command_failed);
@@ -876,7 +878,7 @@ void pgsqlCopyFromFile_internal(INTERNAL_FUNCTION_PARAMETERS)
 }
 
 /* {{{ Returns true if the copy worked fine or false if error */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile)
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile)
 {
 	pgsqlCopyFromFile_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
@@ -961,8 +963,9 @@ void pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAMETERS)
 		}
 		php_stream_close(stream);
 
-		while ((pgsql_result = PQgetResult(H->server))) {
-			PQclear(pgsql_result);
+		if (!php_swoole_pgsql_copy_complete(dbh)) {
+			PDO_HANDLE_DBH_ERR();
+			RETURN_FALSE;
 		}
 		RETURN_TRUE;
 	} else {
@@ -975,7 +978,7 @@ void pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAMETERS)
 }
 
 /* {{{ Returns true if the copy worked fine or false if error */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile)
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile)
 {
 	pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 
@@ -1038,14 +1041,17 @@ void pgsqlCopyToArray_internal(INTERNAL_FUNCTION_PARAMETERS)
 				add_next_index_stringl(return_value, csv, ret);
 				PQfreemem(csv);
 			} else {
+				zval_ptr_dtor(return_value);
 				pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
 				PDO_HANDLE_DBH_ERR();
 				RETURN_FALSE;
 			}
 		}
 
-		while ((pgsql_result = PQgetResult(H->server))) {
-			PQclear(pgsql_result);
+		if (!php_swoole_pgsql_copy_complete(dbh)) {
+			zval_ptr_dtor(return_value);
+			PDO_HANDLE_DBH_ERR();
+			RETURN_FALSE;
 		}
 	} else {
 		pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(pgsql_result));
@@ -1056,7 +1062,7 @@ void pgsqlCopyToArray_internal(INTERNAL_FUNCTION_PARAMETERS)
 }
 
 /* {{{ Returns true if the copy worked fine or false if error */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray)
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray)
 {
 	pgsqlCopyToArray_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
@@ -1339,6 +1345,15 @@ static const zend_function_entry *pdo_pgsql_get_driver_methods(pdo_dbh_t *dbh, i
 	}
 }
 
+static void pdo_pgsql_request_shutdown(pdo_dbh_t *dbh)
+{
+	pdo_pgsql_db_handle *H = (pdo_pgsql_db_handle *)dbh->driver_data;
+
+	if (H && dbh->refcount <= 2) {
+		pdo_pgsql_cleanup_notice_callback(H);
+	}
+}
+
 static bool pdo_pgsql_set_attr(pdo_dbh_t *dbh, zend_long attr, zval *val)
 {
 	bool bval;
@@ -1382,7 +1397,7 @@ static const struct pdo_dbh_methods pgsql_methods = {
 	pdo_pgsql_get_attribute,
 	pdo_pgsql_check_liveness,	/* check_liveness */
 	pdo_pgsql_get_driver_methods,  /* get_driver_methods */
-	NULL,
+	pdo_pgsql_request_shutdown,
 	pgsql_handle_in_transaction,
 	NULL, /* get_gc */
 	pdo_pgsql_scanner

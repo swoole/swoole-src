@@ -38,7 +38,7 @@ $pm->childFunc = function () use ($pm) {
         'ssl_cert_file' => SSL_FILE_DIR . '/server-cert.pem',
         'ssl_key_file' => SSL_FILE_DIR . '/server-key.pem',
     ]);
-    $serv->on('workerStart', function ($serv) use ($pm) {
+    $serv->on('Start', function ($serv) use ($pm) {
         $pm->wakeup();
     });
     $serv->on('receive', function (Server $serv, $fd, $rid, $data) {});

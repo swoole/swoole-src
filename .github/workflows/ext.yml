@@ -3,19 +3,38 @@ name: Compile Tests
 on:
   workflow_call:
 
+permissions:
+  contents: read
+
 env:
   CPPFLAGS: "-I/opt/homebrew/opt/pcre2/include/"
 
 jobs:
   build-ubuntu-latest:
-    if: "!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[ubuntu]')"
+    if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[ubuntu]')"
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ['8.3', '8.4', '8.5', '8.6']
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Configure runner concurrency
+        run: |
+          jobs=$(nproc)
+          echo "SWOOLE_BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "SWOOLE_TEST_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" >> "$GITHUB_ENV"
+          echo "PHP_COMPILER_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "CARGO_BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "MAKEFLAGS=-j$jobs" >> "$GITHUB_ENV"
+          echo "MFLAGS=-j$jobs" >> "$GITHUB_ENV"
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.4'
+          php-version: ${{ matrix.php-version }}
           extensions: curl, sockets
           coverage: none
       - name: install-deps
@@ -23,33 +42,48 @@ jobs:
       - name: phpize
         run: phpize
       - name: build1
+        if: matrix.php-version == '8.4'
         run: ./configure &&
-          make clean && make -j$(nproc)
+          make clean && make -j"$SWOOLE_BUILD_JOBS"
       - name: build2
+        if: matrix.php-version == '8.4'
         run: ./configure --enable-sockets &&
-          make clean && make -j$(nproc)
+          make clean && make -j"$SWOOLE_BUILD_JOBS"
       - name: build5
+        if: matrix.php-version == '8.4'
         run: ./configure --enable-sockets --enable-mysqlnd &&
-          make clean && make -j$(nproc)
+          make clean && make -j"$SWOOLE_BUILD_JOBS"
       - name: build6
+        if: matrix.php-version == '8.4'
         run: ./configure --enable-sockets --enable-mysqlnd --enable-debug-log &&
-          make clean && make -j$(nproc)
+          make clean && make -j"$SWOOLE_BUILD_JOBS"
       - name: build7
+        if: matrix.php-version == '8.4'
         run: ./configure --enable-sockets --enable-mysqlnd --enable-swoole-curl --enable-debug-log &&
-          make clean && make -j$(nproc)
-      - name: build8
+          make clean && make -j"$SWOOLE_BUILD_JOBS"
+      - name: Build with native cURL and c-ares
         run: ./configure --enable-sockets --enable-mysqlnd --enable-swoole-curl --enable-cares --enable-debug-log &&
-          make clean && make -j$(nproc)
+          make clean && make -j"$SWOOLE_BUILD_JOBS"
+      - name: Test native hook compatibility
+        run: |
+          export CMAKE_BUILD_PARALLEL_LEVEL=1 PHP_COMPILER_JOBS=1 CARGO_BUILD_JOBS=1 MAKEFLAGS=-j1 MFLAGS=-j1
+          PHPT=1 REPORT_EXIT_STATUS=1 NO_INTERACTION=1 TEST_PHP_EXECUTABLE="$(command -v php)" php tests/run-tests -j"$SWOOLE_TEST_JOBS" \
+            -d extension="$PWD/modules/swoole.so" tests/swoole_runtime/native_curl_arginfo.phpt \
+            tests/swoole_runtime/file_hook/stream_errors.phpt \
+            tests/swoole_curl/writefunction_response_comparison.phpt
       - name: build with thread context
+        if: matrix.php-version == '8.4'
         run: ./configure --enable-sockets --enable-mysqlnd --enable-swoole-curl --enable-cares --enable-debug-log --enable-thread-context &&
-          make clean && make -j$(nproc)
+          make clean && make -j"$SWOOLE_BUILD_JOBS"
 
   build-macos-latest:
     needs: build-ubuntu-latest
-    if: "always() && (!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[macos]'))"
+    if: "always() && (!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[macos]'))"
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
@@ -76,7 +110,7 @@ jobs:
 
   build-alpine-latest:
     needs: build-macos-latest
-    if: "always() && (!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[alpine]'))"
+    if: "always() && (!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[alpine]'))"
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -85,6 +119,8 @@ jobs:
       fail-fast: false
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: build
         run: |
           cp .github/workflows/alpine.Dockerfile alpine.Dockerfile

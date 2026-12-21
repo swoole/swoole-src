@@ -150,3 +150,37 @@ TEST(address, loopback_addr) {
     addr4.assign(SW_SOCK_TCP6, "192::66::88", 0);
     ASSERT_FALSE(addr4.is_loopback_addr());
 }
+
+TEST(address, unix_path_accessors_preserve_storage_and_bound_length) {
+    Address address{};
+    memset(&address.addr, 0xa5, sizeof(address.addr));
+    const std::string path = "/tmp/swoole-unix-path";
+    ASSERT_TRUE(address.assign(SW_SOCK_UNIX_STREAM, path, 0, false));
+    EXPECT_EQ(address.get_unix_path(), address.addr.un.sun_path);
+    EXPECT_EQ(address.get_addr(), address.get_unix_path());
+    EXPECT_EQ(address.get_unix_path_length(), path.size());
+    for (int terminator : {0, 1}) {
+        address.len = offsetof(sockaddr_un, sun_path) + path.size() + terminator;
+        EXPECT_EQ(address.get_unix_path_length(), path.size());
+    }
+    // Even if sockaddr reports more bytes, never read beyond the path's capacity.
+    memset(address.addr.un.sun_path, 'x', sizeof(address.addr.un.sun_path));
+    address.len = sizeof(sockaddr_un) + 1;
+    EXPECT_EQ(address.get_unix_path_length(), sizeof(address.addr.un.sun_path));
+}
+
+TEST(address, unix_path_length_preserves_abstract_bytes_and_detects_unnamed_peers) {
+    Address address{};
+    address.type = SW_SOCK_UNIX_DGRAM;
+    constexpr char name[] = "\0swoole\0abstract";
+    memcpy(address.addr.un.sun_path, name, sizeof(name) - 1);
+    address.len = offsetof(sockaddr_un, sun_path) + sizeof(name) - 1;
+    EXPECT_EQ(address.get_unix_path_length(), sizeof(name) - 1);
+    EXPECT_EQ(memcmp(address.get_unix_path(), name, sizeof(name) - 1), 0);
+
+    // An unnamed peer has no declared path bytes, regardless of stale union contents.
+    for (socklen_t length : {socklen_t{0}, static_cast<socklen_t>(offsetof(sockaddr_un, sun_path))}) {
+        address.len = length;
+        EXPECT_EQ(address.get_unix_path_length(), 0u);
+    }
+}

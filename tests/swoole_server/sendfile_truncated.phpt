@@ -9,6 +9,9 @@ skip_if_no_ssl();
 <?php
 require __DIR__ . '/../include/bootstrap.php';
 
+// Truncation deliberately aborts TLS before close_notify; its protocol-error log is expected.
+swoole_async_set(['log_level' => SWOOLE_LOG_NONE]);
+
 const FILE_SIZE = 16 * 1024 * 1024;
 
 $file = tempnam(sys_get_temp_dir(), 'swoole-sendfile-truncated-');
@@ -29,10 +32,17 @@ foreach ([[SWOOLE_BASE, false], [SWOOLE_PROCESS, false], [SWOOLE_BASE, true]] as
         ftruncate($fp, 1024 * 1024);
         fclose($fp);
 
-        while (($data = $client->recv(65536)) !== '' && $data !== false) {
+        while (($data = @$client->recv(65536)) !== '' && $data !== false) {
             $received += strlen($data);
         }
-        Assert::same($data, '');
+        if ($data === false) {
+            Assert::true($ssl);
+            Assert::true(in_array($client->errCode, [
+                SWOOLE_ERROR_SSL_BAD_CLIENT, SWOOLE_ERROR_SSL_RESET, SOCKET_ECONNRESET,
+            ], true));
+        } else {
+            Assert::same($data, '');
+        }
         Assert::lessThan($received, FILE_SIZE);
         $pm->kill();
     };

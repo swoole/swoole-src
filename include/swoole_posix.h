@@ -59,6 +59,9 @@ static inline swSocketFd sw_dup(swSocketFd fd) {
 #define sw_usleep usleep
 #define sw_strndup strndup
 #define sw_strdup strdup
+#define sw_lseek lseek
+#define sw_fstat fstat
+#define sw_stat stat
 #define sw_pread pread
 #define sw_pwrite pwrite
 #define sw_readv readv
@@ -69,6 +72,7 @@ static inline swSocketFd sw_dup(swSocketFd fd) {
 #define sw_kill kill
 #define sw_access access
 #define sw_uname uname
+#define sw_getpagesize getpagesize
 #define sw_getrlimit getrlimit
 #define sw_setrlimit setrlimit
 #define sw_wait wait

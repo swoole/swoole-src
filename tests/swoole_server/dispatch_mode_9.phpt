@@ -66,8 +66,10 @@ $pm->parentFunc = function ($pid) use ($pm, $table) {
     $pm->kill();
 
     $array = array_column(iterator_to_array($table), 'count');
+    Assert::same(count($array), 4);
+    Assert::same(array_sum($array), N);
     $standard_deviation = sqrt(swoole_get_variance(swoole_get_average($array), $array));
-    Assert::greaterThan($standard_deviation, 1);
+    // A perfectly balanced distribution is valid too.
     Assert::lessThan($standard_deviation, 5);
     echo 'DONE' . PHP_EOL;
 };

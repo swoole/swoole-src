@@ -25,15 +25,21 @@
 namespace swoole {
 namespace network {
 
+struct ClientDnsRequest;
+
 class Client {
+    friend struct ClientDnsRequest;
+
+    // Shared with the AIO task until its result is delivered or discarded.
+    std::shared_ptr<ClientDnsRequest> dns_request_;
     int (*connect_)(Client *cli, const char *host, int port, double timeout, int sock_flag) = nullptr;
     ssize_t (*send_)(Client *cli, const char *data, size_t length, int flags) = nullptr;
-    int (*sendfile_)(Client *cli, const char *filename, off_t offset, size_t length) = nullptr;
+    int (*sendfile_)(Client *cli, const char *filename, int64_t offset, size_t length) = nullptr;
     ssize_t (*recv_)(Client *cli, char *data, size_t length, int flags) = nullptr;
 
   public:
     int id = 0;
-    long timeout_id = 0;  // timeout node id
+    TimerId timeout_id = 0;
     int sock_type_ = 0;
     int sock_domain_ = 0;
     int sock_flags_ = 0;
@@ -143,7 +149,7 @@ class Client {
         return send_(this, _data, _length, _flags);
     }
 
-    int sendfile(const char *_filename, off_t _offset = 0, size_t _length = 0) {
+    int sendfile(const char *_filename, int64_t _offset = 0, size_t _length = 0) {
         return sendfile_(this, _filename, _offset, _length);
     }
 
@@ -194,7 +200,7 @@ class Client {
 #ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
     void set_tls_host_name(const std::string &str) const {
         ssl_context->tls_host_name = str;
-        // if user set empty ssl_host_name, disable it, otherwise the underlying may set it automatically
+        // An explicit empty name suppresses SNI. Peer verification still uses the connection target.
         ssl_context->disable_tls_host_name = ssl_context->tls_host_name.empty();
     }
 #endif
@@ -325,7 +331,7 @@ class SyncClient {
         return client.send(buf, len, 0);
     }
 
-    bool sendfile(const char *filename, off_t offset = 0, size_t length = 0) {
+    bool sendfile(const char *filename, int64_t offset = 0, size_t length = 0) {
         return client.sendfile(filename, offset, length) == SW_OK;
     }
 

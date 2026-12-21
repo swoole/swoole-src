@@ -21,6 +21,16 @@
 #ifdef SW_USE_CURL
 #include "swoole_util.h"
 
+// Keep the legacy PHP macros used by the bundled curl sources local to the curl bridge.
+#if PHP_VERSION_ID >= 80600
+#ifndef XtOffsetOf
+#define XtOffsetOf(type, member) offsetof(type, member)
+#endif
+#ifndef INI_STR
+#define INI_STR(name) zend_ini_string_literal(name)
+#endif
+#endif
+
 SW_EXTERN_C_BEGIN
 #include <curl/curl.h>
 #include <curl/multi.h>
@@ -42,6 +52,7 @@ SW_EXTERN_C_END
 #endif
 
 CURLcode swoole_curl_easy_perform(CURL *cp);
+bool swoole_curl_is_coroutine_handle(const php_curl *ch);
 php_curl *swoole_curl_get_handle(zval *zid, bool exclusive = true, bool required = true);
 void swoole_curl_easy_reset(CURL *curl);
 
@@ -239,7 +250,7 @@ class Multi {
         if (co) {
             Coroutine::set_socket_bound_cid(co->get_cid());
             swoole_fatal_error(SW_ERROR_CO_HAS_BEEN_BOUND,
-                               "This cURL handle is currently executing in coroutine#%ld, cannot be operated",
+                               "This cURL handle is currently executing in coroutine#%" PRId64 ", cannot be operated",
                                co->get_cid());
             return nullptr;
         }

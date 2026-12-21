@@ -2,14 +2,17 @@ name: Core Tests
 
 on:
   workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        description: 'Codecov upload token for the coverage step'
 
-env:
-  CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+permissions:
+  contents: read
 
 jobs:
   ubuntu:
     runs-on: ubuntu-latest
-    if: "!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[core]')"
+    if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[core]')"
     timeout-minutes: 12
     services:
       tinyproxy:
@@ -39,6 +42,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -50,7 +55,14 @@ jobs:
         run: sudo apt update -y && sudo apt install -y googletest libgtest-dev libnghttp2-dev libboost-stacktrace-dev libbrotli-dev redis-server nodejs npm nghttp2-client
 
       - name: install liburing
-        run: sudo bash ./scripts/install-liburing.sh
+        run: |
+          jobs=$(nproc)
+          for setting in "SWOOLE_BUILD_JOBS=$jobs" "SWOOLE_TEST_JOBS=$jobs" \
+            "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" "PHP_COMPILER_JOBS=$jobs" "CARGO_BUILD_JOBS=$jobs" \
+            "MAKEFLAGS=-j$jobs" "MFLAGS=-j$jobs"; do
+            echo "$setting" >> "$GITHUB_ENV"
+          done
+          sudo env SWOOLE_BUILD_JOBS="$jobs" bash ./scripts/install-liburing.sh
 
       - name: configure
         run: phpize && ./configure --enable-sockets --enable-mysqlnd --enable-iouring
@@ -58,7 +70,7 @@ jobs:
       - name: build
         run: |
           cmake . -D CODE_COVERAGE=ON -D enable_thread=1 -D verbose=1 -D async_io=1 || exit 1
-          make VERBOSE=1 -j $(nproc) core-tests || exit 1
+          cmake --build . --parallel "$SWOOLE_BUILD_JOBS" --target core-tests --verbose || exit 1
 
       - name: run tests
         run: |
@@ -73,7 +85,8 @@ jobs:
           # hit line with no evaluated branches - and aborts --list. Ignore that class together with
           # "mismatch", and use the same options when capturing and reading the tracefile.
           lcov_options=(--branch-coverage --demangle-cpp --ignore-errors mismatch,inconsistent)
-          sudo lcov "${lcov_options[@]}" --directory . --capture --exclude '/usr/*' \
+          # Tests are instrumented to capture inline library functions, but test source is outside the coverage scope.
+          sudo lcov "${lcov_options[@]}" --directory . --capture --exclude '/usr/*' --exclude '*/core-tests/*' \
             --rc geninfo_unexecuted_blocks=1 --output-file coverage.info
           sudo lcov "${lcov_options[@]}" --list coverage.info
 

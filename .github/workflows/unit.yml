@@ -2,10 +2,20 @@ name: Unit Tests
 
 on:
   workflow_call:
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        description: 'AWS credentials exported to the Linux test run'
+      AWS_SECRET_ACCESS_KEY:
+        description: 'AWS credentials exported to the Linux test run'
+      AWS_REGION:
+        description: 'AWS region exported to the Linux test run'
+
+permissions:
+  contents: read
 
 jobs:
   linux:
-    if: "!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[unit]')"
+    if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[unit]')"
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -17,6 +27,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - name: Setup PHP
       uses: shivammathur/setup-php@v2
       with:
@@ -48,7 +60,7 @@ jobs:
   macos:
     needs: linux
     runs-on: macos-latest
-    if: "always() && (!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[macos-unit]'))"
+    if: "always() && (!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[macos-unit]'))"
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -59,6 +71,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -80,18 +94,24 @@ jobs:
 
       - name: Build Swoole
         run: |
+          jobs=$(sysctl -n hw.logicalcpu)
+          echo "SWOOLE_TEST_JOBS=$jobs" >> "$GITHUB_ENV"
+          export CMAKE_BUILD_PARALLEL_LEVEL=$jobs PHP_COMPILER_JOBS=$jobs CARGO_BUILD_JOBS=$jobs
+          export MAKEFLAGS=-j$jobs MFLAGS=-j$jobs
           phpize
           export PCRE2_INCLUDE_DIR="/opt/homebrew/opt/pcre2/include"
           export CPPFLAGS="${CPPFLAGS} -I${PCRE2_INCLUDE_DIR}"
           export CFLAGS="${CFLAGS} -I${PCRE2_INCLUDE_DIR}"
           ./configure CPPFLAGS="${CPPFLAGS}" --enable-sockets --enable-mysqlnd --enable-swoole-curl --enable-cares --enable-zstd
-          make -j$(sysctl -n hw.ncpu)
-          sudo make install
+          make -j"$jobs"
+          sudo make -j"$jobs" install
           php --ri swoole
           uname -a
 
       - name: Run unit tests
         run: |
+          export CMAKE_BUILD_PARALLEL_LEVEL=1 PHP_COMPILER_JOBS=1 CARGO_BUILD_JOBS=1
+          export MAKEFLAGS=-j1 MFLAGS=-j1
           export SWOOLE_CI_TYPE=NORMAL
           export SWOOLE_BRANCH=${GITHUB_REF##*/}
           export SWOOLE_BUILD_DIR=$(realpath .)

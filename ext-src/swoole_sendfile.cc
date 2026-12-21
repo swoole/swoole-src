@@ -107,12 +107,15 @@ bool php_swoole_sendfile_get_options(
         return false;
     }
     // The class is final and its declared properties cannot be unset; only offset/length/bool may be references.
-    zval rv;
-    *filename = Z_STR_P(zend_read_property(swoole_sendfile_ce, object, ZEND_STRL("filename"), true, &rv));
-    *offset = zval_get_long(zend_read_property(swoole_sendfile_ce, object, ZEND_STRL("offset"), true, &rv));
-    *length = zval_get_long(zend_read_property(swoole_sendfile_ce, object, ZEND_STRL("length"), true, &rv));
-    *delete_file =
-        zend_is_true(zend_read_property(swoole_sendfile_ce, object, ZEND_STRL("deleteAfterSend"), true, &rv));
+    auto *zfilename = zend::object_get(object, ZEND_STRL("filename"));
+    if (Z_TYPE_P(zfilename) != IS_STRING) {
+        zend_throw_error(nullptr, "Swoole\\SendFile::$filename is not initialized");
+        return false;
+    }
+    *filename = Z_STR_P(zfilename);
+    *offset = zend::object_get_long(object, ZEND_STRL("offset"));
+    *length = zend::object_get_long(object, ZEND_STRL("length"));
+    *delete_file = zend_is_true(zend::object_get(object, ZEND_STRL("deleteAfterSend")));
     if (*offset < 0 || *length < 0) {
         zend_value_error("Swoole\\SendFile::$%s must be greater than or equal to 0", *offset < 0 ? "offset" : "length");
         return false;

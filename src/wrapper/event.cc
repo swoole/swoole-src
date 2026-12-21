@@ -15,6 +15,7 @@
 */
 
 #include "swoole_reactor.h"
+#include "swoole_signal.h"
 #include "swoole_client.h"
 #include "swoole_coroutine_socket.h"
 #include "swoole_coroutine_system.h"
@@ -42,6 +43,11 @@ int swoole_event_init(int flags) {
     swoole::coroutine::Socket::init_reactor(reactor.get());
     swoole::coroutine::System::init_reactor(reactor.get());
     swoole::network::Client::init_reactor(reactor.get());
+#ifndef _WIN32
+    if (swoole_is_main_thread()) {
+        swoole_signal_init_reactor(reactor.get());
+    }
+#endif
 
     SwooleTG.reactor = reactor.release();
 
@@ -49,6 +55,11 @@ int swoole_event_init(int flags) {
 }
 
 int swoole_event_add(Socket *socket, int events) {
+    if (socket->fd_type == SW_FD_CO_POLL || socket->fd_type == SW_FD_USER) {
+        if (auto *registered = SwooleTG.reactor->get_socket(socket->fd)) {
+            swoole::coroutine::Socket::release_idle_event(registered);
+        }
+    }
     return SwooleTG.reactor->add(socket, events);
 }
 
@@ -102,8 +113,8 @@ int swoole_event_free() {
     return SW_OK;
 }
 
-void swoole_event_defer(const Callback &cb, void *private_data) {
-    SwooleTG.reactor->defer(cb, private_data);
+void swoole_event_defer(const Callback &cb, void *private_data, swoole::Cleanup discard) {
+    SwooleTG.reactor->defer(cb, private_data, discard);
 }
 
 ssize_t swoole_event_write(Socket *socket, const void *data, size_t len) {

@@ -113,6 +113,7 @@ enum swHttp2StreamFlag {
     swoole_trace_log(SW_TRACE_HTTP2, SW_ECHO_RED_BG " " _trace_str, " RECV ", ##__VA_ARGS__)
 
 namespace swoole {
+class Reactor;
 namespace http2 {
 
 struct Settings {
@@ -157,7 +158,7 @@ ReturnCode unpack_setting_data(const char *buf,
                                ssize_t length,
                                const std::function<ReturnCode(uint16_t, uint32_t)> &cb);
 ssize_t get_frame_length(const Protocol *protocol, network::Socket *conn, PacketLength *pl);
-int send_setting_frame(Protocol *protocol, network::Socket *conn);
+ssize_t send_setting_frame(Reactor *reactor, network::Socket *conn);
 bool parse_content_length(const char *value, size_t length, uint64_t max_body_size, uint64_t *out);
 bool parse_status_code(const char *value, size_t length, uint16_t *out);
 const char *get_type(int type);
@@ -170,6 +171,19 @@ static sw_inline void init_settings(Settings *settings) {
     settings->init_window_size = get_default_setting(SW_HTTP2_SETTINGS_INIT_WINDOW_SIZE);
     settings->max_frame_size = get_default_setting(SW_HTTP2_SETTINGS_MAX_FRAME_SIZE);
     settings->max_header_list_size = get_default_setting(SW_HTTP2_SETTINGS_MAX_HEADER_LIST_SIZE);
+}
+
+// RFC 9113 section 6.5.2: use protocol initial values until the peer advertises its settings.
+// These are the peer's receive capabilities, independent of configurable local policies.
+static sw_inline void init_remote_settings(Settings *settings) {
+    *settings = {
+        SW_HTTP2_DEFAULT_HEADER_TABLE_SIZE,
+        1,
+        UINT32_MAX,
+        SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE,
+        SW_HTTP2_DEFAULT_MAX_FRAME_SIZE,
+        UINT32_MAX,
+    };
 }
 
 static inline std::string get_flag_string(int _flags) {

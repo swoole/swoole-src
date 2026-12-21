@@ -7,7 +7,7 @@ namespace Swoole\Http {
 		public function redirect(string $location, int $http_code = 302): bool {}
 		public function cookie(\Swoole\Http\Cookie|string $name_or_object , string $value = '', int $expires = 0 , string $path = '/', string $domain  = '', bool $secure = false , bool $httponly = false, string $samesite = '', string $priority = '', bool $partitioned = false): bool {}
 		public function rawcookie(string $name, string $value = '', int $expires = 0 , string $path = '/', string $domain  = '', bool $secure = false , bool $httponly = false, string $samesite = '', string $priority = '', bool $partitioned = false): bool {}
-		public function header(string $key, string|array $value, bool $format = true): bool {}
+		public function header(string $key, string|array|\Stringable $value, bool $format = true): bool {}
 		public function initHeader(): bool {}
 		public function isWritable(): bool {}
 		public function detach(): bool {}
@@ -21,6 +21,9 @@ namespace Swoole\Http {
 		public function goaway(int $error_code = SWOOLE_HTTP2_ERROR_NO_ERROR, string $debug_data = ''): bool {}
 		public function status(int $http_code, string $reason = ''): bool {}
 		public function disconnect(int $code = SWOOLE_WEBSOCKET_CLOSE_NORMAL, string $reason = ""): bool {}
+		private function sendStaticFile(\Swoole\Http\Request $request): void {}
+		private function sendHttp2Response(string $content): void {}
+		private function sendHttp2File(string $file, int $offset, int $length): void {}
 		public function __destruct() {}
 	}
 }

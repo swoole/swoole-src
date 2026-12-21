@@ -16,6 +16,7 @@
 
 #include <sys/uio.h>
 #include <sys/mman.h>
+#include <utility>
 
 #include "swoole_server.h"
 #include "swoole_memory.h"
@@ -27,6 +28,7 @@ namespace swoole {
 using namespace network;
 
 static int Worker_onPipeReceive(Reactor *reactor, Event *event);
+static int Worker_onPipeError(Reactor *reactor, Event *event);
 static void Worker_reactor_try_to_exit(Reactor *reactor);
 
 static void Worker_reopen_logger() {
@@ -39,10 +41,10 @@ void Server::worker_signal_init() const {
     if (is_thread_mode()) {
         return;
     }
-    swoole_signal_set(SIGHUP, nullptr);
+    swoole_signal_set(SIGHUP, SIG_IGN);
     swoole_signal_set(SIGPIPE, SIG_IGN);
-    swoole_signal_set(SIGUSR1, nullptr);
-    swoole_signal_set(SIGUSR2, nullptr);
+    swoole_signal_set(SIGUSR1, SIG_IGN);
+    swoole_signal_set(SIGUSR2, SIG_IGN);
     swoole_signal_set(SIGTERM, worker_signal_handler);
     swoole_signal_set(SIGWINCH, worker_signal_handler);
 #ifdef SIGRTMIN
@@ -83,57 +85,68 @@ static sw_inline bool Worker_discard_data(const Server *serv,
         return false;
     }
     if (status == Connection::ReceiveEventStatus::CLOSED) {
-        swoole_trace_log(SW_TRACE_SERVER, "discard queued data for closing session#%ld", info->fd);
+        swoole_trace_log(SW_TRACE_SERVER, "discard queued data for closing session#%" PRId64, info->fd);
         return true;
     }
     swoole_error_log(SW_LOG_WARNING,
                      SW_ERROR_SESSION_DISCARD_TIMEOUT_DATA,
-                     "[2] ignore data[%u bytes] received from session#%ld",
+                     "[2] ignore data[%u bytes] received from session#%" PRId64,
                      info->len,
                      info->fd);
     return true;
 }
 
-typedef std::function<int(Server *, RecvData *)> TaskCallback;
-
-static sw_inline void Worker_do_task(Server *serv, Worker *worker, const DataHead *info, const TaskCallback &callback) {
-    RecvData recv_data;
-    auto packet = serv->get_worker_message_bus()->get_packet();
-    recv_data.info = *info;
-    recv_data.info.len = packet.length;
-    recv_data.data = packet.data;
-
-    if (callback(serv, &recv_data) == SW_OK) {
-        worker->add_request_count();
-        serv->increment_request_count();
+bool Server::claim_connect_callback(SessionId session_id) const {
+    auto *conn = get_connection_verify_no_ssl(session_id);
+    if (!conn) {
+        return false;
     }
+    ConnectionLock slot(conn);
+    if (!conn->active || conn->session_id != session_id || conn->is_close_worker_started()) {
+        return false;
+    }
+    return !std::exchange(conn->connect_callback_claimed, true);
 }
 
 void Server::worker_accept_event(DataHead *info) {
     Worker *worker = sw_worker();
     worker->set_status_to_busy();
 
+    auto dispatch_packet = [this, worker, info](const PacketPtr &packet, const auto &callback) {
+        RecvData data{*info, packet.data};
+        data.info.len = packet.length;
+        if (callback(this, &data) == SW_OK) {
+            worker->add_request_count();
+            increment_request_count();
+        }
+    };
+
     switch (info->type) {
     case SW_SERVER_EVENT_RECV_DATA: {
-        Connection *conn = get_connection_verify(info->fd);
+        auto *conn = get_connection_verify(info->fd);
+        // A pointer-backed header carries the descriptor size. Use the same payload for
+        // queue accounting and delivery, and defer lookup when there are no bytes to account for.
+        const bool queued = conn && info->len > 0;
+        const auto packet = queued ? get_worker_message_bus()->get_packet() : PacketPtr{};
         auto status = Connection::ReceiveEventStatus::STALE;
         if (conn) {
-            const auto length = info->len > 0 ? get_worker_message_bus()->get_packet().length : 0;
             // PROCESS updates shared metadata across processes; BASE/THREAD run on the slot's owner reactor.
-            status = is_process_mode() ? conn->prepare_receive_event(info->fd, length, info->time)
-                                       : conn->prepare_receive_event_on_reactor(info->fd, length, info->time);
-            if (length > 0 && status == Connection::ReceiveEventStatus::READY) {
-                swoole_trace_log(
-                    SW_TRACE_SERVER, "[Worker] session_id=%ld, len=%u", info->fd, static_cast<uint32_t>(length));
+            status = is_process_mode() ? conn->prepare_receive_event(info->fd, packet.length, info->time)
+                                       : conn->prepare_receive_event_on_reactor(info->fd, packet.length, info->time);
+            if (packet.length > 0 && status == Connection::ReceiveEventStatus::READY) {
+                swoole_trace_log(SW_TRACE_SERVER,
+                                 "[Worker] session_id=%" PRId64 ", len=%u",
+                                 info->fd,
+                                 static_cast<uint32_t>(packet.length));
             }
         }
         if (!Worker_discard_data(this, status, info)) {
-            Worker_do_task(this, worker, info, onReceive);
+            dispatch_packet(queued ? packet : get_worker_message_bus()->get_packet(), onReceive);
         }
         break;
     }
     case SW_SERVER_EVENT_RECV_DGRAM: {
-        Worker_do_task(this, worker, info, onPacket);
+        dispatch_packet(get_worker_message_bus()->get_packet(), onPacket);
         break;
     }
     case SW_SERVER_EVENT_CLOSE: {
@@ -147,27 +160,7 @@ void Server::worker_accept_event(DataHead *info) {
         break;
     }
     case SW_SERVER_EVENT_CONNECT: {
-        auto *conn = get_connection_verify_no_ssl(info->fd);
-        if (!conn) {
-            break;
-        }
-        std::unique_ptr<String> certificate;
-        if (info->len > 0) {
-            auto packet = get_worker_message_bus()->get_packet();
-            certificate.reset(new String(packet.data, packet.length));
-        }
-        bool claimed = false;
-        sw_spinlock(&conn->lock);
-        if (conn->active && conn->session_id == info->fd && !conn->is_close_worker_started()) {
-            claimed = !conn->connect_callback_claimed;
-            conn->connect_callback_claimed = true;
-            if (claimed && certificate) {
-                conn->ssl_client_cert = certificate.release();
-                conn->ssl_client_cert_pid = swoole_get_worker_pid();
-            }
-        }
-        sw_spinlock_release(&conn->lock);
-        if (claimed && onConnect) {
+        if (claim_connect_callback(info->fd) && onConnect) {
             onConnect(this, info);
         }
         break;
@@ -186,7 +179,7 @@ void Server::worker_accept_event(DataHead *info) {
         break;
     }
     case SW_SERVER_EVENT_FINISH: {
-        onFinish(this, reinterpret_cast<EventData *>(get_worker_message_bus()->get_buffer()));
+        finish_task(reinterpret_cast<EventData *>(get_worker_message_bus()->get_buffer()));
         break;
     }
     case SW_SERVER_EVENT_PIPE_MESSAGE: {
@@ -219,9 +212,9 @@ void Server::worker_accept_event(DataHead *info) {
     }
 }
 
-void Server::worker_start_callback(Worker *worker) {
-    if (swoole_is_root_user()) {
-        swoole_set_isolation(group_, user_, chroot_);
+bool Server::worker_start_callback(Worker *worker) {
+    if (!is_thread_mode() && swoole_is_root_user() && !swoole_set_isolation(group_, user_, chroot_)) {
+        return false;
     }
 
     SW_LOOP_N(worker_num + task_worker_num) {
@@ -241,10 +234,14 @@ void Server::worker_start_callback(Worker *worker) {
     }
 
     call_worker_start_callback(worker);
+    return true;
 }
 
 void Server::worker_stop_callback(Worker *worker) {
     call_worker_stop_callback(worker);
+    if (is_process_mode()) {
+        task_result_channel_.reset();
+    }
 }
 
 #ifdef HAVE_CPU_AFFINITY
@@ -384,11 +381,21 @@ bool Server::kill_worker(int worker_id) {
 }
 
 void Server::stop_async_worker(Worker *worker) {
+    // Retirement is local and precedes the replacement notification. Do not touch a shared
+    // slot again on repeated signals, queued SHUTDOWN events or late callback completions.
+    if (sw_unlikely(worker->is_shutdown())) {
+        return;
+    }
     worker->shutdown();
+    // This is the retiring generation's final shared-counter reset. Do it before resuming
+    // command waiters or notifying the manager; later per-worker publication is suppressed.
     if (worker->type == SW_EVENT_WORKER) {
         reset_worker_counter(worker);
     }
-
+    if (is_base_mode()) {
+        // BASE worker 0 owns the command reply registry; settle it while its PHP VM/reactor is still alive.
+        cancel_all_commands();
+    }
     // forced termination
     Reactor *reactor = sw_reactor();
     if (reload_async == 0) {
@@ -399,6 +406,11 @@ void Server::stop_async_worker(Worker *worker) {
     // The worker process is shutting down now.
     if (reactor->wait_exit) {
         return;
+    }
+
+    // Publish the independent result endpoint before the replacement starts reading the normal pipe.
+    if (!prepare_task_result_channel()) {
+        swoole_sys_warning("failed to prepare task result forwarding during worker shutdown");
     }
 
     // Separated from the event worker process pool
@@ -595,16 +607,20 @@ int Server::start_event_worker(Worker *worker) {
     reactor->ptr = this;
     reactor->add(worker->pipe_worker, SW_EVENT_READ);
     reactor->set_handler(SW_FD_PIPE, SW_EVENT_READ, Worker_onPipeReceive);
+    reactor->set_handler(SW_FD_PIPE, SW_EVENT_ERROR, Worker_onPipeError);
 
     if (dispatch_mode == DISPATCH_CO_CONN_LB || dispatch_mode == DISPATCH_CO_REQ_LB) {
         reactor->set_end_callback(Reactor::PRIORITY_WORKER_CALLBACK,
-                                  [worker](Reactor *) { worker->coroutine_num = Coroutine::count(); });
+                                  [worker](Reactor *) { worker->set_coroutine_num(Coroutine::count()); });
     }
 
-    worker_start_callback(worker);
+    if (!worker_start_callback(worker)) {
+        _exit(EXIT_FAILURE);
+    }
 
     // main loop
     const auto rv = reactor->wait();
+    cleanup_task_result_socket(getpid());
     // drain pipe buffer
     drain_worker_pipe();
     // reactor free
@@ -653,13 +669,38 @@ static int Worker_onPipeReceive(Reactor *reactor, Event *event) {
     auto *serv = static_cast<Server *>(reactor->ptr);
     auto *pipe_buffer = serv->get_worker_message_bus()->get_buffer();
 
-    if (serv->get_worker_message_bus()->read(event->socket) <= 0) {
+    const auto rv = serv->get_worker_message_bus()->read(event->socket);
+    if (sw_unlikely(rv < 0)) {
+        return Worker_onPipeError(reactor, event);
+    } else if (rv == 0) {
         return SW_OK;
     }
 
     serv->worker_accept_event(&pipe_buffer->info);
     serv->get_worker_message_bus()->pop();
 
+    return SW_OK;
+}
+
+/**
+ * The pipe is the only channel between this worker and the master: once it is closed or broken, the worker can neither
+ * receive requests nor send responses. Stop watching it, otherwise the reactor reports the dead fd again and again,
+ * and leave through the graceful shutdown path so that the manager starts a replacement.
+ */
+static int Worker_onPipeError(Reactor *reactor, Event *event) {
+    auto *serv = static_cast<Server *>(reactor->ptr);
+    if (!event->socket->removed) {
+        reactor->del(event->socket);
+    }
+    if (sw_unlikely(!serv->is_running() || reactor->wait_exit)) {
+        return SW_OK;
+    }
+    swoole_error_log(SW_LOG_WARNING,
+                     SW_ERROR_SERVER_WORKER_ABNORMAL_PIPE_DATA,
+                     "[Worker#%u] the pipe#%d to the master is broken, the worker will exit",
+                     sw_worker()->id,
+                     event->fd);
+    serv->stop_async_worker(sw_worker());
     return SW_OK;
 }
 }  // namespace swoole
