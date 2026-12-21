@@ -569,8 +569,9 @@ Callable::Callable(zval *_zfn) {
         php_swoole_fatal_error(E_WARNING, "illegal callback function");
         return;
     }
-    if (!sw_zend_is_callable_ex(_zfn, nullptr, 0, &fn_name, nullptr, &fcc, nullptr)) {
-        php_swoole_fatal_error(E_WARNING, "function '%s' is not callable", fn_name);
+    if (!zend_is_callable_at_frame(_zfn, nullptr, nullptr, 0, &fcc, nullptr)) {
+        String name(zend_get_callable_name(_zfn), false);
+        php_swoole_fatal_error(E_WARNING, "function '%s' is not callable", name.val());
         return;
     }
     zfn = *_zfn;
@@ -580,9 +581,6 @@ Callable::Callable(zval *_zfn) {
 Callable::~Callable() {
     if (!ZVAL_IS_UNDEF(&zfn)) {
         zval_ptr_dtor(&zfn);
-    }
-    if (fn_name) {
-        efree(fn_name);
     }
 }
 

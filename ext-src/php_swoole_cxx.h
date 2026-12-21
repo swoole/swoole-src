@@ -891,13 +891,11 @@ static inline String get_string(zval *value) {
 // @ownership OWNED  Holds one reference to the function value (`zfn`) plus a resolved
 // zend_fcall_info_cache. ready() is false when the value was not callable, and every
 // other method requires ready(). Copying is not supported; use dup() for an independent
-// handle (+1 on the function value, fn_name duplicated). The destructor releases the
-// reference.
+// handle (+1 on the function value). The destructor releases the reference.
 class Callable {
   private:
     zval zfn;
     zend_fcall_info_cache fcc;
-    char *fn_name = nullptr;
 
     Callable() {}
 
@@ -931,9 +929,6 @@ class Callable {
         copy->fcc = fcc;
         copy->zfn = zfn;
         zval_add_ref(&copy->zfn);
-        if (fn_name) {
-            copy->fn_name = estrdup(fn_name);
-        }
         return copy;
     }
 
