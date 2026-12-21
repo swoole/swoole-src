@@ -177,11 +177,17 @@ class ChannelImpl : public ChannelBase {
     }
 
     bool push_data(T data) {
+        return push_data_with([&data](T &dest) { dest = std::move(data); });
+    }
+
+    // Initialize the reserved slot before publishing it. The writer must not yield or reenter the channel.
+    template <typename Writer>
+    bool push_data_with(Writer write) {
         if (sw_unlikely(is_full())) {
             error_ = ERROR_TIMEOUT;
             return false;
         }
-        slot(tail_) = std::move(data);
+        write(slot(tail_));
         tail_ = next(tail_);
         count_++;
         swoole_trace_log(SW_TRACE_CHANNEL, "push data to channel, count=%ld", length());

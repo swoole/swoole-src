@@ -112,6 +112,24 @@ TEST(coroutine_channel, direct_push_pop_data_boundaries) {
     }
 }
 
+TEST(coroutine_channel, initialize_slot_only_when_space_is_available) {
+    ChannelImpl<int> chan(1);
+    int writes = 0;
+    auto write = [&](int &slot) { slot = ++writes; };
+
+    ASSERT_TRUE(chan.push_data_with(write));
+    EXPECT_FALSE(chan.push_data_with(write));
+    EXPECT_EQ(writes, 1);
+    EXPECT_EQ(chan.get_error(), ChannelImpl<int>::ERROR_TIMEOUT);
+
+    int value;
+    ASSERT_TRUE(chan.pop_data(&value));
+    EXPECT_EQ(value, 1);
+    ASSERT_TRUE(chan.push_data_with(write));
+    ASSERT_TRUE(chan.pop_data(&value));
+    EXPECT_EQ(value, 2);
+}
+
 TEST(coroutine_channel, direct_zero_capacity_uses_one_slot) {
     ChannelImpl<int> chan(0);
 

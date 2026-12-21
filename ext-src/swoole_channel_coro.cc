@@ -173,13 +173,9 @@ static PHP_METHOD(swoole_channel_coro, push) {
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
-    if (EXPECTED(chan->wait_push(timeout))) {
-        zval data;
-        ZVAL_COPY(&data, zdata);
-        if (EXPECTED(chan->push_data(data))) {
-            RETURN_TRUE;
-        }
-        zval_ptr_dtor(&data);
+    if (EXPECTED(chan->wait_push(timeout)) &&
+        EXPECTED(chan->push_data_with([zdata](zval &slot) { ZVAL_COPY(&slot, zdata); }))) {
+        RETURN_TRUE;
     }
     zend::object_set(ZEND_THIS, ZEND_STRL("errCode"), chan->get_error());
     RETURN_FALSE;
