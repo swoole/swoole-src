@@ -1253,6 +1253,7 @@
             <file role="test" name="tests/swoole_channel_coro/hybird_chan.phpt" />
             <file role="test" name="tests/swoole_channel_coro/hybird_chan2.phpt" />
             <file role="test" name="tests/swoole_channel_coro/hybird_chan3.phpt" />
+            <file role="test" name="tests/swoole_channel_coro/lifetime.phpt" />
             <file role="test" name="tests/swoole_channel_coro/lock.phpt" />
             <file role="test" name="tests/swoole_channel_coro/no_ctor.phpt" />
             <file role="test" name="tests/swoole_channel_coro/pool.phpt" />
