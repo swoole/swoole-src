@@ -2964,6 +2964,8 @@
             <file role="test" name="tests/swoole_runtime/file_hook/bug_4327.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/bug_ftell_2g.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/bug_scandir.phpt" />
+            <file role="test" name="tests/swoole_runtime/file_hook/close_during_io.phpt" />
+            <file role="test" name="tests/swoole_runtime/file_hook/concurrent_io.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/fgets.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/flock.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/fread.phpt" />
