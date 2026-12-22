@@ -3665,6 +3665,8 @@
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_directory.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_directory_stream_errors.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_path_special_chars.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_posix_rename.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_posix_rename_interrupted.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_read_then_write.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_release.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_rename_destination.phpt" />
