@@ -19,7 +19,7 @@ run(function () {
     $db = new PDO('sqlite:' . $filename, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 
     var_dump($db->exec('CREATE TABLE test1 (id INT);'));
-    if (PHP_VERSION_ID >= 80500) {
+    if (PHP_VERSION_ID >= 80400) {
         $key   = Pdo\Sqlite::ATTR_OPEN_FLAGS;
         $value = Pdo\SQLITE::OPEN_READONLY;
     } else {

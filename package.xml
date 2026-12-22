@@ -2797,6 +2797,7 @@
             <file role="test" name="tests/swoole_pdo_sqlite/bug_63916-2.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug_63916_2.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug_64705.phpt" />
+            <file role="test" name="tests/swoole_pdo_sqlite/callback_methods_unsupported.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/coroutine.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/coroutine2.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/debugdumpparams_001.phpt" />
@@ -4094,6 +4095,7 @@
             <file role="src" name="thirdparty/nlohmann/json_fwd.hpp" />
             <file role="src" name="thirdparty/nlohmann/thirdparty/hedley/hedley.hpp" />
             <file role="src" name="thirdparty/nlohmann/thirdparty/hedley/hedley_undef.hpp" />
+            <file role="src" name="thirdparty/pdo_sqlite/pdo_sqlite.c" />
             <file role="src" name="thirdparty/pdo_sqlite/php_pdo_sqlite.h" />
             <file role="src" name="thirdparty/pdo_sqlite/php_pdo_sqlite_int.h" />
             <file role="src" name="thirdparty/pdo_sqlite/sqlite_driver.c" />
@@ -4144,6 +4146,7 @@
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_sql_parser.c" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_statement.c" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/php_pdo_pgsql_int.h" />
+            <file role="src" name="thirdparty/php84/pdo_sqlite/pdo_sqlite_arginfo.h" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/pdo_pgsql_arginfo.h" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/pgsql_driver.c" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/pgsql_driver_arginfo.h" />
@@ -4151,6 +4154,7 @@
             <file role="src" name="thirdparty/php85/pdo_pgsql/pgsql_statement.c" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/php_pdo_pgsql.h" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/php_pdo_pgsql_int.h" />
+            <file role="src" name="thirdparty/php85/pdo_sqlite/pdo_sqlite_arginfo.h" />
             <file role="src" name="tools/analysis.php" />
             <file role="src" name="tools/arginfo-check.php" />
             <file role="src" name="tools/bootstrap.php" />
