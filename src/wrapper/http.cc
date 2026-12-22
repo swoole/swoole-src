@@ -86,7 +86,6 @@ struct ContextImpl {
     std::string current_header_name;
     MultipartHeader part_header;
     std::vector<std::string> upload_tmpfile_paths;
-    bool upload_files_collected = false;
     bool disposition_seen = false;
     std::string current_form_data_name;
     bool current_part_is_file = false;
@@ -205,13 +204,6 @@ static int http_request_on_body(llhttp_t *parser, const char *at, size_t length)
                 length--;
             } while (length != 0);
             impl->is_beginning = false;
-        }
-        if (impl->upload_preprocessed && !impl->upload_files_collected) {
-            bool valid = collect_upload_tmpfiles(multipart_parser, at, length, &impl->upload_tmpfile_paths);
-            impl->upload_files_collected = true;
-            if (!valid) {
-                return SW_ERR;
-            }
         }
         ssize_t n = multipart_parser_execute(multipart_parser, at, length);
         if (sw_unlikely(n < 0)) {
@@ -478,11 +470,15 @@ std::shared_ptr<Server> listen(const std::string &addr, const std::function<void
         Connection *conn = server->get_connection_verify_no_ssl(session_id);
         if (!conn) {
             swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%" PRId64 "] is closed", session_id);
+            remove_preprocessed_uploads(req->info, req->data, req->info.len);
             return SW_OK;
         }
         ContextImpl impl;
         impl.upload_preprocessed = (req->info.ext_flags & SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED) != 0;
         Context ctx(server, session_id, &impl);
+        if (impl.upload_preprocessed) {
+            collect_upload_tmpfiles(req->data, req->info.len, &impl.upload_tmpfile_paths);
+        }
         if (impl.parse(ctx, req->data, req->info.len)) {
             cb(ctx);
         } else {

@@ -208,19 +208,15 @@ size_t HttpContext::parse(const char *data, size_t length) {
     return swoole_llhttp_parser_execute(&parser, &http_parser_settings, data, length);
 }
 
-bool HttpContext::parse_multipart_data(const char *at, size_t length) {
-    if (upload_preprocessed && !multipart->upload_files_collected) {
-        std::vector<std::string> paths;
-        bool valid = swoole::http_server::collect_upload_tmpfiles(mt_parser, at, length, &paths);
-        // Adopt every generated path before metadata validation can stop or skip parsing.
-        for (const auto &path : paths) {
-            http_request_add_upload_file(this, path.c_str(), path.length());
-        }
-        multipart->upload_files_collected = true;
-        if (!valid) {
-            return false;
-        }
+void HttpContext::adopt_preprocessed_uploads(const char *data, size_t length) {
+    std::vector<std::string> paths;
+    swoole::http_server::collect_upload_tmpfiles(data, length, &paths);
+    for (const auto &path : paths) {
+        http_request_add_upload_file(this, path.c_str(), path.length());
     }
+}
+
+bool HttpContext::parse_multipart_data(const char *at, size_t length) {
     ssize_t n = multipart_parser_execute(mt_parser, at, length);
     if (n < 0) {
         int l_error = multipart_parser_error_msg(mt_parser, sw_tg_buffer()->str, sw_tg_buffer()->size);

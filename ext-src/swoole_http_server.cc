@@ -86,6 +86,7 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
     Connection *conn = serv->get_connection_verify_no_ssl(session_id);
     if (!conn) {
         swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%" PRId64 "] is closed", session_id);
+        swoole::http_server::remove_preprocessed_uploads(req->info, req->data, req->info.len);
         return SW_ERR;
     }
 
@@ -125,6 +126,10 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
 
     zval *zrequest_object = &ctx->request.zobject;
     zval *zresponse_object = &ctx->response.zobject;
+
+    if (ctx->upload_preprocessed) {
+        ctx->adopt_preprocessed_uploads(Z_STRVAL_P(zdata), Z_STRLEN_P(zdata));
+    }
 
     llhttp_t *parser = &ctx->parser;
     swoole_llhttp_parser_init(parser, HTTP_REQUEST, (void *) ctx);

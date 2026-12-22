@@ -1088,19 +1088,16 @@ static void check_single_upload(Context &ctx, const std::string &probe_file, con
 }
 
 TEST(http_server, collect_upload_paths_without_metadata) {
-    multipart_parser_settings settings = {};
-    auto *parser = multipart_parser_init("review", 6, &settings);
-    ASSERT_NE(parser, nullptr);
-    std::string body = "--review\r\nContent-Disposition: form-data; filename=\"missing-name.txt\"\r\n"
+    // the request line is invalid on purpose: collection must not depend on the headers being parseable
+    std::string request = "POST/ HTTP/1.1\r\nX Y: z\r\n\r\n--review\r\nContent-Disposition: form-data; filename=\"missing-name.txt\"\r\n"
                        "Swoole-Upload-File: /tmp/generated-first\r\n\r\nignored\r\n"
                        "--review\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n"
                        "Swoole-Upload-File: /tmp/client-value\r\n"
                        "--review\r\nContent-Disposition: form-data; name=\"last\"; filename=\"last.txt\"\r\n"
                        "Swoole-Upload-File: /tmp/generated-last\r\n\r\nignored\r\n--review--\r\n";
     std::vector<std::string> paths;
-    EXPECT_TRUE(http_server::collect_upload_tmpfiles(parser, body.c_str(), body.length(), &paths));
+    EXPECT_TRUE(http_server::collect_upload_tmpfiles(request.c_str(), request.length(), &paths));
     EXPECT_EQ(paths, (std::vector<std::string>{"/tmp/generated-first", "/tmp/generated-last"}));
-    multipart_parser_free(parser);
 }
 
 TEST(http_server, upload_flush_failure) {

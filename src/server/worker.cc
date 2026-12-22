@@ -21,6 +21,7 @@
 #include "swoole_server.h"
 #include "swoole_memory.h"
 #include "swoole_coroutine.h"
+#include "swoole_http.h"
 
 #include "swoole_api.h"
 
@@ -142,6 +143,9 @@ void Server::worker_accept_event(DataHead *info) {
         }
         if (!Worker_discard_data(this, status, info)) {
             dispatch_packet(queued ? packet : get_worker_message_bus()->get_packet(), onReceive);
+        } else if (info->ext_flags & http_server::SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED) {
+            const auto dropped = queued ? packet : get_worker_message_bus()->get_packet();
+            http_server::remove_preprocessed_uploads(*info, dropped.data, dropped.length);
         }
         break;
     }
