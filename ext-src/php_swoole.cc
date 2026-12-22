@@ -211,6 +211,7 @@ const zend_function_entry swoole_functions[] = {
 	ZEND_FE(ssh2_scp_recv, arginfo_ssh2_scp_recv)
 	ZEND_FE(ssh2_scp_send, arginfo_ssh2_scp_send)
 	ZEND_FE(ssh2_fetch_stream, arginfo_ssh2_fetch_stream)
+	ZEND_FE(ssh2_read_output, arginfo_ssh2_read_output)
 #ifdef PHP_SSH2_CHANNEL_SIGNAL
 	ZEND_FE(ssh2_send_signal, arginfo_ssh2_send_signal)
 #endif

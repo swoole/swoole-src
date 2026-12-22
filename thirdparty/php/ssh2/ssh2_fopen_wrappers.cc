@@ -19,6 +19,8 @@
 #include "php_ssh2.h"
 #include "php_swoole_ssh2_hook.h"
 
+#include <cmath>
+
 void *php_ssh2_zval_from_resource_handle(int handle) {
     zval *val;
     zend_resource *zr;
@@ -1879,6 +1881,213 @@ PHP_FUNCTION(ssh2_fetch_stream) {
     }
 
     php_stream_to_zval(stream, return_value);
+}
+/* }}} */
+
+/* {{{ proto array|false|null ssh2_read_output(resource stdout, resource stderr[, int length[, float timeout]])
+ * Read available output from a command channel's stdout and stderr streams in one coroutine
+ */
+PHP_FUNCTION(ssh2_read_output) {
+    zval *zstdout, *zstderr;
+    zend_long length = 8192;
+    double timeout = -1;
+
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "rr|ld", &zstdout, &zstderr, &length, &timeout) == FAILURE) {
+        return;
+    }
+
+    php_stream *stdout_stream, *stderr_stream;
+    php_stream_from_zval(stdout_stream, zstdout);
+    php_stream_from_zval(stderr_stream, zstderr);
+
+    if (stdout_stream->ops != &php_ssh2_channel_stream_ops || stderr_stream->ops != &php_ssh2_channel_stream_ops) {
+        php_error_docref(NULL, E_WARNING, "Provided streams must be of type " PHP_SSH2_CHANNEL_STREAM_NAME);
+        RETURN_FALSE;
+    }
+
+    auto *stdout_data = static_cast<php_ssh2_channel_data *>(stdout_stream->abstract);
+    auto *stderr_data = static_cast<php_ssh2_channel_data *>(stderr_stream->abstract);
+
+    if (stdout_data->channel != stderr_data->channel || stdout_data->session_rsrc != stderr_data->session_rsrc) {
+        php_error_docref(NULL, E_WARNING, "Provided streams must belong to the same SSH2 channel");
+        RETURN_FALSE;
+    }
+
+    if (!stdout_data->wait_for_remote_close || !stderr_data->wait_for_remote_close) {
+        php_error_docref(NULL, E_WARNING, "Provided streams must belong to an SSH2 command or shell channel");
+        RETURN_FALSE;
+    }
+
+    if (stdout_data->streamid != 0 || stderr_data->streamid != SSH_EXTENDED_DATA_STDERR) {
+        php_error_docref(
+            NULL, E_WARNING, "Expected stdout (SSH2_STREAM_STDIO) and stderr (SSH2_STREAM_STDERR) streams");
+        RETURN_FALSE;
+    }
+
+    if (length <= 0) {
+        php_error_docref(NULL, E_WARNING, "Argument #3 ($length) must be greater than 0");
+        RETURN_FALSE;
+    }
+
+    if (!std::isfinite(timeout) || timeout >= SW_TIMER_MAX_SEC) {
+        php_error_docref(NULL, E_WARNING, "Argument #4 ($timeout) must be finite and less than %g", SW_TIMER_MAX_SEC);
+        RETURN_FALSE;
+    }
+
+    if (stdout_data->poll.closing || stderr_data->poll.closing) {
+        RETURN_FALSE;
+    }
+
+    zend_resource *session_rsrc = stdout_data->session_rsrc;
+    if (!php_ssh2_session_is_open(session_rsrc)) {
+        RETURN_FALSE;
+    }
+
+    stdout_data->timeout_event = false;
+    stderr_data->timeout_event = false;
+
+    LIBSSH2_CHANNEL *channel = stdout_data->channel;
+    auto *session = ssh2_get_session(stdout_data);
+    auto *socket = ssh2_get_socket(session);
+    socket->check_bound_co(SW_EVENT_READ);
+    socket->check_bound_co(SW_EVENT_WRITE);
+
+    auto read_stream = [&](php_stream *stream, php_ssh2_channel_data *data, zend::String &result, bool &failed) {
+        if (stream->eof && stream->writepos <= stream->readpos) {
+            return;
+        }
+        StreamNoFcloseGuard stdout_guard(stdout_stream);
+        StreamNoFcloseGuard stderr_guard(stderr_stream);
+        const char was_blocking = data->is_blocking;
+        data->is_blocking = 0;
+        zend_string *chunk = php_stream_read_to_str(stream, static_cast<size_t>(length));
+        data->is_blocking = was_blocking;
+        if (!chunk) {
+            failed = true;
+            return;
+        }
+        if (ZSTR_LEN(chunk) > 0) {
+            result = zend::String(chunk, false);
+        } else {
+            zend_string_release(chunk);
+        }
+    };
+
+    const int64_t started = timeout > 0 ? swoole::time<std::chrono::microseconds>(true) : 0;
+    bool rescanned = false;
+
+    for (;;) {
+        zend::String stdout_chunk;
+        zend::String stderr_chunk;
+        bool read_failed = false;
+        const bool stderr_was_eof = stderr_stream->eof;
+        const bool stderr_was_done = stderr_was_eof && stderr_stream->writepos <= stderr_stream->readpos;
+
+        read_stream(stdout_stream, stdout_data, stdout_chunk, read_failed);
+        if (EG(exception)) {
+            return;
+        }
+
+        if (php_ssh2_session_is_open(session_rsrc)) {
+            read_stream(stderr_stream, stderr_data, stderr_chunk, read_failed);
+            if (EG(exception)) {
+                return;
+            }
+        }
+
+        if (stdout_chunk.get() || stderr_chunk.get()) {
+            array_init_size(return_value, (stdout_chunk.get() ? 1 : 0) + (stderr_chunk.get() ? 1 : 0));
+            if (stdout_chunk.get()) {
+                add_index_str(return_value, 0, stdout_chunk.detach());
+            }
+            if (stderr_chunk.get()) {
+                add_index_str(return_value, SSH_EXTENDED_DATA_STDERR, stderr_chunk.detach());
+            }
+            return;
+        }
+
+        if (read_failed || !php_ssh2_session_is_open(session_rsrc)) {
+            RETURN_FALSE;
+        }
+
+        const bool stdout_done = stdout_stream->eof && stdout_stream->writepos <= stdout_stream->readpos;
+        const bool stderr_done = stderr_stream->eof && stderr_stream->writepos <= stderr_stream->readpos;
+        if (stdout_done && stderr_done) {
+            RETURN_NULL();
+        }
+
+        // Reading stderr can pull stdout bytes or channel EOF off the socket after stdout returned EAGAIN.
+        if (!rescanned && !stdout_done && !stderr_was_done) {
+            const bool stderr_reached_eof = !stderr_was_eof && stderr_stream->eof;
+            unsigned long read_avail = 0;
+            if (!stderr_reached_eof) {
+                libssh2_channel_window_read_ex(channel, &read_avail, NULL);
+            }
+            if (stderr_reached_eof || read_avail > 0) {
+                rescanned = true;
+                continue;
+            }
+        }
+
+        if (timeout == 0) {
+            array_init(return_value);
+            return;
+        }
+
+        double remaining = -1;
+        if (timeout > 0) {
+            remaining = timeout - (swoole::time<std::chrono::microseconds>(true) - started) / 1000000.0;
+            if (remaining <= 0) {
+                stdout_data->timeout_event = true;
+                stderr_data->timeout_event = true;
+                array_init(return_value);
+                return;
+            }
+        }
+
+        if (!socket->is_connected()) {
+            RETURN_FALSE;
+        }
+
+        auto *co = swoole::Coroutine::get_current_safe();
+
+        const auto event = ssh2_get_event_type(session);
+        stdout_data->poll.co = co;
+        stdout_data->poll.socket = socket;
+        stdout_data->poll.event = event;
+        stderr_data->poll.co = co;
+        stderr_data->poll.socket = socket;
+        stderr_data->poll.event = event;
+
+        const bool ready = socket->poll(event, remaining);
+
+        stdout_data->poll.co = nullptr;
+        stderr_data->poll.co = nullptr;
+        const bool stdout_closing = stdout_data->poll.closing;
+        const bool stderr_closing = stderr_data->poll.closing;
+        const bool release_stdout = stdout_data->poll.release_on_return;
+        const bool release_stderr = stderr_data->poll.release_on_return;
+        if (release_stdout) {
+            php_ssh2_channel_release(stdout_data);
+        }
+        if (release_stderr) {
+            php_ssh2_channel_release(stderr_data);
+        }
+        if (stdout_closing || stderr_closing || !php_ssh2_session_is_open(session_rsrc)) {
+            RETURN_FALSE;
+        }
+        if (!ready) {
+            if (socket->is_timedout()) {
+                stdout_data->timeout_event = true;
+                stderr_data->timeout_event = true;
+                array_init(return_value);
+                return;
+            }
+            RETURN_FALSE;
+        }
+
+        rescanned = false;
+    }
 }
 /* }}} */
 
