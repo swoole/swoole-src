@@ -24,6 +24,7 @@
 BEGIN_EXTERN_C()
 
 #include "ext/pdo/php_pdo_driver.h"
+#include "ext/pdo/php_pdo_error.h"
 
 /* Keep native pdo_pgsql from overriding Swoole's coroutine I/O error handler. */
 #define _pdo_pgsql_error swoole_pdo_pgsql_error
