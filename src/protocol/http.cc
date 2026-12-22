@@ -198,10 +198,19 @@ bool close_upload_file(FILE *&fp, ssize_t *size) {
     return success;
 }
 
-bool collect_upload_tmpfiles(const multipart_parser *source,
-                             const char *at,
-                             size_t length,
-                             std::vector<std::string> *paths) {
+bool collect_upload_tmpfiles(const char *request, size_t length, std::vector<std::string> *paths) {
+    // The reactor rebuilds the request as headers, an empty line, then a body starting with "--boundary\r\n".
+    const size_t header_length = simd::http_find_header_end(request, length);
+    if (header_length == simd::not_found) {
+        return false;
+    }
+    const char *body = request + header_length;
+    const size_t body_length = length - header_length;
+    auto *eol = static_cast<const char *>(memchr(body, '\r', body_length));
+    if (!eol || eol - body <= 2 || body[0] != '-' || body[1] != '-') {
+        return false;
+    }
+
     struct Collector {
         MultipartHeader header;
         std::vector<std::string> *paths;
@@ -232,15 +241,26 @@ bool collect_upload_tmpfiles(const multipart_parser *source,
         nullptr,
     };
     // Only trusted preprocessed bodies may be scanned: field contents are never interpreted as headers.
-    auto *parser = multipart_parser_init(source->boundary + 2, source->boundary_length - 2, &settings);
+    auto *parser = multipart_parser_init(body + 2, eol - body - 2, &settings);
     if (!parser) {
         return false;
     }
     parser->data = &collector;
-    ssize_t n = multipart_parser_execute(parser, at, length);
-    bool completed = n == (ssize_t) length && multipart_parser_is_complete(parser);
+    ssize_t n = multipart_parser_execute(parser, body, body_length);
+    bool completed = n == (ssize_t) body_length && multipart_parser_is_complete(parser);
     multipart_parser_free(parser);
     return completed;
+}
+
+void remove_preprocessed_uploads(const DataHead &info, const char *data, size_t length) {
+    if (info.type != SW_SERVER_EVENT_RECV_DATA || !(info.ext_flags & SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED)) {
+        return;
+    }
+    std::vector<std::string> paths;
+    collect_upload_tmpfiles(data, length, &paths);
+    for (const auto &path : paths) {
+        unlink(path.c_str());
+    }
 }
 
 static int multipart_on_header_field(multipart_parser *p, const char *at, size_t length) {
@@ -713,6 +733,10 @@ bool parse_multipart_boundary(
         if (boundary_len <= 0) {
             return false;
         }
+    }
+    // RFC 2046 section 5.1.1: a boundary is 1 to 70 characters
+    if (boundary_len > BOUNDARY_MAX_LEN) {
+        return false;
     }
     *out_boundary_str = boundary_str;
     *out_boundary_len = boundary_len;

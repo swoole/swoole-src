@@ -139,7 +139,6 @@ struct MultipartState {
     uint16_t input_var_num = 0;
     bool is_file = false;
     bool disposition_seen = false;
-    bool upload_files_collected = false;
 
     ~MultipartState();
     void reset_part();
@@ -249,6 +248,7 @@ struct Context {
         const char *at, size_t length, size_t offset, char **out_boundary_str, int *out_boundary_len);
     size_t parse(const char *data, size_t length);
     bool parse_multipart_data(const char *at, size_t length);
+    void adopt_preprocessed_uploads(const char *data, size_t length);
 
     HTTP_API bool set_header(const char *, size_t, zval *, bool);
     HTTP_API bool set_header(const char *, size_t, const char *, size_t, bool);

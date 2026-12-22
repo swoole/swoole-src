@@ -88,7 +88,13 @@ __attribute__((target("sse4.2"))) uint32_t crc32c_x86(const unsigned char *data,
 
 #elif defined(__aarch64__) && defined(__AARCH64EL__) && defined(__linux__)
 
-__attribute__((target("arch=armv8-a+crc"))) uint32_t crc32c_arm(const unsigned char *data, size_t length) {
+// Preserve the translation unit's CPU features so GCC can inline fortified memcpy.
+#ifdef __clang__
+__attribute__((target("crc")))
+#else
+__attribute__((target("+crc")))
+#endif
+uint32_t crc32c_arm(const unsigned char *data, size_t length) {
     uint32_t crc = 0xffffffffu;
     while (length >= 8) {
         uint64_t word;

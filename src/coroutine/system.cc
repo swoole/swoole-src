@@ -379,45 +379,44 @@ int System::wait_signal(const std::vector<int> &signals, double timeout) {
 #endif
 
 struct CoroPollTask {
-    std::unordered_map<swSocketFd, PollSocket> *fds = nullptr;
-    Coroutine *co = nullptr;
+    std::unordered_map<swSocketFd, PollSocket> &fds;
+    Coroutine *co;
     TimerNode *timer = nullptr;
-    bool success = false;
-    bool wait = true;
+    enum class Wakeup { PENDING, READY, CANCELED };
+    std::shared_ptr<Wakeup> wakeup = nullptr;
+
+    void cancel_timer() {
+        if (timer) {
+            swoole_timer_del(timer);
+            timer = nullptr;
+        }
+    }
+
+    void defer_resume(Reactor *reactor) {
+        if (wakeup) {
+            return;
+        }
+        // Timers run before deferred callbacks. Preserve readiness once the first fd fires.
+        cancel_timer();
+        wakeup = std::make_shared<Wakeup>(Wakeup::PENDING);
+        // Only the wakeup state needs to outlive the wait, never the borrowed fd map.
+        reactor->defer([co = co, wakeup = wakeup](void *) {
+            if (*wakeup == Wakeup::PENDING) {
+                *wakeup = Wakeup::READY;
+                co->resume();
+            }
+        });
+    }
 };
 
-static inline void socket_poll_clean(const CoroPollTask *task) {
-    for (auto &fd : *task->fds) {
-        network::Socket *socket = fd.second.socket;
-        if (!socket) {
-            continue;
-        }
-        if (!socket->removed) {
-            swoole_event_del(socket);
-        }
-        socket->move_fd();
-        socket->free();
-        fd.second.socket = nullptr;
-    }
-}
-
-static void socket_poll_timeout(Timer *timer, TimerNode *tnode) {
+static void socket_poll_timeout(Timer *, TimerNode *tnode) {
     auto *task = static_cast<CoroPollTask *>(tnode->data);
     task->timer = nullptr;
-    task->success = false;
-    task->wait = false;
-    socket_poll_clean(task);
-    task->co->resume();
-}
-
-static void socket_poll_completed(void *data) {
-    auto *task = static_cast<CoroPollTask *>(data);
-    socket_poll_clean(task);
-    task->co->resume();
+    task->co->resume_on_timeout();
 }
 
 static inline void socket_poll_trigger_event(Reactor *reactor, CoroPollTask *task, swSocketFd fd, EventType event) {
-    auto i = task->fds->find(fd);
+    auto i = task->fds.find(fd);
     if (event == SW_EVENT_ERROR && !(i->second.events & SW_EVENT_ERROR)) {
         if (i->second.events & SW_EVENT_READ) {
             i->second.revents |= SW_EVENT_READ;
@@ -428,15 +427,7 @@ static inline void socket_poll_trigger_event(Reactor *reactor, CoroPollTask *tas
     } else {
         i->second.revents |= event;
     }
-    if (task->wait) {
-        task->wait = false;
-        task->success = true;
-        if (task->timer) {
-            swoole_timer_del(task->timer);
-            task->timer = nullptr;
-        }
-        reactor->defer(socket_poll_completed, task);
-    }
+    task->defer_resume(reactor);
 }
 
 static int socket_poll_read_callback(Reactor *reactor, Event *event) {
@@ -486,9 +477,7 @@ bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double
 
     size_t tasked_num = 0;
     int registration_error = EINVAL;
-    CoroPollTask task;
-    task.fds = &fds;
-    task.co = Coroutine::get_current_safe();
+    CoroPollTask task{fds, Coroutine::get_current_safe()};
 
     for (auto &fd : fds) {
         auto *socket = make_socket(fd.first, SW_FD_CO_POLL);
@@ -515,11 +504,34 @@ bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double
         task.timer = swoole_timer_add(timeout, false, socket_poll_timeout, &task);
     }
 
-    task.co->yield();
+    const bool resumed = task.co->yield_ex();
+    const bool ready = resumed && task.wakeup && *task.wakeup == CoroPollTask::Wakeup::READY;
+    if (!ready && task.wakeup) {
+        *task.wakeup = CoroPollTask::Wakeup::CANCELED;
+    }
+    task.cancel_timer();
+    for (auto &fd : fds) {
+        auto &entry = fd.second;
+        if (!ready) {
+            entry.revents = 0;
+        }
+        if (auto *socket = entry.socket) {
+            if (!socket->removed) {
+                swoole_event_del(socket);
+            }
+            socket->move_fd();
+            socket->free();
+            entry.socket = nullptr;
+        }
+    }
 
-    // errno belongs to the OS thread, so publish the result after other coroutines have run.
-    errno = task.success ? 0 : ETIMEDOUT;
-    return task.success;
+    // An explicit resume without a readiness notification also interrupts poll.
+    if (!ready) {
+        errno = task.co->is_timedout() ? ETIMEDOUT : ECANCELED;
+        return false;
+    }
+    errno = 0;
+    return true;
 }
 
 struct EventWaiter {
