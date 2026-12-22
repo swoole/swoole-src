@@ -55,7 +55,7 @@
     _sw_php_stream_fopen_from_fd_int((fd), (mode), (persistent_id) STREAMS_REL_CC)
 
 #define sw_php_stream_fopen_rel(path, mode, opened_path, options)                                                       \
-    _sw_php_stream_fopen(path, mode, opened_path, options STREAMS_REL_CC)
+    _sw_php_stream_fopen(path, mode, opened_path, options, 0666 STREAMS_REL_CC)
 
 #ifndef PHP_WIN32
 extern int php_get_uid_by_name(const char *name, uid_t *uid);
@@ -1069,9 +1069,10 @@ static php_stream *php_plain_files_dir_opener(php_stream_wrapper *wrapper,
 /* }}} */
 
 static php_stream *_sw_php_stream_fopen(const char *filename,
-                                    const char *mode,
-                                    zend_string **opened_path,
-                                    int options STREAMS_DC) {
+                                        const char *mode,
+                                        zend_string **opened_path,
+                                        int options,
+                                        mode_t create_mode STREAMS_DC) {
     char _realpath[MAXPATHLEN];
     int open_flags;
     int fd;
@@ -1111,9 +1112,9 @@ static php_stream *_sw_php_stream_fopen(const char *filename,
         }
     }
 #ifdef PHP_WIN32
-    fd = swoole_coroutine_open(_realpath, open_flags, 0666);
+    fd = swoole_coroutine_open(_realpath, open_flags, create_mode);
 #else
-    fd = open(_realpath, open_flags, 0666);
+    fd = open(_realpath, open_flags, create_mode);
 #endif
     if (fd != -1) {
         ret = sw_php_stream_fopen_from_fd_rel(fd, mode, persistent_id, (open_flags & O_APPEND) == 0);
@@ -1260,6 +1261,113 @@ static int php_plain_files_unlink(php_stream_wrapper *wrapper,
     return 1;
 }
 
+#if !defined(PHP_WIN32) && defined(EXDEV)
+/* Copy a plain file for cross-device rename() without changing the process umask.
+ * Opening a newly created destination directly with 0600 avoids leaking a restrictive
+ * umask across coroutine yields in NTS and protects newly created files in ZTS too. */
+static int sw_php_plain_files_copy_for_rename(const char *src, const char *dest) {
+    php_stream *srcstream = NULL, *deststream = NULL;
+    int ret = FAILURE;
+    php_stream_statbuf src_s, dest_s;
+
+    switch (php_stream_stat_path_ex(src, 0, &src_s, NULL)) {
+    case -1:
+        /* non-statable stream */
+        goto safe_to_copy;
+    case 0:
+        break;
+    default: /* failed to stat file, does not exist? */
+        return ret;
+    }
+    if (S_ISDIR(src_s.sb.st_mode)) {
+        int err = errno;
+        php_error_docref(NULL, E_WARNING, "The first argument to copy() function cannot be a directory");
+        errno = err;
+        return FAILURE;
+    }
+
+    switch (php_stream_stat_path_ex(dest, PHP_STREAM_URL_STAT_QUIET, &dest_s, NULL)) {
+    case -1:
+        /* non-statable stream */
+        goto safe_to_copy;
+    case 0:
+        break;
+    default: /* failed to stat file, does not exist? */
+        return ret;
+    }
+    if (S_ISDIR(dest_s.sb.st_mode)) {
+        int err = errno;
+        php_error_docref(NULL, E_WARNING, "The second argument to copy() function cannot be a directory");
+        errno = err;
+        return FAILURE;
+    }
+    if (!src_s.sb.st_ino || !dest_s.sb.st_ino) {
+        goto no_stat;
+    }
+    if (src_s.sb.st_ino == dest_s.sb.st_ino && src_s.sb.st_dev == dest_s.sb.st_dev) {
+        return ret;
+    } else {
+        goto safe_to_copy;
+    }
+
+no_stat: {
+    char *sp, *dp;
+    int res;
+
+    if ((sp = expand_filepath(src, NULL)) == NULL) {
+        return ret;
+    }
+    if ((dp = expand_filepath(dest, NULL)) == NULL) {
+        efree(sp);
+        goto safe_to_copy;
+    }
+
+    res = !strcmp(sp, dp);
+    efree(sp);
+    efree(dp);
+    if (res) {
+        return ret;
+    }
+}
+
+safe_to_copy:
+    srcstream = php_stream_open_wrapper(src, "rb", REPORT_ERRORS, NULL);
+    if (!srcstream) {
+        return ret;
+    }
+
+    if (php_check_open_basedir(dest)) {
+        int err = errno;
+        php_stream_close(srcstream);
+        errno = err;
+        return FAILURE;
+    }
+
+    deststream = _sw_php_stream_fopen(dest, "wb", NULL, 0, 0600 STREAMS_CC);
+    if (!deststream) {
+        int err = errno;
+        php_stream_close(srcstream);
+        php_error_docref1(NULL, dest, E_WARNING, "Failed to open stream: %s", strerror(err));
+        errno = err;
+        return FAILURE;
+    }
+
+    ret = php_stream_copy_to_stream_ex(srcstream, deststream, PHP_STREAM_COPY_ALL, NULL);
+    int err = ret == FAILURE ? errno : 0;
+    php_stream_close(srcstream);
+    if (php_stream_close(deststream)) {
+        if (ret == SUCCESS) {
+            err = errno;
+        }
+        ret = FAILURE;
+    }
+    if (ret == FAILURE && err != 0) {
+        errno = err;
+    }
+    return ret;
+}
+#endif
+
 static int php_plain_files_rename(
     php_stream_wrapper *wrapper, const char *url_from, const char *url_to, int options, php_stream_context *context) {
     int ret;
@@ -1298,21 +1406,17 @@ static int php_plain_files_rename(
 #ifdef EXDEV
         if (errno == EXDEV) {
             zend_stat_t sb;
-#if !defined(ZTS) && !defined(TSRM_WIN32)
-            /* not sure what to do in ZTS case, umask is not thread-safe */
-            int oldmask = umask(077);
-#endif
             int success = 0;
-            if (php_copy_file(url_from, url_to) == SUCCESS) {
+            if (sw_php_plain_files_copy_for_rename(url_from, url_to) == SUCCESS) {
                 if (VCWD_STAT(url_from, &sb) == 0) {
                     success = 1;
 #ifndef TSRM_WIN32
                     /*
                      * Try to set user and permission info on the target.
                      * If we're not root, then some of these may fail.
-                     * We try chown first, to set proper group info, relying
-                     * on the system environment to have proper umask to not allow
-                     * access to the file in the meantime.
+                     * We try chown first, to set proper group info; newly created
+                     * targets were opened with mode 0600 so they are not exposed
+                     * before chown and chmod complete.
                      */
                     if (chown(url_to, sb.st_uid, sb.st_gid)) {
                         php_error_docref2(NULL, url_from, url_to, E_WARNING, "%s", strerror(errno));
@@ -1339,9 +1443,6 @@ static int php_plain_files_rename(
             } else {
                 php_error_docref2(NULL, url_from, url_to, E_WARNING, "%s", strerror(errno));
             }
-#if !defined(ZTS) && !defined(TSRM_WIN32)
-            umask(oldmask);
-#endif
             return success;
         }
 #endif
