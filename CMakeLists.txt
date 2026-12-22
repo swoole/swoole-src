@@ -260,7 +260,8 @@ set(ext_src_list  ${ext_cxx_files}
 if (PHP_VERSION_ID GREATER_EQUAL 80400)
     list(APPEND ext_src_list
         ${PHP_PDO_DIR}/pdo_pgsql/pgsql_sql_parser.c
-        thirdparty/pdo_sqlite/sqlite_sql_parser.c)
+        thirdparty/pdo_sqlite/sqlite_sql_parser.c
+        thirdparty/pdo_sqlite/pdo_sqlite.c)
 endif()
 add_library(ext-swoole SHARED ${ext_src_list})
 set_target_properties(ext-swoole PROPERTIES PREFIX "")
