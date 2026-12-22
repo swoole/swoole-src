@@ -3003,6 +3003,7 @@
             <file role="test" name="tests/swoole_runtime/proc/5.phpt" />
             <file role="test" name="tests/swoole_runtime/proc/close_after_wait.phpt" />
             <file role="test" name="tests/swoole_runtime/proc/file_descriptor_ownership.phpt" />
+            <file role="test" name="tests/swoole_runtime/proc/hook_lifetime.phpt" />
             <file role="test" name="tests/swoole_runtime/proc/proc_open_pipes.inc" />
             <file role="test" name="tests/swoole_runtime/proc/thread_start_waitpid.phpt" />
             <file role="test" name="tests/swoole_runtime/redis_connect.phpt" />

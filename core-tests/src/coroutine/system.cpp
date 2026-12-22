@@ -594,4 +594,115 @@ TEST(coroutine_system, waitpid_releases_owner_after_timeout_and_cancel) {
         EXPECT_EQ(WEXITSTATUS(status), 0);
     });
 }
+
+TEST(coroutine_system, wait_preserves_specific_waitpid_owner_and_unowned_children) {
+    UnixSocket pipe_a(true, SOCK_STREAM);
+    UnixSocket pipe_b(true, SOCK_STREAM);
+    ASSERT_TRUE(pipe_a.ready());
+    ASSERT_TRUE(pipe_b.ready());
+    auto pid_a = spawn_exec([&] {
+        char byte;
+        pipe_a.read(&byte, 1);
+        _exit(7);
+    });
+    auto pid_b = spawn_exec([&] {
+        char byte;
+        pipe_b.read(&byte, 1);
+        _exit(5);
+    });
+
+    test::coroutine::run([&](void *) {
+        swoole::coroutine::Channel completed(1);
+        pid_t waited_a = 0;
+        int status_a = -1;
+        Coroutine::create([&](void *) {
+            waited_a = System::waitpid(pid_a, &status_a, 0, 1);
+            EXPECT_EQ(pipe_b.write("x", 1), 1);
+            completed.push(&status_a);
+        });
+
+        EXPECT_EQ(pipe_a.write("x", 1), 1);
+        siginfo_t info{};
+        int rc;
+        do {
+            rc = ::waitid(P_PID, pid_a, &info, WEXITED | WNOWAIT);
+        } while (rc < 0 && errno == EINTR);
+        EXPECT_EQ(rc, 0);
+        EXPECT_EQ(info.si_pid, pid_a);
+
+        int status_b = -1;
+        pid_t waited_b = System::wait(&status_b, 1);
+        EXPECT_EQ(waited_b, pid_b);
+        EXPECT_TRUE(WIFEXITED(status_b));
+        EXPECT_EQ(WEXITSTATUS(status_b), 5);
+        EXPECT_EQ(completed.pop(2), &status_a);
+        EXPECT_EQ(waited_a, pid_a);
+        EXPECT_TRUE(WIFEXITED(status_a));
+        EXPECT_EQ(WEXITSTATUS(status_a), 7);
+    });
+
+    UnixSocket pipe_u(true, SOCK_STREAM);
+    UnixSocket pipe_c(true, SOCK_STREAM);
+    UnixSocket pipe_d(true, SOCK_STREAM);
+    ASSERT_TRUE(pipe_u.ready());
+    ASSERT_TRUE(pipe_c.ready());
+    ASSERT_TRUE(pipe_d.ready());
+    auto pid_u = spawn_exec([&] {
+        char byte;
+        pipe_u.read(&byte, 1);
+        _exit(11);
+    });
+    auto pid_c = spawn_exec([&] {
+        char byte;
+        pipe_c.read(&byte, 1);
+        _exit(13);
+    });
+    auto pid_d = spawn_exec([&] {
+        char byte;
+        pipe_d.read(&byte, 1);
+        _exit(17);
+    });
+
+    test::coroutine::run([&](void *) {
+        swoole::coroutine::Channel completed(2);
+        pid_t waited_c = 0;
+        pid_t waited_d = 0;
+        int status_c = -1;
+        int status_d = -1;
+        Coroutine::create([&](void *) {
+            waited_c = System::waitpid(pid_c, &status_c, 0, 1);
+            completed.push(&status_c);
+        });
+        Coroutine::create([&](void *) {
+            waited_d = System::waitpid(pid_d, &status_d, 0, 1);
+            completed.push(&status_d);
+        });
+
+        // Release an unowned child first so its zombie can obscure waitid(P_ALL, ..., WNOWAIT).
+        EXPECT_EQ(pipe_u.write("x", 1), 1);
+        siginfo_t info{};
+        int rc;
+        do {
+            rc = ::waitid(P_PID, pid_u, &info, WEXITED | WNOWAIT);
+        } while (rc < 0 && errno == EINTR);
+        EXPECT_EQ(rc, 0);
+        EXPECT_EQ(info.si_pid, pid_u);
+
+        EXPECT_EQ(pipe_c.write("x", 1), 1);
+        EXPECT_EQ(pipe_d.write("x", 1), 1);
+        EXPECT_NE(completed.pop(2), nullptr);
+        EXPECT_NE(completed.pop(2), nullptr);
+        EXPECT_EQ(waited_c, pid_c);
+        EXPECT_TRUE(WIFEXITED(status_c));
+        EXPECT_EQ(WEXITSTATUS(status_c), 13);
+        EXPECT_EQ(waited_d, pid_d);
+        EXPECT_TRUE(WIFEXITED(status_d));
+        EXPECT_EQ(WEXITSTATUS(status_d), 17);
+    });
+
+    int status_u = -1;
+    EXPECT_EQ(::waitpid(pid_u, &status_u, WNOHANG), pid_u);
+    EXPECT_TRUE(WIFEXITED(status_u));
+    EXPECT_EQ(WEXITSTATUS(status_u), 11);
+}
 #endif
