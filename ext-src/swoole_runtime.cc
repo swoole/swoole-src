@@ -326,6 +326,8 @@ struct StdioTempParentGuard {
 
 static SW_THREAD_LOCAL std::unordered_map<php_stream *, StdioTempParentGuard> stdio_temp_parent_guards;
 static SW_THREAD_LOCAL std::unordered_map<php_stream *, uint32_t> stdio_extra_copy_dests;
+static php_stream_ops sw_php_stream_temp_busy_ops;
+static php_stream_ops sw_php_stream_rfc2397_busy_ops;
 #ifndef _WIN32
 static SW_THREAD_LOCAL uint32_t active_native_stdio_streams = 0;
 static bool native_stdio_ops_hooked = false;
@@ -371,6 +373,91 @@ static void sw_stdio_temp_parent_exit(php_stream *parent) {
         }
         stdio_temp_parent_guards.erase(it);
     }
+}
+
+static ssize_t sw_php_temp_busy_write(php_stream *stream, const char *buf, size_t count) {
+    errno = EBUSY;
+    if (!(stream->flags & PHP_STREAM_FLAG_SUPPRESS_ERRORS)) {
+        php_error_docref(
+            nullptr, E_NOTICE, "Write of %zu bytes failed with errno=%d %s", count, errno, strerror(errno));
+    }
+    return -1;
+}
+
+static ssize_t sw_php_temp_busy_read(php_stream *stream, char *buf, size_t count) {
+    errno = EBUSY;
+    if (!(stream->flags & PHP_STREAM_FLAG_SUPPRESS_ERRORS)) {
+        php_error_docref(nullptr, E_NOTICE, "Read of %zu bytes failed with errno=%d %s", count, errno, strerror(errno));
+    }
+    return -1;
+}
+
+static int sw_php_temp_busy_flush(php_stream *stream) {
+    errno = EBUSY;
+    return -1;
+}
+
+static int sw_php_temp_busy_seek(php_stream *stream, zend_off_t offset, int whence, zend_off_t *newoffset) {
+    errno = EBUSY;
+    return -1;
+}
+
+static int sw_php_temp_busy_cast(php_stream *stream, int castas, void **ret) {
+    errno = EBUSY;
+    return FAILURE;
+}
+
+static int sw_php_temp_busy_set_option(php_stream *stream, int option, int value, void *ptrparam) {
+    if (option == PHP_STREAM_OPTION_TRUNCATE_API && value == PHP_STREAM_TRUNCATE_SET_SIZE) {
+        errno = EBUSY;
+        return PHP_STREAM_OPTION_RETURN_ERR;
+    }
+    return php_stream_temp_ops.set_option(stream, option, value, ptrparam);
+}
+
+static bool sw_stdio_is_temp_spilling(const php_stream *stream) {
+    return stream->ops == &sw_php_stream_temp_busy_ops || stream->ops == &sw_php_stream_rfc2397_busy_ops;
+}
+
+static php_stream *sw_stdio_temp_spill_enter(
+    php_stream *file, const char *buf, size_t count, const php_stream_ops **saved_ops) {
+    zval *value;
+    // Reverse-scan live stream resources to match the spilling memory buffer before php_stream_encloses() runs.
+    ZEND_HASH_REVERSE_FOREACH_VAL(&EG(regular_list), value) {
+        zend_resource *resource = Z_RES_P(value);
+        if (resource->type != php_file_le_stream()) {
+            continue;
+        }
+        auto *candidate = static_cast<php_stream *>(resource->ptr);
+        if (candidate == nullptr || candidate == file || candidate->enclosing_stream == nullptr ||
+            !php_stream_is(candidate, PHP_STREAM_IS_MEMORY)) {
+            continue;
+        }
+        php_stream *parent = candidate->enclosing_stream;
+        if (parent->ops != &php_stream_temp_ops && parent->ops != &php_stream_rfc2397_ops) {
+            continue;
+        }
+        zend_string *membuf = php_stream_memory_get_buffer(candidate);
+        if (membuf == nullptr) {
+            continue;
+        }
+        size_t len = ZSTR_LEN(membuf);
+        if (count <= len && file->position >= 0 && static_cast<size_t>(file->position) == len - count &&
+            buf == ZSTR_VAL(membuf) + (len - count)) {
+            *saved_ops = parent->ops;
+            parent->ops = parent->ops == &php_stream_rfc2397_ops ? &sw_php_stream_rfc2397_busy_ops
+                                                                 : &sw_php_stream_temp_busy_ops;
+            sw_stdio_temp_parent_enter(parent);
+            return parent;
+        }
+    }
+    ZEND_HASH_FOREACH_END();
+    return nullptr;
+}
+
+static void sw_stdio_temp_spill_exit(php_stream *parent, const php_stream_ops *saved_ops) {
+    parent->ops = saved_ops;
+    sw_stdio_temp_parent_exit(parent);
 }
 
 static void sw_stdio_native_ops_enter();
@@ -484,6 +571,11 @@ static php_stdio_stream_data *sw_stdio_get_guarded_data(php_stream *stream) {
 }
 
 static bool sw_stdio_copy_src_enter(php_stream *src, StdioCopySrcGuard *guard) {
+    if (sw_stdio_is_temp_spilling(src)) {
+        errno = EBUSY;
+        php_error_docref(nullptr, E_NOTICE, "Read failed with errno=%d %s", errno, strerror(errno));
+        return false;
+    }
     auto *src_data = sw_stdio_get_guarded_data(src);
     if (src_data != nullptr) {
         if (src_data->copy_active || sw_stdio_is_busy(src_data)) {
@@ -498,7 +590,8 @@ static bool sw_stdio_copy_src_enter(php_stream *src, StdioCopySrcGuard *guard) {
             guard->stream = src;
             guard->data = src_data;
         }
-    } else if (php_stream_is(src, PHP_STREAM_IS_TEMP) && sw_stdio_in_coroutine()) {
+    } else if ((php_stream_is(src, PHP_STREAM_IS_TEMP) || src->ops == &php_stream_rfc2397_ops) &&
+               sw_stdio_in_coroutine()) {
         sw_stdio_temp_parent_enter(src);
         guard->stream = src;
         guard->temp_guarded = true;
@@ -560,7 +653,7 @@ static PHP_FUNCTION(swoole_stream_copy_to_stream) {
 
     if (src != nullptr && dest != nullptr) {
         auto *dest_data = sw_stdio_get_guarded_data(dest);
-        if (dest_data != nullptr && dest_data->exclusive_busy) {
+        if ((dest_data != nullptr && dest_data->exclusive_busy) || sw_stdio_is_temp_spilling(dest)) {
             errno = EBUSY;
             php_error_docref(nullptr, E_NOTICE, "Write failed with errno=%d %s", errno, strerror(errno));
             RETURN_FALSE;
@@ -805,6 +898,20 @@ void php_swoole_runtime_minit(int module_number) {
     php_stream_xport_register("async.tls", socket_create);
 
     php_register_url_stream_wrapper(SW_ASYNC_FILE_PROTOCOL, &sw_php_plain_files_wrapper);
+    sw_php_stream_temp_busy_ops = php_stream_temp_ops;
+    sw_php_stream_temp_busy_ops.write = sw_php_temp_busy_write;
+    sw_php_stream_temp_busy_ops.read = sw_php_temp_busy_read;
+    sw_php_stream_temp_busy_ops.flush = sw_php_temp_busy_flush;
+    sw_php_stream_temp_busy_ops.seek = sw_php_temp_busy_seek;
+    sw_php_stream_temp_busy_ops.cast = sw_php_temp_busy_cast;
+    sw_php_stream_temp_busy_ops.set_option = sw_php_temp_busy_set_option;
+
+    sw_php_stream_rfc2397_busy_ops = php_stream_rfc2397_ops;
+    sw_php_stream_rfc2397_busy_ops.read = sw_php_temp_busy_read;
+    sw_php_stream_rfc2397_busy_ops.flush = sw_php_temp_busy_flush;
+    sw_php_stream_rfc2397_busy_ops.seek = sw_php_temp_busy_seek;
+    sw_php_stream_rfc2397_busy_ops.cast = sw_php_temp_busy_cast;
+    sw_php_stream_rfc2397_busy_ops.set_option = sw_php_temp_busy_set_option;
 #ifndef _WIN32
     socket_stdio_ops = php_stream_socket_ops;
     socket_stdio_ops.read = socket_stdio_read;

@@ -191,7 +191,8 @@ typedef struct {
     unsigned copy_active:1;                     /* stream_copy_to_stream source active */
     unsigned copy_dest_active:1;                /* stream_copy_to_stream destination active */
     unsigned orig_no_fclose:1;                  /* stream's original PHP_STREAM_FLAG_NO_FCLOSE */
-    unsigned active_shared:20;                  /* active shared writers / blocking flocks */
+    unsigned not_temp_spill:1;                  /* private temp file is not a php://temp first spill */
+    unsigned active_shared:19;                  /* active shared writers / blocking flocks */
 
     int lock_flag;			        /* stores the lock state */
     zend_string *temp_name;	                /* if non-null, this is the path to a temporary file that
@@ -212,7 +213,7 @@ typedef struct {
     zend_stat_t sb;
 } php_stdio_stream_data;
 #define PHP_STDIOP_GET_FD(anfd, data)	anfd = (data)->file ? fileno((data)->file) : (data)->fd
-#define SW_STDIO_MAX_ACTIVE_SHARED ((1U << 20) - 1U)
+#define SW_STDIO_MAX_ACTIVE_SHARED ((1U << 19) - 1U)
 
 static inline bool sw_stdio_is_guarded_stream(const php_stdio_stream_data *data) {
     return !(data->fd >= 0 && data->can_poll);
@@ -488,6 +489,8 @@ static ssize_t sw_php_stdiop_write(php_stream *stream, const char *buf, size_t c
     php_stdio_stream_data *data = (php_stdio_stream_data *) stream->abstract;
     bool guarded;
     bool acquired = false;
+    php_stream *spilling_parent = NULL;
+    const php_stream_ops *saved_parent_ops = NULL;
     ssize_t ret;
 
     assert(data != NULL);
@@ -507,6 +510,13 @@ static ssize_t sw_php_stdiop_write(php_stream *stream, const char *buf, size_t c
 
     if (guarded) {
         acquired = sw_stdio_shared_enter(stream, data);
+        if (acquired && data->temp_name != NULL && data->fd >= 0 && !stream->__exposed &&
+            stream->enclosing_stream == NULL && buf != NULL && count > 0 && !data->not_temp_spill) {
+            spilling_parent = sw_stdio_temp_spill_enter(stream, buf, count, &saved_parent_ops);
+            if (spilling_parent == NULL) {
+                data->not_temp_spill = 1;
+            }
+        }
     }
 
     if (data->fd >= 0) {
@@ -545,6 +555,9 @@ static ssize_t sw_php_stdiop_write(php_stream *stream, const char *buf, size_t c
         ret = (ssize_t) fwrite(buf, 1, count, data->file);
     }
 
+    if (spilling_parent != NULL) {
+        sw_stdio_temp_spill_exit(spilling_parent, saved_parent_ops);
+    }
     sw_stdio_shared_exit(stream, data, acquired);
     return ret;
 }
