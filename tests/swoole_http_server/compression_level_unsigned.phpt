@@ -28,9 +28,9 @@ foreach ([0, 12, 127, 128, 255, 256, PHP_INT_MAX] as $level) {
                         Assert::same($client->headers['content-encoding'], $encoding);
                         if ($encoding === 'gzip') {
                             Assert::same(gzdecode($client->body), $body);
-                            Assert::same(ord($client->body[8]), $level === 0 ? 4 : 2);
+                            Assert::same(ord($client->body[8]), $level === 0 ? 4 : 0);
                         } else {
-                            Assert::same($client->body, gzcompress($body, $level === 0 ? 1 : 9));
+                            Assert::same($client->body, gzcompress($body, $level === 0 ? 1 : -1));
                         }
                     }
                 } finally {

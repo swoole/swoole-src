@@ -15,6 +15,7 @@
  */
 
 #include "swoole_server.h"
+#include "swoole_http.h"
 #include "swoole_api.h"
 
 namespace swoole {
@@ -263,6 +264,10 @@ bool ProcessFactory::dispatch(SendData *task) {
 
     int target_worker_id = server_->schedule_worker(fd, task);
     if (target_worker_id < 0) {
+        if (target_worker_id == Server::DISPATCH_RESULT_DISCARD_PACKET ||
+            target_worker_id == Server::DISPATCH_RESULT_CLOSE_CONNECTION) {
+            http_server::remove_preprocessed_uploads(task->info, task->data, task->info.len);
+        }
         switch (target_worker_id) {
         case Server::DISPATCH_RESULT_DISCARD_PACKET:
             // Intentional consumption of this packet. Framed protocols must keep reading

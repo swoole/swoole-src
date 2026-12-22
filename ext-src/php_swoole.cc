@@ -20,6 +20,9 @@
 #include "php_swoole_process.h"
 #endif
 #include "php_swoole_thread.h"
+#ifdef SW_HAVE_COMPRESSION
+#include "php_swoole_http.h"
+#endif
 #ifndef _WIN32
 #include "swoole_iouring.h"
 #endif
@@ -214,6 +217,9 @@ const zend_function_entry swoole_functions[] = {
 	ZEND_FE(ssh2_send_eof, arginfo_ssh2_send_eof)
 	ZEND_FE(ssh2_sftp, arginfo_ssh2_sftp)
 	ZEND_FE(ssh2_sftp_rename, arginfo_ssh2_sftp_rename)
+#ifdef PHP_SSH2_SFTP_POSIX_RENAME
+	ZEND_FE(ssh2_sftp_posix_rename, arginfo_ssh2_sftp_posix_rename)
+#endif
 	ZEND_FE(ssh2_sftp_unlink, arginfo_ssh2_sftp_unlink)
 	ZEND_FE(ssh2_sftp_mkdir, arginfo_ssh2_sftp_mkdir)
 	ZEND_FE(ssh2_sftp_rmdir, arginfo_ssh2_sftp_rmdir)
@@ -291,8 +297,7 @@ static const zend_module_dep swoole_deps[] = {
 #ifdef SW_USE_CURL
     ZEND_MOD_REQUIRED("curl")
 #endif
-#if defined(SW_USE_PGSQL) || defined(SW_USE_ODBC) || defined(SW_USE_ORACLE) || defined(SW_USE_SQLITE) || \
-    defined(SW_USE_FIREBIRD)
+#if defined(SW_USE_PGSQL) || defined(SW_USE_SQLITE)
     ZEND_MOD_REQUIRED("pdo")
 #endif
 #ifdef SW_HAVE_FTP
@@ -433,17 +438,17 @@ void php_swoole_set_global_option(HashTable *vht) try {
     zval *ztmp;
 
 #ifdef SW_DEBUG
-    if (swoole::get_setting(vht, "debug_mode", ztmp) && zval_is_true(ztmp)) {
+    if (swoole::get_setting(vht, "debug_mode", ztmp) && zend_is_true(ztmp)) {
         swoole_set_log_level(0);
     }
 #endif
     // [EventLoop]
     // ======================================================================
     if (swoole::get_setting(vht, "enable_signalfd", ztmp)) {
-        SwooleG.enable_signalfd = zval_is_true(ztmp);
+        SwooleG.enable_signalfd = zend_is_true(ztmp);
     }
     if (swoole::get_setting(vht, "enable_kqueue", ztmp)) {
-        SwooleG.enable_kqueue = zval_is_true(ztmp);
+        SwooleG.enable_kqueue = zend_is_true(ztmp);
     }
     // [Logger]
     // ======================================================================
@@ -460,13 +465,13 @@ void php_swoole_set_global_option(HashTable *vht) try {
         sw_logger()->set_date_format(zend::setting::get_string(ztmp).val());
     }
     if (swoole::get_setting(vht, "log_date_with_microseconds", ztmp)) {
-        sw_logger()->set_date_with_microseconds(zval_is_true(ztmp));
+        sw_logger()->set_date_with_microseconds(zend_is_true(ztmp));
     }
     if (swoole::get_setting(vht, "log_rotation", ztmp)) {
         sw_logger()->set_rotation(zend::setting::get_long(ztmp));
     }
     if (swoole::get_setting(vht, "display_errors", ztmp)) {
-        SWOOLE_G(display_errors) = zval_is_true(ztmp);
+        SWOOLE_G(display_errors) = zend_is_true(ztmp);
     }
     if (swoole::get_setting(vht, "print_backtrace_on_error", ztmp)) {
 #if !defined(HAVE_BOOST_STACKTRACE) && !defined(HAVE_EXECINFO)
@@ -474,13 +479,16 @@ void php_swoole_set_global_option(HashTable *vht) try {
             "The `print_backtrace_on_error` option requires `boost stacktrace` or `execinfo.h` to be installed");
         return;
 #else
-        SwooleG.print_backtrace_on_error = zval_is_true(ztmp);
+        SwooleG.print_backtrace_on_error = zend_is_true(ztmp);
 #endif
     }
     // [DNS]
     // ======================================================================
     if (swoole::get_setting(vht, "dns_server", ztmp)) {
         swoole_set_dns_server(zend::setting::get_string(ztmp).to_std_string());
+    }
+    if (swoole::get_setting(vht, "dns_edns", ztmp)) {
+        SwooleG.dns_edns = zend_is_true(ztmp) ? swoole::DnsEdns::Enabled : swoole::DnsEdns::Disabled;
     }
     // [Socket]
     // ======================================================================
@@ -724,6 +732,9 @@ PHP_MINIT_FUNCTION(swoole) {
 #endif
 #ifdef SW_HAVE_BROTLI
     zend::add_constant("SWOOLE_HAVE_BROTLI", true);
+#endif
+#ifdef SW_HAVE_ZSTD
+    zend::add_constant("SWOOLE_HAVE_ZSTD", true);
 #endif
     zend::add_constant("SWOOLE_USE_HTTP2", true);
     zend::add_constant("SWOOLE_USE_SHORTNAME", SWOOLE_G(use_shortname));
@@ -1045,6 +1056,23 @@ PHP_MINIT_FUNCTION(swoole) {
      zend::add_constant("SWOOLE_IOURING_SQPOLL", SW_IOURING_SQPOLL);
 #endif
 
+    /**
+     * HTTP compression methods
+     */
+#ifdef SW_HAVE_COMPRESSION
+    zend::add_constant("SWOOLE_HTTP_COMPRESS_NONE", HTTP_COMPRESS_NONE);
+#ifdef SW_HAVE_ZLIB
+    zend::add_constant("SWOOLE_HTTP_COMPRESS_GZIP", HTTP_COMPRESS_GZIP);
+    zend::add_constant("SWOOLE_HTTP_COMPRESS_DEFLATE", HTTP_COMPRESS_DEFLATE);
+#endif
+#ifdef SW_HAVE_BROTLI
+    zend::add_constant("SWOOLE_HTTP_COMPRESS_BR", HTTP_COMPRESS_BR);
+#endif
+#ifdef SW_HAVE_ZSTD
+    zend::add_constant("SWOOLE_HTTP_COMPRESS_ZSTD", HTTP_COMPRESS_ZSTD);
+#endif
+#endif
+
     // clang-format on
 
     if (SWOOLE_G(use_shortname)) {
@@ -1120,17 +1148,8 @@ PHP_MINIT_FUNCTION(swoole) {
 #ifdef SW_USE_PGSQL
     php_swoole_pgsql_minit(module_number);
 #endif
-#ifdef SW_USE_ODBC
-    php_swoole_odbc_minit(module_number);
-#endif
-#ifdef SW_USE_ORACLE
-    php_swoole_oracle_minit(module_number);
-#endif
 #ifdef SW_USE_SQLITE
     php_swoole_sqlite_minit(module_number);
-#endif
-#ifdef SW_USE_FIREBIRD
-    php_swoole_firebird_minit(module_number);
 #endif
 #ifdef SW_THREAD
     php_swoole_thread_minit(module_number);
@@ -1186,14 +1205,8 @@ PHP_MSHUTDOWN_FUNCTION(swoole) {
 #ifdef SW_USE_PGSQL
     php_swoole_pgsql_mshutdown();
 #endif
-#ifdef SW_USE_ORACLE
-    php_swoole_oracle_mshutdown();
-#endif
 #ifdef SW_USE_SQLITE
     php_swoole_sqlite_mshutdown();
-#endif
-#ifdef SW_USE_FIREBIRD
-    php_swoole_firebird_mshutdown();
 #endif
 #ifdef SW_HAVE_SSH2LIB
     php_swoole_ssh2_mshutdown();
@@ -1322,17 +1335,8 @@ PHP_MINFO_FUNCTION(swoole) {
     php_info_print_table_row(2, "postgresql(libpq) version", libpq_version);
     php_info_print_table_row(2, "coroutine_pgsql", "enabled");
 #endif
-#ifdef SW_USE_ODBC
-    php_info_print_table_row(2, "coroutine_odbc", "enabled");
-#endif
-#ifdef SW_USE_ORACLE
-    php_info_print_table_row(2, "coroutine_oracle", "enabled");
-#endif
 #ifdef SW_USE_SQLITE
     php_info_print_table_row(2, "coroutine_sqlite", "enabled");
-#endif
-#ifdef SW_USE_FIREBIRD
-    php_info_print_table_row(2, "coroutine_firebird", "enabled");
 #endif
 #ifdef SW_USE_IOURING
     php_info_print_table_row(2, "io_uring", "enabled");
@@ -1502,9 +1506,6 @@ PHP_RINIT_FUNCTION(swoole) {
 #endif
     php_swoole_coroutine_rinit();
     php_swoole_runtime_rinit();
-#ifdef SW_USE_ORACLE
-    php_swoole_oracle_rinit();
-#endif
 #ifdef SW_THREAD
     php_swoole_thread_rinit();
 #endif
@@ -1545,6 +1546,8 @@ PHP_RSHUTDOWN_FUNCTION(swoole) {
 #ifndef _WIN32
     swoole_event_free();
 #endif
+    // Release callbacks left by suspended coroutines or an interrupted event loop while Zend is still active.
+    zend::DeferredCallback::shutdown();
 
     SWOOLE_G(req_status) = PHP_SWOOLE_RSHUTDOWN_END;
 
@@ -2140,10 +2143,10 @@ static PHP_FUNCTION(swoole_implicit_fn) {
         if (zargs) {
             if (Z_TYPE_P(zargs) == IS_ARRAY) {
                 zval *ztmp = zend::array_get(zargs, ZEND_STRL("sleep"));
-                if (!ztmp || ZVAL_IS_NULL(ztmp)) {
+                if (!ztmp || Z_ISNULL_P(ztmp)) {
                     ztmp = zend::array_get(zargs, ZEND_STRL("time"));
                 }
-                if (ztmp && !ZVAL_IS_NULL(ztmp)) {
+                if (ztmp && !Z_ISNULL_P(ztmp)) {
                     sleep_time = zval_get_double(ztmp);
                 }
             } else {

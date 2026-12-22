@@ -33,7 +33,7 @@ target_include_directories(ext-tests BEFORE PRIVATE
     ${NGHTTP2_INCLUDE_DIR}
     "${PHP_PREFIX}/include/php")
 
-# zlib / brotli / zstd / uring / cares are already on lib-swoole; pq, curl and odbc
+# zlib / brotli / zstd / uring / cares are already on lib-swoole; pq and curl
 # are needed by ext-swoole's vendored drivers. php-embed supplies all Zend symbols.
 target_link_libraries(ext-tests
     ext-swoole
@@ -41,10 +41,10 @@ target_link_libraries(ext-tests
     php-embed
     pthread dl
     ${GTEST_BOTH_LIBRARIES}
-    pq curl ssl crypto odbc)
+    pq curl ssl crypto)
 
 # ext-swoole is a PHP extension .so: symbols supplied by the host PHP process
-# (ftp/ssh2/pgsql/firebird hooks, brotli, ...) are intentionally left undefined
+# (ftp/ssh2/pgsql hooks, brotli, ...) are intentionally left undefined
 # in the shared object. ld checks those when linking an executable, so relax it.
 set_target_properties(ext-tests PROPERTIES
     LINK_FLAGS "-Wl,--allow-shlib-undefined"

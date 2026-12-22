@@ -86,6 +86,7 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
     Connection *conn = serv->get_connection_verify_no_ssl(session_id);
     if (!conn) {
         swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%" PRId64 "] is closed", session_id);
+        swoole::http_server::remove_preprocessed_uploads(req->info, req->data, req->info.len);
         return SW_ERR;
     }
 
@@ -95,9 +96,19 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
         !(port->open_websocket_protocol && php_swoole_server_isset_callback(serv, port, SW_SERVER_CB_onMessage))) {
         return php_swoole_server_onReceive(serv, req);
     }
+    // An upload pipelined behind the handshake request can no longer be handled once the connection is upgraded.
+    if ((req->info.ext_flags & swoole::http_server::SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED) &&
+        (conn->is_websocket_active() || conn->http_upgrade)) {
+        swoole::http_server::remove_preprocessed_uploads(req->info, req->data, req->info.len);
+        return SW_OK;
+    }
     // websocket client
     if (conn->is_websocket_active()) {
         return swoole_websocket_onMessage(serv, req);
+    }
+    // The reactor framed this data as WebSocket; once the connection is closing it must not be parsed as HTTP.
+    if (conn->http_upgrade) {
+        return SW_OK;
     }
 
     if (conn->http2_stream) {
@@ -121,6 +132,10 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
 
     zval *zrequest_object = &ctx->request.zobject;
     zval *zresponse_object = &ctx->response.zobject;
+
+    if (ctx->upload_preprocessed) {
+        ctx->adopt_preprocessed_uploads(Z_STRVAL_P(zdata), Z_STRLEN_P(zdata));
+    }
 
     llhttp_t *parser = &ctx->parser;
     swoole_llhttp_parser_init(parser, HTTP_REQUEST, (void *) ctx);
@@ -256,6 +271,7 @@ void HttpContext::init(Server *serv) {
 #ifdef SW_HAVE_COMPRESSION
     enable_compression = serv->http_compression;
     compression_level = serv->http_compression_level;
+    compression_preferred = static_cast<swHttpCompressMethod>(serv->http_compression_preferred);
     compression_min_length = serv->compression_min_length;
     compression_types = serv->http_compression_types;
 #endif
@@ -280,6 +296,7 @@ void HttpContext::copy(const HttpContext *ctx) {
 #ifdef SW_HAVE_COMPRESSION
     enable_compression = ctx->enable_compression;
     compression_level = ctx->compression_level;
+    compression_preferred = ctx->compression_preferred;
     compression_min_length = ctx->compression_min_length;
     compression_types = ctx->compression_types;
 #endif

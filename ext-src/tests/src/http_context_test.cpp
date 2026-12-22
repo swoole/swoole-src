@@ -277,18 +277,42 @@ int negotiate(ContextGuard &g, const char *accept) {
 }
 }  // namespace
 
+TEST(HttpContextCompression, SupportedPreferenceMatchesBuild) {
+    EXPECT_TRUE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_NONE));
+    EXPECT_FALSE(php_swoole_http_compression_method_is_supported(-1));
+    EXPECT_FALSE(php_swoole_http_compression_method_is_supported(ZEND_LONG_MAX));
+#ifdef SW_HAVE_ZLIB
+    EXPECT_TRUE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_GZIP));
+    EXPECT_TRUE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_DEFLATE));
+#else
+    EXPECT_FALSE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_GZIP));
+    EXPECT_FALSE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_DEFLATE));
+#endif
+#ifdef SW_HAVE_BROTLI
+    EXPECT_TRUE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_BR));
+#else
+    EXPECT_FALSE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_BR));
+#endif
+#ifdef SW_HAVE_ZSTD
+    EXPECT_TRUE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_ZSTD));
+#else
+    EXPECT_FALSE(php_swoole_http_compression_method_is_supported(HTTP_COMPRESS_ZSTD));
+#endif
+}
+
 TEST(HttpContextCompression, RepeatedFieldsRetainEarlierWeightsAndExclusions) {
     ContextGuard g;
+    g.ctx->compression_preferred = HTTP_COMPRESS_DEFLATE;
     EXPECT_EQ(negotiate(g, "gzip"), HTTP_COMPRESS_GZIP);
     g.ctx->set_compression_method(ZEND_STRL("deflate;q=0.1"), true);
     EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_GZIP);
-    EXPECT_EQ(negotiate(g, "gzip;q=0, br;q=0, zstd;q=0"), HTTP_COMPRESS_NONE);
-    g.ctx->set_compression_method(ZEND_STRL("*;q=1"), true);
-    EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_DEFLATE);
+    EXPECT_EQ(negotiate(g, "deflate;q=0"), HTTP_COMPRESS_NONE);
+    g.ctx->set_compression_method(ZEND_STRL("gzip, *;q=0.2"), true);
+    EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_GZIP);
     EXPECT_EQ(negotiate(g, "identity"), HTTP_COMPRESS_NONE);
     g.ctx->set_compression_method(ZEND_STRL("deflate"), true);
     EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_NONE);
-    EXPECT_EQ(negotiate(g, "deflate, gzip"), HTTP_COMPRESS_GZIP);
+    EXPECT_EQ(negotiate(g, "gzip, deflate"), HTTP_COMPRESS_DEFLATE);
 }
 
 TEST(HttpContextCompression, ConfiguredLevelIsNotNarrowed) {
@@ -350,7 +374,8 @@ TEST(HttpContextCompression, ZlibEffectiveLevelDoesNotChangeConfiguredLevel) {
             ContextGuard g;
             g.ctx->compression_level = level;
             ASSERT_NE(negotiate(g, encoding), HTTP_COMPRESS_NONE);
-            const int expected = level == 0 ? Z_BEST_SPEED : (level > Z_BEST_COMPRESSION ? Z_BEST_COMPRESSION : level);
+            const int expected =
+                level == 0 ? Z_BEST_SPEED : (level > Z_BEST_COMPRESSION ? Z_DEFAULT_COMPRESSION : level);
             EXPECT_EQ(g.ctx->get_compression_level(), expected);
             EXPECT_EQ(g.ctx->compression_level, level);
             ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
@@ -368,7 +393,7 @@ TEST(HttpContextCompression, BrotliEffectiveLevelDoesNotChangeConfiguredLevel) {
         ContextGuard g;
         g.ctx->compression_level = level;
         ASSERT_EQ(negotiate(g, "br"), HTTP_COMPRESS_BR);
-        const int expected = level > BROTLI_MAX_QUALITY ? BROTLI_MAX_QUALITY : level;
+        const int expected = level > BROTLI_MAX_QUALITY ? BROTLI_DEFAULT_QUALITY : level;
         EXPECT_EQ(g.ctx->get_compression_level(), expected);
         EXPECT_EQ(g.ctx->compression_level, level);
         ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
@@ -385,7 +410,7 @@ TEST(HttpContextCompression, ZstdEffectiveLevelDoesNotChangeConfiguredLevel) {
         ContextGuard g;
         g.ctx->compression_level = level;
         ASSERT_EQ(negotiate(g, "zstd"), HTTP_COMPRESS_ZSTD);
-        const int expected = level > ZSTD_maxCLevel() ? ZSTD_maxCLevel() : level;
+        const int expected = level == 0 || level > ZSTD_maxCLevel() ? ZSTD_CLEVEL_DEFAULT : level;
         EXPECT_EQ(g.ctx->get_compression_level(), expected);
         EXPECT_EQ(g.ctx->compression_level, level);
         ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
@@ -402,7 +427,7 @@ TEST(HttpContextCompression, RepeatedNegotiationPreservesZstdLevelAfterGzip) {
         ContextGuard g;
         g.ctx->compression_level = 12;
         ASSERT_EQ(negotiate(g, "gzip;q=0.5"), HTTP_COMPRESS_GZIP);
-        EXPECT_EQ(g.ctx->get_compression_level(), Z_BEST_COMPRESSION);
+        EXPECT_EQ(g.ctx->get_compression_level(), Z_DEFAULT_COMPRESSION);
         if (compress_first) {
             ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
         }
@@ -431,13 +456,13 @@ TEST(HttpContextCompression, RepeatedNegotiationPreservesBrotliLevelAfterGzip) {
             ContextGuard g;
             g.ctx->compression_level = level;
             ASSERT_EQ(negotiate(g, "gzip;q=0.5"), HTTP_COMPRESS_GZIP);
-            EXPECT_EQ(g.ctx->get_compression_level(), level == 0 ? Z_BEST_SPEED : Z_BEST_COMPRESSION);
+            EXPECT_EQ(g.ctx->get_compression_level(), level == 0 ? Z_BEST_SPEED : Z_DEFAULT_COMPRESSION);
             if (compress_first) {
                 ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
             }
             EXPECT_EQ(g.ctx->compression_level, level);
             ASSERT_EQ(negotiate(g, "br;q=1"), HTTP_COMPRESS_BR);
-            const int expected_level = level > BROTLI_MAX_QUALITY ? BROTLI_MAX_QUALITY : level;
+            const int expected_level = level > BROTLI_MAX_QUALITY ? BROTLI_DEFAULT_QUALITY : level;
             EXPECT_EQ(g.ctx->get_compression_level(), expected_level);
             ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
             EXPECT_EQ(g.ctx->compression_level, level);

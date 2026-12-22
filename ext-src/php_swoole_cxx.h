@@ -19,6 +19,7 @@
 #include "php_swoole_private.h"
 #include "php_swoole_coroutine.h"
 
+#include "swoole_memory.h"
 #include "swoole_socket_impl.h"
 #include "swoole_protocol.h"
 #include "swoole_util.h"
@@ -46,7 +47,7 @@ static inline bool get_setting(const HashTable *settings, const char *key, zval 
     }
     zval *resolved = value;
     ZVAL_DEREF(resolved);
-    return !ZVAL_IS_NULL(resolved);
+    return !Z_ISNULL_P(resolved);
 }
 
 }  // namespace swoole
@@ -891,13 +892,11 @@ static inline String get_string(zval *value) {
 // @ownership OWNED  Holds one reference to the function value (`zfn`) plus a resolved
 // zend_fcall_info_cache. ready() is false when the value was not callable, and every
 // other method requires ready(). Copying is not supported; use dup() for an independent
-// handle (+1 on the function value, fn_name duplicated). The destructor releases the
-// reference.
+// handle (+1 on the function value). The destructor releases the reference.
 class Callable {
   private:
     zval zfn;
     zend_fcall_info_cache fcc;
-    char *fn_name = nullptr;
 
     Callable() {}
 
@@ -931,14 +930,47 @@ class Callable {
         copy->fcc = fcc;
         copy->zfn = zfn;
         zval_add_ref(&copy->zfn);
-        if (fn_name) {
-            copy->fn_name = estrdup(fn_name);
-        }
         return copy;
     }
 
     bool call(uint32_t argc, zval *argv, zval *retval) {
         return sw_zend_call_function_ex(&zfn, &fcc, argc, argv, retval) == SUCCESS;
+    }
+};
+
+// Co::defer and Event::defer transfer ownership to the queue until execution or discard.
+class DeferredCallback {
+    static SW_THREAD_LOCAL std::unique_ptr<swoole::ObjectPool<Callable>> pool;
+
+  public:
+    // Return an owning handle to a pooled callable, or an empty handle for an invalid callback.
+    static auto create(zval *callback) {
+        if (sw_unlikely(!pool)) {
+            pool = std::make_unique<swoole::ObjectPool<Callable>>();
+        }
+        auto fn = pool->make_unique(callback);
+        if (sw_unlikely(!fn->ready())) {
+            fn.reset();
+        }
+        return fn;
+    }
+
+    // Discard a queued callback without invoking it. A late discard after shutdown is a no-op.
+    static void release(void *data) {
+        // A reactor destroyed after request shutdown can still discard its pending tasks.
+        if (pool) {
+            pool->destroy(static_cast<Callable *>(data));
+        }
+    }
+
+    // Adopt a callback released to the queue so it is returned to the pool when execution ends.
+    static auto take(void *data) {
+        return std::unique_ptr<Callable, decltype(&release)>(static_cast<Callable *>(data), release);
+    }
+
+    // Destroy the request pool and all pending callbacks. The next request creates its pool lazily.
+    static void shutdown() {
+        pool.reset();
     }
 };
 
@@ -1078,7 +1110,7 @@ static inline zval *object_call(const zval *obj, zend_string *name, zval *retval
 // @ownership BORROW  `val` must point at zend_string::val of a live zend_string; returns the
 // owning string without touching its refcount.
 static inline zend_string *fetch_zend_string_by_val(void *val) {
-    return (zend_string *) ((char *) val - XtOffsetOf(zend_string, val));
+    return (zend_string *) ((char *) val - offsetof(zend_string, val));
 }
 
 // @ownership ADOPT  `addr` must come from a zend_string buffer with room for length + 1 bytes.
@@ -1927,7 +1959,7 @@ static inline zend::Callable *sw_callable_create_for_setting(zval *zfn) {
 // @ownership OWNED  NULL/null input returns NULL silently when allow_null, otherwise throws
 // "<fname> must be of type callable, null given". A non-callable value always throws.
 static inline zend::Callable *sw_callable_create_ex(zval *zfn, const char *fname, bool allow_null = true) {
-    if (zfn == nullptr || ZVAL_IS_NULL(zfn)) {
+    if (zfn == nullptr || Z_ISNULL_P(zfn)) {
         if (!allow_null) {
             zend_throw_exception_ex(
                 swoole_exception_ce, SW_ERROR_INVALID_PARAMS, "%s must be of type callable, null given", fname);

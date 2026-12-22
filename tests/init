@@ -54,8 +54,8 @@ require __DIR__ . '/include/config.php';
 
 $has_specific_option = isset($options['mysql']) || isset($options['firebird']) || isset($options['odbc-mysql']);
 $load_mysql = !$has_specific_option || isset($options['mysql']);
-$load_firebird = !$has_specific_option || isset($options['firebird']);
-$load_odbc_mysql = !$has_specific_option || isset($options['odbc-mysql']);
+$load_firebird = (!$has_specific_option && extension_loaded('pdo_firebird')) || isset($options['firebird']);
+$load_odbc_mysql = (!$has_specific_option && extension_loaded('pdo_odbc')) || isset($options['odbc-mysql']);
 
 require __DIR__ . '/swoole_ssh2/ssh2_test.inc';
 if ($load_firebird) {

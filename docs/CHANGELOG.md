@@ -1,5 +1,24 @@
 # Swoole Changelog
 
+## 6.4.0 (unreleased)
+
+### PHP compatibility
+
+- Add support for PHP 8.6 and raise the minimum PHP version to 8.3. Applications on PHP 8.2 can continue to use Swoole 6.3.
+
+### Coroutine context
+
+- `Swoole\Coroutine::getContext()` now creates contexts with `ArrayObject::ARRAY_AS_PROPS` (#6581). Property and array access share keys, so assigning `$ctx->foo` also updates `$ctx['foo']`. These entries now participate in iteration and counting, and stored objects may be destroyed in a different order. Call `$ctx->setFlags(0)` before use to restore the previous flags for that coroutine.
+
+### Coroutine DNS
+
+- Set `Swoole\Coroutine::set(['dns_edns' => false])` to send plain DNS queries to resolvers that mishandle EDNS (#6577). Set it to `true` to request EDNS explicitly. Omitting the option preserves the c-ares default. This setting applies to new c-ares queries from `gethostbyname()` and `dnsLookup()` and leaves the built-in resolver and DNS cache unchanged.
+
+### HTTP compression
+
+- Set `http_compression_preferred` to a built-in method such as `SWOOLE_HTTP_COMPRESS_GZIP` to break ties between equally acceptable encodings. The default `SWOOLE_HTTP_COMPRESS_NONE` keeps the existing order (Brotli, gzip, deflate, Zstandard). Use `http_compression` to disable compression. HTTP/1.1 and HTTP/2 now evaluate all `Accept-Encoding` field lines together (#6461, #6540).
+- Preserve the configured `http_compression_level` during encoding negotiation. Levels above the selected codec's maximum now use its default. Gzip and deflate still use level 1 for a configured level of 0 (#6551).
+
 ## 6.3.3 (unreleased)
 
 ### Bug fixes

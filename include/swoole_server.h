@@ -1505,6 +1505,8 @@ class Server {
      * http compression level for gzip/br
      */
     int http_compression_level = 0;
+    // Zero preserves automatic HTTP compression negotiation.
+    uint8_t http_compression_preferred = 0;
     uint32_t compression_min_length;
     /**
      * master process pid

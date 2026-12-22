@@ -208,19 +208,15 @@ size_t HttpContext::parse(const char *data, size_t length) {
     return swoole_llhttp_parser_execute(&parser, &http_parser_settings, data, length);
 }
 
-bool HttpContext::parse_multipart_data(const char *at, size_t length) {
-    if (upload_preprocessed && !multipart->upload_files_collected) {
-        std::vector<std::string> paths;
-        bool valid = swoole::http_server::collect_upload_tmpfiles(mt_parser, at, length, &paths);
-        // Adopt every generated path before metadata validation can stop or skip parsing.
-        for (const auto &path : paths) {
-            http_request_add_upload_file(this, path.c_str(), path.length());
-        }
-        multipart->upload_files_collected = true;
-        if (!valid) {
-            return false;
-        }
+void HttpContext::adopt_preprocessed_uploads(const char *data, size_t length) {
+    std::vector<std::string> paths;
+    swoole::http_server::collect_upload_tmpfiles(data, length, &paths);
+    for (const auto &path : paths) {
+        http_request_add_upload_file(this, path.c_str(), path.length());
     }
+}
+
+bool HttpContext::parse_multipart_data(const char *at, size_t length) {
     ssize_t n = multipart_parser_execute(mt_parser, at, length);
     if (n < 0) {
         int l_error = multipart_parser_error_msg(mt_parser, sw_tg_buffer()->str, sw_tg_buffer()->size);
@@ -738,6 +734,9 @@ static int multipart_body_process_header(multipart_parser *p) {
         if (!(zform_name = zend::array_get(parameters.ptr(), known_strings.Name))) {
             return ret;
         }
+        if (Z_TYPE_P(zform_name) != IS_STRING) {
+            return -1;
+        }
 
         if (Z_STRLEN_P(zform_name) >= SW_HTTP_FORM_KEYLEN) {
             swoole_warning("form_name[%s] is too large", Z_STRVAL_P(zform_name));
@@ -745,8 +744,8 @@ static int multipart_body_process_header(multipart_parser *p) {
             return ret;
         }
 
-        swoole_strlcpy(value_buf, Z_STRVAL_P(zform_name), sizeof(value_buf));
-        value_len = Z_STRLEN_P(zform_name);
+        // A URL-decoded %00 ends the C string early; the PHP string must be as long as the copied bytes.
+        value_len = swoole_strlcpy(value_buf, Z_STRVAL_P(zform_name), sizeof(value_buf));
         char *tmp = http_trim_double_quote(value_buf, &value_len);
 
         ctx->multipart->field_name = zend_string_init(tmp, value_len, false);
@@ -754,6 +753,9 @@ static int multipart_body_process_header(multipart_parser *p) {
         zval *zfilename = zend::array_get(parameters.ptr(), known_strings.Filename);
         // Upload file
         if (zfilename) {
+            if (Z_TYPE_P(zfilename) != IS_STRING) {
+                return -1;
+            }
             if (Z_STRLEN_P(zfilename) >= SW_HTTP_FORM_KEYLEN) {
                 swoole_warning("filename[%s] is too large", Z_STRVAL_P(zfilename));
                 ret = -1;
@@ -776,8 +778,7 @@ static int multipart_body_process_header(multipart_parser *p) {
             zend::array_set(z_multipart_header, known_strings.TmpName, (char *) "");
             zend::array_set(z_multipart_header, known_strings.Size, 0);
 
-            swoole_strlcpy(value_buf, Z_STRVAL_P(zfilename), sizeof(value_buf));
-            value_len = Z_STRLEN_P(zfilename);
+            value_len = swoole_strlcpy(value_buf, Z_STRVAL_P(zfilename), sizeof(value_buf));
             tmp = http_trim_double_quote(value_buf, &value_len);
 
             zend::array_set(z_multipart_header, known_strings.Name, tmp, value_len);
@@ -1151,13 +1152,14 @@ void HttpContext::set_compression_method(const char *accept_encoding, size_t len
         item = comma ? comma + 1 : end;
     }
 
-    // Explicit exclusions override '*'. Preserve the existing server preference for equal weights.
+    // Explicit exclusions override '*'. The configured preference only breaks ties between acceptable codings.
     int best_quality = encoding_quality.identity;
     accept_compression = 0;
     compression_method = HTTP_COMPRESS_NONE;
     for (const auto &coding : codings) {
         const int quality = coding.quality >= 0 ? coding.quality : encoding_quality.wildcard;
-        if (quality > best_quality) {
+        if (quality > best_quality ||
+            (accept_compression && quality == best_quality && compression_preferred == coding.method)) {
             best_quality = quality;
             accept_compression = 1;
             compression_method = coding.method;
@@ -1258,22 +1260,22 @@ static PHP_METHOD(swoole_http_request, create) {
 
         SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zoptions), key, keylen, keytype, zvalue) {
             if (SW_STRCASEEQ(key, keylen, "parse_cookie")) {
-                ctx->parse_cookie = zval_is_true(zvalue);
+                ctx->parse_cookie = zend_is_true(zvalue);
             } else if (SW_STRCASEEQ(key, keylen, "parse_body")) {
-                ctx->parse_body = zval_is_true(zvalue);
+                ctx->parse_body = zend_is_true(zvalue);
             } else if (SW_STRCASEEQ(key, keylen, "parse_files")) {
-                ctx->parse_files = zval_is_true(zvalue);
+                ctx->parse_files = zend_is_true(zvalue);
             }
 #ifdef SW_HAVE_COMPRESSION
             else if (SW_STRCASEEQ(key, keylen, "enable_compression")) {
-                ctx->enable_compression = zval_is_true(zvalue);
+                ctx->enable_compression = zend_is_true(zvalue);
             } else if (SW_STRCASEEQ(key, keylen, "compression_level")) {
                 ctx->compression_level = php_swoole_http_normalize_compression_level(zval_get_long(zvalue));
             }
 #endif
 #ifdef SW_HAVE_ZLIB
             else if (SW_STRCASEEQ(key, keylen, "websocket_compression")) {
-                ctx->websocket_compression = zval_is_true(zvalue);
+                ctx->websocket_compression = zend_is_true(zvalue);
             }
 #endif
             else if (SW_STRCASEEQ(key, keylen, "upload_tmp_dir")) {
@@ -1313,7 +1315,7 @@ static PHP_METHOD(swoole_http_request, parse) {
         memcpy(new_str->val + Z_STRLEN(ctx->request.zdata), str, l_str);
         new_str->val[len] = 0;
         new_str->len = len;
-        zval_dtor(&ctx->request.zdata);
+        zval_ptr_dtor_nogc(&ctx->request.zdata);
         ZVAL_STR(&ctx->request.zdata, new_str);
     }
 

@@ -1,7 +1,9 @@
 --TEST--
 swoole_pdo_odbc: test query
 --SKIPIF--
-<?php require __DIR__ . '/../include/skipif.inc'; ?>
+<?php
+require __DIR__ . '/skipif.inc';
+?>
 --FILE--
 <?php
 require __DIR__ . '/../include/bootstrap.php';

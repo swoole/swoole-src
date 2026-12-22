@@ -38,7 +38,7 @@ run_curl_hook_comparison(function () {
             || $requests !== $before + (int) $success) {
             throw new RuntimeException('Unexpected TLS verification: ' . var_export([$host, $options, $result, curl_errno($ch), curl_error($ch)], true));
         }
-        curl_close($ch);
+        unset($ch);
     };
     try {
         $check('localhost', [], false);
@@ -65,7 +65,7 @@ run_curl_hook_comparison(function () {
         if (curl_exec($ch) !== 'TLS' || curl_errno($ch) !== CURLE_OK || curl_error($ch) !== '') {
             throw new RuntimeException('A TLS failure poisoned handle reuse');
         }
-        curl_close($ch);
+        unset($ch);
     } finally {
         $server->shutdown();
     }

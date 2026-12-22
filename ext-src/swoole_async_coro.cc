@@ -103,7 +103,7 @@ PHP_FUNCTION(swoole_async_set) try {
     }
 
     if (swoole::get_setting(vht, "wait_signal", ztmp)) {
-        SwooleG.wait_signal = zval_is_true(ztmp);
+        SwooleG.wait_signal = zend_is_true(ztmp);
     }
     if (swoole::get_setting(vht, "dns_cache_refresh_time", ztmp)) {
         SwooleG.dns_cache_refresh_time = zend::setting::get_double(ztmp);
@@ -119,13 +119,13 @@ PHP_FUNCTION(swoole_async_set) try {
         SwooleG.aio_worker_num = v;
     }
     if (swoole::get_setting(vht, "dns_lookup_random", ztmp)) {
-        SwooleG.dns_lookup_random = zval_is_true(ztmp);
+        SwooleG.dns_lookup_random = zend_is_true(ztmp);
     }
     if (swoole::get_setting(vht, "use_async_resolver", ztmp)) {
-        SwooleG.use_async_resolver = zval_is_true(ztmp);
+        SwooleG.use_async_resolver = zend_is_true(ztmp);
     }
     if (swoole::get_setting(vht, "enable_coroutine", ztmp)) {
-        SwooleG.enable_coroutine = zval_is_true(ztmp);
+        SwooleG.enable_coroutine = zend_is_true(ztmp);
     }
     RETURN_TRUE;
 } catch (const zend::setting::ParseError &) {

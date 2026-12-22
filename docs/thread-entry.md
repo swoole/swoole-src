@@ -55,7 +55,7 @@ zvals never cross threads. Objects must support PHP serialization, including any
 nested objects. Unserializable results fail the worker. A function with no return value, an early
 exit or an uncaught exception yields null; use `getExitStatus()` to distinguish
 successful completion from failure. Script entries also provide their `return` value, defaulting to 1 on normal
-completion without return. PHP 8.2/8.3 retain the existing script execution path
+completion without return. PHP 8.3 retains the existing script execution path
 and getResult() returns null after the thread exits.
 
 An entry that is unavailable in the worker, throws an uncaught exception, or

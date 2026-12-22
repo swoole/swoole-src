@@ -20,8 +20,6 @@
 #include "swoole_util.h"
 #include "swoole_coroutine_api.h"
 
-#include <algorithm>
-
 BEGIN_EXTERN_C()
 #include "stubs/php_swoole_http_response_arginfo.h"
 END_EXTERN_C()
@@ -309,7 +307,7 @@ static void http_response_set_date_header(String *response) {
 }
 
 static void http_response_add_custom_header(String *http_buffer, const char *key, size_t l_key, zval *value) {
-    if (ZVAL_IS_NULL(value)) {
+    if (Z_ISNULL_P(value)) {
         return;
     }
 
@@ -415,7 +413,7 @@ void HttpContext::build_header(String *http_buffer, const char *body, size_t len
         // Normalize once and emit the same bytes that were scanned, so a Stringable header cannot
         // report one value to the scanner and another to the client.
         auto add_vary_header = [&](zend_string *key, zval *value) {
-            if (ZVAL_IS_NULL(value)) {
+            if (Z_ISNULL_P(value)) {
                 return;
             }
             zend::String str_value(value);
@@ -621,7 +619,7 @@ bool HttpContext::send_trailer() {
         zval *zvalue;
 
         SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(ztrailer), key, keylen, type, zvalue) {
-            if (UNEXPECTED(!key || ZVAL_IS_NULL(zvalue))) {
+            if (UNEXPECTED(!key || Z_ISNULL_P(zvalue))) {
                 continue;
             }
 
@@ -678,24 +676,36 @@ void php_brotli_free(void *opaque, void *address) {
 
 #ifdef SW_HAVE_COMPRESSION
 int HttpContext::get_compression_level() const {
-    // Keep the 6.3 codec limits without changing the level shared by successive negotiations.
     switch (compression_method) {
 #ifdef SW_HAVE_BROTLI
     case HTTP_COMPRESS_BR:
-        return std::min(compression_level, BROTLI_MAX_QUALITY);
+        if (compression_level > BROTLI_MAX_QUALITY) {
+            return BROTLI_DEFAULT_QUALITY;
+        }
+        break;
 #endif
 #ifdef SW_HAVE_ZLIB
     case HTTP_COMPRESS_GZIP:
     case HTTP_COMPRESS_DEFLATE:
-        return compression_level == Z_NO_COMPRESSION ? Z_BEST_SPEED : std::min(compression_level, Z_BEST_COMPRESSION);
+        if (compression_level == Z_NO_COMPRESSION) {
+            return Z_BEST_SPEED;
+        }
+        if (compression_level > Z_BEST_COMPRESSION) {
+            return Z_DEFAULT_COMPRESSION;
+        }
+        break;
 #endif
 #ifdef SW_HAVE_ZSTD
     case HTTP_COMPRESS_ZSTD:
-        return std::min(compression_level, ZSTD_maxCLevel());
+        if (compression_level == 0 || compression_level > ZSTD_maxCLevel()) {
+            return ZSTD_CLEVEL_DEFAULT;
+        }
+        break;
 #endif
     default:
-        return compression_level;
+        break;
     }
+    return compression_level;
 }
 
 bool HttpContext::compress(const char *data, size_t length) {
@@ -1811,7 +1821,7 @@ void WebSocket::recv_frame(const WebSocketFrameSettings &settings,
 static PHP_METHOD(swoole_http_response, recv) {
     double timeout = 0;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
+    ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
@@ -1836,7 +1846,7 @@ static PHP_METHOD(swoole_http_response, recv) {
         ctx->close(ctx);
         return;
     }
-    if (sw_unlikely(ZVAL_IS_NULL(return_value))) {
+    if (sw_unlikely(Z_ISNULL_P(return_value))) {
         // Protocol error: fail the connection so no later frame is processed.
         // Closing can yield or fail and replace the protocol error.
         const int error = swoole_get_last_error();

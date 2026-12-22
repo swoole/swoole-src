@@ -272,6 +272,7 @@
             <file role="src" name="core-tests/src/memory/fixed_pool.cpp" />
             <file role="src" name="core-tests/src/memory/global_memory.cpp" />
             <file role="src" name="core-tests/src/memory/lru_cache.cpp" />
+            <file role="src" name="core-tests/src/memory/object_pool.cpp" />
             <file role="src" name="core-tests/src/memory/ringbuffer.cpp" />
             <file role="src" name="core-tests/src/memory/table.cpp" />
             <file role="src" name="core-tests/src/network/address.cpp" />
@@ -329,6 +330,7 @@
             <file role="doc" name="docs/SUPPORTED.md" />
             <file role="doc" name="docs/TESTS.md" />
             <file role="doc" name="docs/WORKFLOW-PARAMETERS.md" />
+            <file role="doc" name="docs/async-client-runtime-hooks.md" />
             <file role="doc" name="docs/connection-concurrency.md" />
             <file role="src" name="docs/google-style.xml" />
             <file role="doc" name="docs/http-client-request-body.md" />
@@ -339,6 +341,7 @@
             <file role="doc" name="docs/server-commands.md" />
             <file role="doc" name="docs/server-events.md" />
             <file role="doc" name="docs/server-sending.md" />
+            <file role="doc" name="docs/socket-recvmsg.md" />
             <file role="doc" name="docs/sponsors.md" />
             <file role="src" name="docs/swoole-logo.svg" />
             <file role="doc" name="docs/task-batch-results.md" />
@@ -710,18 +713,16 @@
             <file role="src" name="ext-src/php_swoole_curl.h" />
             <file role="src" name="ext-src/php_swoole_cxx.cc" />
             <file role="src" name="ext-src/php_swoole_cxx.h" />
-            <file role="src" name="ext-src/php_swoole_firebird.h" />
             <file role="src" name="ext-src/php_swoole_ftp_def.h" />
             <file role="src" name="ext-src/php_swoole_http.h" />
             <file role="src" name="ext-src/php_swoole_http_server.h" />
             <file role="src" name="ext-src/php_swoole_library.h" />
-            <file role="src" name="ext-src/php_swoole_odbc.h" />
-            <file role="src" name="ext-src/php_swoole_oracle.h" />
             <file role="src" name="ext-src/php_swoole_pgsql.h" />
             <file role="src" name="ext-src/php_swoole_private.h" />
             <file role="src" name="ext-src/php_swoole_process.h" />
             <file role="src" name="ext-src/php_swoole_sendfile.h" />
             <file role="src" name="ext-src/php_swoole_server.h" />
+            <file role="src" name="ext-src/php_swoole_socket_message.h" />
             <file role="src" name="ext-src/php_swoole_sqlite.h" />
             <file role="src" name="ext-src/php_swoole_ssh2.h" />
             <file role="src" name="ext-src/php_swoole_ssh2_def.h" />
@@ -824,7 +825,6 @@
             <file role="src" name="ext-src/swoole_curl.cc" />
             <file role="src" name="ext-src/swoole_curl_interface.h" />
             <file role="src" name="ext-src/swoole_event.cc" />
-            <file role="src" name="ext-src/swoole_firebird.cc" />
             <file role="src" name="ext-src/swoole_http2_client_coro.cc" />
             <file role="src" name="ext-src/swoole_http2_server.cc" />
             <file role="src" name="ext-src/swoole_http_client_coro.cc" />
@@ -835,8 +835,6 @@
             <file role="src" name="ext-src/swoole_http_server_coro.cc" />
             <file role="src" name="ext-src/swoole_lock.cc" />
             <file role="src" name="ext-src/swoole_name_resolver.cc" />
-            <file role="src" name="ext-src/swoole_odbc.cc" />
-            <file role="src" name="ext-src/swoole_oracle.cc" />
             <file role="src" name="ext-src/swoole_pgsql.cc" />
             <file role="src" name="ext-src/swoole_process.cc" />
             <file role="src" name="ext-src/swoole_process_pool.cc" />
@@ -1147,6 +1145,7 @@
             <file role="test" name="tests/include/functions.php" />
             <file role="test" name="tests/include/http_compression_fixture.inc" />
             <file role="test" name="tests/include/http_compression_negotiation.inc" />
+            <file role="test" name="tests/include/http_compression_preferred.inc" />
             <file role="test" name="tests/include/http_vary_fixture.inc" />
             <file role="test" name="tests/include/lib/composer.json" />
             <file role="test" name="tests/include/lib/composer.lock" />
@@ -1238,6 +1237,7 @@
             <file role="test" name="tests/swoole_channel_coro/basic.phpt" />
             <file role="test" name="tests/swoole_channel_coro/benchmark.phpt" />
             <file role="test" name="tests/swoole_channel_coro/blocking_timeout.phpt" />
+            <file role="test" name="tests/swoole_channel_coro/buffered.phpt" />
             <file role="test" name="tests/swoole_channel_coro/bug_1947.phpt" />
             <file role="test" name="tests/swoole_channel_coro/bug_clear_timer.phpt" />
             <file role="test" name="tests/swoole_channel_coro/chan_select_timeout.phpt" />
@@ -1251,6 +1251,7 @@
             <file role="test" name="tests/swoole_channel_coro/hybird_chan.phpt" />
             <file role="test" name="tests/swoole_channel_coro/hybird_chan2.phpt" />
             <file role="test" name="tests/swoole_channel_coro/hybird_chan3.phpt" />
+            <file role="test" name="tests/swoole_channel_coro/lifetime.phpt" />
             <file role="test" name="tests/swoole_channel_coro/lock.phpt" />
             <file role="test" name="tests/swoole_channel_coro/no_ctor.phpt" />
             <file role="test" name="tests/swoole_channel_coro/pool.phpt" />
@@ -1271,6 +1272,7 @@
             <file role="test" name="tests/swoole_channel_coro/push_timeout4.phpt" />
             <file role="test" name="tests/swoole_channel_coro/random_bytes_order.phpt" />
             <file role="test" name="tests/swoole_channel_coro/type.phpt" />
+            <file role="test" name="tests/swoole_channel_coro/waiter_removal.phpt" />
             <file role="test" name="tests/swoole_client/hooked_property.phpt" />
             <file role="test" name="tests/swoole_client/length_func_close.phpt" />
             <file role="test" name="tests/swoole_client/length_func_fragmented.phpt" />
@@ -1493,6 +1495,7 @@
             <file role="test" name="tests/swoole_coroutine/create_array_callable_yield.phpt" />
             <file role="test" name="tests/swoole_coroutine/current.phpt" />
             <file role="test" name="tests/swoole_coroutine/dead_lock.phpt" />
+            <file role="test" name="tests/swoole_coroutine/defer/callback_lifetime.phpt" />
             <file role="test" name="tests/swoole_coroutine/defer/defer.phpt" />
             <file role="test" name="tests/swoole_coroutine/defer/defer_close.phpt" />
             <file role="test" name="tests/swoole_coroutine/defer/defer_exception.phpt" />
@@ -1853,6 +1856,8 @@
             <file role="test" name="tests/swoole_event/add_after_server_start.phpt" />
             <file role="test" name="tests/swoole_event/cycle.phpt" />
             <file role="test" name="tests/swoole_event/defer.phpt" />
+            <file role="test" name="tests/swoole_event/defer_callable.phpt" />
+            <file role="test" name="tests/swoole_event/defer_lifetime.phpt" />
             <file role="test" name="tests/swoole_event/defer_with_sleep.phpt" />
             <file role="test" name="tests/swoole_event/defer_without_io.phpt" />
             <file role="test" name="tests/swoole_event/del.phpt" />
@@ -2082,6 +2087,7 @@
             <file role="test" name="tests/swoole_http2_server/cancel_request_on_stream_reset.phpt" />
             <file role="test" name="tests/swoole_http2_server/cancel_request_on_stream_reset_uncaught.phpt" />
             <file role="test" name="tests/swoole_http2_server/compression.phpt" />
+            <file role="test" name="tests/swoole_http2_server/compression_preferred.phpt" />
             <file role="test" name="tests/swoole_http2_server/compression_repeated_headers.phpt" />
             <file role="test" name="tests/swoole_http2_server/compression_types.phpt" />
             <file role="test" name="tests/swoole_http2_server/content_length.phpt" />
@@ -2377,11 +2383,14 @@
             <file role="test" name="tests/swoole_http_server/client_compress.phpt" />
             <file role="test" name="tests/swoole_http_server/co_switching.phpt" />
             <file role="test" name="tests/swoole_http_server/compression.phpt" />
+            <file role="test" name="tests/swoole_http_server/compression_constants.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_content_type_release.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_deflate.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_level_unsigned.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_min_length.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_negotiation.phpt" />
+            <file role="test" name="tests/swoole_http_server/compression_preferred.phpt" />
+            <file role="test" name="tests/swoole_http_server/compression_preferred_settings.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_types.phpt" />
             <file role="test" name="tests/swoole_http_server/content_length_package_max_length.phpt" />
             <file role="test" name="tests/swoole_http_server/cookieAlias.phpt" />
@@ -2573,9 +2582,13 @@
             <file role="test" name="tests/swoole_http_server_coro/chunked_pipeline_request.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/close_socket.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compress_continue_frames.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_level_repeated_header.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compression_level_unsigned.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compression_min_length.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compression_negotiation.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_preferred.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_preferred_http2.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_preferred_settings.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compression_types.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/construct_twice.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/continue_frames.phpt" />
@@ -2676,7 +2689,9 @@
             <file role="test" name="tests/swoole_pdo_odbc/pdo_connect.phpt" />
             <file role="test" name="tests/swoole_pdo_odbc/query.phpt" />
             <file role="test" name="tests/swoole_pdo_odbc/race.phpt" />
+            <file role="test" name="tests/swoole_pdo_odbc/remote_pdo.phpt" />
             <file role="test" name="tests/swoole_pdo_odbc/server_info.phpt" />
+            <file role="test" name="tests/swoole_pdo_odbc/skipif.inc" />
             <file role="test" name="tests/swoole_pdo_odbc/sleep.phpt" />
             <file role="test" name="tests/swoole_pdo_odbc/transaction.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/bug41996.phpt" />
@@ -2709,7 +2724,6 @@
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_class_constants.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_debugdumpparams.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_fread_1.phpt" />
-            <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_phpinfo.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_quote1.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_stmt_getcolumnmeta.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_stream_1.phpt" />
@@ -2719,6 +2733,7 @@
             <file role="test" name="tests/swoole_pdo_oracle/pecl_bug_11345.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pecl_bug_6364.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/reexecute_cursor.phpt" />
+            <file role="test" name="tests/swoole_pdo_oracle/remote_pdo.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/transcation.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/transcation2.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/base.phpt" />
@@ -2970,6 +2985,7 @@
             <file role="test" name="tests/swoole_runtime/file_hook/open_basedir.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/read.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/readdir.phpt" />
+            <file role="test" name="tests/swoole_runtime/file_hook/stream_errors.phpt" />
             <file role="test" name="tests/swoole_runtime/file_lock/async_file.phpt" />
             <file role="test" name="tests/swoole_runtime/file_lock/lock_ex.phpt" />
             <file role="test" name="tests/swoole_runtime/file_lock/lock_nb.phpt" />
@@ -2984,6 +3000,7 @@
             <file role="test" name="tests/swoole_runtime/library.phpt" />
             <file role="test" name="tests/swoole_runtime/library_lazy_load_scope.phpt" />
             <file role="test" name="tests/swoole_runtime/library_trigraphs.phpt" />
+            <file role="test" name="tests/swoole_runtime/native_curl_arginfo.phpt" />
             <file role="test" name="tests/swoole_runtime/nonblock.phpt" />
             <file role="test" name="tests/swoole_runtime/out_of_coroutine.phpt" />
             <file role="test" name="tests/swoole_runtime/pdo.phpt" />
@@ -3076,6 +3093,7 @@
             <file role="test" name="tests/swoole_runtime/sockets/recv_empty_datagram_comparison.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/recv_eof_comparison.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/recvfrom_empty_datagram_comparison.phpt" />
+            <file role="test" name="tests/swoole_runtime/sockets/recvmsg.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/socketpair.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/socketpair_close_comparison.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/socketpair_shutdown_comparison.phpt" />
@@ -3560,6 +3578,10 @@
             <file role="test" name="tests/swoole_socket_coro/recv_timeout.phpt" />
             <file role="test" name="tests/swoole_socket_coro/recv_with_buffer.phpt" />
             <file role="test" name="tests/swoole_socket_coro/recvfrom_empty_datagram.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvmsg.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvmsg_control.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvmsg_ipv6.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvmsg_wait.phpt" />
             <file role="test" name="tests/swoole_socket_coro/reuse.phpt" />
             <file role="test" name="tests/swoole_socket_coro/reuse_2.phpt" />
             <file role="test" name="tests/swoole_socket_coro/sendfile.phpt" />
@@ -3643,6 +3665,8 @@
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_directory.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_directory_stream_errors.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_path_special_chars.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_posix_rename.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_posix_rename_interrupted.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_read_then_write.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_release.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_rename_destination.phpt" />
@@ -3650,6 +3674,9 @@
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_seek.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_stat_cache.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_stream_errors.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_metadata.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_metadata_release.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_metadata_time_range.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_release.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_session_ownership.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_shell.phpt" />
@@ -4067,12 +4094,6 @@
             <file role="src" name="thirdparty/nlohmann/json_fwd.hpp" />
             <file role="src" name="thirdparty/nlohmann/thirdparty/hedley/hedley.hpp" />
             <file role="src" name="thirdparty/nlohmann/thirdparty/hedley/hedley_undef.hpp" />
-            <file role="doc" name="thirdparty/pdo_oci/CREDITS" />
-            <file role="doc" name="thirdparty/pdo_oci/README.md" />
-            <file role="src" name="thirdparty/pdo_oci/oci_driver.c" />
-            <file role="src" name="thirdparty/pdo_oci/oci_statement.c" />
-            <file role="src" name="thirdparty/pdo_oci/pdo_oci.c" />
-            <file role="src" name="thirdparty/pdo_oci/php_pdo_oci_int.h" />
             <file role="src" name="thirdparty/pdo_sqlite/php_pdo_sqlite.h" />
             <file role="src" name="thirdparty/pdo_sqlite/php_pdo_sqlite_int.h" />
             <file role="src" name="thirdparty/pdo_sqlite/sqlite_driver.c" />
@@ -4104,16 +4125,6 @@
             <file role="src" name="thirdparty/php/streams/php_streams_int.h" />
             <file role="src" name="thirdparty/php/streams/plain_wrapper.c" />
             <file role="src" name="thirdparty/php/zend/zend_execute.c" />
-            <file role="src" name="thirdparty/php82/pdo_odbc/odbc_driver.c" />
-            <file role="src" name="thirdparty/php82/pdo_odbc/odbc_stmt.c" />
-            <file role="src" name="thirdparty/php82/pdo_odbc/php_pdo_odbc_int.h" />
-            <file role="src" name="thirdparty/php82/pdo_pgsql/pgsql_driver.c" />
-            <file role="src" name="thirdparty/php82/pdo_pgsql/pgsql_driver_arginfo.h" />
-            <file role="src" name="thirdparty/php82/pdo_pgsql/pgsql_statement.c" />
-            <file role="src" name="thirdparty/php82/pdo_pgsql/php_pdo_pgsql_int.h" />
-            <file role="src" name="thirdparty/php83/pdo_odbc/odbc_driver.c" />
-            <file role="src" name="thirdparty/php83/pdo_odbc/odbc_stmt.c" />
-            <file role="src" name="thirdparty/php83/pdo_odbc/php_pdo_odbc_int.h" />
             <file role="src" name="thirdparty/php83/pdo_pgsql/pgsql_driver.c" />
             <file role="src" name="thirdparty/php83/pdo_pgsql/pgsql_driver_arginfo.h" />
             <file role="src" name="thirdparty/php83/pdo_pgsql/pgsql_statement.c" />
@@ -4128,30 +4139,11 @@
             <file role="src" name="thirdparty/php84/ftp/ftp.h" />
             <file role="src" name="thirdparty/php84/ftp/php_ftp.c" />
             <file role="src" name="thirdparty/php84/ftp/php_ftp.h" />
-            <file role="doc" name="thirdparty/php84/pdo_firebird/CREDITS" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/firebird_driver.c" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/firebird_statement.c" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/pdo_firebird_utils.cpp" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/pdo_firebird_utils.h" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/php_pdo_firebird_int.h" />
-            <file role="src" name="thirdparty/php84/pdo_odbc/odbc_driver.c" />
-            <file role="src" name="thirdparty/php84/pdo_odbc/odbc_stmt.c" />
-            <file role="src" name="thirdparty/php84/pdo_odbc/php_pdo_odbc_int.h" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_driver.c" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_driver_arginfo.h" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_sql_parser.c" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_statement.c" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/php_pdo_pgsql_int.h" />
-            <file role="doc" name="thirdparty/php85/pdo_firebird/CREDITS" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/firebird_driver.c" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/firebird_statement.c" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/pdo_firebird_utils.cpp" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/pdo_firebird_utils.h" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/php_pdo_firebird_int.h" />
-            <file role="src" name="thirdparty/php85/pdo_odbc/odbc_driver.c" />
-            <file role="src" name="thirdparty/php85/pdo_odbc/odbc_stmt.c" />
-            <file role="src" name="thirdparty/php85/pdo_odbc/php_pdo_odbc.h" />
-            <file role="src" name="thirdparty/php85/pdo_odbc/php_pdo_odbc_int.h" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/pdo_pgsql_arginfo.h" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/pgsql_driver.c" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/pgsql_driver_arginfo.h" />
@@ -4183,8 +4175,8 @@
     <dependencies>
         <required>
             <php>
-                <min>8.2.0</min>
-                <max>8.5.99</max>
+                <min>8.3.0</min>
+                <max>8.6.99</max>
             </php>
             <pearinstaller>
                 <min>1.4.0</min>
@@ -4202,10 +4194,7 @@
         <configureoption default="no" name="with-brotli-dir" prompt="specify brotli installation directory?"/>
         <configureoption default="no" name="enable-zstd" prompt="enable zstd support (requires zstd 1.4.0 or later)?"/>
         <configureoption default="no" name="enable-swoole-pgsql" prompt="enable PostgreSQL database support?"/>
-        <configureoption default="no" name="with-swoole-odbc" prompt="enable ODBC database support?"/>
-        <configureoption default="no" name="with-swoole-oracle" prompt="enable Oracle database support?"/>
         <configureoption default="no" name="enable-swoole-sqlite" prompt="enable Sqlite database support?"/>
-        <configureoption default="no" name="with-swoole-firebird" prompt="enable Firebird database support?"/>
         <configureoption default="no" name="enable-swoole-thread" prompt="enable swoole thread support (need php zts support)?"/>
         <configureoption default="no" name="enable-iouring" prompt="enable iouring for file async support?"/>
         <configureoption default="no" name="with-liburing-dir" prompt="specify liburing installation directory (requires liburing 2.8 or later)?"/>

@@ -22,6 +22,12 @@ namespace Swoole\Coroutine {
         public function recvLine(int $length = 65536, float $timeout = 0): string|false {}
         public function recvWithBuffer(int $length = 65536, float $timeout = 0): string|false {}
         public function recvfrom(mixed &$peername, float $timeout = 0): string|false {}
+        /**
+         * Receive one IPv4 or IPv6 UDP datagram. Input keys are buffer_size and controllen.
+         * On success, name contains address and port, iov contains the payload, and control contains
+         * entries with level, type and data. Inspect flags for MSG_TRUNC and MSG_CTRUNC.
+         */
+        public function recvmsg(array &$message, int $flags = 0, float $timeout = 0): int|false {}
         public function sendto(string $addr, int $port, string $data): int|false {}
         public function getOption(int $level, int $opt_name): mixed {}
         public function setOption(int $level, int $opt_name, mixed $opt_value): bool {}

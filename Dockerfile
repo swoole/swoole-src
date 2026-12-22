@@ -1,11 +1,11 @@
 # This Dockerfile is designed to create a debug version of the PHP and Swoole environment,
  # enabling ASAN (`--enable-address-sanitizer`) to facilitate debugging and analysis of runtime crashes.
 FROM ubuntu:22.04
-ARG PHP_VERSION=8.2.35
+ARG PHP_VERSION=8.6.1
 RUN apt update
 RUN apt install -y g++ cmake automake wget pkg-config git xz-utils
 RUN apt install -y libssl-dev libcurl4-openssl-dev libxml2-dev libzip-dev libsqlite3-dev libreadline-dev libonig-dev \
-    libbz2-dev libffi-dev libxslt-dev unixodbc-dev libpq-dev libbrotli-dev libc-ares-dev
+    libbz2-dev libffi-dev libxslt-dev libpq-dev libbrotli-dev libc-ares-dev
 
 RUN mkdir /work
 WORKDIR /work
@@ -28,7 +28,6 @@ RUN cd php-${PHP_VERSION} && ./buildconf --force && \
     --enable-swoole-sqlite \
     --enable-mysqlnd \
     --enable-cares \
-    --with-swoole-odbc=unixODBC,/usr \
     --enable-brotli && \
     make clean && make -j $(nproc) && make install
 

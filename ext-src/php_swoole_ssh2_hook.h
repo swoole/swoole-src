@@ -115,6 +115,8 @@
 #undef libssh2_sftp_fstat
 #define libssh2_sftp_fstat(handle, attrs) SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_fstat_ex, handle, attrs, 0)
 
+#define libssh2_sftp_fsync(handle) SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_fsync, handle)
+
 #define libssh2_sftp_stat_ex(sftp, path, path_len, stat_type, attrs)                                                   \
     SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_stat_ex, sftp, path, path_len, stat_type, attrs)
 
@@ -199,6 +201,15 @@
                            (destfile),                                                                                 \
                            strlen(destfile),                                                                           \
                            LIBSSH2_SFTP_RENAME_OVERWRITE | LIBSSH2_SFTP_RENAME_ATOMIC | LIBSSH2_SFTP_RENAME_NATIVE)
+
+#define libssh2_sftp_posix_rename_ex(sftp, source_filename, source_filename_len, dest_filename, dest_filename_len)     \
+    SSH2_ASYNC_CALL_ABANDON(session,                                                                                   \
+                            libssh2_sftp_posix_rename_ex,                                                              \
+                            sftp,                                                                                      \
+                            source_filename,                                                                           \
+                            source_filename_len,                                                                       \
+                            dest_filename,                                                                             \
+                            dest_filename_len)
 
 #define libssh2_sftp_mkdir_ex(sftp, path, path_len, mode)                                                              \
     SSH2_ASYNC_CALL_ABANDON(session, libssh2_sftp_mkdir_ex, (sftp), (path), path_len, (mode))

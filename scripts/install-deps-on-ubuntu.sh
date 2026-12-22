@@ -9,8 +9,6 @@ apt install -y cmake make gcc g++ \
     sqlite3 libsqlite3-dev \
     libbrotli-dev \
     libpq-dev \
-    unixodbc-dev \
-    firebird-dev \
     libzstd-dev \
     libssh2-1-dev \
     iproute2

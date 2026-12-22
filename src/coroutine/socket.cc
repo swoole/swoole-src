@@ -1241,6 +1241,12 @@ ssize_t Socket::recvmsg(struct msghdr *msg, int flags) {
     TimerController timer(&read_timer, socket->read_timeout, this, timer_callback);
     do {
         retval = ::recvmsg(sock_fd, msg, flags);
+#ifdef MSG_DONTWAIT
+        if (retval < 0 && (flags & MSG_DONTWAIT)) {
+            set_err(sw_errno());
+            return -1;
+        }
+#endif
     } while (retval < 0 && retry_io(SW_EVENT_READ, timer));
     return socket->track_recvmsg_result(retval, msg, flags);
 #endif

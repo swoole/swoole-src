@@ -29,6 +29,9 @@ ZEND_FUNCTION(ssh2_send_signal);
 ZEND_FUNCTION(ssh2_send_eof);
 ZEND_FUNCTION(ssh2_sftp);
 ZEND_FUNCTION(ssh2_sftp_rename);
+#ifdef PHP_SSH2_SFTP_POSIX_RENAME
+ZEND_FUNCTION(ssh2_sftp_posix_rename);
+#endif
 ZEND_FUNCTION(ssh2_sftp_unlink);
 ZEND_FUNCTION(ssh2_sftp_mkdir);
 ZEND_FUNCTION(ssh2_sftp_rmdir);

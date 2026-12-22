@@ -451,7 +451,7 @@ void php_swoole_client_check_ssl_setting(const Client *cli, const zval *zset) tr
         cli->set_ssl_protocols(zend::setting::get_long(ztmp));
     }
     if (swoole::get_setting(vht, "ssl_compress", ztmp)) {
-        cli->set_ssl_disable_compress(!zval_is_true(ztmp));
+        cli->set_ssl_disable_compress(!zend_is_true(ztmp));
     }
     if (swoole::get_setting(vht, "ssl_cert_file", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
@@ -478,10 +478,10 @@ void php_swoole_client_check_ssl_setting(const Client *cli, const zval *zset) tr
     }
 #endif
     if (swoole::get_setting(vht, "ssl_verify_peer", ztmp)) {
-        cli->set_ssl_verify_peer(zval_is_true(ztmp));
+        cli->set_ssl_verify_peer(zend_is_true(ztmp));
     }
     if (swoole::get_setting(vht, "ssl_allow_self_signed", ztmp)) {
-        cli->set_ssl_allow_self_signed(zval_is_true(ztmp));
+        cli->set_ssl_allow_self_signed(zend_is_true(ztmp));
     }
     if (swoole::get_setting(vht, "ssl_cafile", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
@@ -516,11 +516,11 @@ static bool client_check_protocol(Client *cli, const HashTable *vht) try {
 
     // buffer: eof check
     if (swoole::get_setting(vht, "open_eof_check", ztmp)) {
-        cli->open_eof_check = zval_is_true(ztmp);
+        cli->open_eof_check = zend_is_true(ztmp);
     }
     // buffer: split package with eof
     if (swoole::get_setting(vht, "open_eof_split", ztmp)) {
-        cli->protocol.split_by_eof = zval_is_true(ztmp);
+        cli->protocol.split_by_eof = zend_is_true(ztmp);
         if (cli->protocol.split_by_eof) {
             cli->open_eof_check = true;
         }
@@ -531,14 +531,14 @@ static bool client_check_protocol(Client *cli, const HashTable *vht) try {
     }
     // open mqtt protocol
     if (swoole::get_setting(vht, "open_mqtt_protocol", ztmp)) {
-        cli->open_length_check = zval_is_true(ztmp);
-        if (zval_is_true(ztmp)) {
+        cli->open_length_check = zend_is_true(ztmp);
+        if (zend_is_true(ztmp)) {
             swoole::mqtt::set_protocol(&cli->protocol);
         }
     }
     // open length check
     if (swoole::get_setting(vht, "open_length_check", ztmp)) {
-        cli->open_length_check = zval_is_true(ztmp);
+        cli->open_length_check = zend_is_true(ztmp);
         cli->protocol.get_package_length = Protocol::default_length_func;
     }
     // package length size
@@ -635,7 +635,7 @@ bool php_swoole_client_check_setting(Client *cli, const zval *zset) try {
     /**
      * client: tcp_nodelay
      */
-    if (cli->socket->is_tcp() && (!swoole::get_setting(vht, "open_tcp_nodelay", ztmp) || zval_is_true(ztmp)) &&
+    if (cli->socket->is_tcp() && (!swoole::get_setting(vht, "open_tcp_nodelay", ztmp) || zend_is_true(ztmp)) &&
         !cli->socket->set_tcp_nodelay()) {
         return php_swoole_throw_setting_exception("setsockopt(%d, TCP_NODELAY) failed", cli->socket->fd);
     }

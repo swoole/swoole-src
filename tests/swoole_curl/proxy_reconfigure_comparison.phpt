@@ -41,7 +41,7 @@ run_curl_hook_comparison(function () {
         if (curl_exec($ch) !== 'proxy-2') {
             throw new RuntimeException('Changed proxy port reused the old connection');
         }
-        curl_close($ch);
+        unset($ch);
     } finally {
         foreach ($servers as $server) {
             $server->shutdown();

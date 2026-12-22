@@ -30,6 +30,7 @@
 
 BEGIN_EXTERN_C()
 #include "zend_builtin_functions.h"
+#include "zend_interfaces.h"
 #include "ext/standard/basic_functions.h"
 #include "ext/spl/spl_array.h"
 
@@ -354,6 +355,7 @@ PHPContext *PHPCoroutine::create_context(const Args *args) {
     record_last_msec(ctx);
 
     ctx->fci_cache = *args->fci_cache;
+    ctx->fci = {};
     ctx->fci.size = sizeof(ctx->fci);
     ctx->fci.object = nullptr;
     ctx->fci.param_count = args->argc;
@@ -415,7 +417,7 @@ void PHPCoroutine::activate() {
     default_error_reporting = ini_entry && ini_entry->value ? atoi(ZSTR_VAL(ini_entry->value)) : E_ALL;
 
     zval *enable_library = zend_get_constant_str(ZEND_STRL("SWOOLE_LIBRARY"));
-    if (enable_library == nullptr || !zval_is_true(enable_library)) {
+    if (enable_library == nullptr || !zend_is_true(enable_library)) {
         php_swoole_load_library();
     }
 
@@ -896,8 +898,7 @@ CoroutineId PHPCoroutine::create(zend_fcall_info_cache *fci_cache, uint32_t argc
 }
 
 static void coroutine_defer_callback(void *data) {
-    // The task owns the callable once it starts, so it is released even if zend_bailout() is not reached.
-    std::unique_ptr<zend::Callable> cb(static_cast<zend::Callable *>(data));
+    auto cb = zend::DeferredCallback::take(data);
     PHPContext *ctx = PHPCoroutine::get_context();
     bool has_retval = Z_TYPE(ctx->return_value) != IS_UNDEF;
     if (UNEXPECTED(!cb->call(has_retval ? 1 : 0, has_retval ? &ctx->return_value : nullptr, nullptr))) {
@@ -915,8 +916,15 @@ static void coroutine_defer_callback(void *data) {
     }
 }
 
-void PHPCoroutine::defer(zend::Callable *fn) {
-    swoole_coroutine_defer(coroutine_defer_callback, fn, sw_callable_free);
+bool PHPCoroutine::defer(zval *callback) {
+    auto *co = Coroutine::get_current_safe();
+    auto fn = zend::DeferredCallback::create(callback);
+    if (sw_unlikely(!fn)) {
+        return false;
+    }
+    co->defer(coroutine_defer_callback, fn.get(), zend::DeferredCallback::release);
+    fn.release();
+    return true;
 }
 
 void PHPCoroutine::fiber_context_init(PHPContext *ctx) {
@@ -1024,8 +1032,12 @@ static zend_class_entry *swoole_coroutine_autoload(zend_string *name, zend_strin
         return swoole_hook_zend_autoload(name, lc_name);
     }
 
+#if PHP_VERSION_ID >= 80600
+    zend_hash_del(&EG(autoload_current_classnames), lc_name);
+#else
     ZEND_ASSERT(EG(in_autoload) != nullptr);
     zend_hash_del(EG(in_autoload), lc_name);
+#endif
 
     if (UNEXPECTED(SWOOLE_G(in_autoload) == nullptr)) {
         ALLOC_HASHTABLE(SWOOLE_G(in_autoload));
@@ -1184,12 +1196,9 @@ PHP_FUNCTION(swoole_coroutine_defer) {
     Z_PARAM_FUNC(fci, fci_cache)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    Coroutine::get_current_safe();
-    auto fn = sw_callable_create(&fci.function_name);
-    if (!fn) {
+    if (!PHPCoroutine::defer(&fci.function_name)) {
         RETURN_FALSE;
     }
-    PHPCoroutine::defer(fn);
 }
 
 static PHP_METHOD(swoole_coroutine, stats) {
@@ -1286,12 +1295,18 @@ static PHP_METHOD(swoole_coroutine, getContext) {
         php_swoole_fatal_error(E_WARNING, "The context of coroutine has been destroyed");
         RETURN_NULL();
     }
-    if (UNEXPECTED(!ctx->context)) {
-        object_init_ex(return_value, swoole_coroutine_context_ce);
-        ctx->context = Z_OBJ_P(return_value);
+    if (EXPECTED(ctx->context)) {
+        RETURN_OBJ_COPY(ctx->context);
     }
+
+    object_init_ex(return_value, swoole_coroutine_context_ce);
+    ctx->context = Z_OBJ_P(return_value);
     GC_ADDREF(ctx->context);
-    RETURN_OBJ(ctx->context);
+
+    // Initialize once so subsequent lookups preserve the caller's setFlags() choice.
+    zval flags;
+    ZVAL_LONG(&flags, SPL_ARRAY_ARRAY_AS_PROPS);
+    zend_call_method_with_1_params(ctx->context, swoole_coroutine_context_ce, nullptr, "setflags", nullptr, &flags);
 }
 
 static PHP_METHOD(swoole_coroutine, getElapsed) {

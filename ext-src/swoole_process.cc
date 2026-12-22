@@ -264,7 +264,7 @@ static PHP_METHOD(swoole_process, __construct) {
     zend_long pipe_type = PIPE_TYPE_DGRAM;
     zend_bool enable_coroutine = false;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 4)
+    ZEND_PARSE_PARAMETERS_START(1, 4)
     Z_PARAM_FUNC(func.fci, func.fci_cache);
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(redirect_stdin_and_stdout)
@@ -1016,7 +1016,7 @@ static PHP_METHOD(swoole_process, daemon) {
         int fd = 0;
         zval *elem;
         ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(zpipes), elem) {
-            if (!ZVAL_IS_NULL(elem)) {
+            if (!Z_ISNULL_P(elem)) {
                 int new_fd = php_swoole_convert_to_fd(elem);
                 if (new_fd >= 0) {
                     if (dup2(new_fd, fd) < 0) {
@@ -1141,7 +1141,7 @@ static PHP_METHOD(swoole_process, set) {
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "must call constructor first");
     }
     if (swoole::get_setting(vht, "enable_coroutine", ztmp)) {
-        po->enable_coroutine = zval_is_true(ztmp);
+        po->enable_coroutine = zend_is_true(ztmp);
     }
 }
 

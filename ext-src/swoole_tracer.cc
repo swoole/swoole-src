@@ -222,11 +222,7 @@ static ProfContext &tracer_get_ctx(CoroutineId tid) {
 }
 
 static zend_string *tracer_format_number(int64_t num) {
-#if PHP_VERSION_ID >= 80300
     return _php_math_number_format_long(num, 0, ".", 1, ",", 1);
-#else
-    return _php_math_number_format((double) num, 0, '.', ',');
-#endif
 }
 
 static std::string format_bytes(uint64_t size) {
@@ -609,7 +605,7 @@ static zend_observer_fcall_handlers tracer_observer(zend_execute_data *execute_d
 PHP_FUNCTION(swoole_tracer_leak_detect) {
     zend_long threshold = 64;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
+    ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(threshold)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
@@ -660,7 +656,7 @@ PHP_FUNCTION(swoole_tracer_leak_detect) {
 PHP_FUNCTION(swoole_tracer_prof_begin) {
     zval *options = NULL; /* optional array arg: for future use */
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
+    ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_ARRAY_OR_NULL(options)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
@@ -692,7 +688,7 @@ PHP_FUNCTION(swoole_tracer_prof_begin) {
 PHP_FUNCTION(swoole_tracer_prof_end) {
     zend_string *file;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 1)
+    ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_STR(file)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 

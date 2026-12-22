@@ -171,6 +171,9 @@ ssize_t UringSocket::write(const void *_buf, size_t _n) {
 }
 
 ssize_t UringSocket::recvmsg(msghdr *msg, int flags) {
+    if (flags & MSG_DONTWAIT) {
+        return Socket::recvmsg(msg, flags);
+    }
     if (sw_unlikely(!is_available(SW_EVENT_READ))) {
         return -1;
     }

@@ -140,10 +140,8 @@ BEGIN_EXTERN_C()
 #endif
 #endif
 
-#if PHP_VERSION_ID < 80200
-#error "require PHP version 8.2 or later"
-#elif PHP_VERSION_ID >= 80600
-#error "require PHP version 8.5 or earlier"
+#if PHP_VERSION_ID < 80300 || PHP_VERSION_ID >= 80700
+#error "Swoole 6.4 requires PHP 8.3 through 8.6"
 #endif
 
 #if defined(ZTS) && defined(SW_USE_THREAD_CONTEXT)
@@ -299,17 +297,8 @@ void php_swoole_http2_client_coro_minit(int module_number);
 #ifdef SW_USE_PGSQL
 void php_swoole_pgsql_minit(int module_number);
 #endif
-#ifdef SW_USE_ODBC
-int php_swoole_odbc_minit(int module_id);
-#endif
-#ifdef SW_USE_ORACLE
-void php_swoole_oracle_minit(int module_number);
-#endif
 #ifdef SW_USE_SQLITE
 void php_swoole_sqlite_minit(int module_number);
-#endif
-#ifdef SW_USE_FIREBIRD
-void php_swoole_firebird_minit(int module_number);
 #endif
 // server
 #ifndef _WIN32
@@ -345,9 +334,6 @@ void php_swoole_tracer_minit(int module_number);
 void php_swoole_http_server_rinit();
 void php_swoole_coroutine_rinit();
 void php_swoole_runtime_rinit();
-#ifdef SW_USE_ORACLE
-void php_swoole_oracle_rinit();
-#endif
 void php_swoole_thread_rinit();
 void php_swoole_tracer_rinit();
 
@@ -396,14 +382,8 @@ void php_swoole_runtime_mshutdown();
 #ifdef SW_USE_PGSQL
 void php_swoole_pgsql_mshutdown();
 #endif
-#ifdef SW_USE_ORACLE
-void php_swoole_oracle_mshutdown();
-#endif
 #ifdef SW_USE_SQLITE
 void php_swoole_sqlite_mshutdown();
-#endif
-#ifdef SW_USE_FIREBIRD
-void php_swoole_firebird_mshutdown();
 #endif
 
 swSocketFd php_swoole_convert_to_fd(zval *zsocket);
@@ -653,7 +633,7 @@ void php_swoole_sha256(const char *str, int _len, uchar *digest);
 
 #define SW_SET_CLASS_CUSTOM_OBJECT(module, _create_object, _free_obj, _struct, _std)                                   \
     SW_SET_CLASS_CREATE_AND_FREE(module, _create_object, _free_obj);                                                   \
-    module##_handlers.offset = XtOffsetOf(_struct, _std)
+    module##_handlers.offset = offsetof(_struct, _std)
 
 #define SW_PREVENT_USER_DESTRUCT()                                                                                     \
     do {                                                                                                               \
@@ -807,7 +787,8 @@ zend_result sw_zend_exception_error(zend_object *exception, int severity);
 /* this API can work well when retval is NULL */
 static sw_inline int sw_zend_call_function_ex(
     zval *function_name, zend_fcall_info_cache *fci_cache, uint32_t param_count, zval *params, zval *retval) {
-    zend_fcall_info fci;
+    // Arguments are borrowed. In PHP 8.6 this also clears consumed_args.
+    zend_fcall_info fci{};
     zval _retval;
 
     fci.size = sizeof(fci);
@@ -924,12 +905,7 @@ static sw_inline char *php_swoole_url_encode(const char *value, size_t value_len
 // yields nothing. The caller releases it with smart_str_free(formstr), never efree() on the result.
 static sw_inline char *php_swoole_http_build_query(zval *zdata, size_t *length, smart_str *formstr) {
     if (HASH_OF(zdata)) {
-#if PHP_VERSION_ID < 80300
-        php_url_encode_hash_ex(
-            HASH_OF(zdata), formstr, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, nullptr, (int) PHP_QUERY_RFC1738);
-#else
         php_url_encode_hash_ex(HASH_OF(zdata), formstr, NULL, 0, NULL, NULL, NULL, (int) PHP_QUERY_RFC1738);
-#endif
     } else {
         if (formstr->s) {
             smart_str_free(formstr);

@@ -21,8 +21,6 @@ phpize
 --enable-cares \
 --enable-swoole-pgsql \
 --enable-swoole-thread \
---with-swoole-odbc=unixODBC,/usr \
---with-swoole-oracle=instantclient,/usr/local/instantclient \
 --enable-swoole-sqlite
 
 make -j$(cat /proc/cpuinfo | grep processor | wc -l)

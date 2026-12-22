@@ -371,7 +371,7 @@ static PHP_METHOD(swoole_process_pool, __construct) {
     zend_long msgq_key = 0;
     zend_bool enable_coroutine = false;
 
-    if (zend_parse_parameters_throw(ZEND_NUM_ARGS(), "l|llb", &worker_num, &ipc_type, &msgq_key, &enable_coroutine) ==
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "l|llb", &worker_num, &ipc_type, &msgq_key, &enable_coroutine) ==
         FAILURE) {
         RETURN_FALSE;
     }
@@ -454,7 +454,7 @@ static PHP_METHOD(swoole_process_pool, set) try {
     ProcessPool *pool = process_pool_get_and_check_pool(ZEND_THIS);
 
     const bool has_enable_coroutine = swoole::get_setting(vht, "enable_coroutine", ztmp);
-    const bool enable_coroutine = has_enable_coroutine ? zval_is_true(ztmp) : pp->enable_coroutine;
+    const bool enable_coroutine = has_enable_coroutine ? zend_is_true(ztmp) : pp->enable_coroutine;
     if (has_enable_coroutine && !process_pool_check_coroutine_ipc(pool->ipc_mode, enable_coroutine)) {
         RETURN_THROWS();
     }
@@ -476,7 +476,7 @@ static PHP_METHOD(swoole_process_pool, set) try {
         pool->async = pp->enable_coroutine = enable_coroutine;
     }
     if (swoole::get_setting(vht, "enable_message_bus", ztmp)) {
-        pp->enable_message_bus = zval_is_true(ztmp);
+        pp->enable_message_bus = zend_is_true(ztmp);
     }
     if (swoole::get_setting(vht, "max_package_size", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
@@ -501,7 +501,7 @@ static PHP_METHOD(swoole_process_pool, on) {
     size_t l_name;
     zval *zfn;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 2, 2)
+    ZEND_PARSE_PARAMETERS_START(2, 2)
     Z_PARAM_STRING(name, l_name)
     Z_PARAM_ZVAL(zfn);
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
@@ -755,7 +755,7 @@ static PHP_METHOD(swoole_process_pool, getProcess) {
     zval *zprocess = zend::array_get(zworkers, worker_id);
     zval zobject;
 
-    if (zprocess == nullptr || ZVAL_IS_NULL(zprocess)) {
+    if (zprocess == nullptr || Z_ISNULL_P(zprocess)) {
         zprocess = &zobject;
         /**
          * Separation from shared memory

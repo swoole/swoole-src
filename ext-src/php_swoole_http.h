@@ -139,7 +139,6 @@ struct MultipartState {
     uint16_t input_var_num = 0;
     bool is_file = false;
     bool disposition_seen = false;
-    bool upload_files_collected = false;
 
     ~MultipartState();
     void reset_part();
@@ -195,6 +194,7 @@ struct Context {
 #ifdef SW_HAVE_COMPRESSION
     int compression_level;
     int8_t compression_method;
+    swHttpCompressMethod compression_preferred = HTTP_COMPRESS_NONE;
     // Store qvalues (0..1000, -1 for unspecified) per request, never across HTTP/2 streams.
     struct {
         int16_t wildcard = 0;
@@ -248,6 +248,7 @@ struct Context {
         const char *at, size_t length, size_t offset, char **out_boundary_str, int *out_boundary_len);
     size_t parse(const char *data, size_t length);
     bool parse_multipart_data(const char *at, size_t length);
+    void adopt_preprocessed_uploads(const char *data, size_t length);
 
     HTTP_API bool set_header(const char *, size_t, zval *, bool);
     HTTP_API bool set_header(const char *, size_t, const char *, size_t, bool);
@@ -284,7 +285,7 @@ struct Context {
     }
 
     bool is_co_socket() const {
-        return !ZVAL_IS_NULL(&zsocket);
+        return !Z_ISNULL_P(&zsocket);
     }
 
     Server *get_async_server() const {
@@ -533,6 +534,26 @@ static sw_inline int php_swoole_http_normalize_compression_level(zend_long level
 
 // @ownership BORROW  Scan an already validated Vary header for accept-encoding or '*'.
 bool swoole_http_response_vary_contains_encoding(const char *value, size_t length);
+
+// Accept automatic negotiation and only the codecs compiled into this extension.
+static sw_inline bool php_swoole_http_compression_method_is_supported(zend_long method) {
+    switch (method) {
+    case HTTP_COMPRESS_NONE:
+#ifdef SW_HAVE_ZLIB
+    case HTTP_COMPRESS_GZIP:
+    case HTTP_COMPRESS_DEFLATE:
+#endif
+#ifdef SW_HAVE_BROTLI
+    case HTTP_COMPRESS_BR:
+#endif
+#ifdef SW_HAVE_ZSTD
+    case HTTP_COMPRESS_ZSTD:
+#endif
+        return true;
+    default:
+        return false;
+    }
+}
 #endif
 
 static sw_inline nghttp2_mem *php_nghttp2_mem() {

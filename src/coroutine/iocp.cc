@@ -83,6 +83,13 @@ IocpEvent::IocpEvent(IocpOpcode opcode_, swSocketFd fd_) : fd(fd_), opcode(opcod
 
 void IocpEvent::set_result(DWORD transferred, DWORD err) {
     completed = true;
+    // Datagram truncation is a successful short read in recvmsg(2). Keep the flags from Winsock.
+    if (recv_message && (err == ERROR_MORE_DATA || err == WSAEMSGSIZE)) {
+        if (!(recv_message->dwFlags & (MSG_TRUNC | MSG_CTRUNC))) {
+            recv_message->dwFlags |= MSG_TRUNC;
+        }
+        err = ERROR_SUCCESS;
+    }
     if (err == ERROR_SUCCESS) {
         result = static_cast<ssize_t>(transferred);
         error = 0;
@@ -491,8 +498,6 @@ bool Iocp::dispatch(DWORD transferred, ULONG_PTR key, OVERLAPPED *overlapped, DW
 
     if (event->opcode == SW_IOCP_RECVFROM && event->addrlen) {
         *event->addrlen = static_cast<socklen_t>(event->addrlen_int);
-    } else if (event->opcode == SW_IOCP_RECVMSG && event->msg_namelen) {
-        *event->msg_namelen = static_cast<socklen_t>(event->addrlen_int);
     }
 
     event->coroutine->resume();
@@ -692,39 +697,51 @@ ssize_t Iocp::recvmsg(swSocketFd fd, struct msghdr *message, int flags, double t
     if (!iocp->associate(fd)) {
         return -1;
     }
-    auto *event = new IocpEvent(SW_IOCP_RECVMSG, fd);
+    if (message->msg_controllen > ULONG_MAX || message->msg_iovlen > INT_MAX) {
+        set_socket_error(WSAEINVAL);
+        return -1;
+    }
+
+    // WSARecvMsg accepts datagrams and raw sockets only. Keep scatter reads on streams working.
+    const bool receive_message = message->msg_name || message->msg_control;
+    static thread_local LPFN_WSARECVMSG recv_msg = nullptr;
+    if (receive_message && !recv_msg) {
+        GUID guid = WSAID_WSARECVMSG;
+        if (!get_extension_function(fd, guid, reinterpret_cast<void **>(&recv_msg))) {
+            return -1;
+        }
+    }
+
+    auto event = std::make_unique<IocpEvent>(SW_IOCP_RECVMSG, fd);
     event->wsabufs = make_wsabufs(message->msg_iov, static_cast<int>(message->msg_iovlen));
-    event->flags = static_cast<DWORD>(flags);
-    event->addr = static_cast<sockaddr *>(message->msg_name);
-    event->msg_namelen = &message->msg_namelen;
-    event->addrlen_int = static_cast<int>(message->msg_namelen);
+    // execute() drains the completion even on timeout or cancellation, so the frame owns WSAMSG throughout.
+    WSAMSG msg = {};
+    msg.name = static_cast<sockaddr *>(message->msg_name);
+    msg.namelen = static_cast<int>(message->msg_namelen);
+    msg.lpBuffers = event->wsabufs.data();
+    msg.dwBufferCount = static_cast<DWORD>(event->wsabufs.size());
+    msg.Control.buf = static_cast<char *>(message->msg_control);
+    msg.Control.len = static_cast<ULONG>(message->msg_controllen);
+    msg.dwFlags = static_cast<DWORD>(flags);
 
     int rc;
-    if (message->msg_name) {
-        rc = WSARecvFrom(fd,
-                         event->wsabufs.data(),
-                         static_cast<DWORD>(event->wsabufs.size()),
-                         nullptr,
-                         &event->flags,
-                         event->addr,
-                         &event->addrlen_int,
-                         &event->overlapped,
-                         nullptr);
+    if (receive_message) {
+        event->recv_message = &msg;
+        rc = recv_msg(fd, &msg, nullptr, &event->overlapped, nullptr);
     } else {
-        rc = WSARecv(fd,
-                     event->wsabufs.data(),
-                     static_cast<DWORD>(event->wsabufs.size()),
-                     nullptr,
-                     &event->flags,
-                     &event->overlapped,
-                     nullptr);
+        rc = WSARecv(fd, msg.lpBuffers, msg.dwBufferCount, nullptr, &msg.dwFlags, &event->overlapped, nullptr);
     }
     if (rc == SOCKET_ERROR && WSAGetLastError() != WSA_IO_PENDING) {
         set_socket_error(WSAGetLastError());
-        delete event;
         return -1;
     }
-    return iocp->execute(event, timeout);
+    const ssize_t n = iocp->execute(event.release(), timeout);
+    if (n >= 0) {
+        message->msg_namelen = static_cast<socklen_t>(msg.namelen);
+        message->msg_controllen = msg.Control.len;
+        message->msg_flags = static_cast<int>(msg.dwFlags);
+    }
+    return n;
 }
 
 ssize_t Iocp::sendmsg(swSocketFd fd, const struct msghdr *message, int flags, double timeout) {
