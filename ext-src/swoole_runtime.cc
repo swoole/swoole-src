@@ -319,12 +319,309 @@ static std::unordered_map<std::string, zend_class_entry *> child_class_entries;
 static zend::ConcurrencyHashMap<std::string, zif_handler> ori_func_handlers(nullptr);
 static zend::ConcurrencyHashMap<std::string, zend_internal_arg_info *> ori_func_arg_infos(nullptr);
 
+struct StdioTempParentGuard {
+    uint32_t count = 0;
+    bool orig_no_fclose = false;
+};
+
+static SW_THREAD_LOCAL std::unordered_map<php_stream *, StdioTempParentGuard> stdio_temp_parent_guards;
+static SW_THREAD_LOCAL std::unordered_map<php_stream *, uint32_t> stdio_extra_copy_dests;
+#ifndef _WIN32
+static SW_THREAD_LOCAL uint32_t active_native_stdio_streams = 0;
+static bool native_stdio_ops_hooked = false;
+#endif
+static zif_handler ori_stream_copy_to_stream_handler = nullptr;
+static zif_handler ori_file_put_contents_handler = nullptr;
+#if !defined(_WIN32) && (PHP_VERSION_ID < 80429 || (PHP_VERSION_ID >= 80500 && PHP_VERSION_ID < 80514))
+static zif_handler ori_pclose_handler = nullptr;
+#endif
+
+static void sw_stdio_reset_thread_state() {
+    stdio_temp_parent_guards.clear();
+    stdio_extra_copy_dests.clear();
+#ifndef _WIN32
+    active_native_stdio_streams = 0;
+#endif
+}
+
+static bool sw_stdio_in_coroutine() {
+    return Coroutine::get_current() != nullptr;
+}
+
+static bool sw_stdio_hook_enabled() {
+    return (runtime_hook_flags & PHPCoroutine::HOOK_STDIO) != 0;
+}
+
+static void sw_stdio_temp_parent_enter(php_stream *parent) {
+    auto &guard = stdio_temp_parent_guards[parent];
+    if (guard.count++ == 0) {
+        guard.orig_no_fclose = (parent->flags & PHP_STREAM_FLAG_NO_FCLOSE) != 0;
+        parent->flags |= PHP_STREAM_FLAG_NO_FCLOSE;
+    }
+}
+
+static void sw_stdio_temp_parent_exit(php_stream *parent) {
+    auto it = stdio_temp_parent_guards.find(parent);
+    if (it == stdio_temp_parent_guards.end()) {
+        return;
+    }
+    if (--it->second.count == 0) {
+        if (!it->second.orig_no_fclose) {
+            parent->flags &= ~PHP_STREAM_FLAG_NO_FCLOSE;
+        }
+        stdio_temp_parent_guards.erase(it);
+    }
+}
+
+static void sw_stdio_native_ops_enter();
+static void sw_stdio_native_ops_exit();
+
+static ssize_t sw_stdio_ori_write(php_stream *stream, const char *buf, size_t count) {
+    return ori_php_stream_stdio_ops.write(stream, buf, count);
+}
+
+static ssize_t sw_stdio_ori_read(php_stream *stream, char *buf, size_t count) {
+    return ori_php_stream_stdio_ops.read(stream, buf, count);
+}
+
+static int sw_stdio_ori_close(php_stream *stream, int close_handle) {
+    return ori_php_stream_stdio_ops.close(stream, close_handle);
+}
+
+static int sw_stdio_ori_flush(php_stream *stream) {
+    return ori_php_stream_stdio_ops.flush(stream);
+}
+
+static int sw_stdio_ori_seek(php_stream *stream, zend_off_t offset, int whence, zend_off_t *newoffset) {
+    return ori_php_stream_stdio_ops.seek(stream, offset, whence, newoffset);
+}
+
+static int sw_stdio_ori_cast(php_stream *stream, int castas, void **ret) {
+    return ori_php_stream_stdio_ops.cast(stream, castas, ret);
+}
+
+static int sw_stdio_ori_stat(php_stream *stream, php_stream_statbuf *ssb) {
+    return ori_php_stream_stdio_ops.stat(stream, ssb);
+}
+
+static int sw_stdio_ori_set_option(php_stream *stream, int option, int value, void *ptrparam) {
+    return ori_php_stream_stdio_ops.set_option(stream, option, value, ptrparam);
+}
+
 SW_EXTERN_C_BEGIN
 #include "thirdparty/php/streams/plain_wrapper.c"
 #undef close
 #undef read
 #undef write
 SW_EXTERN_C_END
+
+#ifndef _WIN32
+static void sw_stdio_restore_native_ops() {
+    memcpy(&php_stream_stdio_ops, &ori_php_stream_stdio_ops, sizeof(php_stream_stdio_ops));
+    php_stream_stdio_ops.set_option = sw_php_stdiop_set_option;
+    native_stdio_ops_hooked = false;
+}
+#endif
+
+static void sw_stdio_native_ops_enter() {
+#ifndef _WIN32
+    ++active_native_stdio_streams;
+#endif
+}
+
+static void sw_stdio_native_ops_exit() {
+#ifndef _WIN32
+    if (active_native_stdio_streams > 0) {
+        --active_native_stdio_streams;
+    }
+    if (active_native_stdio_streams == 0 && native_stdio_ops_hooked &&
+        !(runtime_hook_flags & PHPCoroutine::HOOK_STDIO) && sw_is_main_thread() && sw_active_thread_count() <= 1) {
+        sw_stdio_restore_native_ops();
+    }
+#endif
+}
+
+static void hook_internal_func(const char *name, size_t l_name, zif_handler handler, zif_handler *ori_handler) {
+    auto *zf = zend::get_function(name, l_name);
+    if (zf == nullptr || zf->type != ZEND_INTERNAL_FUNCTION) {
+        *ori_handler = nullptr;
+        return;
+    }
+    *ori_handler = zf->internal_function.handler;
+    hook_func(name, l_name, handler);
+}
+
+#if !defined(_WIN32) && (PHP_VERSION_ID < 80429 || (PHP_VERSION_ID >= 80500 && PHP_VERSION_ID < 80514))
+static PHP_FUNCTION(swoole_pclose) {
+    if (ZEND_NUM_ARGS() == 1) {
+        zval *arg = ZEND_CALL_ARG(execute_data, 1);
+        if (Z_ISREF_P(arg)) {
+            arg = Z_REFVAL_P(arg);
+        }
+        auto *stream = static_cast<php_stream *>(
+            zend_fetch_resource2_ex(arg, nullptr, php_file_le_stream(), php_file_le_pstream()));
+        if (stream && (stream->flags & PHP_STREAM_FLAG_NO_FCLOSE) != 0) {
+            php_error_docref(nullptr, E_WARNING, "cannot close the provided stream, as it must not be manually closed");
+            RETURN_LONG(-1);
+        }
+    }
+    ori_pclose_handler(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+#endif
+
+struct StdioCopySrcGuard {
+    php_stream *stream = nullptr;
+    php_stdio_stream_data *data = nullptr;
+    bool temp_guarded = false;
+};
+
+static php_stdio_stream_data *sw_stdio_get_guarded_data(php_stream *stream) {
+    if (stream == nullptr || (stream->ops != &sw_php_stream_stdio_ops && stream->ops != &php_stream_stdio_ops)) {
+        return nullptr;
+    }
+    auto *data = static_cast<php_stdio_stream_data *>(stream->abstract);
+    return (data != nullptr && sw_stdio_is_guarded_stream(data)) ? data : nullptr;
+}
+
+static bool sw_stdio_copy_src_enter(php_stream *src, StdioCopySrcGuard *guard) {
+    auto *src_data = sw_stdio_get_guarded_data(src);
+    if (src_data != nullptr) {
+        if (src_data->copy_active || sw_stdio_is_busy(src_data)) {
+            errno = EBUSY;
+            php_error_docref(nullptr, E_NOTICE, "Read failed with errno=%d %s", errno, strerror(errno));
+            return false;
+        }
+        if (sw_stdio_in_coroutine()) {
+            bool was_idle = !sw_stdio_has_active_guards(src_data);
+            src_data->copy_active = 1;
+            sw_stdio_close_guard_enter(src, src_data, was_idle);
+            guard->stream = src;
+            guard->data = src_data;
+        }
+    } else if (php_stream_is(src, PHP_STREAM_IS_TEMP) && sw_stdio_in_coroutine()) {
+        sw_stdio_temp_parent_enter(src);
+        guard->stream = src;
+        guard->temp_guarded = true;
+    }
+    return true;
+}
+
+static void sw_stdio_copy_src_exit(StdioCopySrcGuard *guard) {
+    if (guard->data != nullptr) {
+        guard->data->copy_active = 0;
+        sw_stdio_close_guard_exit(guard->stream, guard->data);
+    } else if (guard->temp_guarded) {
+        sw_stdio_temp_parent_exit(guard->stream);
+    }
+}
+
+static void sw_stdio_copy_dest_enter(php_stream *dest, php_stdio_stream_data *dest_data) {
+    if (!dest_data->copy_dest_active) {
+        bool was_idle = !sw_stdio_has_active_guards(dest_data);
+        dest_data->copy_dest_active = 1;
+        sw_stdio_close_guard_enter(dest, dest_data, was_idle);
+    } else {
+        ++stdio_extra_copy_dests[dest];
+    }
+}
+
+static void sw_stdio_copy_dest_exit(php_stream *dest, php_stdio_stream_data *dest_data) {
+    if (!stdio_extra_copy_dests.empty()) {
+        auto it = stdio_extra_copy_dests.find(dest);
+        if (it != stdio_extra_copy_dests.end()) {
+            if (--it->second == 0) {
+                stdio_extra_copy_dests.erase(it);
+            }
+            return;
+        }
+    }
+    dest_data->copy_dest_active = 0;
+    sw_stdio_close_guard_exit(dest, dest_data);
+}
+
+static PHP_FUNCTION(swoole_stream_copy_to_stream) {
+    php_stream *src = nullptr;
+    php_stream *dest = nullptr;
+    if (ZEND_NUM_ARGS() >= 2 && ZEND_NUM_ARGS() <= 4) {
+        zval *src_arg = ZEND_CALL_ARG(execute_data, 1);
+        if (Z_ISREF_P(src_arg)) {
+            src_arg = Z_REFVAL_P(src_arg);
+        }
+        src = static_cast<php_stream *>(
+            zend_fetch_resource2_ex(src_arg, nullptr, php_file_le_stream(), php_file_le_pstream()));
+
+        zval *dest_arg = ZEND_CALL_ARG(execute_data, 2);
+        if (Z_ISREF_P(dest_arg)) {
+            dest_arg = Z_REFVAL_P(dest_arg);
+        }
+        dest = static_cast<php_stream *>(
+            zend_fetch_resource2_ex(dest_arg, nullptr, php_file_le_stream(), php_file_le_pstream()));
+    }
+
+    if (src != nullptr && dest != nullptr) {
+        auto *dest_data = sw_stdio_get_guarded_data(dest);
+        if (dest_data != nullptr && dest_data->exclusive_busy) {
+            errno = EBUSY;
+            php_error_docref(nullptr, E_NOTICE, "Write failed with errno=%d %s", errno, strerror(errno));
+            RETURN_FALSE;
+        }
+
+        StdioCopySrcGuard src_guard;
+        if (!sw_stdio_copy_src_enter(src, &src_guard)) {
+            RETURN_FALSE;
+        }
+
+        bool dest_stdio_guarded = false;
+        bool dest_temp_guarded = false;
+        if (dest != src && sw_stdio_in_coroutine()) {
+            if (dest_data != nullptr) {
+                sw_stdio_copy_dest_enter(dest, dest_data);
+                dest_stdio_guarded = true;
+            } else if (php_stream_is(dest, PHP_STREAM_IS_TEMP)) {
+                sw_stdio_temp_parent_enter(dest);
+                dest_temp_guarded = true;
+            }
+        }
+
+        if (src_guard.stream != nullptr || dest_stdio_guarded || dest_temp_guarded) {
+            ori_stream_copy_to_stream_handler(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+            if (dest_stdio_guarded) {
+                sw_stdio_copy_dest_exit(dest, dest_data);
+            } else if (dest_temp_guarded) {
+                sw_stdio_temp_parent_exit(dest);
+            }
+            sw_stdio_copy_src_exit(&src_guard);
+            return;
+        }
+    }
+
+    ori_stream_copy_to_stream_handler(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+static PHP_FUNCTION(swoole_file_put_contents) {
+    if (ZEND_NUM_ARGS() >= 2 && ZEND_NUM_ARGS() <= 4) {
+        zval *data_arg = ZEND_CALL_ARG(execute_data, 2);
+        if (Z_ISREF_P(data_arg)) {
+            data_arg = Z_REFVAL_P(data_arg);
+        }
+        if (Z_TYPE_P(data_arg) == IS_RESOURCE) {
+            auto *src = static_cast<php_stream *>(
+                zend_fetch_resource2_ex(data_arg, nullptr, php_file_le_stream(), php_file_le_pstream()));
+            if (src != nullptr) {
+                StdioCopySrcGuard src_guard;
+                if (!sw_stdio_copy_src_enter(src, &src_guard)) {
+                    RETURN_FALSE;
+                }
+                if (src_guard.stream != nullptr) {
+                    ori_file_put_contents_handler(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+                    sw_stdio_copy_src_exit(&src_guard);
+                    return;
+                }
+            }
+        }
+    }
+    ori_file_put_contents_handler(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
 
 #ifndef _WIN32
 /**
@@ -596,9 +893,23 @@ void php_swoole_runtime_rinit() {
     memcpy(&ori_php_plain_files_wrapper, &php_plain_files_wrapper, sizeof(php_plain_files_wrapper));
     // Include streams need the original stdio handlers on every platform.
     memcpy(&ori_php_stream_stdio_ops, &php_stream_stdio_ops, sizeof(php_stream_stdio_ops));
+#ifndef _WIN32
+    // Guard mmap/truncate/lock/sync on native stdio streams even when HOOK_STDIO is off (including ZTS children).
+    php_stream_stdio_ops.set_option = sw_php_stdiop_set_option;
+#endif
+
+#if !defined(_WIN32) && (PHP_VERSION_ID < 80429 || (PHP_VERSION_ID >= 80500 && PHP_VERSION_ID < 80514))
+    hook_internal_func(ZEND_STRL("pclose"), PHP_FN(swoole_pclose), &ori_pclose_handler);
+#endif
+    hook_internal_func(
+        ZEND_STRL("stream_copy_to_stream"), PHP_FN(swoole_stream_copy_to_stream), &ori_stream_copy_to_stream_handler);
+    hook_internal_func(
+        ZEND_STRL("file_put_contents"), PHP_FN(swoole_file_put_contents), &ori_file_put_contents_handler);
 }
 
 void php_swoole_runtime_rshutdown() {
+    sw_stdio_reset_thread_state();
+
     // Runtime hooks are process-wide PHP handler mutations. A child request
     // must never restore them, and the main request must defer restoration
     // while another PHP thread is still completing its request shutdown.
@@ -607,6 +918,15 @@ void php_swoole_runtime_rshutdown() {
     }
 
     PHPCoroutine::disable_hook();
+#ifndef _WIN32
+    memcpy(&php_stream_stdio_ops, &ori_php_stream_stdio_ops, sizeof(php_stream_stdio_ops));
+    native_stdio_ops_hooked = false;
+#endif
+    ori_stream_copy_to_stream_handler = nullptr;
+    ori_file_put_contents_handler = nullptr;
+#if !defined(_WIN32) && (PHP_VERSION_ID < 80429 || (PHP_VERSION_ID >= 80500 && PHP_VERSION_ID < 80514))
+    ori_pclose_handler = nullptr;
+#endif
     ori_func_handlers.clear();
     ori_func_arg_infos.clear();
 
@@ -1917,11 +2237,15 @@ static void hook_stream_ops(uint32_t flags) {
     if (flags & PHPCoroutine::HOOK_STDIO) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_STDIO)) {
             memcpy(&php_stream_stdio_ops, &sw_php_stream_stdio_ops, sizeof(php_stream_stdio_ops));
+            native_stdio_ops_hooked = true;
             hook_socket_stdio_streams();
         }
-    } else {
-        if (runtime_hook_flags & PHPCoroutine::HOOK_STDIO) {
-            memcpy(&php_stream_stdio_ops, &ori_php_stream_stdio_ops, sizeof(php_stream_stdio_ops));
+    } else if (native_stdio_ops_hooked) {
+        if (active_native_stdio_streams == 0) {
+            sw_stdio_restore_native_ops();
+        } else {
+            // Keep guarded dispatch until active native stdio ops finish, but restore the native stream label now.
+            php_stream_stdio_ops.label = ori_php_stream_stdio_ops.label;
         }
     }
 #endif

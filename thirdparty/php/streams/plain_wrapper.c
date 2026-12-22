@@ -186,7 +186,12 @@ typedef struct {
     unsigned no_forced_fstat:1;                 /* Use fstat cache even if forced */
     unsigned is_seekable:1;		        /* don't try and seek, if not set */
     unsigned can_poll:1;
-    unsigned _reserved:25;
+    unsigned exclusive_busy:1;                  /* yielding exclusive op active */
+    unsigned mmap_active:1;                     /* live mmap range active */
+    unsigned copy_active:1;                     /* stream_copy_to_stream source active */
+    unsigned copy_dest_active:1;                /* stream_copy_to_stream destination active */
+    unsigned orig_no_fclose:1;                  /* stream's original PHP_STREAM_FLAG_NO_FCLOSE */
+    unsigned active_shared:20;                  /* active shared writers / blocking flocks */
 
     int lock_flag;			        /* stores the lock state */
     zend_string *temp_name;	                /* if non-null, this is the path to a temporary file that
@@ -207,6 +212,172 @@ typedef struct {
     zend_stat_t sb;
 } php_stdio_stream_data;
 #define PHP_STDIOP_GET_FD(anfd, data)	anfd = (data)->file ? fileno((data)->file) : (data)->fd
+#define SW_STDIO_MAX_ACTIVE_SHARED ((1U << 20) - 1U)
+
+static inline bool sw_stdio_is_guarded_stream(const php_stdio_stream_data *data) {
+    return !(data->fd >= 0 && data->can_poll);
+}
+
+static inline bool sw_stdio_is_busy(const php_stdio_stream_data *data) {
+    return data->exclusive_busy || data->active_shared > 0;
+}
+
+static inline bool sw_stdio_is_shared_blocked(const php_stdio_stream_data *data) {
+    return data->exclusive_busy || data->active_shared == SW_STDIO_MAX_ACTIVE_SHARED;
+}
+
+static inline bool sw_stdio_has_active_guards(const php_stdio_stream_data *data) {
+    return data->exclusive_busy || data->mmap_active || data->copy_active || data->copy_dest_active ||
+           data->active_shared > 0;
+}
+
+static inline bool sw_stdio_has_live_mmap(const php_stdio_stream_data *data) {
+#if defined(HAVE_MMAP) || defined(PHP_WIN32)
+    return data->mmap_active || data->last_mapped_addr != NULL;
+#else
+    return data->mmap_active != 0;
+#endif
+}
+
+static inline bool sw_stdio_is_unhooked_native(const php_stream *stream) {
+    return stream->ops == &php_stream_stdio_ops && !sw_stdio_hook_enabled();
+}
+
+static inline void sw_stdio_close_guard_enter(php_stream *stream, php_stdio_stream_data *data, bool was_idle) {
+    if (was_idle) {
+        data->orig_no_fclose = (stream->flags & PHP_STREAM_FLAG_NO_FCLOSE) != 0;
+        stream->flags |= PHP_STREAM_FLAG_NO_FCLOSE;
+        if (stream->ops == &php_stream_stdio_ops) {
+            sw_stdio_native_ops_enter();
+        }
+    }
+    if (stream->enclosing_stream != NULL) {
+        sw_stdio_temp_parent_enter(stream->enclosing_stream);
+    }
+}
+
+static inline void sw_stdio_close_guard_exit(php_stream *stream, php_stdio_stream_data *data) {
+    if (stream->enclosing_stream != NULL) {
+        sw_stdio_temp_parent_exit(stream->enclosing_stream);
+    }
+    if (!sw_stdio_has_active_guards(data)) {
+        if (!data->orig_no_fclose) {
+            stream->flags &= ~PHP_STREAM_FLAG_NO_FCLOSE;
+        }
+        data->orig_no_fclose = 0;
+        if (stream->ops == &php_stream_stdio_ops) {
+            sw_stdio_native_ops_exit();
+        }
+    }
+}
+
+static inline bool sw_stdio_exclusive_enter(php_stream *stream, php_stdio_stream_data *data) {
+    if (!sw_stdio_in_coroutine()) {
+        return false;
+    }
+    bool was_idle = !sw_stdio_has_active_guards(data);
+    data->exclusive_busy = 1;
+    sw_stdio_close_guard_enter(stream, data, was_idle);
+    return true;
+}
+
+static inline void sw_stdio_exclusive_exit(php_stream *stream, php_stdio_stream_data *data, bool acquired) {
+    if (acquired) {
+        data->exclusive_busy = 0;
+        sw_stdio_close_guard_exit(stream, data);
+    }
+}
+
+static inline bool sw_stdio_shared_enter(php_stream *stream, php_stdio_stream_data *data) {
+    if (!sw_stdio_in_coroutine()) {
+        return false;
+    }
+    bool was_idle = !sw_stdio_has_active_guards(data);
+    data->active_shared++;
+    sw_stdio_close_guard_enter(stream, data, was_idle);
+    return true;
+}
+
+static inline void sw_stdio_shared_exit(php_stream *stream, php_stdio_stream_data *data, bool acquired) {
+    if (acquired) {
+        data->active_shared--;
+        sw_stdio_close_guard_exit(stream, data);
+    }
+}
+
+static inline bool sw_stdio_is_blocking_lock(int value, void *ptrparam) {
+#if PHP_VERSION_ID >= 80300
+    return (uintptr_t) ptrparam != PHP_STREAM_LOCK_SUPPORTED && !(value & LOCK_NB) && value != LOCK_UN;
+#else
+    return (zend_uintptr_t) ptrparam != PHP_STREAM_LOCK_SUPPORTED && !(value & LOCK_NB) && value != LOCK_UN;
+#endif
+}
+
+static inline bool sw_stdio_cast_conflicts(const php_stdio_stream_data *data, int castas, void **ret, bool guarded) {
+    if ((castas == PHP_STREAM_AS_STDIO && ret != NULL && data->file == NULL && guarded) ||
+        (castas == PHP_STREAM_AS_FD && data->file != NULL)) {
+        return sw_stdio_is_busy(data);
+    }
+    return false;
+}
+
+static inline bool sw_stdio_set_option_conflicts(
+    const php_stdio_stream_data *data, int option, int value, void *ptrparam, bool guarded) {
+    if (!guarded) {
+        return false;
+    }
+    switch (option) {
+    case PHP_STREAM_OPTION_LOCKING:
+        return sw_stdio_is_blocking_lock(value, ptrparam) && sw_stdio_is_shared_blocked(data);
+    case PHP_STREAM_OPTION_MMAP_API:
+        return value == PHP_STREAM_MMAP_MAP_RANGE && (sw_stdio_has_live_mmap(data) || sw_stdio_is_busy(data));
+    case PHP_STREAM_OPTION_TRUNCATE_API:
+        return value == PHP_STREAM_TRUNCATE_SET_SIZE && (sw_stdio_is_busy(data) || sw_stdio_has_live_mmap(data));
+#if PHP_VERSION_ID >= 80100
+    case PHP_STREAM_OPTION_SYNC_API:
+        return (value == PHP_STREAM_SYNC_FSYNC || value == PHP_STREAM_SYNC_FDSYNC) && sw_stdio_is_busy(data);
+#endif
+    default:
+        return false;
+    }
+}
+
+typedef struct {
+    php_stream *stream;
+    unsigned char *readbuf;
+    size_t readbuflen;
+    zend_off_t readpos;
+    zend_off_t writepos;
+} sw_stdio_saved_readbuf;
+
+static inline void sw_stdio_detach_readbuf(php_stream *stream, sw_stdio_saved_readbuf *saved) {
+    saved->stream = NULL;
+    if (stream != NULL && stream->readbuf != NULL) {
+        saved->stream = stream;
+        saved->readbuf = stream->readbuf;
+        saved->readbuflen = stream->readbuflen;
+        saved->readpos = stream->readpos;
+        saved->writepos = stream->writepos;
+        stream->readbuf = NULL;
+        stream->readbuflen = 0;
+        stream->readpos = 0;
+        stream->writepos = 0;
+    }
+}
+
+static inline void sw_stdio_restore_readbuf(sw_stdio_saved_readbuf *saved) {
+    if (saved->stream != NULL) {
+        php_stream *stream = saved->stream;
+        if (stream->readbuf != NULL) {
+            pefree(stream->readbuf, stream->is_persistent);
+        }
+        stream->readbuf = saved->readbuf;
+        stream->readbuflen = saved->readbuflen;
+        stream->readpos = saved->readpos;
+        stream->writepos = saved->writepos;
+        saved->stream = NULL;
+    }
+}
 
 static php_stream_ops sw_php_stream_stdio_ops = {
     sw_php_stdiop_write,
@@ -315,8 +486,28 @@ static php_stream *_sw_php_stream_fopen_from_fd(int fd, const char *mode, const 
 
 static ssize_t sw_php_stdiop_write(php_stream *stream, const char *buf, size_t count) {
     php_stdio_stream_data *data = (php_stdio_stream_data *) stream->abstract;
+    bool guarded;
+    bool acquired = false;
+    ssize_t ret;
 
     assert(data != NULL);
+
+    guarded = sw_stdio_is_guarded_stream(data);
+    if (guarded && sw_stdio_is_shared_blocked(data)) {
+        errno = EBUSY;
+        if (!(stream->flags & PHP_STREAM_FLAG_SUPPRESS_ERRORS)) {
+            php_error_docref(NULL, E_NOTICE, "Write of %zu bytes failed with errno=%d %s", count, errno, strerror(errno));
+        }
+        return -1;
+    }
+
+    if (sw_stdio_is_unhooked_native(stream)) {
+        return sw_stdio_ori_write(stream, buf, count);
+    }
+
+    if (guarded) {
+        acquired = sw_stdio_shared_enter(stream, data);
+    }
 
     if (data->fd >= 0) {
 #ifdef PHP_WIN32
@@ -330,17 +521,19 @@ static ssize_t sw_php_stdiop_write(php_stream *stream, const char *buf, size_t c
 #endif
         if (bytes_written < 0) {
             if (PHP_IS_TRANSIENT_ERROR(errno)) {
-                return 0;
-            }
-            if (errno == EINTR) {
+                ret = 0;
+            } else if (errno == EINTR) {
                 /* TODO: Should this be treated as a proper error or not? */
-                return bytes_written;
+                ret = bytes_written;
+            } else {
+                if (!(stream->flags & PHP_STREAM_FLAG_SUPPRESS_ERRORS)) {
+                    php_error_docref(NULL, E_NOTICE, "Write of %zu bytes failed with errno=%d %s", count, errno, strerror(errno));
+                }
+                ret = bytes_written;
             }
-            if (!(stream->flags & PHP_STREAM_FLAG_SUPPRESS_ERRORS)) {
-                php_error_docref(NULL, E_NOTICE, "Write of %zu bytes failed with errno=%d %s", count, errno, strerror(errno));
-            }
+        } else {
+            ret = bytes_written;
         }
-        return bytes_written;
     } else {
 #ifdef HAVE_FLUSHIO
         if (data->is_seekable && data->last_op == 'r') {
@@ -349,15 +542,44 @@ static ssize_t sw_php_stdiop_write(php_stream *stream, const char *buf, size_t c
         data->last_op = 'w';
 #endif
 
-        return (ssize_t) fwrite(buf, 1, count, data->file);
+        ret = (ssize_t) fwrite(buf, 1, count, data->file);
     }
+
+    sw_stdio_shared_exit(stream, data, acquired);
+    return ret;
 }
 
 static ssize_t sw_php_stdiop_read(php_stream *stream, char *buf, size_t count) {
     php_stdio_stream_data *data = (php_stdio_stream_data *) stream->abstract;
+    bool guarded;
+    bool acquired = false;
+    sw_stdio_saved_readbuf saved_self;
+    sw_stdio_saved_readbuf saved_enclosing;
     ssize_t ret;
 
     assert(data != NULL);
+
+    guarded = sw_stdio_is_guarded_stream(data);
+    if (guarded && sw_stdio_is_busy(data)) {
+        errno = EBUSY;
+        if (!(stream->flags & PHP_STREAM_FLAG_SUPPRESS_ERRORS)) {
+            php_error_docref(NULL, E_NOTICE, "Read of %zu bytes failed with errno=%d %s", count, errno, strerror(errno));
+        }
+        return -1;
+    }
+
+    if (sw_stdio_is_unhooked_native(stream)) {
+        return sw_stdio_ori_read(stream, buf, count);
+    }
+
+    saved_self.stream = NULL;
+    saved_enclosing.stream = NULL;
+    if (guarded && sw_stdio_exclusive_enter(stream, data)) {
+        // Detach stream buffers across the yield so rejected concurrent fills cannot compact or reallocate buf.
+        sw_stdio_detach_readbuf(stream, &saved_self);
+        sw_stdio_detach_readbuf(stream->enclosing_stream, &saved_enclosing);
+        acquired = true;
+    }
 
     if (data->fd >= 0) {
 #ifdef PHP_WIN32
@@ -427,6 +649,12 @@ static ssize_t sw_php_stdiop_read(php_stream *stream, char *buf, size_t count) {
 
         stream->eof = feof(data->file);
     }
+
+    if (acquired) {
+        sw_stdio_restore_readbuf(&saved_enclosing);
+        sw_stdio_restore_readbuf(&saved_self);
+        sw_stdio_exclusive_exit(stream, data, true);
+    }
     return ret;
 }
 
@@ -435,6 +663,10 @@ static int sw_php_stdiop_close(php_stream *stream, int close_handle) {
     php_stdio_stream_data *data = (php_stdio_stream_data *) stream->abstract;
 
     assert(data != NULL);
+
+    if (sw_stdio_is_unhooked_native(stream) && !sw_stdio_has_active_guards(data)) {
+        return sw_stdio_ori_close(stream, close_handle);
+    }
 
 #ifdef HAVE_MMAP
     if (data->last_mapped_addr) {
@@ -451,6 +683,10 @@ static int sw_php_stdiop_close(php_stream *stream, int close_handle) {
         data->file_mapping = NULL;
     }
 #endif
+    if (data->mmap_active) {
+        data->mmap_active = 0;
+        sw_stdio_close_guard_exit(stream, data);
+    }
 
     /* fclose() and PHP_STREAM_CAST_RELEASE bypass swoole_coroutine_close(). */
     if (data->can_poll && (!close_handle || data->file)) {
@@ -507,6 +743,8 @@ static int sw_php_stdiop_close(php_stream *stream, int close_handle) {
 
 static int sw_php_stdiop_flush(php_stream *stream) {
     php_stdio_stream_data *data = (php_stdio_stream_data *) stream->abstract;
+    bool acquired = false;
+    int ret;
 
     assert(data != NULL);
 
@@ -516,7 +754,17 @@ static int sw_php_stdiop_flush(php_stream *stream) {
      * something completely different.
      */
     if (data->file) {
-        return fflush(data->file);
+        if (sw_stdio_is_busy(data)) {
+            errno = EBUSY;
+            return -1;
+        }
+        if (sw_stdio_is_unhooked_native(stream)) {
+            return sw_stdio_ori_flush(stream);
+        }
+        acquired = sw_stdio_exclusive_enter(stream, data);
+        ret = fflush(data->file);
+        sw_stdio_exclusive_exit(stream, data, acquired);
+        return ret;
     }
     return 0;
 }
@@ -533,12 +781,24 @@ static int php_stdiop_sync(php_stream *stream, bool dataonly)
     }
 
     if (sw_php_stdiop_flush(stream) == 0) {
+        bool guarded = sw_stdio_is_guarded_stream(data);
+        bool acquired = false;
+        int ret;
+        if (guarded && sw_stdio_is_busy(data)) {
+            errno = EBUSY;
+            return -1;
+        }
+        if (guarded) {
+            acquired = sw_stdio_exclusive_enter(stream, data);
+        }
         PHP_STDIOP_GET_FD(fd, data);
         if (dataonly) {
-            return fdatasync(fd);
+            ret = fdatasync(fd);
         } else {
-            return fsync(fd);
+            ret = fsync(fd);
         }
+        sw_stdio_exclusive_exit(stream, data, acquired);
+        return ret;
     }
     return -1;
 }
@@ -546,6 +806,8 @@ static int php_stdiop_sync(php_stream *stream, bool dataonly)
 
 static int sw_php_stdiop_seek(php_stream *stream, zend_off_t offset, int whence, zend_off_t *newoffset) {
     php_stdio_stream_data *data = (php_stdio_stream_data *) stream->abstract;
+    bool guarded;
+    bool acquired = false;
     int ret;
 
     assert(data != NULL);
@@ -555,10 +817,27 @@ static int sw_php_stdiop_seek(php_stream *stream, zend_off_t offset, int whence,
         return -1;
     }
 
+    guarded = sw_stdio_is_guarded_stream(data);
+    if (guarded && sw_stdio_is_busy(data)) {
+        errno = EBUSY;
+        return -1;
+    }
+
+    if (sw_stdio_is_unhooked_native(stream)) {
+        return sw_stdio_ori_seek(stream, offset, whence, newoffset);
+    }
+
     if (data->fd >= 0) {
         zend_off_t result;
 
+        if (guarded) {
+            acquired = sw_stdio_exclusive_enter(stream, data);
+        }
+
         result = lseek(data->fd, offset, whence);
+
+        sw_stdio_exclusive_exit(stream, data, acquired);
+
         if (result == (zend_off_t) -1) return -1;
 
         *newoffset = result;
@@ -574,8 +853,18 @@ static int sw_php_stdiop_seek(php_stream *stream, zend_off_t offset, int whence,
 static int sw_php_stdiop_cast(php_stream *stream, int castas, void **ret) {
     php_socket_t fd;
     php_stdio_stream_data *data = (php_stdio_stream_data *) stream->abstract;
+    bool guarded;
 
     assert(data != NULL);
+
+    guarded = sw_stdio_is_guarded_stream(data);
+    if (sw_stdio_cast_conflicts(data, castas, ret, guarded)) {
+        errno = EBUSY;
+        return FAILURE;
+    }
+    if (sw_stdio_is_unhooked_native(stream)) {
+        return sw_stdio_ori_cast(stream, castas, ret);
+    }
 
     /* as soon as someone touches the stdio layer, buffering may ensue,
      * so we need to stop using the fd directly in that case */
@@ -584,12 +873,21 @@ static int sw_php_stdiop_cast(php_stream *stream, int castas, void **ret) {
     case PHP_STREAM_AS_STDIO:
         if (ret) {
             if (data->file == NULL) {
+                bool acquired = false;
+                FILE *fp;
                 /* we were opened as a plain file descriptor, so we
                  * need fdopen now */
                 char fixed_mode[5];
                 php_stream_mode_sanitize_fdopen_fopencookie(stream, fixed_mode);
-                data->file = fdopen(data->fd, fixed_mode);
-                if (data->file == NULL) {
+                if (guarded) {
+                    acquired = sw_stdio_exclusive_enter(stream, data);
+                }
+                fp = fdopen(data->fd, fixed_mode);
+                if (fp != NULL) {
+                    data->file = fp;
+                }
+                sw_stdio_exclusive_exit(stream, data, acquired);
+                if (fp == NULL) {
                     return FAILURE;
                 }
             }
@@ -616,7 +914,9 @@ static int sw_php_stdiop_cast(php_stream *stream, int castas, void **ret) {
             return FAILURE;
         }
         if (data->file) {
+            bool acquired = sw_stdio_exclusive_enter(stream, data);
             fflush(data->file);
+            sw_stdio_exclusive_exit(stream, data, acquired);
         }
         if (ret) {
             *(php_socket_t *) ret = fd;
@@ -632,6 +932,9 @@ static int sw_php_stdiop_stat(php_stream *stream, php_stream_statbuf *ssb) {
     php_stdio_stream_data *data = (php_stdio_stream_data *) stream->abstract;
 
     assert(data != NULL);
+    if (sw_stdio_is_unhooked_native(stream)) {
+        return sw_stdio_ori_stat(stream, ssb);
+    }
     if ((ret = do_fstat(data, 1)) == 0) {
         memcpy(&ssb->sb, &data->sb, sizeof(ssb->sb));
     }
@@ -641,6 +944,7 @@ static int sw_php_stdiop_stat(php_stream *stream, php_stream_statbuf *ssb) {
 
 static int sw_php_stdiop_set_option(php_stream *stream, int option, int value, void *ptrparam) {
     php_stdio_stream_data *data = (php_stdio_stream_data *) stream->abstract;
+    bool guarded = sw_stdio_is_guarded_stream(data);
     size_t size;
     int fd;
 #if defined(O_NONBLOCK) && !defined(PHP_WIN32)
@@ -648,6 +952,20 @@ static int sw_php_stdiop_set_option(php_stream *stream, int option, int value, v
     int flags;
     int oldval;
 #endif
+
+    if (sw_stdio_set_option_conflicts(data, option, value, ptrparam, guarded)) {
+        errno = EBUSY;
+        return PHP_STREAM_OPTION_RETURN_ERR;
+    }
+
+    if (sw_stdio_is_unhooked_native(stream)) {
+        bool keep_guarded_mmap = option == PHP_STREAM_OPTION_MMAP_API &&
+            ((value == PHP_STREAM_MMAP_UNMAP && data->mmap_active) ||
+             (value == PHP_STREAM_MMAP_MAP_RANGE && guarded && data->copy_active));
+        if (!keep_guarded_mmap) {
+            return sw_stdio_ori_set_option(stream, option, value, ptrparam);
+        }
+    }
 
     PHP_STDIOP_GET_FD(fd, data);
 
@@ -708,11 +1026,18 @@ static int sw_php_stdiop_set_option(php_stream *stream, int option, int value, v
         }
 #endif
 
-        if (!swoole_coroutine_flock(fd, value)) {
-            data->lock_flag = value;
-            return 0;
-        } else {
-            return -1;
+        {
+            bool acquired = false;
+            int lock_ret;
+            if (guarded && sw_stdio_is_blocking_lock(value, ptrparam)) {
+                acquired = sw_stdio_shared_enter(stream, data);
+            }
+            lock_ret = swoole_coroutine_flock(fd, value);
+            if (!lock_ret) {
+                data->lock_flag = value;
+            }
+            sw_stdio_shared_exit(stream, data, acquired);
+            return !lock_ret ? 0 : -1;
         }
         break;
 
@@ -765,12 +1090,21 @@ static int sw_php_stdiop_set_option(php_stream *stream, int option, int value, v
             /* remember the mapping */
             data->last_mapped_addr = range->mapped;
             data->last_mapped_len = range->length;
+            if (guarded) {
+                bool was_idle = !sw_stdio_has_active_guards(data);
+                data->mmap_active = 1;
+                sw_stdio_close_guard_enter(stream, data, was_idle);
+            }
             return PHP_STREAM_OPTION_RETURN_OK;
 
         case PHP_STREAM_MMAP_UNMAP:
             if (data->last_mapped_addr) {
                 munmap(data->last_mapped_addr, data->last_mapped_len);
                 data->last_mapped_addr = NULL;
+                if (data->mmap_active) {
+                    data->mmap_active = 0;
+                    sw_stdio_close_guard_exit(stream, data);
+                }
 
                 return PHP_STREAM_OPTION_RETURN_OK;
             }
@@ -866,6 +1200,11 @@ static int sw_php_stdiop_set_option(php_stream *stream, int option, int value, v
             if (data->last_mapped_addr) {
                 /* give them back the address of the start offset they requested */
                 range->mapped = data->last_mapped_addr + delta;
+                if (guarded) {
+                    bool was_idle = !sw_stdio_has_active_guards(data);
+                    data->mmap_active = 1;
+                    sw_stdio_close_guard_enter(stream, data, was_idle);
+                }
                 return PHP_STREAM_OPTION_RETURN_OK;
             }
 
@@ -880,6 +1219,10 @@ static int sw_php_stdiop_set_option(php_stream *stream, int option, int value, v
                 data->last_mapped_addr = NULL;
                 CloseHandle(data->file_mapping);
                 data->file_mapping = NULL;
+                if (data->mmap_active) {
+                    data->mmap_active = 0;
+                    sw_stdio_close_guard_exit(stream, data);
+                }
                 return PHP_STREAM_OPTION_RETURN_OK;
             }
             return PHP_STREAM_OPTION_RETURN_ERR;
@@ -912,41 +1255,44 @@ static int sw_php_stdiop_set_option(php_stream *stream, int option, int value, v
 
         case PHP_STREAM_TRUNCATE_SET_SIZE: {
             ptrdiff_t new_size = *(ptrdiff_t*)ptrparam;
+            bool acquired = false;
+            int truncate_ret;
             if (new_size < 0) {
                 return PHP_STREAM_OPTION_RETURN_ERR;
+            }
+            if (guarded) {
+                acquired = sw_stdio_exclusive_enter(stream, data);
             }
 #ifdef PHP_WIN32
             HANDLE h = (HANDLE) _get_osfhandle(fd);
             if (INVALID_HANDLE_VALUE == h) {
-                return PHP_STREAM_OPTION_RETURN_ERR;
-            }
+                truncate_ret = PHP_STREAM_OPTION_RETURN_ERR;
+            } else {
+                LARGE_INTEGER sz, old_sz;
+                sz.QuadPart = 0;
 
-            LARGE_INTEGER sz, old_sz;
-            sz.QuadPart = 0;
-
-            if (!SetFilePointerEx(h, sz, &old_sz, FILE_CURRENT)) {
-                return PHP_STREAM_OPTION_RETURN_ERR;
-            }
-
+                if (!SetFilePointerEx(h, sz, &old_sz, FILE_CURRENT)) {
+                    truncate_ret = PHP_STREAM_OPTION_RETURN_ERR;
+                } else {
 #ifdef _WIN64
-            sz.QuadPart = new_size;
+                    sz.QuadPart = new_size;
 #else
-            sz.HighPart = 0;
-            sz.LowPart = new_size;
+                    sz.HighPart = 0;
+                    sz.LowPart = new_size;
 #endif
-            if (!SetFilePointerEx(h, sz, NULL, FILE_BEGIN)) {
-                return PHP_STREAM_OPTION_RETURN_ERR;
+                    if (!SetFilePointerEx(h, sz, NULL, FILE_BEGIN) || 0 == SetEndOfFile(h) ||
+                        !SetFilePointerEx(h, old_sz, NULL, FILE_BEGIN)) {
+                        truncate_ret = PHP_STREAM_OPTION_RETURN_ERR;
+                    } else {
+                        truncate_ret = PHP_STREAM_OPTION_RETURN_OK;
+                    }
+                }
             }
-            if (0 == SetEndOfFile(h)) {
-                return PHP_STREAM_OPTION_RETURN_ERR;
-            }
-            if (!SetFilePointerEx(h, old_sz, NULL, FILE_BEGIN)) {
-                return PHP_STREAM_OPTION_RETURN_ERR;
-            }
-            return PHP_STREAM_OPTION_RETURN_OK;
 #else
-            return ftruncate(fd, new_size) == 0 ? PHP_STREAM_OPTION_RETURN_OK : PHP_STREAM_OPTION_RETURN_ERR;
+            truncate_ret = ftruncate(fd, new_size) == 0 ? PHP_STREAM_OPTION_RETURN_OK : PHP_STREAM_OPTION_RETURN_ERR;
 #endif
+            sw_stdio_exclusive_exit(stream, data, acquired);
+            return truncate_ret;
         }
         }
         return PHP_STREAM_OPTION_RETURN_NOTIMPL;
