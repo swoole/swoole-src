@@ -71,7 +71,7 @@ struct IocpEvent {
 
     sockaddr *addr = nullptr;
     socklen_t *addrlen = nullptr;
-    socklen_t *msg_namelen = nullptr;
+    WSAMSG *recv_message = nullptr;
     int addrlen_int = 0;
 
     IocpEvent(IocpOpcode opcode_, swSocketFd fd_);
@@ -83,7 +83,8 @@ class Iocp {
     Reactor *reactor = nullptr;
     uint32_t blocking_task_num = 0;
     std::unordered_set<IocpEvent *> submissions;
-    std::unordered_set<swSocketFd> associated_sockets;
+    // True when another Winsock handle may share this socket's receive queue.
+    std::unordered_map<swSocketFd, bool> associated_sockets;
     std::unordered_set<int> associated_files;
     std::unordered_map<int, int> file_flags;
 
@@ -92,6 +93,9 @@ class Iocp {
     void detach(Reactor *reactor_);
     bool associate(swSocketFd fd);
     bool associate(HANDLE handle, ULONG_PTR key);
+    HANDLE associate_file(int fd);
+    template <typename Submit>
+    static ssize_t transfer_file(IocpOpcode opcode, int fd, size_t size, double timeout, Submit submit_io);
     ssize_t execute(IocpEvent *event, double timeout);
     bool dispatch(DWORD transferred, ULONG_PTR key, OVERLAPPED *overlapped, DWORD error);
     void finish_submission(IocpEvent *event) {
@@ -170,7 +174,7 @@ class Iocp {
     static ssize_t writev(swSocketFd fd, const struct iovec *iovec, int count, double timeout = -1);
     static ssize_t read(swSocketFd fd, void *buf, size_t size, double timeout = -1);
     static ssize_t write(swSocketFd fd, const void *buf, size_t size, double timeout = -1);
-    static ssize_t sendfile(swSocketFd out_fd, int in_fd, off_t *offset, size_t size, double timeout = -1);
+    static ssize_t sendfile(swSocketFd out_fd, int in_fd, int64_t *offset, size_t size, double timeout = -1);
     static int shutdown(swSocketFd fd, int how);
     static int close(swSocketFd fd);
     static int poll(struct pollfd *fds, nfds_t nfds, int timeout);

@@ -33,6 +33,7 @@ BEGIN_EXTERN_C()
 #include "stubs/php_swoole_server_arginfo.h"
 END_EXTERN_C()
 
+using zend::known_strings;
 using namespace swoole;
 
 struct ConnectionIterator {
@@ -411,7 +412,7 @@ static PHP_METHOD(swoole_server, getWorkerPid);
 static PHP_METHOD(swoole_server, getWorkerStatus);
 static PHP_METHOD(swoole_server, getManagerPid);
 static PHP_METHOD(swoole_server, getMasterPid);
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 static PHP_METHOD(swoole_server, getSocket);
 #endif
 
@@ -487,7 +488,7 @@ static zend_function_entry swoole_server_methods[] = {
     PHP_ME(swoole_server, addCommand, arginfo_class_Swoole_Server_addCommand, ZEND_ACC_PUBLIC)
     PHP_ME(swoole_server, addProcess, arginfo_class_Swoole_Server_addProcess, ZEND_ACC_PUBLIC)
     PHP_ME(swoole_server, stats, arginfo_class_Swoole_Server_stats, ZEND_ACC_PUBLIC)
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
     PHP_ME(swoole_server, getSocket, arginfo_class_Swoole_Server_getSocket, ZEND_ACC_PUBLIC)
 #endif
     PHP_ME(swoole_server, bind, arginfo_class_Swoole_Server_bind, ZEND_ACC_PUBLIC)
@@ -630,58 +631,58 @@ void php_swoole_server_minit(int module_number) {
     /**
      * mode type
      */
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_BASE", swoole::Server::MODE_BASE);
+    zend::add_constant("SWOOLE_BASE", swoole::Server::MODE_BASE);
 #ifndef _WIN32
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_PROCESS", swoole::Server::MODE_PROCESS);
+    zend::add_constant("SWOOLE_PROCESS", swoole::Server::MODE_PROCESS);
 #endif
 #ifdef SW_THREAD
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_THREAD", swoole::Server::MODE_THREAD);
+    zend::add_constant("SWOOLE_THREAD", swoole::Server::MODE_THREAD);
 #endif
     /**
      * task ipc mode
      */
 #ifndef _WIN32
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_IPC_UNSOCK", Server::TASK_IPC_UNIXSOCK);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_IPC_MSGQUEUE", Server::TASK_IPC_MSGQUEUE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_IPC_PREEMPTIVE", Server::TASK_IPC_PREEMPTIVE);
+    zend::add_constant("SWOOLE_IPC_UNSOCK", Server::TASK_IPC_UNIXSOCK);
+    zend::add_constant("SWOOLE_IPC_MSGQUEUE", Server::TASK_IPC_MSGQUEUE);
+    zend::add_constant("SWOOLE_IPC_PREEMPTIVE", Server::TASK_IPC_PREEMPTIVE);
 #endif
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SERVER_COMMAND_MASTER", Server::Command::MASTER);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SERVER_COMMAND_MANAGER", Server::Command::MANAGER);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SERVER_COMMAND_REACTOR_THREAD", Server::Command::REACTOR_THREAD);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SERVER_COMMAND_EVENT_WORKER", Server::Command::EVENT_WORKER);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SERVER_COMMAND_WORKER", Server::Command::EVENT_WORKER);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_SERVER_COMMAND_TASK_WORKER", Server::Command::TASK_WORKER);
+    zend::add_constant("SWOOLE_SERVER_COMMAND_MASTER", Server::Command::MASTER);
+    zend::add_constant("SWOOLE_SERVER_COMMAND_MANAGER", Server::Command::MANAGER);
+    zend::add_constant("SWOOLE_SERVER_COMMAND_REACTOR_THREAD", Server::Command::REACTOR_THREAD);
+    zend::add_constant("SWOOLE_SERVER_COMMAND_EVENT_WORKER", Server::Command::EVENT_WORKER);
+    zend::add_constant("SWOOLE_SERVER_COMMAND_WORKER", Server::Command::EVENT_WORKER);
+    zend::add_constant("SWOOLE_SERVER_COMMAND_TASK_WORKER", Server::Command::TASK_WORKER);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_ROUND", Server::DISPATCH_ROUND);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_FDMOD", Server::DISPATCH_FDMOD);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_IDLE_WORKER", Server::DISPATCH_IDLE_WORKER);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_IPMOD", Server::DISPATCH_IPMOD);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_UIDMOD", Server::DISPATCH_UIDMOD);
+    zend::add_constant("SWOOLE_DISPATCH_ROUND", Server::DISPATCH_ROUND);
+    zend::add_constant("SWOOLE_DISPATCH_FDMOD", Server::DISPATCH_FDMOD);
+    zend::add_constant("SWOOLE_DISPATCH_IDLE_WORKER", Server::DISPATCH_IDLE_WORKER);
+    zend::add_constant("SWOOLE_DISPATCH_IPMOD", Server::DISPATCH_IPMOD);
+    zend::add_constant("SWOOLE_DISPATCH_UIDMOD", Server::DISPATCH_UIDMOD);
     // Preserve the legacy PHP constant until the next minor release to avoid a BC break.
     // Custom dispatch is configured independently of dispatch_mode; there is no dedicated C++ mode.
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_USERFUNC", 6);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_STREAM", SWOOLE_DISPATCH_STREAM);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_CO_CONN_LB", Server::DISPATCH_CO_CONN_LB);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_CO_REQ_LB", Server::DISPATCH_CO_REQ_LB);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_CONCURRENT_LB", Server::DISPATCH_CONCURRENT_LB);
+    zend::add_constant("SWOOLE_DISPATCH_USERFUNC", 6);
+    zend::add_constant("SWOOLE_DISPATCH_STREAM", SWOOLE_DISPATCH_STREAM);
+    zend::add_constant("SWOOLE_DISPATCH_CO_CONN_LB", Server::DISPATCH_CO_CONN_LB);
+    zend::add_constant("SWOOLE_DISPATCH_CO_REQ_LB", Server::DISPATCH_CO_REQ_LB);
+    zend::add_constant("SWOOLE_DISPATCH_CONCURRENT_LB", Server::DISPATCH_CONCURRENT_LB);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_RESULT_DISCARD_PACKET", Server::DISPATCH_RESULT_DISCARD_PACKET);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_RESULT_CLOSE_CONNECTION", Server::DISPATCH_RESULT_CLOSE_CONNECTION);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_DISPATCH_RESULT_USERFUNC_FALLBACK", Server::DISPATCH_RESULT_USERFUNC_FALLBACK);
+    zend::add_constant("SWOOLE_DISPATCH_RESULT_DISCARD_PACKET", Server::DISPATCH_RESULT_DISCARD_PACKET);
+    zend::add_constant("SWOOLE_DISPATCH_RESULT_CLOSE_CONNECTION", Server::DISPATCH_RESULT_CLOSE_CONNECTION);
+    zend::add_constant("SWOOLE_DISPATCH_RESULT_USERFUNC_FALLBACK", Server::DISPATCH_RESULT_USERFUNC_FALLBACK);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_TMPFILE", SW_TASK_TMPFILE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_SERIALIZE", SW_TASK_SERIALIZE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_NONBLOCK", SW_TASK_NONBLOCK);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_CALLBACK", SW_TASK_CALLBACK);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_WAITALL", SW_TASK_WAITALL);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_COROUTINE", SW_TASK_COROUTINE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_PEEK", SW_TASK_PEEK);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_TASK_NOREPLY", SW_TASK_NOREPLY);
+    zend::add_constant("SWOOLE_TASK_TMPFILE", SW_TASK_TMPFILE);
+    zend::add_constant("SWOOLE_TASK_SERIALIZE", SW_TASK_SERIALIZE);
+    zend::add_constant("SWOOLE_TASK_NONBLOCK", SW_TASK_NONBLOCK);
+    zend::add_constant("SWOOLE_TASK_CALLBACK", SW_TASK_CALLBACK);
+    zend::add_constant("SWOOLE_TASK_WAITALL", SW_TASK_WAITALL);
+    zend::add_constant("SWOOLE_TASK_COROUTINE", SW_TASK_COROUTINE);
+    zend::add_constant("SWOOLE_TASK_PEEK", SW_TASK_PEEK);
+    zend::add_constant("SWOOLE_TASK_NOREPLY", SW_TASK_NOREPLY);
 
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WORKER_BUSY", SW_WORKER_BUSY);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WORKER_IDLE", SW_WORKER_IDLE);
-    SW_REGISTER_LONG_CONSTANT("SWOOLE_WORKER_EXIT", SW_WORKER_EXIT);
+    zend::add_constant("SWOOLE_WORKER_BUSY", SW_WORKER_BUSY);
+    zend::add_constant("SWOOLE_WORKER_IDLE", SW_WORKER_IDLE);
+    zend::add_constant("SWOOLE_WORKER_EXIT", SW_WORKER_EXIT);
 }
 
 zend::Callable *php_swoole_server_get_callback(Server *serv, int server_fd, int event_type) {
@@ -746,18 +747,18 @@ static TaskId php_swoole_server_task_pack(zval *zdata, EventData *task) {
 void php_swoole_get_recv_data(Server *serv, zval *zdata, RecvData *req) {
     const char *data = req->data;
     uint32_t length = req->info.len;
-    if (length == 0) {
+    if (UNEXPECTED(length == 0)) {
         ZVAL_EMPTY_STRING(zdata);
+    } else if (req->info.flags & SW_EVENT_DATA_OBJ_PTR) {
+        zend::assign_zend_string_by_val(zdata, (char *) data, length);
+        serv->get_worker_message_bus()->move_packet();
+    } else if (req->info.flags & SW_EVENT_DATA_POP_PTR) {
+        auto *buffer = serv->get_connection_by_session_id(req->info.fd)->socket->recv_buffer;
+        SW_ASSERT(buffer->allocator == sw_zend_string_allocator());
+        // Preserve the capacity for the reactor's oversized-buffer cleanup.
+        zend::assign_zend_string_by_val(zdata, buffer->pop(buffer->size), length);
     } else {
-        if (req->info.flags & SW_EVENT_DATA_OBJ_PTR) {
-            zend::assign_zend_string_by_val(zdata, (char *) data, length);
-            serv->get_worker_message_bus()->move_packet();
-        } else if (req->info.flags & SW_EVENT_DATA_POP_PTR) {
-            String *recv_buffer = serv->get_recv_buffer(serv->get_connection_by_session_id(req->info.fd)->socket);
-            zend::assign_zend_string_by_val(zdata, recv_buffer->pop(serv->recv_buffer_size), length);
-        } else {
-            ZVAL_STRINGL(zdata, data, length);
-        }
+        ZVAL_STRINGL(zdata, data, length);
     }
 }
 
@@ -849,15 +850,15 @@ static zval *php_swoole_server_add_port(ServerObject *server_object, ListenPort 
     /* linked */
     php_swoole_server_set_port_property(port, property);
 
-    zend_update_property_string(swoole_server_port_ce, Z_OBJ_P(zport), ZEND_STRL("host"), port->get_host());
-    zend_update_property_long(swoole_server_port_ce, Z_OBJ_P(zport), ZEND_STRL("port"), port->get_port());
-    zend_update_property_long(swoole_server_port_ce, Z_OBJ_P(zport), ZEND_STRL("type"), port->get_type());
-    zend_update_property_long(swoole_server_port_ce, Z_OBJ_P(zport), ZEND_STRL("sock"), port->get_fd());
+    zend::object_set(zport, known_strings.Host, port->get_host());
+    zend::object_set(zport, known_strings.Port, port->get_port());
+    zend::object_set(zport, known_strings.Type, port->get_type());
+    zend::object_set(zport, known_strings.Sock, port->get_fd());
     zend_update_property_bool(swoole_server_port_ce, Z_OBJ_P(zport), ZEND_STRL("ssl"), port->ssl);
 
     do {
         zval *zserv = php_swoole_server_zval_ptr(serv);
-        zval *zports = sw_zend_read_and_convert_property_array(Z_OBJCE_P(zserv), zserv, ZEND_STRL("ports"), 0);
+        zval *zports = zend::object_array(zserv, ZEND_STRL("ports"));
         (void) add_next_index_zval(zports, zport);
     } while (false);
 
@@ -922,7 +923,12 @@ bool ServerObject::on_before_start() {
         serv->reload_async = true;
     }
 
+    if (serv->task_worker_num > 0) {
+        property->task_callbacks.reserve(SW_CORE_MAP_INIT_SIZE);
+        property->task_coroutine_map.reserve(SW_CORE_MAP_INIT_SIZE);
+    }
     if (serv->send_yield) {
+        property->send_coroutine_map.reserve(SW_CORE_MAP_INIT_SIZE);
         if (serv->onClose == nullptr && serv->is_support_unsafe_events()) {
             serv->onClose = php_swoole_server_onClose;
         }
@@ -938,9 +944,9 @@ bool ServerObject::on_before_start() {
     /**
      * Master Process ID
      */
-    zend_update_property_long(get_ce(), Z_OBJ_P(zobject), ZEND_STRL("master_pid"), getpid());
+    zend::object_set(zobject, known_strings.MasterPid, getpid());
 
-    zval *zsetting = sw_zend_read_and_convert_property_array(get_ce(), zobject, ZEND_STRL("setting"), 0);
+    zval *zsetting = zend::object_array(zobject, known_strings.Setting);
     SEPARATE_ARRAY(zsetting);
 
     if (!zend_hash_str_exists(Z_ARRVAL_P(zsetting), ZEND_STRL("worker_num"))) {
@@ -1012,16 +1018,15 @@ bool ServerObject::on_before_start() {
 
     for (size_t i = 1; i < property->ports.size(); i++) {
         zval *zport = property->ports.at(i);
-        zval *zport_setting =
-            sw_zend_read_property_ex(swoole_server_port_ce, zport, SW_ZSTR_KNOWN(SW_ZEND_STR_SETTING), 0);
+        zval *zport_setting = zend::object_get_not_null(zport, known_strings.Setting);
         // use swoole_server->setting
-        if (zport_setting == nullptr || ZVAL_IS_NULL(zport_setting)) {
+        if (zport_setting == nullptr) {
             zval retval;
-            sw_zend_call_method_with_1_params(zport, swoole_server_port_ce, nullptr, "set", &retval, zsetting);
+            zend::object_call(zport, known_strings.Set, &retval, zsetting);
             if (UNEXPECTED(EG(exception))) {
                 return false;
             }
-            if (!Z_BVAL_P(&retval)) {
+            if (!ZVAL_IS_TRUE(&retval)) {
                 ListenPort *port = php_swoole_server_port_get_and_check_ptr(zport);
                 return php_swoole_throw_setting_exception(
                     "failed to set the options of port[%s:%d]", port->get_host(), port->get_port());
@@ -1180,7 +1185,7 @@ static void php_swoole_server_onPipeMessage(Server *serv, EventData *req) {
     }
 
     swoole_trace_log(SW_TRACE_SERVER,
-                     "PipeMessage: fd=%ld|len=%d|src_worker_id=%d|data=%.*s\n",
+                     "PipeMessage: fd=%" PRId64 "|len=%d|src_worker_id=%d|data=%.*s\n",
                      req->info.fd,
                      req->info.len,
                      req->info.reactor_id,
@@ -1194,17 +1199,10 @@ static void php_swoole_server_onPipeMessage(Server *serv, EventData *req) {
     if (serv->event_object) {
         zval *object = &args[1];
         object_init_ex(object, swoole_server_pipe_message_ce);
-        zend_update_property_long(swoole_server_pipe_message_ce,
-                                  Z_OBJ_P(object),
-                                  ZEND_STRL("worker_id"),
-                                  (zend_long) serv->get_task_src_worker_id(req));
-        zend_update_property_long(swoole_server_pipe_message_ce,
-                                  Z_OBJ_P(object),
-                                  ZEND_STRL("source_worker_id"),
-                                  (zend_long) serv->get_task_src_worker_id(req));
-        zend_update_property_double(
-            swoole_server_pipe_message_ce, Z_OBJ_P(object), ZEND_STRL("dispatch_time"), req->info.time);
-        zend_update_property(swoole_server_pipe_message_ce, Z_OBJ_P(object), ZEND_STRL("data"), zresult.ptr());
+        zend::object_set(object, known_strings.WorkerId, serv->get_task_src_worker_id(req));
+        zend::object_set(object, known_strings.SourceWorkerId, serv->get_task_src_worker_id(req));
+        zend::object_set(object, known_strings.DispatchTime, req->info.time);
+        zend::object_update(object, known_strings.Data, zresult.ptr());
         argc = 2;
     } else {
         ZVAL_LONG(&args[1], (zend_long) serv->get_task_src_worker_id(req));
@@ -1235,14 +1233,11 @@ int php_swoole_server_onReceive(Server *serv, RecvData *req) {
             zval *object = &args[1];
             zval data;
             object_init_ex(object, swoole_server_event_ce);
-            zend_update_property_long(
-                swoole_server_event_ce, Z_OBJ_P(object), ZEND_STRL("fd"), (zend_long) req->info.fd);
-            zend_update_property_long(
-                swoole_server_event_ce, Z_OBJ_P(object), ZEND_STRL("reactor_id"), (zend_long) req->info.reactor_id);
-            zend_update_property_double(
-                swoole_server_event_ce, Z_OBJ_P(object), ZEND_STRL("dispatch_time"), req->info.time);
+            zend::object_set(object, known_strings.Fd, (zend_long) req->info.fd);
+            zend::object_set(object, known_strings.ReactorId, req->info.reactor_id);
+            zend::object_set(object, known_strings.DispatchTime, req->info.time);
             php_swoole_get_recv_data(serv, &data, req);
-            zend_update_property(swoole_server_event_ce, Z_OBJ_P(object), ZEND_STRL("data"), &data);
+            zend::object_update(object, known_strings.Data, &data);
             zval_ptr_dtor(&data);
             argc = 2;
         } else {
@@ -1278,61 +1273,50 @@ int php_swoole_server_onPacket(Server *serv, RecvData *req) {
     if (serv->event_object) {
         zval zobject;
         object_init_ex(&zobject, swoole_server_packet_ce);
-        zend_update_property_long(
-            swoole_server_packet_ce, Z_OBJ_P(&zobject), ZEND_STRL("server_socket"), req->info.server_fd);
-        zend_update_property_double(
-            swoole_server_packet_ce, Z_OBJ_P(&zobject), ZEND_STRL("dispatch_time"), req->info.time);
+        zend::object_set(&zobject, known_strings.ServerSocket, req->info.server_fd);
+        zend::object_set(&zobject, known_strings.DispatchTime, req->info.time);
 
         Connection *server_sock = serv->get_connection(req->info.server_fd);
         if (server_sock) {
-            zend_update_property_long(
-                swoole_server_packet_ce, Z_OBJ_P(&zobject), ZEND_STRL("server_port"), server_sock->info.get_port());
+            zend::object_set(&zobject, known_strings.ServerPort, server_sock->info.get_port());
         }
 
         char address[INET6_ADDRSTRLEN];
         if (packet->socket_type == SW_SOCK_UDP) {
             inet_ntop(AF_INET, &packet->socket_addr.addr.inet_v4.sin_addr, address, sizeof(address));
-            zend_update_property_string(swoole_server_packet_ce, Z_OBJ_P(&zobject), ZEND_STRL("address"), address);
-            zend_update_property_long(swoole_server_packet_ce,
-                                      Z_OBJ_P(&zobject),
-                                      ZEND_STRL("port"),
-                                      ntohs(packet->socket_addr.addr.inet_v4.sin_port));
+            zend::object_set(&zobject, known_strings.Address, address);
+            zend::object_set(&zobject, known_strings.Port, ntohs(packet->socket_addr.addr.inet_v4.sin_port));
         } else if (packet->socket_type == SW_SOCK_UDP6) {
             inet_ntop(AF_INET6, &packet->socket_addr.addr.inet_v6.sin6_addr, address, sizeof(address));
-            zend_update_property_string(swoole_server_packet_ce, Z_OBJ_P(&zobject), ZEND_STRL("address"), address);
-            zend_update_property_long(swoole_server_packet_ce,
-                                      Z_OBJ_P(&zobject),
-                                      ZEND_STRL("port"),
-                                      ntohs(packet->socket_addr.addr.inet_v6.sin6_port));
+            zend::object_set(&zobject, known_strings.Address, address);
+            zend::object_set(&zobject, known_strings.Port, ntohs(packet->socket_addr.addr.inet_v6.sin6_port));
         } else if (packet->socket_type == SW_SOCK_UNIX_DGRAM) {
-            zend_update_property_string(
-                swoole_server_packet_ce, Z_OBJ_P(&zobject), ZEND_STRL("address"), packet->socket_addr.addr.un.sun_path);
+            zend::object_set(&zobject, known_strings.Address, packet->socket_addr.addr.un.sun_path);
         }
-        zend_update_property_stringl(
-            swoole_server_packet_ce, Z_OBJ_P(&zobject), ZEND_STRL("data"), packet->data, packet->length);
+        zend::object_set(&zobject, known_strings.Data, packet->data, packet->length);
         args[1] = zobject;
         argc = 2;
     } else {
         zval zaddr;
         array_init(&zaddr);
-        add_assoc_long(&zaddr, "server_socket", req->info.server_fd);
-        add_assoc_double(&zaddr, "dispatch_time", req->info.time);
+        zend::array_set(&zaddr, known_strings.ServerSocket, req->info.server_fd);
+        zend::array_set(&zaddr, known_strings.DispatchTime, static_cast<double>(req->info.time));
         Connection *server_sock = serv->get_connection(req->info.server_fd);
         if (server_sock) {
-            add_assoc_long(&zaddr, "server_port", server_sock->info.get_port());
+            zend::array_set(&zaddr, known_strings.ServerPort, server_sock->info.get_port());
         }
 
         char address[INET6_ADDRSTRLEN];
         if (packet->socket_type == SW_SOCK_UDP) {
             inet_ntop(AF_INET, &packet->socket_addr.addr.inet_v4.sin_addr, address, sizeof(address));
-            add_assoc_string(&zaddr, "address", address);
-            add_assoc_long(&zaddr, "port", ntohs(packet->socket_addr.addr.inet_v4.sin_port));
+            zend::array_set(&zaddr, known_strings.Address, address);
+            zend::array_set(&zaddr, known_strings.Port, ntohs(packet->socket_addr.addr.inet_v4.sin_port));
         } else if (packet->socket_type == SW_SOCK_UDP6) {
             inet_ntop(AF_INET6, &packet->socket_addr.addr.inet_v6.sin6_addr, address, sizeof(address));
-            add_assoc_string(&zaddr, "address", address);
-            add_assoc_long(&zaddr, "port", ntohs(packet->socket_addr.addr.inet_v6.sin6_port));
+            zend::array_set(&zaddr, known_strings.Address, address);
+            zend::array_set(&zaddr, known_strings.Port, ntohs(packet->socket_addr.addr.inet_v6.sin6_port));
         } else if (packet->socket_type == SW_SOCK_UNIX_DGRAM) {
-            add_assoc_string(&zaddr, "address", packet->socket_addr.addr.un.sun_path);
+            zend::array_set(&zaddr, known_strings.Address, packet->socket_addr.addr.un.sun_path);
         }
 
         ZVAL_STRINGL(&args[1], packet->data, packet->length);
@@ -1358,14 +1342,11 @@ static sw_inline void php_swoole_create_task_object(zval *ztask, Server *serv, E
     php_swoole_server_task_set_server(ztask, serv);
     php_swoole_server_task_set_info(ztask, &req->info);
 
-    zend_update_property_long(
-        swoole_server_task_ce, Z_OBJ_P(ztask), ZEND_STRL("worker_id"), (zend_long) serv->get_task_src_worker_id(req));
-    zend_update_property_long(
-        swoole_server_task_ce, Z_OBJ_P(ztask), ZEND_STRL("id"), (zend_long) serv->get_task_id(req));
-    zend_update_property(swoole_server_task_ce, Z_OBJ_P(ztask), ZEND_STRL("data"), zdata);
-    zend_update_property_double(swoole_server_task_ce, Z_OBJ_P(ztask), ZEND_STRL("dispatch_time"), req->info.time);
-    zend_update_property_long(
-        swoole_server_task_ce, Z_OBJ_P(ztask), ZEND_STRL("flags"), (zend_long) req->info.ext_flags);
+    zend::object_set(ztask, known_strings.WorkerId, serv->get_task_src_worker_id(req));
+    zend::object_set(ztask, known_strings.Id, (zend_long) serv->get_task_id(req));
+    zend::object_update(ztask, known_strings.Data, zdata);
+    zend::object_set(ztask, known_strings.DispatchTime, req->info.time);
+    zend::object_set(ztask, known_strings.Flags, (zend_long) req->info.ext_flags);
 }
 
 static int php_swoole_server_onTask(Server *serv, EventData *req) {
@@ -1420,11 +1401,7 @@ static int php_swoole_server_onTask(Server *serv, EventData *req) {
 }
 
 static void php_swoole_server_complete_task_callback(Server *serv, ServerProperty *property, TaskId task_id) {
-    // Erase and settle before releasing the callable: captured PHP objects can reenter through destructors.
-    auto iterator = property->task_callbacks.find(task_id);
-    if (iterator != property->task_callbacks.end()) {
-        auto *callback = iterator->second;
-        property->task_callbacks.erase(iterator);
+    if (auto *callback = property->take_task_callback(task_id)) {
         serv->complete_task();
         sw_callable_free(callback);
     }
@@ -1457,10 +1434,11 @@ static int php_swoole_server_onFinish(Server *serv, EventData *req) {
     if (req->info.ext_flags & SW_TASK_COROUTINE) {
         auto task_co_iterator = server_object->property->task_coroutine_map.find(task_id);
         if (task_co_iterator == server_object->property->task_coroutine_map.end()) {
-            swoole_error_log(SW_LOG_WARNING, SW_ERROR_TASK_TIMEOUT, "task[%ld] has expired", task_id);
+            swoole_error_log(SW_LOG_WARNING, SW_ERROR_TASK_TIMEOUT, "task[%" PRId64 "] has expired", task_id);
             return SW_OK;
         }
-        TaskCo *task_co = task_co_iterator->second;
+        auto *entry = task_co_iterator->second;
+        auto *task_co = entry->task;
         // Server->taskwait
         if (task_co->list == nullptr) {
             ZVAL_COPY_VALUE(task_co->result, zresult.ptr());
@@ -1468,24 +1446,14 @@ static int php_swoole_server_onFinish(Server *serv, EventData *req) {
             task_co->co->resume();
             return SW_OK;
         }
-        // Server->taskCo
-        int task_index = -1;
-        SW_LOOP_N(task_co->count) {
-            if (task_co->list[i] == task_id) {
-                task_index = i;
-                break;
-            }
-        }
-        if (task_index < 0) {
-            php_swoole_fatal_error(E_WARNING, "task[%ld] is invalid", task_id);
-            return SW_OK;
-        }
+        // Entries stay in input order, including slots for tasks that failed to dispatch.
+        const auto task_index = entry - task_co->list;
         (void) add_index_zval(task_co->result, task_index, zresult.ptr());
         zresult.reset();
         server_object->property->task_coroutine_map.erase(task_co_iterator);
         serv->complete_task();
 
-        if (php_swoole_array_length(task_co->result) == task_co->count) {
+        if (zend::array_count(task_co->result) == task_co->count) {
             task_co->co->resume();
         }
         return SW_OK;
@@ -1496,7 +1464,7 @@ static int php_swoole_server_onFinish(Server *serv, EventData *req) {
     if (task_callback) {
         auto callback_iterator = server_object->property->task_callbacks.find(task_id);
         if (callback_iterator == server_object->property->task_callbacks.end()) {
-            swoole_error_log(SW_LOG_WARNING, SW_ERROR_TASK_TIMEOUT, "task[%ld] has expired", task_id);
+            swoole_error_log(SW_LOG_WARNING, SW_ERROR_TASK_TIMEOUT, "task[%" PRId64 "] has expired", task_id);
             return SW_OK;
         } else {
             cb = callback_iterator->second;
@@ -1517,15 +1485,10 @@ static int php_swoole_server_onFinish(Server *serv, EventData *req) {
     if (serv->event_object) {
         zval *object = &args[1];
         object_init_ex(object, swoole_server_task_result_ce);
-        zend_update_property_long(
-            swoole_server_task_result_ce, Z_OBJ_P(object), ZEND_STRL("task_id"), (zend_long) task_id);
-        zend_update_property_long(swoole_server_task_result_ce,
-                                  Z_OBJ_P(object),
-                                  ZEND_STRL("task_worker_id"),
-                                  (zend_long) serv->get_task_src_worker_id(req));
-        zend_update_property_double(
-            swoole_server_task_result_ce, Z_OBJ_P(object), ZEND_STRL("dispatch_time"), req->info.time);
-        zend_update_property(swoole_server_task_result_ce, Z_OBJ_P(object), ZEND_STRL("data"), zresult.ptr());
+        zend::object_set(object, known_strings.TaskId, task_id);
+        zend::object_set(object, known_strings.TaskWorkerId, serv->get_task_src_worker_id(req));
+        zend::object_set(object, known_strings.DispatchTime, req->info.time);
+        zend::object_update(object, known_strings.Data, zresult.ptr());
         argc = 2;
     } else {
         ZVAL_LONG(&args[1], (zend_long) task_id);
@@ -1552,7 +1515,7 @@ static void php_swoole_server_onStart(Server *serv) {
     ServerObject *server_object = server_fetch_object(Z_OBJ_P(zserv));
     auto cb = server_object->get_callback(SW_SERVER_CB_onStart);
 
-    zend_update_property_long(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("master_pid"), serv->get_master_pid());
+    zend::object_set(zserv, known_strings.MasterPid, serv->get_master_pid());
     zend_update_property_long(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("manager_pid"), serv->get_manager_pid());
 
     if (SWOOLE_G(enable_library)) {
@@ -1569,7 +1532,7 @@ static void php_swoole_server_onManagerStart(Server *serv) {
     ServerObject *server_object = server_fetch_object(Z_OBJ_P(zserv));
     auto cb = server_object->get_callback(SW_SERVER_CB_onManagerStart);
 
-    zend_update_property_long(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("master_pid"), serv->get_master_pid());
+    zend::object_set(zserv, known_strings.MasterPid, serv->get_master_pid());
     zend_update_property_long(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("manager_pid"), serv->get_manager_pid());
 
     if (SWOOLE_G(enable_library)) {
@@ -1628,7 +1591,7 @@ static void php_swoole_server_onWorkerStart(Server *serv, Worker *worker) {
     ServerObject *server_object = server_fetch_object(Z_OBJ_P(zserv));
     auto cb = server_object->get_callback(SW_SERVER_CB_onWorkerStart);
 
-    zend_update_property_long(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("master_pid"), serv->get_master_pid());
+    zend::object_set(zserv, known_strings.MasterPid, serv->get_master_pid());
     zend_update_property_long(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("manager_pid"), serv->get_manager_pid());
     zend_update_property_long(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("worker_id"), worker->id);
     zend_update_property_bool(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("taskworker"), serv->is_task_worker());
@@ -1734,8 +1697,8 @@ static void php_swoole_server_onUserWorkerStart(Server *serv, Worker *worker) {
         object = (zval *) worker->ptr;
     }
 
-    zend_update_property_long(swoole_process_ce, Z_OBJ_P(object), ZEND_STRL("id"), worker->id);
-    zend_update_property_long(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("master_pid"), serv->get_master_pid());
+    zend::object_set(object, known_strings.Id, worker->id);
+    zend::object_set(zserv, known_strings.MasterPid, serv->get_master_pid());
     zend_update_property_long(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("manager_pid"), serv->get_manager_pid());
 
 #ifndef _WIN32
@@ -1800,10 +1763,9 @@ void php_swoole_server_onConnect(Server *serv, DataHead *info) {
     if (serv->event_object) {
         zval *object = &args[1];
         object_init_ex(object, swoole_server_event_ce);
-        zend_update_property_long(swoole_server_event_ce, Z_OBJ_P(object), ZEND_STRL("fd"), (zend_long) info->fd);
-        zend_update_property_long(
-            swoole_server_event_ce, Z_OBJ_P(object), ZEND_STRL("reactor_id"), (zend_long) info->reactor_id);
-        zend_update_property_double(swoole_server_event_ce, Z_OBJ_P(object), ZEND_STRL("dispatch_time"), info->time);
+        zend::object_set(object, known_strings.Fd, (zend_long) info->fd);
+        zend::object_set(object, known_strings.ReactorId, info->reactor_id);
+        zend::object_set(object, known_strings.DispatchTime, info->time);
         argc = 2;
     } else {
         ZVAL_LONG(&args[1], info->fd);
@@ -1877,11 +1839,9 @@ static void php_swoole_server_dispatch_close(Server *serv, DataHead *info) {
         if (serv->event_object) {
             zval *object = &args[1];
             object_init_ex(object, swoole_server_event_ce);
-            zend_update_property_long(swoole_server_event_ce, Z_OBJ_P(object), ZEND_STRL("fd"), (zend_long) session_id);
-            zend_update_property_long(
-                swoole_server_event_ce, Z_OBJ_P(object), ZEND_STRL("reactor_id"), (zend_long) info->reactor_id);
-            zend_update_property_double(
-                swoole_server_event_ce, Z_OBJ_P(object), ZEND_STRL("dispatch_time"), info->time);
+            zend::object_set(object, known_strings.Fd, (zend_long) session_id);
+            zend::object_set(object, known_strings.ReactorId, info->reactor_id);
+            zend::object_set(object, known_strings.DispatchTime, info->time);
             argc = 2;
         } else {
             ZVAL_LONG(&args[1], session_id);
@@ -2009,7 +1969,7 @@ static int php_swoole_server_dispatch_func(Server *serv, Connection *conn, SendD
     HOOK_PHP_CALL_STACK(auto call_result = sw_zend_call_function_ex(nullptr, cb->ptr(), zdata ? 4 : 3, args, &retval););
     if (UNEXPECTED(call_result != SUCCESS)) {
         php_swoole_error(E_WARNING, "%s->onDispatch handler error", SW_Z_OBJCE_NAME_VAL_P(zserv));
-    } else if (!ZVAL_IS_NULL(&retval)) {
+    } else if (!Z_ISNULL_P(&retval)) {
         worker_id = zval_get_long(&retval);
         if (worker_id >= (zend_long) serv->worker_num) {
             php_swoole_fatal_error(E_WARNING, "invalid target worker-id[" ZEND_LONG_FMT "]", worker_id);
@@ -2076,34 +2036,33 @@ static void server_ctor(zval *zserv, Server *serv) {
     /* info */
     auto port = serv->get_primary_port();
     zend_update_property_long(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("mode"), serv->get_mode());
-    zend_update_property_stringl(
-        swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("host"), port->host.c_str(), port->host.length());
-    zend_update_property_long(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("port"), port->get_port());
-    zend_update_property_long(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("type"), port->get_type());
+    zend::object_set(zserv, known_strings.Host, port->host.c_str(), port->host.length());
+    zend::object_set(zserv, known_strings.Port, port->get_port());
+    zend::object_set(zserv, known_strings.Type, port->get_type());
     zend_update_property_bool(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("ssl"), port->ssl);
 }
 
 static PHP_METHOD(swoole_server, __construct) {
-    zval *zserv = ZEND_THIS;
     char *host;
     size_t host_len = 0;
     zend_long sock_type = SW_SOCK_TCP;
     zend_long serv_port = 0;
     zend_long serv_mode = Server::MODE_BASE;
 
-    if (!SWOOLE_G(cli)) {
-        zend_throw_exception_ex(
-            swoole_exception_ce, -1, "%s can only be used in CLI mode", SW_Z_OBJCE_NAME_VAL_P(zserv));
-        RETURN_FALSE;
-    }
-
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 4)
+    ZEND_PARSE_PARAMETERS_START(1, 4)
     Z_PARAM_STRING(host, host_len)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(serv_port)
     Z_PARAM_LONG(serv_mode)
     Z_PARAM_LONG(sock_type)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    zval *zserv = ZEND_THIS;
+    if (!SWOOLE_G(cli)) {
+        zend_throw_exception_ex(
+            swoole_exception_ce, -1, "%s can only be used in CLI mode", SW_Z_OBJCE_NAME_VAL_P(zserv));
+        RETURN_FALSE;
+    }
 
     // Parameter parsing can run user code, so inspect native state only after it.
     ServerObject *server_object = server_fetch_object(Z_OBJ_P(ZEND_THIS));
@@ -2241,6 +2200,13 @@ static PHP_METHOD(swoole_server, set) try {
         swoole_set_last_error(SW_ERROR_SERVER_UNRELATED_THREAD);
         RETURN_FALSE;
     }
+    zval *zset = nullptr, *ztmp;
+    HashTable *vht;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_ARRAY(zset)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     ServerObject *server_object = server_fetch_object(Z_OBJ_P(ZEND_THIS));
 #ifdef SW_THREAD
     zend::String bootstrap;
@@ -2251,25 +2217,18 @@ static PHP_METHOD(swoole_server, set) try {
         RETURN_THROWS();
     }
 
-    zval *zset = nullptr, *ztmp;
-    HashTable *vht;
-
-    ZEND_PARSE_PARAMETERS_START(1, 1)
-    Z_PARAM_ARRAY(zset)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
-
     vht = Z_ARRVAL_P(zset);
 
     std::string chroot, user, group;
-    const bool has_chroot = php_swoole_array_get_value(vht, "chroot", ztmp);
+    const bool has_chroot = swoole::get_setting(vht, "chroot", ztmp);
     if (has_chroot) {
         chroot = zend::setting::get_string(ztmp).to_std_string();
     }
-    const bool has_user = php_swoole_array_get_value(vht, "user", ztmp);
+    const bool has_user = swoole::get_setting(vht, "user", ztmp);
     if (has_user) {
         user = zend::setting::get_string(ztmp).to_std_string();
     }
-    const bool has_group = php_swoole_array_get_value(vht, "group", ztmp);
+    const bool has_group = swoole::get_setting(vht, "group", ztmp);
     if (has_group) {
         group = zend::setting::get_string(ztmp).to_std_string();
     }
@@ -2280,7 +2239,7 @@ static PHP_METHOD(swoole_server, set) try {
     }
 
     // Reject an invalid task directory before applying any other Server options.
-    if (php_swoole_array_get_value(vht, "task_tmpdir", ztmp)) {
+    if (swoole::get_setting(vht, "task_tmpdir", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         if (!swoole_set_task_tmpdir(str_v.to_std_string())) {
             RETURN_FALSE;
@@ -2300,64 +2259,64 @@ static PHP_METHOD(swoole_server, set) try {
         RETURN_THROWS();
     }
 
-    if (php_swoole_array_get_value(vht, "daemonize", ztmp)) {
-        serv->daemonize = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "daemonize", ztmp)) {
+        serv->daemonize = zend_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "pid_file", ztmp)) {
+    if (swoole::get_setting(vht, "pid_file", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         serv->pid_file = str_v.to_std_string();
     }
-    if (php_swoole_array_get_value(vht, "reactor_num", ztmp)) {
+    if (swoole::get_setting(vht, "reactor_num", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->reactor_num = SW_MAX(0, SW_MIN(v, UINT16_MAX));
         if (serv->reactor_num == 0) {
             serv->reactor_num = SW_CPU_NUM;
         }
     }
-    if (php_swoole_array_get_value(vht, "single_thread", ztmp)) {
-        serv->single_thread = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "single_thread", ztmp)) {
+        serv->single_thread = zend_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "worker_num", ztmp)) {
+    if (swoole::get_setting(vht, "worker_num", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->worker_num = SW_MAX(0, SW_MIN(v, UINT32_MAX));
         if (serv->worker_num == 0) {
             serv->worker_num = SW_CPU_NUM;
         }
     }
-    if (php_swoole_array_get_value(vht, "max_wait_time", ztmp)) {
+    if (swoole::get_setting(vht, "max_wait_time", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->max_wait_time = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
-    if (php_swoole_array_get_value(vht, "max_queued_bytes", ztmp)) {
+    if (swoole::get_setting(vht, "max_queued_bytes", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         serv->max_queued_bytes = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
-    if (php_swoole_array_get_value(vht, "max_concurrency", ztmp)) {
+    if (swoole::get_setting(vht, "max_concurrency", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->set_max_concurrency(SW_MAX(1, SW_MIN(v, UINT32_MAX)));
         if (serv->get_worker_max_concurrency() == UINT_MAX) {
             serv->set_worker_max_concurrency(serv->get_max_concurrency());
         }
     }
-    if (php_swoole_array_get_value(vht, "worker_max_concurrency", ztmp)) {
+    if (swoole::get_setting(vht, "worker_max_concurrency", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->set_worker_max_concurrency(SW_MAX(1, SW_MIN(v, UINT32_MAX)));
     }
-    if (php_swoole_array_get_value(vht, "enable_coroutine", ztmp)) {
-        serv->enable_coroutine = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "enable_coroutine", ztmp)) {
+        serv->enable_coroutine = zend_is_true(ztmp);
     } else {
         serv->enable_coroutine = SwooleG.enable_coroutine;
     }
-    if (php_swoole_array_get_value(vht, "send_timeout", ztmp)) {
+    if (swoole::get_setting(vht, "send_timeout", ztmp)) {
         double v = zend::setting::get_double(ztmp);
         serv->send_timeout = v;
     }
-    if (php_swoole_array_get_value(vht, "dispatch_mode", ztmp)) {
+    if (swoole::get_setting(vht, "dispatch_mode", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->dispatch_mode = SW_MAX(0, SW_MIN(v, UINT8_MAX));
     }
-    if (php_swoole_array_get_value(vht, "send_yield", ztmp)) {
-        serv->send_yield = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "send_yield", ztmp)) {
+        serv->send_yield = zend_is_true(ztmp);
         if (serv->send_yield &&
             !(serv->dispatch_mode == Server::DISPATCH_FDMOD || serv->dispatch_mode == Server::DISPATCH_IPMOD)) {
             php_swoole_throw_setting_exception("'send_yield' option can only be set when using dispatch_mode=2/4");
@@ -2366,7 +2325,7 @@ static PHP_METHOD(swoole_server, set) try {
     } else {
         serv->send_yield = serv->enable_coroutine;
     }
-    if (php_swoole_array_get_value(vht, "dispatch_func", ztmp)) {
+    if (swoole::get_setting(vht, "dispatch_func", ztmp)) {
         if (!serv->is_process_mode()) {
             php_swoole_throw_setting_exception("dispatch_func is only supported in PROCESS mode");
             RETURN_THROWS();
@@ -2389,53 +2348,52 @@ static PHP_METHOD(swoole_server, set) try {
     /**
      * for dispatch_mode = 1/3
      */
-    if (php_swoole_array_get_value(vht, "discard_timeout_request", ztmp)) {
-        serv->discard_timeout_request = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "discard_timeout_request", ztmp)) {
+        serv->discard_timeout_request = zend_is_true(ztmp);
     }
     // onConnect/onClose event
-    if (php_swoole_array_get_value(vht, "enable_unsafe_event", ztmp)) {
-        serv->enable_unsafe_event = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "enable_unsafe_event", ztmp)) {
+        serv->enable_unsafe_event = zend_is_true(ztmp);
     }
     // delay receive
-    if (php_swoole_array_get_value(vht, "enable_delay_receive", ztmp)) {
-        serv->enable_delay_receive = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "enable_delay_receive", ztmp)) {
+        serv->enable_delay_receive = zend_is_true(ztmp);
     }
 #if defined(__linux__) and defined(HAVE_REUSEPORT)
-    if (php_swoole_array_get_value(vht, "enable_reuse_port", ztmp)) {
-        serv->enable_reuse_port = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "enable_reuse_port", ztmp)) {
+        serv->enable_reuse_port = zend_is_true(ztmp);
     }
 #endif
     // task use object
-    if (php_swoole_array_get_value(vht, "task_use_object", ztmp) ||
-        php_swoole_array_get_value(vht, "task_object", ztmp)) {
-        serv->task_object = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "task_use_object", ztmp) || swoole::get_setting(vht, "task_object", ztmp)) {
+        serv->task_object = zend_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "event_object", ztmp)) {
-        serv->event_object = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "event_object", ztmp)) {
+        serv->event_object = zend_is_true(ztmp);
         if (serv->event_object) {
             serv->task_object = true;
         }
     }
     // task coroutine
-    if (php_swoole_array_get_value(vht, "task_enable_coroutine", ztmp)) {
-        serv->task_enable_coroutine = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "task_enable_coroutine", ztmp)) {
+        serv->task_enable_coroutine = zend_is_true(ztmp);
     }
     // task_worker_num
-    if (php_swoole_array_get_value(vht, "task_worker_num", ztmp)) {
+    if (swoole::get_setting(vht, "task_worker_num", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->task_worker_num = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
     // task ipc mode, 1,2,3
-    if (php_swoole_array_get_value(vht, "task_ipc_mode", ztmp)) {
+    if (swoole::get_setting(vht, "task_ipc_mode", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->task_ipc_mode = SW_MAX(0, SW_MIN(v, UINT8_MAX));
     }
     // task_max_request
-    if (php_swoole_array_get_value(vht, "task_max_request", ztmp)) {
+    if (swoole::get_setting(vht, "task_max_request", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->task_max_request = SW_MAX(0, SW_MIN(v, UINT32_MAX));
         // task_max_request_grace
-        if (php_swoole_array_get_value(vht, "task_max_request_grace", ztmp)) {
+        if (swoole::get_setting(vht, "task_max_request_grace", ztmp)) {
             zend_long v2 = zend::setting::get_long(ztmp);
             serv->task_max_request_grace = SW_MAX(0, SW_MIN(v2, UINT32_MAX));
         } else if (serv->task_max_request > SW_WORKER_MIN_REQUEST) {
@@ -2443,28 +2401,28 @@ static PHP_METHOD(swoole_server, set) try {
         }
     }
     // max_connection
-    if (php_swoole_array_get_value(vht, "max_connection", ztmp) || php_swoole_array_get_value(vht, "max_conn", ztmp)) {
+    if (swoole::get_setting(vht, "max_connection", ztmp) || swoole::get_setting(vht, "max_conn", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->set_max_connection(SW_MAX(0, SW_MIN(v, UINT32_MAX)));
     }
-    if (php_swoole_array_get_value(vht, "start_session_id", ztmp)) {
+    if (swoole::get_setting(vht, "start_session_id", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->set_start_session_id(v);
     }
     // heartbeat_check_interval
-    if (php_swoole_array_get_value(vht, "heartbeat_check_interval", ztmp)) {
+    if (swoole::get_setting(vht, "heartbeat_check_interval", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->heartbeat_check_interval = SW_MAX(0, SW_MIN(v, UINT16_MAX));
-    } else if (php_swoole_array_get_value(vht, "heartbeat_idle_time", ztmp)) {
+    } else if (swoole::get_setting(vht, "heartbeat_idle_time", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->heartbeat_check_interval = v > 2 ? v / 2 : 1;
     }
     // max_request
-    if (php_swoole_array_get_value(vht, "max_request", ztmp)) {
+    if (swoole::get_setting(vht, "max_request", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         serv->max_request = SW_MAX(0, SW_MIN(v, UINT32_MAX));
         // max_request_grace
-        if (php_swoole_array_get_value(vht, "max_request_grace", ztmp)) {
+        if (swoole::get_setting(vht, "max_request_grace", ztmp)) {
             zend_long v2 = zend::setting::get_long(ztmp);
             serv->max_request_grace = SW_MAX(0, SW_MIN(v2, UINT32_MAX));
         } else if (serv->max_request > SW_WORKER_MIN_REQUEST) {
@@ -2472,16 +2430,16 @@ static PHP_METHOD(swoole_server, set) try {
         }
     }
     // reload async
-    if (php_swoole_array_get_value(vht, "reload_async", ztmp)) {
-        serv->reload_async = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "reload_async", ztmp)) {
+        serv->reload_async = zend_is_true(ztmp);
     }
     // cpu affinity
-    if (php_swoole_array_get_value(vht, "open_cpu_affinity", ztmp)) {
-        serv->open_cpu_affinity = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "open_cpu_affinity", ztmp)) {
+        serv->open_cpu_affinity = zend_is_true(ztmp);
     }
 #ifdef HAVE_CPU_AFFINITY
     // cpu affinity set
-    if (php_swoole_array_get_value(vht, "cpu_affinity_ignore", ztmp)) {
+    if (swoole::get_setting(vht, "cpu_affinity_ignore", ztmp)) {
         if (!php_swoole_server_set_cpu_affinity_ignore(serv, ztmp)) {
             if (UNEXPECTED(EG(exception))) {
                 RETURN_THROWS();
@@ -2490,39 +2448,32 @@ static PHP_METHOD(swoole_server, set) try {
         }
     }
 #endif
-    if (php_swoole_array_get_value(vht, "http2_cancel_on_stream_reset", ztmp)) {
-        serv->http2_cancel_on_stream_reset = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "http2_cancel_on_stream_reset", ztmp)) {
+        serv->http2_cancel_on_stream_reset = zend_is_true(ztmp);
     }
     // parse cookie header
-    if (php_swoole_array_get_value(vht, "http_parse_cookie", ztmp)) {
-        serv->http_parse_cookie = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "http_parse_cookie", ztmp)) {
+        serv->http_parse_cookie = zend_is_true(ztmp);
     }
     // parse x-www-form-urlencoded form data
-    if (php_swoole_array_get_value(vht, "http_parse_post", ztmp)) {
-        serv->http_parse_post = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "http_parse_post", ztmp)) {
+        serv->http_parse_post = zend_is_true(ztmp);
     }
     // parse multipart/form-data file uploads
-    if (php_swoole_array_get_value(vht, "http_parse_files", ztmp)) {
-        serv->http_parse_files = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "http_parse_files", ztmp)) {
+        serv->http_parse_files = zend_is_true(ztmp);
     }
 #ifdef SW_HAVE_COMPRESSION
     // http content compression
-    if (php_swoole_array_get_value(vht, "http_compression", ztmp)) {
-        serv->http_compression = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "http_compression", ztmp)) {
+        serv->http_compression = zend_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "http_compression_level", ztmp) ||
-        php_swoole_array_get_value(vht, "compression_level", ztmp) ||
-        php_swoole_array_get_value(vht, "http_gzip_level", ztmp)) {
-        zend_long level = zend::setting::get_long(ztmp);
-        if (level > UINT8_MAX) {
-            level = UINT8_MAX;
-        } else if (level < 0) {
-            level = 0;
-        }
-        serv->http_compression_level = level;
+    if (swoole::get_setting(vht, "http_compression_level", ztmp) ||
+        swoole::get_setting(vht, "compression_level", ztmp) || swoole::get_setting(vht, "http_gzip_level", ztmp)) {
+        serv->http_compression_level = php_swoole_http_normalize_compression_level(zend::setting::get_long(ztmp));
     }
-    if (php_swoole_array_get_value(vht, "http_compression_min_length", ztmp) ||
-        php_swoole_array_get_value(vht, "compression_min_length", ztmp)) {
+    if (swoole::get_setting(vht, "http_compression_min_length", ztmp) ||
+        swoole::get_setting(vht, "compression_min_length", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         if (v < 0) {
             php_swoole_throw_setting_exception(
@@ -2532,16 +2483,26 @@ static PHP_METHOD(swoole_server, set) try {
             serv->compression_min_length = SW_MIN(v, UINT32_MAX);
         }
     }
+    if (swoole::get_setting(vht, "http_compression_preferred", ztmp)) {
+        zend_long v = zend::setting::get_long(ztmp);
+        if (!php_swoole_http_compression_method_is_supported(v)) {
+            php_swoole_throw_setting_exception("Invalid http_compression_preferred: expected NONE or a supported HTTP "
+                                               "compression method, got " ZEND_LONG_FMT,
+                                               v);
+            RETURN_THROWS();
+        }
+        serv->http_compression_preferred = static_cast<uint8_t>(v);
+    }
 #endif
 
 #ifdef SW_HAVE_ZLIB
-    if (php_swoole_array_get_value(vht, "websocket_compression", ztmp)) {
-        serv->websocket_compression = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "websocket_compression", ztmp)) {
+        serv->websocket_compression = zend_is_true(ztmp);
     }
 #endif
 
     // temporary directory for HTTP uploaded file.
-    if (php_swoole_array_get_value(vht, "upload_tmp_dir", ztmp)) {
+    if (swoole::get_setting(vht, "upload_tmp_dir", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         if (php_swoole_create_dir(str_v.val(), str_v.len()) < 0) {
             php_swoole_throw_setting_exception("Unable to create upload_tmp_dir[%s]", str_v.val());
@@ -2549,7 +2510,7 @@ static PHP_METHOD(swoole_server, set) try {
         }
         serv->upload_tmp_dir = str_v.to_std_string();
     }
-    if (php_swoole_array_get_value(vht, "upload_max_filesize", ztmp)) {
+    if (swoole::get_setting(vht, "upload_max_filesize", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         if (v < 0) {
             php_swoole_throw_setting_exception(
@@ -2562,10 +2523,10 @@ static PHP_METHOD(swoole_server, set) try {
     /**
      * http static file handler
      */
-    if (php_swoole_array_get_value(vht, "enable_static_handler", ztmp)) {
-        serv->enable_static_handler = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "enable_static_handler", ztmp)) {
+        serv->enable_static_handler = zend_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "document_root", ztmp)) {
+    if (swoole::get_setting(vht, "document_root", ztmp)) {
         auto str_v = zend::setting::get_string(ztmp);
         if (str_v.len() >= PATH_MAX) {
             php_swoole_throw_setting_exception("The length of document_root must be less than %d", PATH_MAX);
@@ -2578,10 +2539,10 @@ static PHP_METHOD(swoole_server, set) try {
             RETURN_FALSE;
         }
     }
-    if (php_swoole_array_get_value(vht, "http_autoindex", ztmp)) {
-        serv->http_autoindex = zval_is_true(ztmp);
+    if (swoole::get_setting(vht, "http_autoindex", ztmp)) {
+        serv->http_autoindex = zend_is_true(ztmp);
     }
-    if (php_swoole_array_get_value(vht, "http_index_files", ztmp)) {
+    if (swoole::get_setting(vht, "http_index_files", ztmp)) {
         if (ZVAL_IS_ARRAY(ztmp)) {
             zval *_http_index_files;
             SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(ztmp), _http_index_files)
@@ -2595,8 +2556,8 @@ static PHP_METHOD(swoole_server, set) try {
             RETURN_THROWS();
         }
     }
-    if (php_swoole_array_get_value(vht, "http_compression_types", ztmp) ||
-        php_swoole_array_get_value(vht, "compression_types", ztmp)) {
+    if (swoole::get_setting(vht, "http_compression_types", ztmp) ||
+        swoole::get_setting(vht, "compression_types", ztmp)) {
         if (ZVAL_IS_ARRAY(ztmp)) {
             zval *ztype;
             SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(ztmp), ztype)
@@ -2613,7 +2574,7 @@ static PHP_METHOD(swoole_server, set) try {
     /**
      * [static_handler] locations
      */
-    if (php_swoole_array_get_value(vht, "static_handler_locations", ztmp)) {
+    if (swoole::get_setting(vht, "static_handler_locations", ztmp)) {
         if (ZVAL_IS_ARRAY(ztmp)) {
             zval *_location;
             SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(ztmp), _location)
@@ -2630,7 +2591,7 @@ static PHP_METHOD(swoole_server, set) try {
     /**
      * [url_rewrite] rules
      */
-    if (php_swoole_array_get_value(vht, "url_rewrite_rules", ztmp)) {
+    if (swoole::get_setting(vht, "url_rewrite_rules", ztmp)) {
         if (ZVAL_IS_ARRAY(ztmp)) {
             zval *replacement;
             zend_string *pattern;
@@ -2653,21 +2614,19 @@ static PHP_METHOD(swoole_server, set) try {
     /**
      * buffer input size
      */
-    if (php_swoole_array_get_value(vht, "input_buffer_size", ztmp) ||
-        php_swoole_array_get_value(vht, "buffer_input_size", ztmp)) {
+    if (swoole::get_setting(vht, "input_buffer_size", ztmp) || swoole::get_setting(vht, "buffer_input_size", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         serv->input_buffer_size = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
     /**
      * buffer output size
      */
-    if (php_swoole_array_get_value(vht, "output_buffer_size", ztmp) ||
-        php_swoole_array_get_value(vht, "buffer_output_size", ztmp)) {
+    if (swoole::get_setting(vht, "output_buffer_size", ztmp) || swoole::get_setting(vht, "buffer_output_size", ztmp)) {
         zend_long v = zend::setting::get_size(ztmp);
         serv->output_buffer_size = SW_MAX(0, SW_MIN(v, UINT32_MAX));
     }
     // message queue key
-    if (php_swoole_array_get_value(vht, "message_queue_key", ztmp)) {
+    if (swoole::get_setting(vht, "message_queue_key", ztmp)) {
         zend_long v = zend::setting::get_long(ztmp);
         if (v > 0 && !php_swoole_msgqueue_key_is_valid(v)) {
             php_swoole_throw_setting_exception("message_queue_key is out of range");
@@ -2677,11 +2636,11 @@ static PHP_METHOD(swoole_server, set) try {
     }
 #ifdef SW_THREAD
     // bootstrap
-    if (php_swoole_array_get_value(vht, "bootstrap", ztmp)) {
+    if (swoole::get_setting(vht, "bootstrap", ztmp)) {
         bootstrap = zend::setting::get_string(ztmp);
     }
     // thread arguments
-    if (php_swoole_array_get_value(vht, "init_arguments", ztmp) && !ZVAL_IS_NULL(ztmp)) {
+    if (swoole::get_setting(vht, "init_arguments", ztmp) && !Z_ISNULL_P(ztmp)) {
         bool callable = zend_is_callable(ztmp, 0, nullptr);
         if (UNEXPECTED(EG(exception))) {
             RETURN_THROWS();
@@ -2709,21 +2668,20 @@ static PHP_METHOD(swoole_server, set) try {
 #endif
 
     zval retval;
-    sw_zend_call_method_with_1_params(
-        server_object->property->ports.at(0), swoole_server_port_ce, nullptr, "set", &retval, zset);
+    zend::object_call(server_object->property->ports.at(0), known_strings.Set, &retval, zset);
     if (UNEXPECTED(EG(exception))) {
         RETURN_THROWS();
     }
-    if (!Z_BVAL_P(&retval)) {
+    if (!ZVAL_IS_TRUE(&retval)) {
         RETURN_FALSE;
     }
 
-    zval *zsetting = sw_zend_read_and_convert_property_array(swoole_server_ce, ZEND_THIS, ZEND_STRL("setting"), 0);
+    zval *zsetting = zend::object_array(ZEND_THIS, known_strings.Setting);
     SEPARATE_ARRAY(zsetting);
     php_array_merge(Z_ARRVAL_P(zsetting), Z_ARRVAL_P(zset));
 
 #ifdef SW_THREAD
-    if (php_swoole_array_get_value(Z_ARRVAL_P(zsetting), "init_arguments", ztmp)) {
+    if (swoole::get_setting(Z_ARRVAL_P(zsetting), "init_arguments", ztmp)) {
         server_object->init_arguments = *ztmp;
     }
 #endif
@@ -2755,12 +2713,6 @@ static PHP_METHOD(swoole_server, set) try {
 }
 
 static PHP_METHOD(swoole_server, on) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (!serv->is_worker_thread() && serv->is_started()) {
-        php_swoole_fatal_error(E_WARNING, "server is running, unable to register event callback function");
-        RETURN_FALSE;
-    }
-
     zval *name;
     zval *cb;
 
@@ -2768,6 +2720,12 @@ static PHP_METHOD(swoole_server, on) {
     Z_PARAM_ZVAL(name)
     Z_PARAM_ZVAL(cb)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (!serv->is_worker_thread() && serv->is_started()) {
+        php_swoole_fatal_error(E_WARNING, "server is running, unable to register event callback function");
+        RETURN_FALSE;
+    }
 
     zend::String _event_name_ori(name);
     zend::String _event_name_tolower(zend_string_tolower(_event_name_ori.get()), false);
@@ -2778,8 +2736,8 @@ static PHP_METHOD(swoole_server, on) {
     if (i == server_event_map.end()) {
         zval *port_object = server_object->property->ports.at(0);
         zval retval;
-        sw_zend_call_method_with_2_params(port_object, swoole_server_port_ce, nullptr, "on", &retval, name, cb);
-        RETURN_BOOL(Z_BVAL_P(&retval));
+        zend::object_call(port_object, known_strings.On, &retval, name, cb);
+        RETURN_BOOL(ZVAL_IS_TRUE(&retval));
     } else {
         int event_type = i->second.type;
         auto fci_cache = sw_callable_create(cb);
@@ -2817,23 +2775,16 @@ static PHP_METHOD(swoole_server, getCallback) {
         zval rv,
             *property = zend_read_property(
                 Z_OBJCE_P(ZEND_THIS), Z_OBJ_P(ZEND_THIS), property_name.c_str(), property_name.length(), true, &rv);
-        if (!ZVAL_IS_NULL(property)) {
+        if (!Z_ISNULL_P(property)) {
             RETURN_ZVAL(property, 1, 0);
         }
     }
 
     ServerObject *server_object = server_fetch_object(Z_OBJ_P(ZEND_THIS));
-    sw_zend_call_method_with_1_params(
-        server_object->property->ports.at(0), swoole_server_port_ce, nullptr, "getcallback", return_value, name);
+    zend::object_call(server_object->property->ports.at(0), known_strings.GetCallback, return_value, name);
 }
 
 static PHP_METHOD(swoole_server, listen) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (!serv->is_worker_thread() && serv->is_started()) {
-        php_swoole_fatal_error(E_WARNING, "server is running, cannot add listener");
-        RETURN_FALSE;
-    }
-
     char *host;
     size_t host_len;
     zend_long sock_type;
@@ -2844,6 +2795,12 @@ static PHP_METHOD(swoole_server, listen) {
     Z_PARAM_LONG(port)
     Z_PARAM_LONG(sock_type)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (!serv->is_worker_thread() && serv->is_started()) {
+        php_swoole_fatal_error(E_WARNING, "server is running, cannot add listener");
+        RETURN_FALSE;
+    }
 
     ListenPort *ls;
     if (serv->is_worker_thread()) {
@@ -2863,12 +2820,6 @@ static PHP_METHOD(swoole_server, listen) {
 extern Worker *php_swoole_process_get_and_check_worker(const zval *zobject);
 
 static PHP_METHOD(swoole_server, addProcess) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (!serv->is_worker_thread() && serv->is_started()) {
-        php_swoole_fatal_error(E_WARNING, "server is running, cannot add process");
-        RETURN_FALSE;
-    }
-
     int worker_id;
     Worker *worker;
     zval *process;
@@ -2876,6 +2827,12 @@ static PHP_METHOD(swoole_server, addProcess) {
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_ZVAL(process)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (!serv->is_worker_thread() && serv->is_started()) {
+        php_swoole_fatal_error(E_WARNING, "server is running, cannot add process");
+        RETURN_FALSE;
+    }
 
     if (!ZVAL_IS_OBJECT(process) || !instanceof_function(Z_OBJCE_P(process), swoole_process_ce)) {
         php_swoole_fatal_error(E_ERROR, "object is not instanceof swoole_process");
@@ -2912,17 +2869,11 @@ static PHP_METHOD(swoole_server, addProcess) {
         }
         worker->ptr = process;
     }
-    zend_update_property_long(swoole_process_ce, Z_OBJ_P(process), ZEND_STRL("id"), worker_id);
+    zend::object_set(process, known_strings.Id, worker_id);
     RETURN_LONG(worker_id);
 }
 
 static PHP_METHOD(swoole_server, addCommand) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (serv->is_started()) {
-        php_swoole_fatal_error(E_WARNING, "server is running, can't add command");
-        RETURN_FALSE;
-    }
-
     char *name;
     size_t l_name;
     zend_long accepted_process_types;
@@ -2933,6 +2884,12 @@ static PHP_METHOD(swoole_server, addCommand) {
     Z_PARAM_LONG(accepted_process_types)
     Z_PARAM_ZVAL(zfn)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (serv->is_started()) {
+        php_swoole_fatal_error(E_WARNING, "server is running, can't add command");
+        RETURN_FALSE;
+    }
 
     // A PHP Callable belongs to the registering VM. Worker VMs do not have a local
     // command registry yet, so never publish this Callable for another thread to execute.
@@ -3003,7 +2960,7 @@ static PHP_METHOD(swoole_server, start) {
             php_swoole_throw_setting_exception("failed to restore worker settings");
             RETURN_THROWS();
         }
-        zend_update_property(swoole_server_ce, Z_OBJ_P(zserv), ZEND_STRL("setting"), settings.ptr());
+        zend_update_property_ex(swoole_server_ce, Z_OBJ_P(zserv), known_strings.Setting, settings.ptr());
         // Coroutine settings and PHP callbacks belong to each worker's VM.
         php_swoole_set_coroutine_option(Z_ARRVAL_P(settings.ptr()));
         if (UNEXPECTED(EG(exception))) {
@@ -3058,7 +3015,7 @@ static PHP_METHOD(swoole_server, start) {
         }
         bootstrap = zend_string_dup(Z_STR_P(_bootstrap), true);
 
-        if (!ZVAL_IS_NULL(&server_object->init_arguments)) {
+        if (!Z_ISNULL_P(&server_object->init_arguments)) {
             zend::Variable arguments;
             auto result =
                 call_user_function(NULL, nullptr, &server_object->init_arguments, arguments.ptr(), 0, nullptr);
@@ -3115,12 +3072,6 @@ static PHP_METHOD(swoole_server, start) {
 }
 
 static PHP_METHOD(swoole_server, send) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zval *zfd;
     zend_string *sdata;
     zend_long server_socket = -1;
@@ -3132,7 +3083,13 @@ static PHP_METHOD(swoole_server, send) {
     Z_PARAM_LONG(server_socket)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    if (UNEXPECTED(ZVAL_IS_NULL(zfd))) {
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
+
+    if (UNEXPECTED(Z_ISNULL_P(zfd))) {
         php_swoole_fatal_error(E_WARNING, "fd can not be null");
         RETURN_FALSE;
     }
@@ -3170,12 +3127,6 @@ static PHP_METHOD(swoole_server, send) {
 }
 
 static PHP_METHOD(swoole_server, sendto) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     char *addr;
     size_t addr_len;
     zend_long port;
@@ -3191,6 +3142,12 @@ static PHP_METHOD(swoole_server, sendto) {
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(server_socket_fd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (len == 0) {
         php_swoole_error_ex(E_WARNING, SW_ERROR_NO_PAYLOAD, "the data sent must not be empty");
@@ -3246,12 +3203,6 @@ static PHP_METHOD(swoole_server, sendto) {
 }
 
 static PHP_METHOD(swoole_server, sendfile) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd;
     zend_string *file = nullptr;
     zend_object *descriptor = nullptr;
@@ -3268,6 +3219,12 @@ static PHP_METHOD(swoole_server, sendfile) {
     Z_PARAM_BOOL(delete_file)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
+
     if (descriptor) {
         if (ZEND_NUM_ARGS() > 2) {
             zend_argument_value_error(3, "must not be provided when $filename is a Swoole\\SendFile");
@@ -3276,12 +3233,11 @@ static PHP_METHOD(swoole_server, sendfile) {
         if (!php_swoole_sendfile_get_options(descriptor, &file, &offset, &length, &delete_file)) {
             RETURN_THROWS();
         }
-    }
-    zend::String filename(file, true);
-    if (UNEXPECTED(CHECK_NULL_PATH(filename.val(), filename.len()))) {
+    } else if (UNEXPECTED(zend_str_has_nul_byte(file))) {
         zend_argument_value_error(2, "must not contain any null bytes");
         RETURN_THROWS();
     }
+    zend::String filename(file, true);
     if (serv->is_master()) {
         php_swoole_fatal_error(E_WARNING, "can't sendfile[%s] to the connections in master process", filename.val());
         RETURN_FALSE;
@@ -3307,12 +3263,6 @@ static PHP_METHOD(swoole_server, sendfile) {
 }
 
 static PHP_METHOD(swoole_server, close) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd;
     zend_bool reset = false;
 
@@ -3322,37 +3272,43 @@ static PHP_METHOD(swoole_server, close) {
     Z_PARAM_BOOL(reset)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    RETURN_BOOL(serv->close(fd, reset));
-}
-
-static PHP_METHOD(swoole_server, pause) {
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
         RETURN_FALSE;
     }
 
+    RETURN_BOOL(serv->close(fd, reset));
+}
+
+static PHP_METHOD(swoole_server, pause) {
     zend_long fd;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(fd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     RETURN_BOOL(serv->feedback(fd, SW_SERVER_EVENT_PAUSE_RECV));
 }
 
 static PHP_METHOD(swoole_server, resume) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(fd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     RETURN_BOOL(serv->feedback(fd, SW_SERVER_EVENT_RESUME_RECV));
 }
@@ -3414,12 +3370,6 @@ static PHP_METHOD(swoole_server, stats) {
 }
 
 static PHP_METHOD(swoole_server, reload) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_bool only_reload_taskworker = false;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -3427,22 +3377,28 @@ static PHP_METHOD(swoole_server, reload) {
     Z_PARAM_BOOL(only_reload_taskworker)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    RETURN_BOOL(serv->reload(only_reload_taskworker));
-}
-
-static PHP_METHOD(swoole_server, heartbeat) {
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
         RETURN_FALSE;
     }
 
+    RETURN_BOOL(serv->reload(only_reload_taskworker));
+}
+
+static PHP_METHOD(swoole_server, heartbeat) {
     zend_bool close_connection = false;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(close_connection)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (serv->heartbeat_check_interval < 1) {
         RETURN_FALSE;
@@ -3455,17 +3411,6 @@ static PHP_METHOD(swoole_server, heartbeat) {
 }
 
 static PHP_METHOD(swoole_server, taskwait) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
-    if (!serv->is_worker()) {
-        php_swoole_fatal_error(E_WARNING, "taskwait method can only be used in the worker process");
-        RETURN_FALSE;
-    }
-
     zval *zdata;
     double timeout = SW_TASKWAIT_TIMEOUT;
     zend_long dst_worker_id = -1;
@@ -3476,6 +3421,17 @@ static PHP_METHOD(swoole_server, taskwait) {
     Z_PARAM_DOUBLE(timeout)
     Z_PARAM_LONG(dst_worker_id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
+
+    if (!serv->is_worker()) {
+        php_swoole_fatal_error(E_WARNING, "taskwait method can only be used in the worker process");
+        RETURN_FALSE;
+    }
 
     if (php_swoole_server_task_check_param(serv, dst_worker_id) < 0) {
         RETURN_FALSE;
@@ -3502,7 +3458,8 @@ static PHP_METHOD(swoole_server, taskwait) {
             RETURN_FALSE;
         }
 
-        server_object->property->task_coroutine_map[task_id] = &task_co;
+        TaskCo::Entry entry{&task_co, task_id};
+        server_object->property->task_coroutine_map[task_id] = &entry;
         auto retval = task_co.co->yield_ex(timeout);
         if (server_object->property->task_coroutine_map.erase(task_id) > 0) {
             serv->complete_task();
@@ -3553,7 +3510,7 @@ static void php_swoole_server_task_restore_keys(zval *tasks, zval *result) {
     zend_string *key;
     uint32_t position = 0;
     ZEND_HASH_FOREACH_KEY(Z_ARRVAL_P(tasks), index, key) {
-        auto *value = zend_hash_index_find(Z_ARRVAL_P(positional_result.ptr()), position++);
+        auto *value = zend::array_get(positional_result.ptr(), position++);
         zval missing;
         if (value == nullptr) {
             ZVAL_FALSE(&missing);
@@ -3573,7 +3530,7 @@ static void php_swoole_server_task_restore_keys(zval *tasks, zval *result) {
 // unfinished batch, not a dispatch failure. The common caller supplies false for missing results.
 static bool php_swoole_server_task_wait_sync(Server *serv, zval *tasks, zval *return_value, double timeout) {
     auto indexed_tasks = php_swoole_server_task_indexed_array(tasks);
-    Server::MultiTask mt(php_swoole_array_length(tasks));
+    Server::MultiTask mt(zend::array_count(tasks));
     uint32_t received = 0;
     mt.pack = [&indexed_tasks](uint16_t i, EventData *buf) {
         return php_swoole_server_task_pack(zend::array_get(indexed_tasks.ptr(), (zend_ulong) i), buf);
@@ -3597,11 +3554,11 @@ static bool php_swoole_server_task_wait_sync(Server *serv, zval *tasks, zval *re
 }
 
 // Coroutine worker path, shared by taskCo() and taskWaitMulti(). All map entries
-// must disappear before this stack-owned TaskCo and its id list go out of scope.
+// must disappear before this stack-owned TaskCo and its entries go out of scope.
 static bool php_swoole_server_task_wait_coroutine(
     Server *serv, ServerObject *server_object, zval *tasks, zval *return_value, double timeout) {
-    const uint32_t n_task = php_swoole_array_length(tasks);
-    auto *list = static_cast<TaskId *>(ecalloc(n_task, sizeof(TaskId)));
+    const uint32_t n_task = zend::array_count(tasks);
+    auto *list = static_cast<TaskCo::Entry *>(ecalloc(n_task, sizeof(TaskCo::Entry)));
     if (list == nullptr) {
         return false;
     }
@@ -3627,12 +3584,14 @@ static bool php_swoole_server_task_wait_coroutine(
             if (!serv->task(&buf, &dst_worker_id)) {
                 task_id = -1;
                 add_index_bool(return_value, i, false);
-            } else {
-                server_object->property->task_coroutine_map[task_id] = &task_co;
-                dispatched_task_num++;
             }
         }
-        list[i++] = task_id;
+        auto &entry = list[i++];
+        entry = {&task_co, task_id};
+        if (task_id >= 0) {
+            server_object->property->task_coroutine_map[task_id] = &entry;
+            dispatched_task_num++;
+        }
     }
     SW_HASHTABLE_FOREACH_END();
 
@@ -3647,7 +3606,7 @@ static bool php_swoole_server_task_wait_coroutine(
             swoole_set_last_error(SW_ERROR_TASK_TIMEOUT);
         }
         for (uint32_t j = 0; j < n_task; j++) {
-            if (list[j] >= 0 && server_object->property->task_coroutine_map.erase(list[j]) > 0) {
+            if (list[j].id >= 0 && server_object->property->task_coroutine_map.erase(list[j].id) > 0) {
                 serv->complete_task();
             }
         }
@@ -3659,6 +3618,15 @@ static bool php_swoole_server_task_wait_coroutine(
 // Both public methods have one validation and result contract. Only the wait mechanism
 // depends on the calling context; taskCo() also works in non-coroutine workers in 6.3.
 static void php_swoole_server_task_wait_multi(INTERNAL_FUNCTION_PARAMETERS) {
+    zval *ztasks;
+    double timeout = SW_TASKWAIT_TIMEOUT;
+
+    ZEND_PARSE_PARAMETERS_START(1, 2)
+    Z_PARAM_ARRAY(ztasks)
+    Z_PARAM_OPTIONAL
+    Z_PARAM_DOUBLE(timeout)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
@@ -3670,18 +3638,10 @@ static void php_swoole_server_task_wait_multi(INTERNAL_FUNCTION_PARAMETERS) {
         RETURN_FALSE;
     }
 
-    zval *ztasks;
-    double timeout = SW_TASKWAIT_TIMEOUT;
-    ZEND_PARSE_PARAMETERS_START(1, 2)
-    Z_PARAM_ARRAY(ztasks)
-    Z_PARAM_OPTIONAL
-    Z_PARAM_DOUBLE(timeout)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
-
     if (php_swoole_server_task_check_param(serv, -1) < 0) {
         RETURN_FALSE;
     }
-    const uint32_t n_task = php_swoole_array_length(ztasks);
+    const uint32_t n_task = zend::array_count(ztasks);
     if (n_task >= SW_MAX_CONCURRENT_TASK) {
         php_swoole_fatal_error(E_WARNING, "too many concurrent tasks");
         RETURN_FALSE;
@@ -3715,13 +3675,6 @@ static PHP_METHOD(swoole_server, taskCo) {
 }
 
 static PHP_METHOD(swoole_server, task) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-    ServerObject *server_object = server_fetch_object(Z_OBJ_P(ZEND_THIS));
-
     zval *zdata;
     zend_long dst_worker_id = -1;
     zval *zfn = nullptr;
@@ -3732,6 +3685,13 @@ static PHP_METHOD(swoole_server, task) {
     Z_PARAM_LONG(dst_worker_id)
     Z_PARAM_ZVAL(zfn)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
+    ServerObject *server_object = server_fetch_object(Z_OBJ_P(ZEND_THIS));
 
     if (php_swoole_server_task_check_param(serv, dst_worker_id) < 0) {
         RETURN_FALSE;
@@ -3745,7 +3705,7 @@ static PHP_METHOD(swoole_server, task) {
 
     if (!serv->is_worker()) {
         buf.info.ext_flags |= SW_TASK_NOREPLY;
-    } else if (zfn && zval_is_true(zfn)) {
+    } else if (zfn && zend_is_true(zfn)) {
         buf.info.ext_flags |= SW_TASK_CALLBACK;
         auto cb = sw_callable_create(zfn);
         if (!cb) {
@@ -3760,11 +3720,7 @@ static PHP_METHOD(swoole_server, task) {
         RETURN_LONG(task_id);
     } else {
         if (buf.info.ext_flags & SW_TASK_CALLBACK) {
-            auto i = server_object->property->task_callbacks.find(task_id);
-            if (i != server_object->property->task_callbacks.end()) {
-                sw_callable_free(i->second);
-                server_object->property->task_callbacks.erase(i);
-            }
+            sw_callable_free(server_object->property->take_task_callback(task_id));
         }
         RETURN_FALSE;
     }
@@ -3777,12 +3733,6 @@ static PHP_METHOD(swoole_server, command) {
     zval *zdata;
     zend_bool json_decode = true;
 
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     ZEND_PARSE_PARAMETERS_START(4, 5)
     Z_PARAM_STRING(name, l_name)
     Z_PARAM_LONG(process_id)
@@ -3791,6 +3741,12 @@ static PHP_METHOD(swoole_server, command) {
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(json_decode)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (process_id < 0 || process_id > UINT32_MAX) {
         php_swoole_fatal_error(E_WARNING, "invalid process_id[" ZEND_LONG_FMT "]", process_id);
@@ -3861,6 +3817,14 @@ static PHP_METHOD(swoole_server, command) {
 }
 
 static PHP_METHOD(swoole_server, sendMessage) {
+    zval *zmessage;
+    zend_long worker_id = -1;
+
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+    Z_PARAM_ZVAL(zmessage)
+    Z_PARAM_LONG(worker_id)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
@@ -3870,14 +3834,6 @@ static PHP_METHOD(swoole_server, sendMessage) {
         php_swoole_fatal_error(E_WARNING, "onPipeMessage is null, can't use sendMessage");
         RETURN_FALSE;
     }
-
-    zval *zmessage;
-    zend_long worker_id = -1;
-
-    ZEND_PARSE_PARAMETERS_START(2, 2)
-    Z_PARAM_ZVAL(zmessage)
-    Z_PARAM_LONG(worker_id)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     if ((serv->is_worker() || serv->is_task_worker()) && worker_id == swoole_get_worker_id()) {
         php_swoole_fatal_error(E_WARNING, "can't send messages to self");
@@ -3897,6 +3853,12 @@ static PHP_METHOD(swoole_server, sendMessage) {
 }
 
 static PHP_METHOD(swoole_server, finish) {
+    zval *zdata;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_ZVAL(zdata)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
@@ -3909,27 +3871,21 @@ static PHP_METHOD(swoole_server, finish) {
         RETURN_FALSE;
     }
 
+    RETURN_BOOL(php_swoole_server_task_finish(serv, zdata, nullptr));
+}
+
+static PHP_METHOD(swoole_server_task, finish) {
     zval *zdata;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_ZVAL(zdata)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    RETURN_BOOL(php_swoole_server_task_finish(serv, zdata, nullptr));
-}
-
-static PHP_METHOD(swoole_server_task, finish) {
     Server *serv = php_swoole_server_task_get_server(ZEND_THIS);
     if (sw_unlikely(!serv->is_started())) {
         php_swoole_fatal_error(E_WARNING, "server is not running");
         RETURN_FALSE;
     }
-
-    zval *zdata;
-
-    ZEND_PARSE_PARAMETERS_START(1, 1)
-    Z_PARAM_ZVAL(zdata)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     DataHead *info = php_swoole_server_task_get_info(ZEND_THIS);
     RETURN_BOOL(php_swoole_server_task_finish(serv, zdata, (EventData *) info));
@@ -3969,12 +3925,6 @@ static PHP_METHOD(swoole_server_task, unpack) {
 }
 
 static PHP_METHOD(swoole_server, bind) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd = 0;
     zend_long uid = 0;
 
@@ -3982,6 +3932,12 @@ static PHP_METHOD(swoole_server, bind) {
     Z_PARAM_LONG(fd)
     Z_PARAM_LONG(uid)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (uid > UINT32_MAX || uid < INT32_MIN) {
         php_swoole_fatal_error(E_WARNING, "uid can not be greater than %u or less than %d", UINT32_MAX, INT32_MIN);
@@ -4003,10 +3959,8 @@ static PHP_METHOD(swoole_server, bind) {
     sw_spinlock_release(&conn->lock);
 }
 
-#ifdef SWOOLE_SOCKETS_SUPPORT
+#ifdef SW_SOCKETS
 static PHP_METHOD(swoole_server, getSocket) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-
     zend_long port = 0;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -4014,6 +3968,7 @@ static PHP_METHOD(swoole_server, getSocket) {
     Z_PARAM_LONG(port)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     const ListenPort *lp = serv->get_port(port);
     php_socket *socket_object = php_swoole_convert_to_socket(lp->get_fd());
 
@@ -4025,12 +3980,6 @@ static PHP_METHOD(swoole_server, getSocket) {
 #endif
 
 static PHP_METHOD(swoole_server, getClientInfo) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd;
     zend_long reactor_id = -1;
     zend_bool ignore_error = false;
@@ -4041,6 +3990,12 @@ static PHP_METHOD(swoole_server, getClientInfo) {
     Z_PARAM_LONG(reactor_id)
     Z_PARAM_BOOL(ignore_error)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     ClientInfoSnapshot info;
     if (!serv->get_client_info(fd, info)) {
@@ -4085,12 +4040,6 @@ static PHP_METHOD(swoole_server, getClientInfo) {
 }
 
 static PHP_METHOD(swoole_server, getClientList) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long start_session_id = 0;
     zend_long find_count = 10;
 
@@ -4099,6 +4048,12 @@ static PHP_METHOD(swoole_server, getClientList) {
     Z_PARAM_LONG(start_session_id)
     Z_PARAM_LONG(find_count)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     // exceeded the maximum number of searches
     if (find_count > SW_MAX_FIND_COUNT) {
@@ -4118,12 +4073,6 @@ static PHP_METHOD(swoole_server, getClientList) {
 }
 
 static PHP_METHOD(swoole_server, sendwait) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd;
     char *data;
     size_t length;
@@ -4132,6 +4081,12 @@ static PHP_METHOD(swoole_server, sendwait) {
     Z_PARAM_LONG(fd)
     Z_PARAM_STRING(data, length)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (length == 0) {
         php_swoole_error_ex(E_WARNING, SW_ERROR_NO_PAYLOAD, "the data sent must not be empty");
@@ -4154,17 +4109,17 @@ static PHP_METHOD(swoole_server, sendwait) {
 }
 
 static PHP_METHOD(swoole_server, exists) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long session_id;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(session_id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     Connection *conn = serv->get_connection_verify(session_id);
     if (!conn) {
@@ -4177,12 +4132,6 @@ static PHP_METHOD(swoole_server, exists) {
 }
 
 static PHP_METHOD(swoole_server, protect) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long session_id;
     zend_bool value = true;
 
@@ -4191,6 +4140,12 @@ static PHP_METHOD(swoole_server, protect) {
     Z_PARAM_OPTIONAL
     Z_PARAM_BOOL(value)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     Connection *conn = serv->get_connection_verify(session_id);
     if (!conn) {
@@ -4215,18 +4170,18 @@ static PHP_METHOD(swoole_server, getWorkerId) {
 }
 
 static PHP_METHOD(swoole_server, getWorkerStatus) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long worker_id = -1;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(worker_id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     worker_id = worker_id < 0 ? swoole_get_worker_id() : worker_id;
     Worker *worker = serv->get_worker(worker_id);
@@ -4238,7 +4193,6 @@ static PHP_METHOD(swoole_server, getWorkerStatus) {
 }
 
 static PHP_METHOD(swoole_server, getWorkerPid) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     zend_long worker_id = -1;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -4246,6 +4200,7 @@ static PHP_METHOD(swoole_server, getWorkerPid) {
     Z_PARAM_LONG(worker_id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
     worker_id = worker_id < 0 ? swoole_get_worker_id() : worker_id;
     Worker *worker = serv->get_worker(worker_id);
     if (!worker) {
@@ -4270,18 +4225,18 @@ static PHP_METHOD(swoole_server, shutdown) {
 }
 
 static PHP_METHOD(swoole_server, stop) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long worker_id = -1;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(worker_id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     RETURN_BOOL(serv->kill_worker(worker_id));
 }
@@ -4347,8 +4302,6 @@ static PHP_METHOD(swoole_connection_iterator, count) {
 }
 
 static PHP_METHOD(swoole_connection_iterator, offsetExists) {
-    ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
-    zval *zserv = php_swoole_server_zval_ptr(iterator->serv);
     zval *zfd;
     zval retval;
 
@@ -4356,14 +4309,15 @@ static PHP_METHOD(swoole_connection_iterator, offsetExists) {
     Z_PARAM_ZVAL(zfd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    sw_zend_call_method_with_1_params(zserv, swoole_server_ce, nullptr, "exists", &retval, zfd);
-    RETVAL_BOOL(Z_BVAL_P(&retval));
+    ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
+    zval *zserv = php_swoole_server_zval_ptr(iterator->serv);
+
+    zend::object_call(zserv, known_strings.Exists, &retval, zfd);
+    RETVAL_BOOL(ZVAL_IS_TRUE(&retval));
     zval_ptr_dtor(&retval);
 }
 
 static PHP_METHOD(swoole_connection_iterator, offsetGet) {
-    ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
-    zval *zserv = php_swoole_server_zval_ptr(iterator->serv);
     zval *zfd;
     zval retval;
 
@@ -4371,7 +4325,10 @@ static PHP_METHOD(swoole_connection_iterator, offsetGet) {
     Z_PARAM_ZVAL(zfd)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    sw_zend_call_method_with_1_params(zserv, swoole_server_ce, nullptr, "getClientInfo", &retval, zfd);
+    ConnectionIterator *iterator = php_swoole_connection_iterator_get_and_check_ptr(ZEND_THIS);
+    zval *zserv = php_swoole_server_zval_ptr(iterator->serv);
+
+    zend::object_call(zserv, known_strings.GetClientInfo, &retval, zfd);
     RETVAL_ZVAL(&retval, 0, 0);
 }
 

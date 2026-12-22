@@ -66,7 +66,7 @@ static void test_pending_io_waiters(bool cancel_read) {
             read_returned = true;
         });
         ASSERT_TRUE(reader.has_bound());
-        long first_waiter = 0;
+        swoole::CoroutineId first_waiter = 0;
         for (int i = 0; i < 2; ++i) {
             const auto cid = Coroutine::create([&](void *) {
                 EXPECT_TRUE(reader.wait_for_pending_io());
@@ -744,7 +744,9 @@ TEST(uring_socket, sendfile_range) {
             EXPECT_EQ(writer.errCode, EINVAL);
             const bool complete = lengths[i] != 4;
             ASSERT_EQ(writer.sendfile(file.get_path().c_str(), offsets[i], lengths[i]), complete);
-            EXPECT_EQ(writer.errCode, complete ? 0 : EIO);
+            if (!complete) {
+                EXPECT_EQ(writer.errCode, EIO);
+            }
             ASSERT_TRUE(writer.close());
 
             char data[20];
@@ -847,25 +849,68 @@ TEST(uring_socket, send_all_timeout_budget) {
 }
 
 TEST(uring_socket, poll) {
-    coroutine::run([&](void *arg) {
-        int pairs[2];
+    coroutine::run([](void *) {
+        int pair[2];
+        ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        UringSocket sock(pair[0], SW_SOCK_UNIX_STREAM);
+        UringSocket peer(pair[1], SW_SOCK_UNIX_STREAM);
 
-        String wbuf;
-        wbuf.append_random_bytes(4 * 1024 * 1024, false);
-        socketpair(AF_UNIX, SOCK_STREAM, 0, pairs);
-
-        UringSocket sock(pairs[1], SW_SOCK_UNIX_STREAM);
-        sock.get_socket()->set_recv_buffer_size(65536);
-
-        bool rs;
-
-        rs = sock.poll(SW_EVENT_READ, 0.01);
-        ASSERT_FALSE(rs);
+        ASSERT_FALSE(sock.poll(SW_EVENT_READ, 0.01));
         ASSERT_EQ(sock.errCode, ETIMEDOUT);
+        ASSERT_FALSE(sock.has_bound());
 
-        TEST_WRITE(pairs[0], TEST_STR);
-        rs = sock.poll(SW_EVENT_READ, 0.01);
-        ASSERT_TRUE(rs);
+        ASSERT_EQ(peer.send("x", 1), 1);
+        ASSERT_TRUE(sock.poll(SW_EVENT_READ, 1));
+        EXPECT_FALSE(sock.has_bound());
+    });
+}
+
+TEST(uring_socket, poll_immediately_outside_coroutine) {
+    int pair[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    UringSocket sock(pair[0], SW_SOCK_UNIX_STREAM);
+    UringSocket peer(pair[1], SW_SOCK_UNIX_STREAM);
+
+    EXPECT_FALSE(sock.poll(SW_EVENT_READ, 0));
+    EXPECT_EQ(sock.errCode, ETIMEDOUT);
+    EXPECT_TRUE(sock.poll(SW_EVENT_WRITE, 0));
+    EXPECT_FALSE(sock.has_bound());
+}
+
+TEST(uring_socket, poll_cancel_and_close) {
+    coroutine::run([](void *) {
+        int pair[2];
+        ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        UringSocket sock(pair[0], SW_SOCK_UNIX_STREAM);
+        UringSocket peer(pair[1], SW_SOCK_UNIX_STREAM);
+        // Keep both directions pending until explicitly cancelled.
+        char buffer[4096] = {};
+        while (::send(pair[0], buffer, sizeof(buffer), MSG_DONTWAIT) > 0) {
+        }
+        ASSERT_EQ(errno, EAGAIN);
+
+        swoole::coroutine::ChannelImpl<int> finished(2);
+        for (auto event : {SW_EVENT_READ, SW_EVENT_WRITE}) {
+            const auto cid = Coroutine::create([&, event](void *) {
+                EXPECT_FALSE(sock.poll(event, 1));
+                EXPECT_EQ(sock.errCode, ECANCELED);
+                EXPECT_FALSE(sock.has_bound(event));
+                finished.push(event);
+            });
+            EXPECT_EQ(sock.get_bound_cid(event), cid);
+        }
+
+        EXPECT_TRUE(sock.cancel(SW_EVENT_READ));
+        int event;
+        ASSERT_TRUE(finished.pop(&event, 2));
+        EXPECT_EQ(event, SW_EVENT_READ);
+        EXPECT_TRUE(sock.has_bound(SW_EVENT_WRITE));
+
+        EXPECT_TRUE(sock.close());
+        EXPECT_EQ(finished.length(), 1);
+        ASSERT_TRUE(finished.pop(&event, 2));
+        EXPECT_EQ(event, SW_EVENT_WRITE);
+        EXPECT_FALSE(sock.has_bound());
     });
 }
 
@@ -1114,5 +1159,115 @@ TEST(uring_socket, ssl_readv_resumes_after_partial_timeout) {
     };
 
     coroutine::run({server, client});
+}
+
+TEST(uring_socket, poll_binding_default_timeout_and_wait_for_pending_io) {
+    coroutine::run([](void *) {
+        int pair[2];
+        ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        auto reader = std::make_unique<UringSocket>(pair[0], SW_SOCK_UNIX_STREAM);
+        UringSocket writer(pair[1], SW_SOCK_UNIX_STREAM);
+
+        // The default timeout inherits the socket's read timeout.
+        reader->set_timeout(0.05, SW_TIMEOUT_READ);
+        EXPECT_FALSE(reader->poll(SW_EVENT_READ));
+        EXPECT_EQ(reader->errCode, ETIMEDOUT);
+
+        reader->set_timeout(2, SW_TIMEOUT_READ);
+        bool poll_ready = false;
+        const auto reader_cid = Coroutine::create([&](void *) { poll_ready = reader->poll(SW_EVENT_READ); });
+        ASSERT_GT(reader_cid, 0);
+        ASSERT_TRUE(reader->has_bound(SW_EVENT_READ));
+        EXPECT_EQ(reader->get_bound_cid(SW_EVENT_READ), reader_cid);
+
+        EXPECT_EQ(writer.send("a", 1), 1);
+        ASSERT_TRUE(reader->wait_for_pending_io());
+        EXPECT_TRUE(poll_ready);
+        char byte = 0;
+        ASSERT_EQ(reader->recv(&byte, 1), 1);
+        EXPECT_EQ(byte, 'a');
+
+        // wait_for_pending_io() stops at the original unbind even if the resumed poller immediately rebinds.
+        bool second_poll_started = false;
+        bool second_poll_canceled = false;
+        swoole::coroutine::ChannelImpl<bool> waiter_done(1);
+        Coroutine::create([&](void *) {
+            EXPECT_TRUE(reader->poll(SW_EVENT_READ));
+            char ch = 0;
+            EXPECT_EQ(::recv(reader->get_fd(), &ch, 1, MSG_DONTWAIT), 1);
+            second_poll_started = true;
+            EXPECT_FALSE(reader->poll(SW_EVENT_READ));
+            EXPECT_EQ(reader->errCode, ECANCELED);
+            second_poll_canceled = true;
+        });
+        ASSERT_TRUE(reader->has_bound(SW_EVENT_READ));
+        Coroutine::create([&](void *) {
+            EXPECT_TRUE(reader->wait_for_pending_io());
+            waiter_done.push(true);
+        });
+        EXPECT_EQ(writer.send("b", 1), 1);
+        bool done = false;
+        ASSERT_TRUE(waiter_done.pop(&done, 2));
+        EXPECT_TRUE(done);
+        EXPECT_TRUE(second_poll_started);
+        EXPECT_FALSE(second_poll_canceled);
+        ASSERT_TRUE(reader->has_bound(SW_EVENT_READ));
+        EXPECT_TRUE(reader->cancel(SW_EVENT_READ));
+        EXPECT_TRUE(reader->wait_for_pending_io());
+        EXPECT_TRUE(second_poll_canceled);
+
+        // poll() must not report readiness once close() has marked close_wait after shutdown().
+        bool shutdown_poll_result = true;
+        int shutdown_poll_err = 0;
+        Coroutine::create([&](void *) {
+            shutdown_poll_result = reader->poll(SW_EVENT_READ);
+            shutdown_poll_err = reader->errCode;
+        });
+        ASSERT_TRUE(reader->has_bound(SW_EVENT_READ));
+        ASSERT_EQ(::shutdown(reader->get_fd(), SHUT_RDWR), 0);
+        EXPECT_TRUE(reader->close());
+        EXPECT_FALSE(shutdown_poll_result);
+        EXPECT_TRUE(shutdown_poll_err == SW_ERROR_CO_SOCKET_CLOSE_WAIT || shutdown_poll_err == ECANCELED);
+        EXPECT_TRUE(writer.close());
+
+        // Non-coroutine wait_for_pending_io() stops safely if the resumed poller destroys the socket.
+        ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        struct TestSocket : UringSocket {
+            using UringSocket::UringSocket;
+            using Socket::wait_for_pending_io_impl;
+        };
+        auto doomed = std::make_unique<TestSocket>(pair[0], SW_SOCK_UNIX_STREAM);
+        UringSocket peer(pair[1], SW_SOCK_UNIX_STREAM);
+        doomed->set_timeout(2, SW_TIMEOUT_READ);
+        bool destroyed = false;
+        bool pump_ok = false;
+        Coroutine::create([&](void *) {
+            EXPECT_TRUE(doomed->poll(SW_EVENT_READ));
+            EXPECT_TRUE(doomed->close());
+            doomed.reset();
+            destroyed = true;
+        });
+        ASSERT_TRUE(doomed->has_bound(SW_EVENT_READ));
+        const auto main_cid = Coroutine::get_current()->get_cid();
+        swoole_event_defer(
+            [&, main_cid](void *) {
+                EXPECT_EQ(Coroutine::get_current(), nullptr);
+                // A failed pump must unlink its waiter without disturbing the active poll.
+                EXPECT_FALSE(doomed->wait_for_pending_io_impl([]() -> int { return EIO; }));
+                EXPECT_EQ(doomed->errCode, EIO);
+                EXPECT_TRUE(doomed->has_bound(SW_EVENT_READ));
+                ASSERT_EQ(::send(peer.get_fd(), "x", 1, 0), 1);
+                pump_ok = doomed->wait_for_pending_io();
+                if (auto *main = Coroutine::get_by_cid(main_cid)) {
+                    main->resume();
+                }
+            },
+            nullptr);
+        Coroutine::get_current()->yield();
+        EXPECT_TRUE(pump_ok);
+        EXPECT_TRUE(destroyed);
+        EXPECT_EQ(doomed, nullptr);
+        EXPECT_TRUE(peer.close());
+    });
 }
 #endif

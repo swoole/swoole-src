@@ -401,24 +401,38 @@ static int http_request_message_complete(llhttp_t *p) {
 }
 
 bool Context::end(const char *data, size_t length) {
-    char buf[1024];
+    const bool head = impl && impl->parser.method == HTTP_HEAD;
+    const bool allow_length = response.code >= 200 && response.code != SW_HTTP_NO_CONTENT &&
+                              !(impl && impl->parser.method == HTTP_CONNECT && response.code < 300);
+    const bool has_content = allow_length && response.code != SW_HTTP_NOT_MODIFIED;
+    // An empty response still needs a boundary. HEAD and 304 may describe a different representation length.
+    bool add_length = has_content && (!head || length > 0);
+    const bool send_body = has_content && !head && length > 0;
+
     sw_tg_buffer()->clear();
     sw_tg_buffer()->append(SW_STRL("HTTP/1.1 "));
     sw_tg_buffer()->append(get_status_message(response.code));
     sw_tg_buffer()->append(SW_STRL("\r\n"));
-    if (length > 0) {
-        response.headers["Content-Length"] = std::to_string(length);
+    for (const auto &iter : response.headers) {
+        if (SW_STRCASEEQ(iter.first.data(), iter.first.size(), "Content-Length")) {
+            if (!allow_length || send_body) {
+                continue;
+            }
+            add_length = false;
+        } else if (SW_STRCASEEQ(iter.first.data(), iter.first.size(), "Transfer-Encoding")) {
+            add_length = false;
+        }
+        sw_tg_buffer()->append({iter.first, ": ", iter.second, "\r\n"});
     }
-    for (auto &iter : response.headers) {
-        size_t n = sw_snprintf(buf, sizeof(buf), "%s: %s\r\n", iter.first.c_str(), iter.second.c_str());
-        sw_tg_buffer()->append(buf, n);
+    if (add_length) {
+        sw_tg_buffer()->append_format("Content-Length: %zu\r\n", length);
     }
     sw_tg_buffer()->append(SW_STRL("\r\n"));
     if (!server_->send(session_id_, sw_tg_buffer()->str, sw_tg_buffer()->length)) {
         swoole_warning("failed to send HTTP header");
         return false;
     }
-    if (length > 0 && !server_->send(session_id_, data, length)) {
+    if (send_body && !server_->send(session_id_, data, length)) {
         swoole_warning("failed to send HTTP body");
         return false;
     }
@@ -440,8 +454,6 @@ Context::~Context() {
     }
 }
 
-static std::function<void(Context &ctx)> http_server_on_request;
-
 std::shared_ptr<Server> listen(const std::string &addr, const std::function<void(Context &ctx)> &cb, int mode) {
     auto server = std::make_shared<Server>(static_cast<Server::Mode>(mode));
     auto index = addr.find(':');
@@ -461,20 +473,18 @@ std::shared_ptr<Server> listen(const std::string &addr, const std::function<void
         return nullptr;
     }
 
-    http_server_on_request = cb;
-
-    server->onReceive = [](Server *server, RecvData *req) {
+    server->onReceive = [cb](Server *server, RecvData *req) {
         SessionId session_id = req->info.fd;
         Connection *conn = server->get_connection_verify_no_ssl(session_id);
         if (!conn) {
-            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%ld] is closed", session_id);
+            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%" PRId64 "] is closed", session_id);
             return SW_OK;
         }
         ContextImpl impl;
         impl.upload_preprocessed = (req->info.ext_flags & SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED) != 0;
         Context ctx(server, session_id, &impl);
         if (impl.parse(ctx, req->data, req->info.len)) {
-            http_server_on_request(ctx);
+            cb(ctx);
         } else {
             impl.destroy_multipart_parser();
             server->send(session_id, SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));

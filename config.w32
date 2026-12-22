@@ -11,21 +11,21 @@ ARG_ENABLE("swoole-coverage", "enable swoole coverage support", "no");
 ARG_ENABLE("swoole-dev", "enable Swoole developer build flags", "no");
 ARG_ENABLE("swoole-curl", "enable Swoole CURL support", "no");
 ARG_ENABLE("swoole-pgsql", "enable postgresql support", "no");
-ARG_WITH("swoole-firebird", "enable firebird support", "no");
 ARG_WITH("swoole-ssh2", "enable ssh2 support", "no");
 ARG_ENABLE("swoole-ftp", "enable Async FTP support", "no");
 ARG_ENABLE("thread-context", "use thread context", "no");
 ARG_ENABLE("swoole-thread", "enable swoole thread support", "no");
 ARG_ENABLE("swoole-coro-time", "calculate coroutine execution time", "no");
 ARG_ENABLE("swoole-sqlite", "enable sqlite support", "no");
-ARG_ENABLE("swoole-odbc", "enable odbc support", "no");
-ARG_WITH("swoole-oracle", "enable oracle support", "no");
 ARG_WITH("nghttp2-dir", "dir of nghttp2", "no");
 
 if (PHP_SWOOLE != "no") {
 	// Calculate PHP version ID (e.g., PHP 8.4 -> 84, PHP 8.5 -> 85)
 	var PHP_VERSION_ID = parseInt(PHP_VERSION + "" + PHP_MINOR_VERSION);
-	var PHP_THIRDPARTY_DIR = "thirdparty\\php" + PHP_VERSION_ID;
+	if (PHP_VERSION_ID < 83 || PHP_VERSION_ID > 86) {
+		ERROR("Swoole 6.4 requires PHP 8.3 through 8.6");
+	}
+	var PHP_THIRDPARTY_DIR = "thirdparty\\php" + Math.min(PHP_VERSION_ID, 85);
 
 	// Base source files
 	var swoole_source_files = "";
@@ -36,6 +36,7 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "ext-src\\swoole_async_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_channel_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_client.cc ";
+	swoole_source_files += "ext-src\\swoole_client_async.cc ";
 	swoole_source_files += "ext-src\\swoole_client_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_coroutine.cc ";
 	swoole_source_files += "ext-src\\swoole_coroutine_lock.cc ";
@@ -71,7 +72,6 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "src\\core\\base64.cc ";
 	swoole_source_files += "src\\core\\buffer.cc ";
 	swoole_source_files += "src\\core\\channel.cc ";
-	swoole_source_files += "src\\core\\crc32.cc ";
 	swoole_source_files += "src\\core\\error.cc ";
 	swoole_source_files += "src\\core\\log.cc ";
 	swoole_source_files += "src\\core\\misc.cc ";
@@ -125,6 +125,11 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "src\\wrapper\\event.cc ";
 	swoole_source_files += "src\\wrapper\\timer.cc ";
 
+	swoole_source_files += "src\\simd\\http.cc ";
+	swoole_source_files += "src\\simd\\hash.cc ";
+	swoole_source_files += "src\\simd\\string.cc ";
+	swoole_source_files += "src\\simd\\websocket.cc ";
+
 	// Add thirdparty files (shared)
 	swoole_source_files += "thirdparty\\php\\sockets\\conversions.cc ";
 	swoole_source_files += "thirdparty\\php\\sockets\\sockaddr_conv.cc ";
@@ -134,6 +139,7 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "thirdparty\\llhttp\\api.c ";
 	swoole_source_files += "thirdparty\\llhttp\\http.c ";
 	swoole_source_files += "thirdparty\\llhttp\\llhttp.c ";
+	swoole_source_files += "thirdparty\\llhttp\\simd.c ";
 	swoole_source_files += "thirdparty\\multipart_parser.c ";
 
 	// Add cURL support (PHP >= 8.4 uses php84 directory)
@@ -156,37 +162,12 @@ if (PHP_SWOOLE != "no") {
 		}
 	}
 
-	// Add Oracle support
-	if (PHP_SWOOLE_ORACLE != "no") {
-		swoole_source_files += "thirdparty\\pdo_oci\\oci_driver.c ";
-		swoole_source_files += "thirdparty\\pdo_oci\\oci_statement.c ";
-	}
-
-	// Add ODBC support
-	if (PHP_SWOOLE_ODBC != "no") {
-		swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_odbc\\odbc_driver.c ";
-		swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_odbc\\odbc_stmt.c ";
-	}
-
 	// Add SQLite support
 	if (PHP_SWOOLE_SQLITE == "yes") {
 		swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_driver.c ";
 		swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_statement.c ";
 		if (PHP_VERSION_ID >= 84) {
 			swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_sql_parser.c ";
-		}
-	}
-
-	// Add Firebird support (PHP >= 8.5 uses php85 directory)
-	if (PHP_SWOOLE_FIREBIRD != "no") {
-		if (PHP_VERSION_ID >= 85) {
-			swoole_source_files += "thirdparty\\php85\\pdo_firebird\\firebird_driver.c ";
-			swoole_source_files += "thirdparty\\php85\\pdo_firebird\\firebird_statement.c ";
-			swoole_source_files += "thirdparty\\php85\\pdo_firebird\\pdo_firebird_utils.cpp ";
-		} else {
-			swoole_source_files += "thirdparty\\php84\\pdo_firebird\\firebird_driver.c ";
-			swoole_source_files += "thirdparty\\php84\\pdo_firebird\\firebird_statement.c ";
-			swoole_source_files += "thirdparty\\php84\\pdo_firebird\\pdo_firebird_utils.cpp ";
 		}
 	}
 
@@ -251,13 +232,6 @@ if (PHP_SWOOLE != "no") {
 		}
 	}
 
-	// Check for Firebird
-	if (PHP_SWOOLE_FIREBIRD != "no") {
-		if (CHECK_LIB("fbclient.lib", "swoole", PHP_SWOOLE_FIREBIRD)) {
-			AC_DEFINE("SW_USE_FIREBIRD", 1, "Enable Firebird support");
-		}
-	}
-
 	// Check for SSH2
 	if (PHP_SWOOLE_SSH2 != "no") {
 		if (CHECK_LIB("ssh2.lib", "swoole", PHP_SWOOLE_SSH2) &&
@@ -306,16 +280,6 @@ if (PHP_SWOOLE != "no") {
 		}
 	}
 
-	// Check for ODBC
-	if (PHP_SWOOLE_ODBC != "no") {
-		AC_DEFINE("SW_USE_ODBC", 1, "Enable ODBC support");
-	}
-
-	// Check for Oracle
-	if (PHP_SWOOLE_ORACLE != "no") {
-		AC_DEFINE("SW_USE_ORACLE", 1, "Enable Oracle support");
-	}
-
 	// Debug and development flags
 	if (PHP_DEBUG_LOG != "no") {
 		AC_DEFINE("SW_DEBUG", 1, "Enable swoole debug");
@@ -344,7 +308,9 @@ if (PHP_SWOOLE != "no") {
 
 	// Add zstd and brotli libraries AFTER all other libraries (especially libcurl)
 	// to ensure proper link order: consumers first, dependencies last
-	CHECK_LIB("libzstd.lib", "swoole", null);
+	if (!CHECK_LIB("libzstd_a.lib;libzstd.lib", "swoole", null)) {
+		ERROR("Swoole requires the zstd library");
+	}
 	CHECK_LIB("brotlienc.lib", "swoole", null);
 	CHECK_LIB("brotlidec.lib", "swoole", null);
 	CHECK_LIB("brotlicommon.lib", "swoole", null);
@@ -370,18 +336,6 @@ if (PHP_SWOOLE != "no") {
 		ADD_EXTENSION_DEP("swoole", "pdo");
 	}
 
-	if (PHP_SWOOLE_ORACLE != "no") {
-		ADD_EXTENSION_DEP("swoole", "pdo");
-	}
-
-	if (PHP_SWOOLE_ODBC != "no") {
-		ADD_EXTENSION_DEP("swoole", "pdo");
-	}
-
-	if (PHP_SWOOLE_FIREBIRD != "no") {
-		ADD_EXTENSION_DEP("swoole", "pdo");
-	}
-
 	AC_DEFINE("HAVE_SWOOLE", 1, "Define to 1 if the PHP extension 'swoole' is available.");
 
 	// Add include directories using configure_module_dirname (auto-set by PHP SDK)
@@ -399,10 +353,7 @@ if (PHP_SWOOLE != "no") {
 	// Add version-specific include paths
 	ADD_FLAG("CFLAGS_SWOOLE", "/I \"" + $base_dir + "\\" + PHP_THIRDPARTY_DIR + "\\curl\"");
 	ADD_FLAG("CFLAGS_SWOOLE", "/I \"" + $base_dir + "\\" + PHP_THIRDPARTY_DIR + "\\pdo_pgsql\"");
-	ADD_FLAG("CFLAGS_SWOOLE", "/I \"" + $base_dir + "\\" + PHP_THIRDPARTY_DIR + "\\pdo_odbc\"");
 	ADD_FLAG("CFLAGS_SWOOLE", "/I \"" + $base_dir + "\\thirdparty\\pdo_sqlite\"");
-	ADD_FLAG("CFLAGS_SWOOLE", "/I \"" + $base_dir + "\\thirdparty\\php84\\pdo_firebird\"");
-	ADD_FLAG("CFLAGS_SWOOLE", "/I \"" + $base_dir + "\\thirdparty\\php85\\pdo_firebird\"");
 	ADD_FLAG("CFLAGS_SWOOLE", "/I \"" + $base_dir + "\\thirdparty\\php84\\ftp\"");
 	ADD_FLAG("CFLAGS_SWOOLE", "/I \"" + $base_dir + "\\thirdparty\\php\\ssh2\"");
 
@@ -423,6 +374,7 @@ if (PHP_SWOOLE != "no") {
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_NETWORK", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\network\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\network\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_OS", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\os\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\os\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_PROTOCOL", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\protocol\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\protocol\\ ");
+	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_SIMD", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\simd\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\simd\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_REACTOR", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\reactor\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\reactor\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_WRAPPER", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\wrapper\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\wrapper\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_THIRDPARTY_PHP_SOCKETS", "/Fp$(BUILD_DIR)\\ext\\swoole\\thirdparty\\php\\sockets\\ /Fd$(BUILD_DIR)\\ext\\swoole\\thirdparty\\php\\sockets\\ ");

@@ -18,6 +18,7 @@
 */
 
 #include "test_core.h"
+#include "swoole_coroutine.h"
 #include "swoole_reactor.h"
 #include "swoole_pipe.h"
 #include "swoole_signal.h"
@@ -44,6 +45,26 @@ static int reactor_destroy_count;
 
 static_assert(!std::is_copy_constructible<Reactor>::value, "A reactor must exclusively own its backend");
 static_assert(!std::is_copy_assignable<Reactor>::value, "A reactor must exclusively own its backend");
+
+TEST(reactor, core_maps_reserve_initial_capacity) {
+    Reactor reactor;
+    Timer timer(true);
+    const auto capacity = [](const auto &map) {
+#if SW_USE_FLAT_HASH_MAP
+        return map.capacity();
+#else
+        return map.bucket_count();
+#endif
+    };
+    EXPECT_GE(capacity(Coroutine::coroutines), SW_CORE_MAP_INIT_SIZE);
+    EXPECT_GE(capacity(reactor.get_sockets()), SW_CORE_MAP_INIT_SIZE);
+    const auto initial = capacity(timer.get_map());
+    EXPECT_GE(initial, SW_CORE_MAP_INIT_SIZE);
+    for (size_t i = 0; i < SW_CORE_MAP_INIT_SIZE; ++i) {
+        ASSERT_NE(timer.add(60000, false, nullptr, [](Timer *, TimerNode *) {}), nullptr);
+    }
+    EXPECT_EQ(capacity(timer.get_map()), initial);
+}
 
 #if defined(HAVE_EPOLL) || defined(HAVE_KQUEUE)
 TEST(reactor, native_descriptor_closes_on_exec) {
@@ -775,6 +796,99 @@ TEST(reactor, writev_empty_data_ignores_stale_errno) {
     EXPECT_FALSE(sender->isset_writable_event());
 }
 
+TEST(reactor, queued_stream_writes_share_only_the_unsent_tail) {
+    if (SW_SEND_BUFFER_MAX_RESERVE < 8) {
+        GTEST_SKIP() << "configured reserve cannot merge the test writes";
+    }
+    Buffer buffer(64);
+    buffer.append("0123456789abcdef", 16);
+    buffer.append("seed", 4);
+    network::Socket socket{};
+    socket.socket_type = SW_SOCK_UNIX_STREAM;
+    socket.fd_type = SW_FD_PIPE;
+    socket.nonblock = true;
+    socket.buffer_size = 128;
+    socket.out_buffer = &buffer;
+
+    ASSERT_EQ(Reactor::_write(nullptr, &socket, "abc", 3), 3);
+    char bytes[] = "d\0ef";
+    iovec iov[] = {{bytes, 2}, {bytes + 2, 2}};
+    ASSERT_EQ(Reactor::_writev(nullptr, &socket, iov, 2), 4);
+    ASSERT_EQ(buffer.count(), 3u);
+    EXPECT_EQ(buffer.length(), 27u);
+    buffer.pop();
+    buffer.pop();
+    auto *front = buffer.front();
+    EXPECT_EQ(std::string(front->value.str, front->length), std::string("abcd\0ef", 7));
+    ASSERT_GT(front->size, front->length);
+
+    // A TLS retry must keep the original length even when the front has spare capacity.
+    socket.ssl_write_span = front->length;
+    ASSERT_EQ(Reactor::_write(nullptr, &socket, "g", 1), 1);
+    EXPECT_EQ(front->length, 7u);
+    socket.ssl_write_span = 0;
+    front->offset = 4;
+    ASSERT_EQ(Reactor::_write(nullptr, &socket, "h", 1), 1);
+    ASSERT_EQ(Reactor::_write(nullptr, &socket, "i", 1), 1);
+    EXPECT_EQ(buffer.length(), 10u);
+    buffer.pop();
+    ASSERT_EQ(buffer.length(), 3u);
+    ASSERT_EQ(buffer.count(), 2u);
+    EXPECT_EQ(std::string(buffer.front()->value.str, buffer.front()->length), "g");
+    buffer.pop();
+    EXPECT_EQ(std::string(buffer.front()->value.str, buffer.front()->length), "hi");
+}
+
+TEST(reactor, queued_datagrams_and_untyped_pipe_records_stay_separate) {
+    for (auto type : {SW_SOCK_UDP, SW_SOCK_UNIX_DGRAM, SocketType{}}) {
+        Buffer buffer(64);
+        buffer.append("initial", 7);
+        network::Socket socket{};
+        socket.socket_type = type;
+        socket.fd_type = type == SW_SOCK_UDP ? SW_FD_DGRAM_CLIENT : SW_FD_PIPE;
+        socket.nonblock = true;
+        socket.buffer_size = 128;
+        socket.out_buffer = &buffer;
+        char byte = 'y';
+        iovec iov{&byte, 1};
+        ASSERT_EQ(Reactor::_write(nullptr, &socket, "x", 1), 1);
+        ASSERT_EQ(Reactor::_writev(nullptr, &socket, &iov, 1), 1);
+        ASSERT_EQ(Reactor::_write(nullptr, &socket, "z", 1), 1);
+        ASSERT_EQ(buffer.count(), 4u);
+        buffer.pop();
+        EXPECT_EQ(buffer.front()->length, 1u);
+        EXPECT_EQ(buffer.front()->value.str[0], 'x');
+        buffer.pop();
+        EXPECT_EQ(buffer.front()->value.str[0], 'y');
+        buffer.pop();
+        EXPECT_EQ(buffer.front()->value.str[0], 'z');
+    }
+}
+
+TEST(reactor, stream_writes_preserve_control_and_callback_boundaries) {
+    for (auto type : {BufferChunk::TYPE_SENDFILE, BufferChunk::TYPE_CLOSE}) {
+        Buffer buffer(16);
+        network::Socket socket{};
+        socket.socket_type = SW_SOCK_TCP;
+        socket.nonblock = true;
+        socket.buffer_size = 128;
+        socket.out_buffer = &buffer;
+        buffer.append("before", 6);
+        buffer.alloc(type, 0);
+        ASSERT_EQ(Reactor::_write(nullptr, &socket, "after", 5), 5);
+        ASSERT_EQ(buffer.count(), 3u);
+        buffer.pop();
+        EXPECT_EQ(buffer.front()->type, type);
+        buffer.pop();
+        EXPECT_EQ(buffer.front()->length, 5u);
+
+        auto *owned = buffer.alloc(BufferChunk::TYPE_DATA, 16);
+        owned->destroy = [](BufferChunk *chunk) { EXPECT_EQ(chunk->length, 0u); };
+        ASSERT_EQ(Reactor::_write(nullptr, &socket, "x", 1), 1);
+        EXPECT_EQ(buffer.count(), 3u);
+    }
+}
+
 TEST(reactor, writev_partial_send_preserves_queued_bytes_and_following_writes) {
     UnixSocket sockets(true, SOCK_STREAM);
     ASSERT_TRUE(sockets.ready());
@@ -822,6 +936,47 @@ TEST(reactor, writev_partial_send_preserves_queued_bytes_and_following_writes) {
     EXPECT_EQ(received, expected);
     EXPECT_EQ(sender->get_out_buffer_length(), 0u);
     EXPECT_FALSE(sender->isset_writable_event());
+}
+
+TEST(reactor, write_retries_interrupt_before_buffering) {
+    network::Socket socket{};
+    socket.nonblock = true;
+    socket.buffer_size = 4;
+    int attempts = 0;
+    auto send = [&]() -> ssize_t {
+        if (++attempts == 1) {
+            sw_set_errno(EINTR);
+            return -1;
+        }
+        return 4;
+    };
+    auto append = [](Buffer *) { ADD_FAILURE() << "a completed write must not be queued"; };
+    EXPECT_EQ(Reactor::write_func(nullptr, &socket, 4, send, append), 4);
+    EXPECT_EQ(attempts, 2);
+    EXPECT_EQ(socket.out_buffer, nullptr);
+    EXPECT_FALSE(socket.isset_writable_event());
+}
+
+TEST(reactor, write_preserves_pending_data_at_buffer_limit) {
+    Buffer buffer(64);
+    network::Socket socket{};
+    socket.nonblock = true;
+    socket.buffer_size = 8;
+    socket.out_buffer = &buffer;
+    socket.events = SW_EVENT_WRITE;
+    socket.ssl_send_ = true;
+    auto send = []() -> ssize_t {
+        ADD_FAILURE() << "a pending write must not be bypassed";
+        return -1;
+    };
+    auto append = [](Buffer *out) { out->append(SW_STRL("data")); };
+    ASSERT_EQ(Reactor::write_func(nullptr, &socket, 4, send, append), 4);
+    socket.ssl_send_ = false;
+    ASSERT_EQ(Reactor::write_func(nullptr, &socket, 4, send, append), 4);
+    EXPECT_EQ(Reactor::write_func(nullptr, &socket, 4, send, append), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_OUTPUT_BUFFER_OVERFLOW);
+    EXPECT_EQ(buffer.length(), 8u);
+    EXPECT_EQ(buffer.count(), 2u);
 }
 
 TEST(reactor, write_uses_socket_error_for_backpressure_and_failure) {
@@ -878,6 +1033,7 @@ TEST(reactor, wait_timeout) {
     swoole_event_free();
 }
 
+#ifdef HAVE_EPOLL
 TEST(reactor, wait_error) {
     ASSERT_EQ(swoole_event_init(SW_EVENTLOOP_WAIT_EXIT), SW_OK);
     ASSERT_NE(SwooleTG.reactor, nullptr);
@@ -889,6 +1045,7 @@ TEST(reactor, wait_error) {
 
     swoole_event_free();
 }
+#endif
 
 TEST(reactor, writev) {
     network::Socket fake_sock{};
@@ -1031,9 +1188,9 @@ static void reactor_test_func(Reactor *reactor) {
     reactor->set_handler(SW_FD_STREAM, SW_EVENT_WRITE, [](Reactor *reactor, Event *event) -> int {
         int *count = (int *) event->socket->object;
         (*count)++;
-        return SW_OK;
+        return reactor->del(event->socket);
     });
-    ASSERT_EQ(reactor->add(sock2, SW_FD_STREAM | SW_EVENT_WRITE | SW_EVENT_ONCE), SW_OK);
+    ASSERT_EQ(reactor->add(sock2, SW_EVENT_WRITE), SW_OK);
 
     ASSERT_EQ(write_count, 0);
 
@@ -1052,6 +1209,44 @@ TEST(reactor, poll) {
     Reactor reactor(1024, Reactor::TYPE_POLL);
     reactor.wait_exit = true;
     reactor_test_func(&reactor);
+}
+
+TEST(reactor, read_with_hangup) {
+    std::vector<Reactor::Type> types{Reactor::TYPE_POLL};
+#ifdef HAVE_EPOLL
+    types.push_back(Reactor::TYPE_EPOLL);
+#endif
+    for (auto type : types) {
+        SCOPED_TRACE(type);
+        Pipe pipe(false);
+        ASSERT_TRUE(pipe.ready());
+        Reactor reactor(16, type);
+        reactor.once = true;
+        reactor.set_timeout_msec(500);
+        auto *reader = pipe.get_socket(false);
+        std::string data;
+        reader->object = &data;
+        reactor.set_handler(SW_FD_PIPE, SW_EVENT_READ, [](Reactor *, Event *event) -> int {
+            char byte;
+            if (event->socket->read(&byte, 1) == 1) {
+                static_cast<std::string *>(event->socket->object)->push_back(byte);
+            }
+            return SW_OK;
+        });
+        reactor.set_handler(SW_FD_PIPE, SW_EVENT_ERROR, [](Reactor *, Event *) -> int {
+            ADD_FAILURE() << "unexpected error callback while data is readable";
+            return SW_OK;
+        });
+        ASSERT_EQ(reactor.add(reader, SW_EVENT_READ), SW_OK);
+        ASSERT_EQ(pipe.write("ab", 2), 2);
+        ASSERT_TRUE(pipe.close(SW_PIPE_CLOSE_MASTER));
+        ASSERT_EQ(reactor.wait(), SW_OK);
+        EXPECT_EQ(data, "a");
+        ASSERT_EQ(reactor.wait(), SW_OK);
+        EXPECT_EQ(data, "ab");
+        ASSERT_EQ(reactor.del(reader), SW_OK);
+        EXPECT_EQ(reactor.get_event_num(), 0);
+    }
 }
 
 #if defined(HAVE_EPOLL) || defined(HAVE_KQUEUE)
@@ -1161,6 +1356,78 @@ TEST(reactor, kqueue_rolls_back_failed_filter_switch) {
 }
 #endif
 
+TEST(reactor, poll_invalid_fd_removes_registration) {
+    for (bool with_handler : {false, true}) {
+        Reactor reactor(16, Reactor::TYPE_POLL);
+        reactor.once = true;
+        reactor.set_timeout_msec(100);
+        int errors = 0;
+        reactor.ptr = &errors;
+        reactor.set_handler(SW_FD_PIPE, SW_EVENT_READ, [](Reactor *, Event *) -> int {
+            ADD_FAILURE() << "invalid descriptor reported as readable";
+            return SW_ERR;
+        });
+        if (with_handler) {
+            reactor.set_handler(SW_FD_PIPE, SW_EVENT_ERROR, [](Reactor *reactor, Event *event) -> int {
+                EXPECT_TRUE(event->socket->event_hup);
+                ++*static_cast<int *>(reactor->ptr);
+                return SW_OK;
+            });
+        }
+
+        network::Socket socket{};
+        socket.fd_type = SW_FD_PIPE;
+        socket.fd = dup(STDOUT_FILENO);
+        ASSERT_GE(socket.fd, 0);
+        ASSERT_EQ(reactor.add(&socket, SW_EVENT_READ), SW_OK);
+        ASSERT_EQ(close(socket.fd), 0);
+        ASSERT_EQ(reactor.wait(), SW_OK);
+        EXPECT_EQ(errors, with_handler ? 1 : 0);
+        EXPECT_TRUE(socket.removed);
+        EXPECT_EQ(reactor.get_event_num(), 0);
+    }
+}
+
+TEST(reactor, poll_invalid_fd_replaced_in_error_handler) {
+    Pipe pipe(false);
+    ASSERT_TRUE(pipe.ready());
+    Reactor reactor(16, Reactor::TYPE_POLL);
+    reactor.once = true;
+    reactor.set_timeout_msec(100);
+    network::Socket original{};
+    original.fd_type = SW_FD_PIPE;
+    original.fd = dup(pipe.get_socket(false)->fd);
+    ASSERT_GE(original.fd, 0);
+    original.object = pipe.get_socket(false);
+    network::Socket replacement{};
+    replacement.fd_type = SW_FD_PIPE;
+    replacement.fd = original.fd;
+    reactor.ptr = &replacement;
+    reactor.set_handler(SW_FD_PIPE, SW_EVENT_ERROR, [](Reactor *reactor, Event *event) -> int {
+        auto *source = static_cast<network::Socket *>(event->socket->object);
+        EXPECT_EQ(reactor->del(event->socket), SW_OK);
+        EXPECT_EQ(dup2(source->fd, event->fd), event->fd);
+        return reactor->add(static_cast<network::Socket *>(reactor->ptr), SW_EVENT_READ);
+    });
+    reactor.set_handler(SW_FD_PIPE, SW_EVENT_READ, [](Reactor *reactor, Event *event) -> int {
+        char byte = 0;
+        EXPECT_EQ(read(event->fd, &byte, 1), 1);
+        EXPECT_EQ(byte, 'x');
+        return reactor->del(event->socket);
+    });
+    ASSERT_EQ(reactor.add(&original, SW_EVENT_READ), SW_OK);
+    ASSERT_EQ(close(original.fd), 0);
+    ASSERT_EQ(reactor.wait(), SW_OK);
+    ASSERT_EQ(reactor.get_socket(original.fd), &replacement);
+    ON_SCOPE_EXIT {
+        close(replacement.fd);
+    };
+    ASSERT_EQ(pipe.write("x", 1), 1);
+    ASSERT_EQ(reactor.wait(), SW_OK);
+    EXPECT_TRUE(replacement.removed);
+    EXPECT_EQ(reactor.get_event_num(), 0);
+}
+
 struct PollSocketState {
     network::Socket *sockets[2];
     network::Socket *dispatched_socket = nullptr;
@@ -1229,6 +1496,30 @@ TEST(reactor, poll_readiness_after_fd_reuse) {
     state.replacement_socket->free();
     ASSERT_EQ(close(pipe_fds[0]), 0);
     ASSERT_EQ(close(pipe_fds[1]), 0);
+}
+
+TEST(reactor, poll_rejected_changes_preserve_reused_fd) {
+    Reactor reactor(1, Reactor::TYPE_POLL);
+    network::Socket original{}, replacement{}, other{};
+    original.fd = replacement.fd = 42;
+    other.fd = 43;
+    ASSERT_EQ(reactor.add(&original, SW_EVENT_READ), SW_OK);
+    ASSERT_EQ(reactor.del(&original), SW_OK);
+    ASSERT_EQ(reactor.add(&replacement, SW_EVENT_WRITE), SW_OK);
+
+    EXPECT_EQ(reactor.del(&original), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_SOCKET_NOT_EXISTS);
+    EXPECT_EQ(reactor.add(&original, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_EVENT_ADD_FAILED);
+    EXPECT_EQ(reactor.add(&other, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_EVENT_ADD_FAILED);
+    EXPECT_EQ(reactor.set(&other, SW_EVENT_READ), SW_ERR);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_SOCKET_NOT_EXISTS);
+
+    EXPECT_EQ(reactor.get_event_num(), 1);
+    EXPECT_EQ(reactor.get_socket(replacement.fd), &replacement);
+    EXPECT_EQ(replacement.events, SW_EVENT_WRITE);
+    EXPECT_EQ(reactor.del(&replacement), SW_OK);
 }
 
 TEST(reactor, poll_extra) {
@@ -1372,6 +1663,20 @@ TEST(reactor, priority_idle_task) {
     reactor_test_func(&reactor);
 }
 
+TEST(reactor, installed_cycle_tasks_are_discarded_on_destroy) {
+    int released = 0;
+    const auto discard = [](void *data) { ++*static_cast<int *>(data); };
+    {
+        Reactor reactor(16, Reactor::TYPE_POLL);
+        reactor.idle_task = {[](void *) {}, &released, discard};
+        reactor.future_task = {[](void *) {}, &released, discard};
+        // A task without a cleanup keeps its data untouched.
+        Reactor plain(16, Reactor::TYPE_POLL);
+        plain.idle_task = {[](void *) {}, &released, nullptr};
+    }
+    EXPECT_EQ(released, 2);
+}
+
 TEST(reactor, hook) {
     reactor_create_count = 0;
     reactor_destroy_count = 0;
@@ -1423,6 +1728,9 @@ TEST(reactor, set_fd) {
     delete reactor;
 }
 
+// An SW_EVENT_ERROR-only registration fires on Linux only: kqueue has no error-only filter and
+// poll() on macOS does not report a hang-up for a descriptor with no requested events.
+#ifdef HAVE_EPOLL
 static void test_error_event(Reactor::Type type, int retval) {
     Pipe p(true);
     ASSERT_TRUE(p.ready());
@@ -1454,13 +1762,17 @@ TEST(reactor, error_event) {
     test_error_event(Reactor::TYPE_EPOLL, SW_ERR);
     test_error_event(Reactor::TYPE_POLL, SW_ERR);
 }
+#endif
 
 TEST(reactor, error) {
     UnixSocket p(true, SOCK_DGRAM);
 
     swoole_set_print_backtrace_on_error(true);
 
-    Reactor *reactor = new Reactor(1024, Reactor::TYPE_EPOLL);
+    Reactor *reactor;
+#ifdef HAVE_EPOLL
+    // The errno values below are the ones epoll_ctl() reports.
+    reactor = new Reactor(1024, Reactor::TYPE_EPOLL);
     ASSERT_EQ(reactor->add(p.get_socket(false), SW_EVENT_READ), SW_OK);
     ASSERT_EQ(reactor->add(p.get_socket(false), SW_EVENT_WRITE), SW_ERR);
     ASSERT_EQ(errno, EEXIST);
@@ -1481,6 +1793,7 @@ TEST(reactor, error) {
     ASSERT_EQ(reactor->del(&bad_sock), SW_OK);
 
     delete reactor;
+#endif
 
     reactor = new Reactor(1024, Reactor::TYPE_POLL);
     ASSERT_EQ(reactor->add(p.get_socket(false), SW_EVENT_READ), SW_OK);

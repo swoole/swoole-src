@@ -117,3 +117,6 @@ build.ninja
 
 # local development notes
 /docs/dev/
+
+# Local performance measurements and benchmark artifacts
+/docs/performance-data/

@@ -2,14 +2,17 @@ name: Core Tests
 
 on:
   workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        description: 'Codecov upload token for the coverage step'
 
-env:
-  CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+permissions:
+  contents: read
 
 jobs:
   ubuntu:
     runs-on: ubuntu-latest
-    if: "!contains(github.event.head_commit.message, '--filter=') || contains(github.event.head_commit.message, '[core]')"
+    if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[core]')"
     timeout-minutes: 12
     services:
       tinyproxy:
@@ -39,6 +42,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2

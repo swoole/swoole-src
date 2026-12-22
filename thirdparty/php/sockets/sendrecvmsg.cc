@@ -36,8 +36,9 @@
         }                                                                                                              \
     } while (0)
 
+// Winsock uses IPV6_PKTINFO as an integer receive option. Let the caller handle it on both get and set.
 int php_do_setsockopt_ipv6_rfc3542(SocketImpl *php_sock, int level, int optname, zval *arg4) {
-#ifdef IPV6_PKTINFO
+#if defined(IPV6_PKTINFO) && !defined(_WIN32)
     struct err_s err = {0};
 #endif
     zend_llist *allocations = NULL;
@@ -48,7 +49,7 @@ int php_do_setsockopt_ipv6_rfc3542(SocketImpl *php_sock, int level, int optname,
     assert(level == IPPROTO_IPV6);
 
     switch (optname) {
-#ifdef IPV6_PKTINFO
+#if defined(IPV6_PKTINFO) && !defined(_WIN32)
     case IPV6_PKTINFO:
         opt_ptr = from_zval_run_conversions(
             arg4, php_sock, from_zval_write_in6_pktinfo, sizeof(struct in6_pktinfo), "in6_pktinfo", &allocations, &err);
@@ -66,7 +67,7 @@ int php_do_setsockopt_ipv6_rfc3542(SocketImpl *php_sock, int level, int optname,
      * integer optval handling in the caller */
     return 1;
 
-#ifdef IPV6_PKTINFO
+#if defined(IPV6_PKTINFO) && !defined(_WIN32)
 dosockopt:
 #endif
     retval = setsockopt(php_sock->get_fd(), level, optname, (char *) opt_ptr, optlen);
@@ -88,7 +89,7 @@ int php_do_getsockopt_ipv6_rfc3542(SocketImpl *php_sock, int level, int optname,
     assert(level == IPPROTO_IPV6);
 
     switch (optname) {
-#ifdef IPV6_PKTINFO
+#if defined(IPV6_PKTINFO) && !defined(_WIN32)
     case IPV6_PKTINFO:
         size = sizeof(struct in6_pktinfo);
         reader = &to_zval_read_in6_pktinfo;

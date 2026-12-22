@@ -13,7 +13,7 @@
 
 Swoole is a PHP extension for building persistent network services and concurrent I/O applications. Its C/C++ core provides an event loop, coroutine scheduler, servers, clients, and protocol implementations. The bundled PHP library adds connection pools, proxies, and higher-level utilities. Use Swoole for HTTP APIs, WebSocket applications, TCP/UDP gateways, and services that need to handle many connections without a separate PHP process for every request.
 
-> **Version note:** `master` is the development branch for Swoole 6.3 and currently supports PHP 8.2–8.5. For production, choose a released version and check the [supported versions](docs/SUPPORTED.md) for its PHP compatibility and maintenance status.
+> **Version note:** The `6.4` development branch supports PHP 8.3–8.6. For production, choose a released version and check the [supported versions](docs/SUPPORTED.md) for its PHP compatibility and maintenance status.
 
 ## At a glance
 
@@ -163,6 +163,7 @@ Check `./configure --help` and [`config.m4`](config.m4) for the options and depe
 - [Official documentation](https://wiki.swoole.com/) covers APIs, configuration, and usage.
 - [Examples](examples/README.md) — a guided index of server, client, coroutine, and protocol samples.
 - [Testing guide](docs/TESTS.md) explains PHP PHPT and C++ GoogleTest workflows.
+- [Runtime hooks for asynchronous clients](docs/async-client-runtime-hooks.md) explains the 6.4 design and SQLite policy.
 - [Performance optimization plan](docs/performance-plan.md) tracks evaluated work deferred from the current release.
 - [Supported versions](docs/SUPPORTED.md) and [changelog](docs/CHANGELOG.md) help with branch selection and upgrades.
 - [Repository guidelines](AGENTS.md) describe the source layout, style, tests, and contribution process.

@@ -1,40 +1,61 @@
 --TEST--
-swoole_client_async: enableSSL
+swoole_client_async: enableSSL with a local TLS server
 --SKIPIF--
-<?php require __DIR__ . '/../include/skipif.inc'; ?>
+<?php
+require __DIR__ . '/../include/skipif.inc';
+skip_if_no_ssl();
+?>
 --FILE--
 <?php
-require __DIR__ . '/../include/bootstrap.php';
+require __DIR__ . '/../include/Assert.php';
 
-$cli = new Swoole\Async\Client(SWOOLE_SOCK_TCP);
+use Swoole\Coroutine;
+use Swoole\Coroutine\Socket;
+use SwooleTest\Assert;
 
-$cli->on("connect", function (Swoole\Async\Client $cli) {
-    Assert::true($cli->isConnected());
-    echo 'connected' . PHP_EOL;
-    $cli->enableSSL(function ($cli) {
-        echo "SSL READY\n";
-        $cli->send("GET / HTTP/1.1\r\nHost: www.baidu.com\r\nUser-Agent: curl/7.50.1-DEV\r\nAccept: */*\r\n\r\n");
-    });
+Coroutine::set(['socket_timeout' => 2]);
+$listener = new Socket(AF_INET, SOCK_STREAM, 0);
+Assert::true($listener->setProtocol([
+    'open_ssl' => true,
+    'ssl_cert_file' => __DIR__ . '/../include/ssl_certs/server.crt',
+    'ssl_key_file' => __DIR__ . '/../include/ssl_certs/server.key',
+]));
+Assert::true($listener->bind('127.0.0.1', 0));
+Assert::true($listener->listen());
+$port = $listener->getsockname()['port'];
+Coroutine::create(function () use ($listener) {
+    $peer = $listener->accept(2);
+    Assert::isInstanceOf($peer, Socket::class);
+    Assert::true($peer->sslHandshake());
+    Assert::same($peer->recvAll(4), 'ping');
+    Assert::same($peer->sendAll("pong\r\n"), 6);
+    $peer->close();
+    $listener->close();
 });
 
-$cli->on("receive", function (Swoole\Async\Client $cli, $data) {
-    Assert::assert(strlen($data) > 0);
-    Assert::contains($data, 'www.baidu.com');
-    $cli->close();
+$cli = new Swoole\Async\Client(SWOOLE_SOCK_TCP);
+Assert::true($cli->set(['open_eof_check' => true, 'package_eof' => "\r\n"]));
+$cli->on('connect', function ($cli) {
+    Assert::true($cli->isConnected());
+    echo "connected\n";
+    Assert::true($cli->enableSSL(function ($cli) {
+        echo "SSL READY\n";
+        Assert::same($cli->send('ping'), 4);
+    }));
+});
+$cli->on('receive', function ($cli, $data) {
+    Assert::same($data, "pong\r\n");
+    Assert::true($cli->close());
     Assert::false($cli->isConnected());
     echo "DONE\n";
 });
-
-$cli->on("error", function (Swoole\Async\Client $cli) {
-    echo "ERROR\n";
+$cli->on('error', function ($cli) {
+    throw new RuntimeException('Unexpected TLS client error: ' . $cli->errCode);
 });
-
-$cli->on("close", function (Swoole\Async\Client $cli) {
+$cli->on('close', function ($cli) {
     echo "SUCCESS\n";
 });
-
-$cli->connect("www.baidu.com", 443, 2.0);
-
+Assert::true($cli->connect('127.0.0.1', $port, 2));
 Swoole\Event::wait();
 ?>
 --EXPECT--

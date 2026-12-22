@@ -1,7 +1,5 @@
 <?php
-$username = "";
-$password = "";
-
+// Install pdo_odbc and configure the mysql-test DSN for the RemoteObject worker.
 function test()
 {
     try {
@@ -15,7 +13,7 @@ function test()
     }
 }
 
-Co::set(['trace_flags' => SWOOLE_TRACE_CO_ODBC, 'log_level' => SWOOLE_LOG_DEBUG]);
+Co::set(['hook_flags' => SWOOLE_HOOK_PDO_ODBC]);
 
 Co\run(function () {
     test();

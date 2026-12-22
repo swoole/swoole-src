@@ -36,7 +36,7 @@ run_curl_hook_comparison(function () {
                 throw new RuntimeException('An upload stream or its length was lost: ' . curl_error($ch));
             }
         }
-        curl_close($ch);
+        unset($ch);
     } finally {
         fclose($file);
         $server->shutdown();

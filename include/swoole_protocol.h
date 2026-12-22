@@ -131,6 +131,22 @@ struct Protocol {
 
     static ssize_t default_length_func(const Protocol *protocol, network::Socket *socket, PacketLength *pl);
 };
+
+namespace detail {
+// Keep the scan position local to one receive. String::offset records consumed packets.
+inline ssize_t find_eof_incremental(const Protocol &protocol, const String &buffer, size_t &scan_offset) {
+    if (buffer.length < protocol.package_eof_len) {
+        return -1;
+    }
+    const auto end = protocol.find_eof_end(buffer.str + scan_offset, buffer.length - scan_offset);
+    if (end >= 0) {
+        return scan_offset + end;
+    }
+    // Only the last delimiter_length - 1 bytes can start a match spanning the next read.
+    scan_offset = buffer.length - protocol.package_eof_len + 1;
+    return -1;
+}
+}  // namespace detail
 }  // namespace swoole
 
 #ifdef __BYTE_ORDER
@@ -180,6 +196,23 @@ void swoole_dump_ascii(const char *data, size_t size);
 void swoole_dump_bin(const uchar *data, char type, size_t size);
 void swoole_dump_hex(const uchar *data, size_t outlen);
 
-char *swoole_dec2hex(ulong_t value, int base);
+// Write digits at the end of buf without a terminator. Return the digit count, or zero on failure.
+static sw_inline size_t swoole_dec2hex(uint64_t value, unsigned base, char *buf, size_t size) {
+    static constexpr char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    if (sw_unlikely(base < 2 || base > 36)) {
+        return 0;
+    }
+    size_t pos = size;
+    do {
+        if (pos == 0) {
+            return 0;
+        }
+        buf[--pos] = digits[value % base];
+        value /= base;
+    } while (value);
+    return size - pos;
+}
+
+std::unique_ptr<char[]> swoole_dec2hex(uint64_t value, unsigned base);
 ulong_t swoole_hex2dec(const char *hex, size_t *parsed_bytes);
 int swoole_type_size(char type);

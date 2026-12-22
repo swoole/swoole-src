@@ -15,6 +15,8 @@ Co\run(function () {
     Assert::notEmpty($sock);
     $sock->send("test message");
     $sock->close();
+    Assert::resource($s0);
+    fclose($s0);
 
     var_dump(stream_get_contents($s1));
 });

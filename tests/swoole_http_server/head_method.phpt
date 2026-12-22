@@ -21,6 +21,7 @@ $pm->parentFunc = function () use ($pm, $data) {
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
     curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'HEAD');
     curl_setopt($ch, CURLOPT_NOBODY, true);
+    curl_setopt($ch, CURLOPT_HTTPHEADER, ['Accept-Encoding: gzip']);
 
     $result = curl_exec($ch);
     Assert::isEmpty($result);

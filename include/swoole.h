@@ -55,6 +55,7 @@
 #include <cstring>
 #include <climits>
 #include <inttypes.h>
+#include "swoole_simd.h"
 
 #include <string>
 #include <memory>
@@ -63,6 +64,7 @@
 #include <functional>
 #include <mutex>
 #include <utility>
+#include <type_traits>
 
 typedef unsigned long ulong_t;
 
@@ -214,7 +216,7 @@ void *sw_realloc(void *ptr, size_t size);
 // Evaluates to the number of elements in 'array'
 #define SW_ARRAY_SIZE(array) (sizeof(array) / sizeof(array[0]))
 
-#define SW_DEFAULT_ALIGNMENT sizeof(unsigned long)
+#define SW_DEFAULT_ALIGNMENT alignof(void *)
 #define SW_MEM_ALIGNED_SIZE(size) SW_MEM_ALIGNED_SIZE_EX(size, SW_DEFAULT_ALIGNMENT)
 #define SW_MEM_ALIGNED_SIZE_EX(size, alignment) (((size) + ((alignment) -1LL)) & ~((alignment) -1LL))
 
@@ -364,11 +366,18 @@ static inline const char *swoole_strnstr(const char *haystack,
     assert(needle_length > 0);
 
     if (sw_likely(needle_length <= haystack_length)) {
-        for (uint32_t i = 0; i < haystack_length - needle_length + 1; i++) {
-            if ((haystack[0] == needle[0]) && (0 == memcmp(haystack, needle, needle_length))) {
+        // Preserve the immediate-match path before considering a vector scan.
+        if (haystack[0] == needle[0] && memcmp(haystack, needle, needle_length) == 0) {
+            return haystack;
+        }
+        if (haystack_length >= 64 && needle_length <= 16) {
+            return swoole::simd::string_find(haystack + 1, haystack_length - 1, needle, needle_length);
+        }
+        for (uint32_t i = 1; i < haystack_length - needle_length + 1; i++) {
+            haystack++;
+            if (haystack[0] == needle[0] && memcmp(haystack, needle, needle_length) == 0) {
                 return haystack;
             }
-            haystack++;
         }
     }
 
@@ -516,7 +525,6 @@ enum swEventType {
     SW_EVENT_WRITE = 1u << 10,
     SW_EVENT_RDWR = SW_EVENT_READ | SW_EVENT_WRITE,
     SW_EVENT_ERROR = 1u << 11,
-    SW_EVENT_ONCE = 1u << 12,
 };
 
 enum swForkType {
@@ -658,8 +666,10 @@ void swoole_get_system_cpu_set(cpu_set_t *set);
 #endif
 
 namespace swoole {
-typedef long SessionId;
-typedef long TaskId;
+typedef int64_t SessionId;
+typedef int64_t TaskId;
+typedef int64_t TimerId;
+typedef int64_t CoroutineId;
 typedef uint8_t ReactorId;
 typedef uint32_t WorkerId;
 typedef swEventType EventType;
@@ -787,6 +797,8 @@ struct ThreadGlobal {
     std::list<NameResolver> name_resolvers;
 };
 
+enum class DnsEdns : uint8_t { Default, Disabled, Enabled };
+
 struct DnsServer {
     std::string host;
     int port;
@@ -820,7 +832,7 @@ struct Global {
     uint32_t signal_listener_num;
     uint32_t signal_async_listener_num;
 
-    long trace_flags;
+    int64_t trace_flags;
 
     void (*fatal_error)(int code, const char *str, ...);
     void (*print_backtrace)();
@@ -843,6 +855,7 @@ struct Global {
     DnsServer dns_server;
     double dns_cache_refresh_time;
     int dns_tries;
+    DnsEdns dns_edns;
     std::string dns_resolvconf_path;
     std::string dns_hosts_path;
     //-----------------------[AIO]----------------------------
@@ -874,6 +887,11 @@ extern swoole::Global SwooleG;                      // Local Global Variable
 extern thread_local swoole::ThreadGlobal SwooleTG;  // Thread Global Variable
 
 #define SW_CPU_NUM (SwooleG.cpu_num)
+
+static inline pid_t swoole_get_pid() {
+    extern pid_t swoole_cached_pid;
+    return sw_unlikely(swoole_cached_pid == 0) ? getpid() : swoole_cached_pid;
+}
 
 static inline void swoole_set_last_error(int error) {
     SwooleTG.error = error;
@@ -917,7 +935,7 @@ SW_API bool swoole_is_ignored_error(int code);
 SW_API bool swoole_is_main_thread();
 SW_API void swoole_set_log_level(int level);
 SW_API void swoole_set_log_file(const char *file);
-SW_API void swoole_set_trace_flags(long flags);
+SW_API void swoole_set_trace_flags(int64_t flags);
 SW_API void swoole_set_print_backtrace_on_error(bool enable = true);
 SW_API void swoole_set_stdout_stream(FILE *fp);
 SW_API void swoole_set_dns_server(const std::string &server);
@@ -941,21 +959,35 @@ enum swEventInitFlag {
  * instead, it will be managed directly at the user space.
  */
 SW_API swoole::Timer *swoole_timer_create(bool manually_trigger = false);
-SW_API long swoole_timer_after(long ms, const swoole::TimerCallback &callback, void *private_data = nullptr);
-SW_API long swoole_timer_tick(long ms, const swoole::TimerCallback &callback, void *private_data = nullptr);
-SW_API swoole::TimerNode *swoole_timer_add(double ms,
+SW_API swoole::TimerId swoole_timer_after(int64_t ms,
+                                          const swoole::TimerCallback &callback,
+                                          void *private_data = nullptr);
+SW_API swoole::TimerId swoole_timer_tick(int64_t ms,
+                                         const swoole::TimerCallback &callback,
+                                         void *private_data = nullptr);
+SW_API swoole::TimerNode *swoole_timer_add(double timeout,
                                            bool persistent,
                                            const swoole::TimerCallback &callback,
                                            void *private_data = nullptr);
-SW_API swoole::TimerNode *swoole_timer_add(long ms,
+SW_API swoole::TimerNode *swoole_timer_add(int64_t ms,
                                            bool persistent,
                                            const swoole::TimerCallback &callback,
                                            void *private_data = nullptr);
+
+// Integer arguments are milliseconds. Keep them distinct from the seconds overload even when long is 32 bits.
+template <typename T, std::enable_if_t<std::is_integral<T>::value, int> = 0>
+inline swoole::TimerNode *swoole_timer_add(T ms,
+                                           bool persistent,
+                                           const swoole::TimerCallback &callback,
+                                           void *private_data = nullptr) {
+    return swoole_timer_add(static_cast<int64_t>(ms), persistent, callback, private_data);
+}
+
 SW_API bool swoole_timer_del(swoole::TimerNode *tnode);
-SW_API bool swoole_timer_exists(long timer_id);
-SW_API void swoole_timer_delay(swoole::TimerNode *tnode, long delay_ms);
-SW_API swoole::TimerNode *swoole_timer_get(long timer_id);
-SW_API bool swoole_timer_clear(long timer_id);
+SW_API bool swoole_timer_exists(swoole::TimerId timer_id);
+SW_API void swoole_timer_delay(swoole::TimerNode *tnode, int64_t delay_ms);
+SW_API swoole::TimerNode *swoole_timer_get(swoole::TimerId timer_id);
+SW_API bool swoole_timer_clear(swoole::TimerId timer_id);
 SW_API void swoole_timer_free();
 SW_API void swoole_timer_select();
 SW_API int64_t swoole_timer_get_next_msec();

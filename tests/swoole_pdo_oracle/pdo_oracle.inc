@@ -11,6 +11,8 @@ class PdoOracleTest
     }
 
      public static function skip() {
+        skip_if_win();
+        skip_if_extension_not_exist('pdo_oci');
         try {
             $db = self::create();
         } catch (PDOException $e) {

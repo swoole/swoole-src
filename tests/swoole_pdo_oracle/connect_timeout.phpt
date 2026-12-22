@@ -3,7 +3,8 @@ swoole_pdo_oracle: connection handshake timeout does not block other coroutines
 --SKIPIF--
 <?php
 require __DIR__ . '/../include/skipif.inc';
-skip_if_constant_not_defined('SWOOLE_HOOK_PDO_ORACLE');
+skip_if_win();
+skip_if_extension_not_exist('pdo_oci');
 ?>
 --FILE--
 <?php

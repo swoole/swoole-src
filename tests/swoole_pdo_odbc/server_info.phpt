@@ -1,7 +1,8 @@
 --TEST--
 swoole_pdo_odbc: test hook pgsql
 --SKIPIF--
-<?php require __DIR__ . '/../include/skipif.inc';
+<?php
+require __DIR__ . '/skipif.inc';
 ?>
 --FILE--
 <?php

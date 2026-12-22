@@ -158,19 +158,18 @@ void php_swoole_atomic_minit(int module_number) {
 }
 
 PHP_METHOD(swoole_atomic, __construct) {
-    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     zend_long value = 0;
 
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
+    ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(value)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     *atomic = (sw_atomic_t) value;
 }
 
 PHP_METHOD(swoole_atomic, add) {
-    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     zend_long add_value = 1;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -178,11 +177,11 @@ PHP_METHOD(swoole_atomic, add) {
     Z_PARAM_LONG(add_value)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     RETURN_LONG(sw_atomic_add_fetch(atomic, (uint32_t) add_value));
 }
 
 PHP_METHOD(swoole_atomic, sub) {
-    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     zend_long sub_value = 1;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -190,6 +189,7 @@ PHP_METHOD(swoole_atomic, sub) {
     Z_PARAM_LONG(sub_value)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     RETURN_LONG(sw_atomic_sub_fetch(atomic, (uint32_t) sub_value));
 }
 
@@ -199,18 +199,17 @@ PHP_METHOD(swoole_atomic, get) {
 }
 
 PHP_METHOD(swoole_atomic, set) {
-    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     zend_long set_value;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(set_value)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     *atomic = (uint32_t) set_value;
 }
 
 PHP_METHOD(swoole_atomic, cmpset) {
-    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     zend_long cmp_value, set_value;
 
     ZEND_PARSE_PARAMETERS_START(2, 2)
@@ -218,11 +217,11 @@ PHP_METHOD(swoole_atomic, cmpset) {
     Z_PARAM_LONG(set_value)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     RETURN_BOOL(sw_atomic_cmp_set(atomic, (sw_atomic_t) cmp_value, (sw_atomic_t) set_value));
 }
 
 PHP_METHOD(swoole_atomic, wait) {
-    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     double timeout = 1.0;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -230,11 +229,11 @@ PHP_METHOD(swoole_atomic, wait) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     SW_CHECK_RETURN(sw_atomic_futex_wait(atomic, timeout));
 }
 
 PHP_METHOD(swoole_atomic, wakeup) {
-    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     zend_long n = 1;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -242,11 +241,11 @@ PHP_METHOD(swoole_atomic, wakeup) {
     Z_PARAM_LONG(n)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    sw_atomic_t *atomic = atomic_get_ptr(ZEND_THIS);
     SW_CHECK_RETURN(sw_atomic_futex_wakeup(atomic, (int) n));
 }
 
 PHP_METHOD(swoole_atomic_long, __construct) {
-    sw_atomic_long_t *atomic_long = atomic_long_get_ptr(ZEND_THIS);
     zend_long value = 0;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -254,12 +253,12 @@ PHP_METHOD(swoole_atomic_long, __construct) {
     Z_PARAM_LONG(value)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    sw_atomic_long_t *atomic_long = atomic_long_get_ptr(ZEND_THIS);
     *atomic_long = (sw_atomic_long_t) value;
     RETURN_TRUE;
 }
 
 PHP_METHOD(swoole_atomic_long, add) {
-    sw_atomic_long_t *atomic_long = atomic_long_get_ptr(ZEND_THIS);
     zend_long add_value = 1;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -267,11 +266,11 @@ PHP_METHOD(swoole_atomic_long, add) {
     Z_PARAM_LONG(add_value)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    sw_atomic_long_t *atomic_long = atomic_long_get_ptr(ZEND_THIS);
     RETURN_LONG(sw_atomic_long_add_fetch(atomic_long, (sw_atomic_long_t) add_value));
 }
 
 PHP_METHOD(swoole_atomic_long, sub) {
-    sw_atomic_long_t *atomic_long = atomic_long_get_ptr(ZEND_THIS);
     zend_long sub_value = 1;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -279,6 +278,7 @@ PHP_METHOD(swoole_atomic_long, sub) {
     Z_PARAM_LONG(sub_value)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    sw_atomic_long_t *atomic_long = atomic_long_get_ptr(ZEND_THIS);
     RETURN_LONG(sw_atomic_long_sub_fetch(atomic_long, (sw_atomic_long_t) sub_value));
 }
 
@@ -288,18 +288,17 @@ PHP_METHOD(swoole_atomic_long, get) {
 }
 
 PHP_METHOD(swoole_atomic_long, set) {
-    sw_atomic_long_t *atomic_long = atomic_long_get_ptr(ZEND_THIS);
     zend_long set_value;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(set_value)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    sw_atomic_long_t *atomic_long = atomic_long_get_ptr(ZEND_THIS);
     *atomic_long = (sw_atomic_long_t) set_value;
 }
 
 PHP_METHOD(swoole_atomic_long, cmpset) {
-    sw_atomic_long_t *atomic_long = atomic_long_get_ptr(ZEND_THIS);
     zend_long cmp_value, set_value;
 
     ZEND_PARSE_PARAMETERS_START(2, 2)
@@ -307,5 +306,6 @@ PHP_METHOD(swoole_atomic_long, cmpset) {
     Z_PARAM_LONG(set_value)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    sw_atomic_long_t *atomic_long = atomic_long_get_ptr(ZEND_THIS);
     RETURN_BOOL(sw_atomic_long_cmp_set(atomic_long, (sw_atomic_long_t) cmp_value, (sw_atomic_long_t) set_value));
 }

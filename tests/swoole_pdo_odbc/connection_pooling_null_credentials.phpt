@@ -2,8 +2,7 @@
 swoole_pdo_odbc: connection pooling with omitted and null credentials
 --SKIPIF--
 <?php
-require __DIR__ . '/../include/skipif.inc';
-skip('ODBC driver is required', !in_array('odbc', PDO::getAvailableDrivers(), true));
+require __DIR__ . '/skipif.inc';
 ?>
 --INI--
 pdo_odbc.connection_pooling=strict

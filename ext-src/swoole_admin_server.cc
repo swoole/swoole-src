@@ -133,7 +133,7 @@ static std::string handle_get_all_sockets(Server *, const std::string &msg) {
     }
 
     json sockets = json::array();
-    sw_reactor()->foreach_socket([&sockets](int fd, network::Socket *socket) {
+    sw_reactor()->foreach_socket([&sockets](swSocketFd fd, network::Socket *socket) {
         if (socket->socket_type > SW_SOCK_UNIX_DGRAM || socket->socket_type < SW_SOCK_TCP) {
 #ifdef SO_DOMAIN
             struct stat fdstat;

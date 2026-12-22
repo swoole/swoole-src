@@ -119,20 +119,40 @@ bool MsgQueue::set_access(uid_t uid, gid_t gid, mode_t mode) {
 }
 
 ssize_t MsgQueue::pop(QueueNode *data, size_t mdata_size) const {
-    ssize_t ret = msgrcv(msg_id_, data, mdata_size, data->mtype, flags_);
-    if (ret < 0 && errno == E2BIG) {
-        // An oversized message stays in the queue and fails every later receive, so drop it.
-        swoole_warning("msgqueue(%d) dropped an oversized message, buffer size: %zu", msg_id_, mdata_size);
-        msgrcv(msg_id_, data, mdata_size, data->mtype, flags_ | MSG_NOERROR | IPC_NOWAIT);
-        errno = EINTR;
+    const long type = data->mtype;
+    ssize_t n = msgrcv(msg_id_, data, mdata_size, type, flags_);
+    if (n >= 0) {
+        return n;
     }
-    if (ret < 0) {
-        swoole_set_last_error(errno);
-        if (errno != ENOMSG && errno != EINTR) {
-            swoole_sys_warning("msgrcv(%d, %zu, %ld) failed", msg_id_, mdata_size, data->mtype);
+
+    int error = errno;
+    if (error == E2BIG) {
+        // Another consumer may have removed the oversized message. One extra byte distinguishes
+        // a truncated message from a valid one that exactly fills the caller's buffer.
+        constexpr size_t header_size = offsetof(QueueNode, mdata);
+        std::unique_ptr<char[]> buffer(new (std::nothrow) char[header_size + mdata_size + 1]);
+        if (!buffer) {
+            error = ENOMEM;
+        } else {
+            n = msgrcv(msg_id_, buffer.get(), mdata_size + 1, type, MSG_NOERROR | IPC_NOWAIT);
+            if (n < 0) {
+                error = errno == ENOMSG ? EINTR : errno;
+            } else if (static_cast<size_t>(n) <= mdata_size) {
+                memcpy(data, buffer.get(), header_size + n);
+                return n;
+            } else {
+                swoole_warning("msgqueue(%d) dropped an oversized message, buffer size: %zu", msg_id_, mdata_size);
+                error = EINTR;
+            }
         }
     }
-    return ret;
+
+    errno = error;
+    swoole_set_last_error(error);
+    if (error != ENOMSG && error != EINTR) {
+        swoole_sys_warning("msgrcv(%d, %zu, %ld) failed", msg_id_, mdata_size, type);
+    }
+    return -1;
 }
 
 bool MsgQueue::push(const QueueNode *in, size_t mdata_length) const {

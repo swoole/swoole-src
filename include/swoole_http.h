@@ -17,6 +17,7 @@
 
 #include "swoole_protocol.h"
 
+#include <initializer_list>
 #include <unordered_map>
 #include <vector>
 
@@ -112,7 +113,12 @@ struct multipart_parser;
 
 namespace swoole {
 class Server;
+
+std::string format_http_authority(const std::string &host, int port, bool ssl);
+
 namespace http_server {
+
+bool parse_decimal_u64(const char *p, const char *pe, uint64_t *out);
 //-----------------------------------------------------------------
 // SW_SERVER_EVENT_RECV_DATA shares ext_flags with WebSocket frames; connection state selects the interpretation.
 enum {
@@ -241,6 +247,24 @@ static inline size_t rtrim_ows(const char *str, size_t len) {
     }
     return len;
 }
+
+namespace detail {
+// Values borrow the request buffer. A non-null pointer also records an empty first occurrence.
+struct HeaderField {
+    const char *name;
+    size_t name_length;
+    const char *value = nullptr;
+    size_t value_length = 0;
+
+    explicit HeaderField(const char *name) : name(name), name_length(strlen(name)) {}
+
+    std::string str() const {
+        return value ? std::string(value, value_length) : std::string{};
+    }
+};
+
+void find_headers(const Request &request, std::initializer_list<HeaderField *> fields);
+}  // namespace detail
 
 ssize_t get_package_length(const Protocol *protocol, network::Socket *conn, PacketLength *pl);
 uint8_t get_package_length_size(network::Socket *conn);

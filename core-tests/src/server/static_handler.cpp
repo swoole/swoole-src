@@ -296,3 +296,58 @@ TEST(static_handler, request_target_without_leading_slash_cannot_reach_sibling_o
     rmdir(sibling.c_str());
     rmdir(root);
 }
+
+TEST(static_handler, location_match_does_not_survive_dot_segments_leaving_the_location) {
+    char root[] = "/tmp/swoole-static-location-XXXXXX";
+    ASSERT_NE(mkdtemp(root), nullptr);
+    const std::string dir = std::string(root) + "/static";
+    ASSERT_EQ(mkdir(dir.c_str(), 0755), 0);
+    const std::string asset = dir + "/a.txt";
+    ASSERT_TRUE(file_put_contents(asset.c_str(), "public", 6));
+    // No MIME type: outside a location this file is left to the request handler.
+    const std::string script = std::string(root) + "/app.php";
+    ASSERT_TRUE(file_put_contents(script.c_str(), "<?php", 5));
+
+    Server serv;
+    serv.enable_static_handler = true;
+    ASSERT_TRUE(serv.set_document_root(root));
+    serv.locations = std::make_shared<std::unordered_set<std::string>>();
+    serv.add_static_handler_location("/static");
+
+    StaticHandler direct(&serv, SW_STRL("/app.php"));
+    EXPECT_FALSE(direct.try_serve());
+
+    StaticHandler escaped(&serv, SW_STRL("/static/../app.php"));
+    EXPECT_FALSE(escaped.try_serve());
+
+    StaticHandler encoded(&serv, SW_STRL("/static/%2e%2e/app.php"));
+    EXPECT_FALSE(encoded.try_serve());
+
+    // Dot segments that stay inside the location are still served.
+    StaticHandler inside(&serv, SW_STRL("/static/./a.txt"));
+    EXPECT_TRUE(inside.try_serve());
+    EXPECT_EQ(inside.status_code, SW_HTTP_OK);
+
+    StaticHandler back_inside(&serv, SW_STRL("/static/../static/a.txt"));
+    EXPECT_TRUE(back_inside.try_serve());
+    EXPECT_EQ(back_inside.status_code, SW_HTTP_OK);
+
+    const std::string images = dir + "/images";
+    ASSERT_EQ(mkdir(images.c_str(), 0755), 0);
+    // Resolving the path leaves the narrower location but still matches the parent.
+    for (bool reverse : {false, true}) {
+        serv.locations->clear();
+        serv.add_static_handler_location(reverse ? "/static/images" : "/static");
+        serv.add_static_handler_location(reverse ? "/static" : "/static/images");
+        StaticHandler nested(&serv, SW_STRL("/static/images/../a.txt"));
+        EXPECT_TRUE(nested.try_serve());
+        EXPECT_EQ(nested.status_code, SW_HTTP_OK);
+        EXPECT_EQ(nested.get_filename_std_string(), serv.get_document_root() + "/static/a.txt");
+    }
+
+    rmdir(images.c_str());
+    unlink(script.c_str());
+    unlink(asset.c_str());
+    rmdir(dir.c_str());
+    rmdir(root);
+}

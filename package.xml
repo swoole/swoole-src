@@ -49,10 +49,10 @@
         <email>doubaokun@php.net</email>
         <active>yes</active>
     </developer>
-    <date>2026-11-25</date>
-    <time>21:00:00</time>
+    <date>2026-12-18</date>
+    <time>22:00:00</time>
     <version>
-        <release>6.3.0</release>
+        <release>6.3.2</release>
         <api>6.0</api>
     </version>
     <stability>
@@ -61,105 +61,144 @@
     </stability>
     <license uri="http://www.apache.org/licenses/LICENSE-2.0.html">Apache2.0</license>
     <notes>
-        - Native Windows support: Core capabilities such as the event loop, coroutines, Runtime Hook, and IOCP networking have officially landed on the Windows platform, and supplemented with cryptographic random byte source, WebSocket frame class registration, and nghttp2 support under static PHP.
-        - The native Windows environment adopts a multi-threading model. The following classic asynchronous modules and process management mechanisms are currently not supported: Classic asynchronous Server (including Swoole\Server, Swoole\Http\Server, Swoole\WebSocket\Server, and Swoole\Redis\Server); Process and task modules (including task / process worker mechanisms and the Swoole\Process module). When developing server-side applications on the Windows platform, please fully switch to the Swoole\Coroutine\Http\Server architecture combined with coroutine clients to ensure normal service operation and cross-platform compatibility.
-        - Thread mode supports internal function entry points and serialized return values, and enables coroutine preemption during thread construction.
-        - Swoole\Coroutine::cancel adds a third parameter, working with the newly added Swoole\Coroutine\CanceledException::getReason() method, allowing the canceled party to explicitly obtain the "reason for cancellation", providing complete context information for resource cleanup and exception logs.
-        - Coroutine Socket adds an export() method, supporting the duplication of socket file descriptors.
-        - Added Swoole\SendFile class: Introduced an object specifically describing a "file to be sent". Swoole\Http\Response::sendfile() and Swoole\Server::sendfile() now support receiving this object, and added a delete_file parameter. For business scenarios like "generating a temporary report first and then sending it", enabling this parameter will automatically delete the file when the transmission is completed, without needing business code to manually execute unlink, greatly simplifying file lifecycle management.
-        - HTTP client supports streaming raw request body uploads from PHP resource streams, avoiding reading entire blocks into memory.
-        - HTTP/2 stream reset cancels request coroutine: Added server option http2_cancel_on_stream_reset (disabled by default, requires enable_coroutine). When enabled, if the peer sends an RST_STREAM to reset a stream, the request coroutine currently being processed will receive a Swoole\Coroutine\CanceledException, whose reason is an array containing session_id, stream_id, HTTP/2 error code and message (HTTP2 Stream Reset); if a reset is received while the request is still queuing, the callback is skipped directly. Please catch this exception in the request handler; uncaught exceptions will cause the worker process to exit.
-        - HTTP/2 client Response::$trailers exposes trailing HEADERS frames.
-        - Supports HTTP QUERY method.
-        - Coroutine HTTP server supports sending 100 Continue responses.
-        - SSH2 adds ssh2_set_timeout(), ssh2_keepalive_config(), ssh2_keepalive_send(), ssh2_send_signal().
-        - Swoole\Table supplemented with five atomic methods: add, update, cmpset, cmpdel, getdel, further improving the atomicity and safety of data operations in concurrent scenarios.
-        - Swoole\Server now supports configuring service_name and name_resolver (and configuring service_address, service_port, service_heartbeat_interval as needed), allowing the framework to automatically take over service registration, periodic heartbeat keep-alive, re-registration after Worker restarts, and service deregistration during graceful exit. Registration status is strictly isolated per Worker, completely solving the problem of leaving dirty registration information after Worker crashes and restarts.
-        - Fixed HPACK decoding not terminating at the end of response headers, CONTINUATION frames and padding handling errors.
-        - Fixed missing frame length validation: Rejecting overly short GOAWAY, incorrect length PING, illegal fixed-length frames, and preventing HTTP2-Bomb style resource amplification attacks.
-        - Connection-level flow control window corrected to start from 65535, response writing adds flow control and send deadline constraints, maintaining flow control processing during GOAWAY draining.
-        - Fixed coroutine server multi-stream concurrent writes blocking each other, and the receive loop stopping reading while waiting for writes. Stream writes changed to round-robin scheduling.
-        - Fixed write stalls after stream termination, worker exiting when control frames encounter full buffers, and crashes when releasing incomplete responses.
-        - Request body exceeding limits now only resets the corresponding stream instead of disconnecting the entire connection; fixed connection reuse failure after resetting oversized requests.
-        - Fixed send failures while waiting for another write, and connections not closing after write failures.
-        - Fixed mutual pollution between request trailers and request body completion status, duplicate :path header leakage, and premature setting of Content-Type.
-        - Fixed explicit Content-Length being overwritten by compression logic, sendfile responses not being sent in chunked streaming mode, and sessions not being properly cleaned up after fatal requests.
-        - Fixed parsing errors caused by HTTP/1 Optional White Space (OWS) and trailing whitespace in chunked encoding.
-        - Fixed inaccurate chunked request parsing in coroutine server, non-growing buffers, and failure to re-parse when request lines are incomplete.
-        - Fixed request body boundary and 100 Continue handling; HTTP/1.0 requests no longer incorrectly send 100-continue; rejecting illegal requests without headers in the header block.
-        - Fixed loss of request fields between multiple parses, corruption of response header values, and incorrect completion status for HTTP/1 trailers.
-        - Fixed a series of security issues with static file responses; Date header uniformly outputs GMT.
-        - Fixed truncated or prematurely released upload file paths, multipart temporary file errors, and loss of overly long temporary directory paths.
-        - Fixed deflate responses using raw format, package length limit underflow, and failure to reject oversized Upgrade values.
-        - WebSocket: Fixed frame dispatch before handshake response is sent, unmasking errors for compressed frames, compression extension negotiation failures, and lack of limits on decompressed messages exceeding package_max_length.
-        - WebSocket: Fixed double-free and UAF caused by closing connections in BASE mode callbacks, compressed control frames violating RFC 6455, and timed recv incorrectly closing connections during concurrent pushes under Windows IOCP.
-        - Fixed HTTP client not rejecting truncated responses at EOF, and failure to detect corrupted or incomplete compressed responses.
-        - Fixed loss of multipart fields and uploads after HTTP client retries, truncation due to multipart header growth, and loss of request headers during multipart uploads.
-        - Fixed loss of retry targets due to HTTP client download status cleanup, connection close status crosstalk between requests, and duplicate close overwriting request errors.
-        - Fixed HTTP client not consuming 1xx informational responses first, modification of shared arrays without separation, and failure to reject unsupported request Transfer-Encoding.
-        - Fixed boundary handling for fragmented HTTP proxy responses and SOCKS5 responses, and rejection of unsuccessful WebSocket upgrades.
-        - Fixed write_func receiving uncompressed response bodies and socket initialization errors in coroutine clients.
-        - Hook streams and server TLS now validate peer certificates and hostnames consistently with ext/openssl.
-        - Fixed missing timeout application in hook stream writes, loss of read timeout errors, and incorrect handling of cancellation after partial writes and partial progress.
-        - Fixed inconsistent behavior of zero-timeout streams compared to native, blocking even when buffer data exists, and ineffective error suppression operators.
-        - Fixed socket-type standard streams not being hooked, mysqlnd failing to recognize hooked Unix sockets, and null bytes in IP addresses not being rejected.
-        - Fixed exit/exceptions not correctly propagating to ZendVM, loss of coroutine exceptions in SPL directory iteration, and missing call frames in Fiber observers.
-        - Fixed socket mappings being cleaned up before fd release, accept not using the caller's address buffer, and excessive sending in ssl_sendfile.
-        - Fixed precision and cleanup issues in Coroutine::setTimeLimit(); passing 0 now clears the time limit.
-        - Fixed external interrupts being responded to even when preemption is disabled, crashes when starting PHP requests in non-Swoole created threads, and uninitialized global variables under thread SAPI.
-        - Fixed the scheduler discarding queued tasks after coroutine creation failure and delayed recovery touching finished EventWaiter instances.
-        - Fixed worker lifecycle and shutdown order: Unreleased reactors for workers exiting on fatal errors, out-of-order reload progress, lost reload wake-ups, and uncancelled shutdown timers.
-        - Fixed loss of task results after async worker replacement, inconsistent result contracts in taskCo/taskWaitMulti, and non-atomic sharing of task IDs across workers/threads.
-        - Fixed rejection of incomplete task serialization and illegal task reply sources; force-kill alarms changed to synchronous processing.
-        - Fixed cpu_affinity_ignore handling and CPU affinity ID validation; configured affinity correctly applied to workers.
-        - Fixed failure to restore caller worker after BASE server stop, delayed execution of nested close/buffer callbacks, and unvalidated session_id.
-        - Fixed failure to parse buffered packets after resuming paused connections and duplicate delivery caused by onPackage pausing EOF protocol connections.
-        - Fixed SSL context initialization, get_port matching for SSL ports, and return value handling of Port::set().
-        - Supports receiving bound datagram sockets passed by systemd; fixed missing FIN transmission after peer shutdown on macOS.
-        - Fixed ineffective signal handling after Pool::start() and event loop restarts, and signals arriving during signal callback execution being discarded.
-        - Fixed original signal actions not being restored after removing listeners, and forked child processes inheriting listener states and manager handlers.
-        - Fixed lost signal masks during background thread startup, other thread exits destroying the main thread's signal handler, and workers executing manager-exclusive handlers.
-        - Fixed segmentation faults when calling Process::signal() in the manager process under thread-context, and SIGCHLD not being registered to the reactor thread.
-        - Fixed unreleased master system timers after Pool::start() and non-dispatching synchronous worker timers.
-        - Fixed resource release when reusing MessageBus across starts and during owner shutdown, listener ownership, and partial startup cleanup.
-        - Fixed truncated streaming packets and packet boundary validation; rejected message queue keys exceeding key_t range and oversized worker_num.
-        - Fixed io_uring SSL socket error handling, recording SSL_ERROR_ZERO_RETURN correctly as connection reset.
-        - Fixed confusion between active cancellation and timeouts in io_uring, unreserved linked timeout submissions, and undrained requests after external wake-ups.
-        - Fixed empty UDP datagrams, splice event reuse, and ineffective sendfile byte ranges in io_uring.
-        - Fixed detection errors for io_uring kernel major versions greater than 6, relaxed liburing minor version compatibility, and added runtime validation.
-        - Fixed Windows IOCP completion errors and stale ready dispatches; drained IOCP operations before PHP close returns.
-        - Fixed unvalidated offsets and file sizes for sendfile, and connections not closing when queued sendfile failed to start or complete.
-        - Fixed fragmented packet reception failures under custom package_length_func and continued reading after closing connections in callbacks.
-        - Fixed out-of-bounds receipt of length protocol headers, signed overflow in default_length_func, and copying of EOF delimiters without validation.
-        - Fixed half-packet loss after receive timeouts, partial set configurations overwriting package length limits, and loss of source address in empty datagram recvfrom.
-        - Fixed protocol level errors in socket options and uninitialized buffers for short replies; fixed connections not closing after unrecoverable send errors.
-        - Fixed TCP listening port rebinding, UNIX datagram address ownership, and cleanup of pending close connections and UNIX paths.
-        - Fixed swoole_client_select() pollfd array size, unreleased references after async client callbacks, and unchecked socket states before pooling.
-        - PDO PgSQL: Enforced connect_timeout, fixed query wait cancellations, failure to try the next host after blocking connection timeouts, and out-of-bounds reads on empty error messages.
-        - PDO ODBC: Moved SQLCloseCursor/SQLFreeHandle/SQLParamData/SQLDescribeParam to the AIO thread pool for execution; fixed empty credential lengths in connection pools.
-        - PDO Oracle: Fixed additional server hooks during connection and safety of repeated statement execution.
-        - Fixed PDO::connect() subclass mapping and optional PDO dependency builds.
-        - Redis Server: Fixed re-parsing of sharded requests, receive buffer handling, RESP numeric and bulk length boundary validation, and request cleanup.
-        - Synced released PHP 8.4 curl fixes (handle copying, response buffering, etc.), retaining native handle lifecycle handlers.
-        - Fixed lifecycle of queued cURL resumptions, PHP stream callbacks running on wrong threads, and lost readiness states in multi select.
-        - Switched to VNet AFD_POLL API for curl native hook on Windows.
-        - Fixed SSH2 resource release lifecycle and ownership, exec completion metadata, and shell exit status waiting.
-        - Fixed SCP reception not stopping on early EOF, mishandling of # and ? in SFTP wrapper paths, and unrefreshed poll directions after EAGAIN in SSH2.
-        - Fixed integer overflow in ssh2_set_timeout() and hardened SSH2 API parameter handling.
-        - Fixed worker busy loops caused by c-ares socket EPOLLERR and socket callback type errors.
-        - Randomized the starting point of DNS request IDs and incremented them sequentially; only accepts responses from DNS servers; fixed resolver address truncation.
-        - Fixed reentrant counting and unlock owner validation in coroutine locks; fixed erroneous release of row locks held by live owners after force-unlock timeouts.
-        - Fixed Atomic futex timeout and non-zero value behavior, and lost wakeups after interrupting waits.
-        - Fixed reentrant parameter conversion issues in Table and constructors.
-        - Fixed rejection of overflowing timer deadlines, unremoved global timers before release, and cleanup of PHP timers during the RSHUTDOWN phase.
-        - Fixed Windows timer interval validation.
-        - Fixed parameter leaks on thread startup failure, stdio file descriptor leaks, overwritten thread scheduling policies, and inability to start without explicitly calling set().
-        - Fixed cookie loss and padding response frame handling in the FastCGI client.
-        - Fixed function aliases losing variadic arguments, and logger/static file handlers using non-reentrant localtime/gmtime.
-        - Fixed Android mkostemp missing O_CLOEXEC, out-of-tree builds, and trigraph escapes in generated headers.
-        - Fixed numeric identifier validation and unauthorized access to reactor thread information in the Admin API.
-        - Breaking change: Removed stdext module. Strong-typed arrays, basic type methods, and other PHP language extensions are no longer built into Swoole. These capabilities are now implemented independently by the typephp project; code relying on these features requires migration.
-        - Breaking change: HTTP client response header names are uniformly lowercase. The keys in the $headers array of Swoole\Coroutine\Http\Client are now always converted to lowercase (e.g., Content-Type becomes content-type). Code reading response headers by original case needs adjustment.
+        - Copy the string returned by Cookie::toArray() to avoid shared ownership with the original object.
+        - Fix Worker assignment in getProcess() by separating the workers array.
+        - Improve string handling when writing arrays in HttpCookie.
+        - Fix coroutine inherited property lookup and extend GoogleTest configuration.
+        - Preserve coroutine exit status via Zend object helper functions.
+        - Release unfinished connections when closing an async client.
+        - Clean up registered descriptors and loop callbacks when releasing the Reactor.
+        - Report pending Windows connections as readable events.
+        - Preserve environment variables for parallel PHPT test processes.
+        - Unify error properties of Windows native clients.
+        - Store peer certificates in temporary files on a per-session basis.
+        - Skip certificate setup for non-TLS listening ports.
+        - Limit multipart Content-Type scanning to within request headers.
+        - Check multipart length limits after each data receive.
+        - Release the response decoder when destroying the HTTP client after directly closing the Socket.
+        - Reject HTTP response reason phrases containing CR, LF, or NUL.
+        - Reject HTTP response trailer fields containing CR, LF, or NUL.
+        - Unify request header writing rules between HTTP/1.x and HTTP/2.
+        - Treat HTTP request methods as case-sensitive.
+        - HTTP/2 client rejects responses whose body length does not match Content-Length.
+        - HTTP/2 client defaults to using localhost as :authority when connecting via Unix Socket.
+        - Close the connection when a coroutine exception interrupts PostgreSQL COPY FROM under PHP 8.5.
+        - Reset the stream when HTTP/2 request body length does not match Content-Length.
+        - Validate received WebSocket frames against negotiated extensions.
+        - Return SOCKET_ECONNREFUSED when a Windows connection is refused.
+        - HTTP/2 client returns a reset result upon receiving an illegal stream-level WINDOW_UPDATE.
+        - HTTP/2 client reports the reason for rejecting new requests after receiving GOAWAY.
+        - Clean up Reactor resources and prevent destructor reentrancy.
+        - Validate both read and write callbacks before registering a descriptor.
+        - Preserve ownership of the receive buffer during local dispatch.
+        - Reject NUL bytes in addFile() and download() paths.
+        - Only the binding process cleans up Unix Socket paths.
+        - Clear residual EAGAIN on SSH2 retry and wait for public key operations to complete.
+        - Add Unix socket file identity check to prevent accidental deletion of other files (this check was later reverted).
+        - Restore per-process-ID Unix socket cleanup logic, preserving the daemon's ability to take over listening ports.
+        - Clear PHP file stat cache after SFTP file modification.
+        - Only reset the corresponding stream when HTTP/2 response file reading fails.
+        - Close the connection after sending GOAWAY in HTTP/2 once all streams have ended.
+        - Fix Table iteration drifting from the current bucket after row deletion.
+        - Report result write failures for synchronous batch tasks.
+        - Write HTTP/2 SETTINGS frames via the Reactor.
+        - Cap a single Reactor wait at INT_MAX while preserving the original deadline.
+        - Fix empty response boundary on native HTTP keep-alive connections.
+        - Preserve long response headers in the native HTTP server.
+        - Wake reading threads when the last thread waiting for a write lock times out on Windows.
+        - Stop at end of line when parsing empty HTTP header fields.
+        - Count conflicts in Table only after a new row is successfully linked.
+        - Allow the Socket resolver to accept domain names ending with a single root dot.
+        - Limit IOCP wait time when the Windows handle count exceeds the limit.
+        - Ignore suffix case uniformly in MIME registry operations.
+        - Clean up stale poll registrations and preserve reused descriptors.
+        - Output log channel labels in order and preserve six decimal places for timestamps.
+        - Restore original signal handling when clearing kqueue signal registrations.
+        - Preserve remaining poll timeout after signal interruption.
+        - Track pending Socket polls in io_uring to support cancellation and closure.
+        - Honor coroutine Socket timeout settings in io_uring and IOCP polling.
+        - Reclaim contiguous memory blocks in the ring buffer in one pass.
+        - Ignore hosts file comments when matching host aliases.
+        - Bind native HTTP request callbacks to their respective server instances.
+        - Share the same deadline for synchronous task notifications.
+        - Account for timer callback time before the next wait.
+        - Ensure field values are not shared by other references before updating HTTP header fields.
+        - Use 64-bit IDs and millisecond intervals for Windows timers.
+        - Preserve 64-bit coroutine IDs on Windows.
+        - Preserve 64-bit IDs, timestamps, and file offsets on Windows.
+        - Keep coroutine HTTP server alive during shutdown() and release callbacks on exit.
+        - Fix zstd archive parsing in the Windows PHP SDK and add missing Zend definitions required by IOCP.
+        - Optimize HTTP request path handling and common status lines.
+        - Accelerate protocol scanning and datagram hash computation with SIMD.
+        - Optimize HTTP request boundary detection and small frame masking.
+        - Cache the result of Windows sockets module availability checks.
+        - Reduce memory allocations and redundant operations in HTTP/1 request parsing.
+        - Coalesce sending HTTP response headers with bodies up to 32 KiB.
+        - Coalesce sending response headers with the first small data chunk.
+        - Format chunk lengths using a caller-provided buffer.
+        - Reuse HTTP response header names that require no formatting.
+        - Batch-append multiple string segments during protocol encoding.
+        - Coalesce sending the last data segment with the chunk terminator when space permits.
+        - Batch-process response trailer fields and send them with the last chunk when space permits.
+        - Look up required request headers for static file requests in a single pass.
+        - Skip already-processed arguments when parsing segmented Redis commands.
+        - Continue SIMD scanning when candidate substrings appear densely.
+        - Parse single-digit Redis headers directly and defer cross-segment number handling.
+        - Coalesce small stream writes in the output queue.
+        - Simplify WebSocket mask distribution and NEON key broadcasting.
+        - Wait for Socket readiness in IOCP, eliminating per-millisecond polling.
+        - Avoid repeatedly scanning EOF packet prefixes during segmented reads.
+        - Write large batch task results outside the Worker lock.
+        - Read properties via the Zend engine API.
+        - Unify Zend access methods and runtime resource management.
+        - Replace configuration lookup macros with inline functions.
+        - Unify SWOOLE_SOCKETS_SUPPORT naming as SW_SOCKETS.
+        - Use predefined strings consistently in method calls.
+        - Register constants using zend::add_constant.
+        - Unify HTTP response handler naming.
+        - Validate public response fields during serialization.
+        - Reuse Socket replacement checks in the HTTP/2 client.
+        - Remove unused SW_EVENT_ONCE registrations.
+        - Share the read timeout budget across proxy handshake segments.
+        - Reuse I/O binding and completion handling logic for coroutine Sockets.
+        - Complete Table row lookup and modification within the same bucket lock.
+        - Unify registration checks between poll and IOCP.
+        - Reuse IOCP file association and transfer handling logic.
+        - Reuse the main Reactor's listening port initialization logic.
+        - Separate c-ares query state from Reactor initialization.
+        - Separate HTTP body boundary handling from request dispatch.
+        - Separate log rotation, locked output, and line formatting logic.
+        - Reuse the message bus packet assembly loop.
+        - Unify TLS wait direction and retry handling.
+        - Reuse cgroup path parsing and parse mount points only once.
+        - Reuse the process pool's full message dispatch logic.
+        - Centralize command replies into private Server methods.
+        - Separate command transport from request lifecycle management.
+        - Reuse SOCKS5 reply boundary detection and version checks.
+        - Reuse Reactor connection closing logic.
+        - Reuse the process pool's logic for synchronously receiving Worker packets.
+        - Centralize cleanup of process pool streaming responses.
+        - Reuse pipe response construction logic.
+        - Pass short write offsets directly to the output queue.
+        - Separate Worker shutdown right acquisition from callback dispatch.
+        - Unify connection scan range acquisition.
+        - Reuse Worker packets during statistics and delivery.
+        - Separate session reservation from connection initialization.
+        - Centralize connection publication and reclamation.
+        - Determine callback execution rights while holding the connection lock.
+        - Limit connection lock scope in control and heartbeat paths.
+        - Separate direct write and output buffering logic.
+        - Centralize shutdown command handling.
+        - Centralize sendfile resource ownership and queue dispatch.
+        - Reuse buffer watermark change handling and callback checks.
+        - Unify TLS peer checks before connection notification.
+        - Extract datagram routing logic from the receive loop.
+        - Extract IPMOD address hash computation from Worker selection logic.
+        - Share least-loaded Worker selection logic across different counters.
+        - Separate dispatch fallback logic from Worker selection.
+        - Handle task result datagrams independently.
+        - Separate task result forwarder initialization and timer cleanup.
+        - Reuse task result backpressure handling and queue cleanup logic.
     </notes>
     <contents>
         <dir name="/">
@@ -169,6 +208,8 @@
             <file role="doc" name="LICENSE" />
             <file role="src" name="Makefile.frag" />
             <file role="doc" name="README.md" />
+            <file role="src" name="cmake/check_crc32c_intrinsics.cc" />
+            <file role="src" name="cmake/check_x86_simd.c" />
             <file role="src" name="codecov.yml" />
             <file role="src" name="composer.json" />
             <file role="src" name="config.m4" />
@@ -201,6 +242,7 @@
             <file role="src" name="core-tests/src/_lib/ssl.cpp" />
             <file role="src" name="core-tests/src/core/base.cpp" />
             <file role="src" name="core-tests/src/core/channel.cpp" />
+            <file role="src" name="core-tests/src/core/flat_hash_map.cpp" />
             <file role="src" name="core-tests/src/core/fork.cpp" />
             <file role="src" name="core-tests/src/core/hash.cpp" />
             <file role="src" name="core-tests/src/core/log.cpp" />
@@ -214,23 +256,29 @@
             <file role="src" name="core-tests/src/coroutine/file.cpp" />
             <file role="src" name="core-tests/src/coroutine/gethostbyname.cpp" />
             <file role="src" name="core-tests/src/coroutine/hook.cpp" />
+            <file role="src" name="core-tests/src/coroutine/hook_poll.cpp" />
             <file role="src" name="core-tests/src/coroutine/http_server.cpp" />
             <file role="src" name="core-tests/src/coroutine/iouring.cpp" />
             <file role="src" name="core-tests/src/coroutine/socket.cpp" />
+            <file role="src" name="core-tests/src/coroutine/socket_poll.cpp" />
             <file role="src" name="core-tests/src/coroutine/system.cpp" />
+            <file role="src" name="core-tests/src/coroutine/system_wait_event.cpp" />
             <file role="src" name="core-tests/src/coroutine/termination.cpp" />
             <file role="src" name="core-tests/src/coroutine/uring_socket.cpp" />
+            <file role="src" name="core-tests/src/lock/barrier.cpp" />
             <file role="src" name="core-tests/src/lock/lock.cpp" />
             <file role="src" name="core-tests/src/main.cpp" />
             <file role="src" name="core-tests/src/memory/buffer.cpp" />
             <file role="src" name="core-tests/src/memory/fixed_pool.cpp" />
             <file role="src" name="core-tests/src/memory/global_memory.cpp" />
             <file role="src" name="core-tests/src/memory/lru_cache.cpp" />
+            <file role="src" name="core-tests/src/memory/object_pool.cpp" />
             <file role="src" name="core-tests/src/memory/ringbuffer.cpp" />
             <file role="src" name="core-tests/src/memory/table.cpp" />
             <file role="src" name="core-tests/src/network/address.cpp" />
             <file role="src" name="core-tests/src/network/client.cpp" />
             <file role="src" name="core-tests/src/network/dns.cpp" />
+            <file role="src" name="core-tests/src/network/name_resolver.cpp" />
             <file role="src" name="core-tests/src/network/socket.cpp" />
             <file role="src" name="core-tests/src/network/socket_recv_eof.cpp" />
             <file role="src" name="core-tests/src/network/stream.cpp" />
@@ -240,6 +288,7 @@
             <file role="src" name="core-tests/src/os/os.cpp" />
             <file role="src" name="core-tests/src/os/pipe.cpp" />
             <file role="src" name="core-tests/src/os/process_pool.cpp" />
+            <file role="src" name="core-tests/src/os/sendfile.cpp" />
             <file role="src" name="core-tests/src/os/signal.cpp" />
             <file role="src" name="core-tests/src/os/signal_guard.cpp" />
             <file role="src" name="core-tests/src/os/thread.cpp" />
@@ -254,6 +303,7 @@
             <file role="src" name="core-tests/src/protocol/mime_type.cpp" />
             <file role="src" name="core-tests/src/protocol/mqtt.cpp" />
             <file role="src" name="core-tests/src/protocol/redis.cpp" />
+            <file role="src" name="core-tests/src/protocol/simd.cpp" />
             <file role="src" name="core-tests/src/protocol/socks5.cpp" />
             <file role="src" name="core-tests/src/protocol/ssl.cpp" />
             <file role="src" name="core-tests/src/protocol/websocket.cpp" />
@@ -261,6 +311,8 @@
             <file role="src" name="core-tests/src/server/buffer.cpp" />
             <file role="src" name="core-tests/src/server/command.cpp" />
             <file role="src" name="core-tests/src/server/connection_state.cpp" />
+            <file role="src" name="core-tests/src/server/dispatch_dgram.cpp" />
+            <file role="src" name="core-tests/src/server/dispatch_dgram_crc.cpp" />
             <file role="src" name="core-tests/src/server/http_parser.cpp" />
             <file role="src" name="core-tests/src/server/http_server.cpp" />
             <file role="src" name="core-tests/src/server/message_bus.cpp" />
@@ -278,16 +330,23 @@
             <file role="doc" name="docs/SUPPORTED.md" />
             <file role="doc" name="docs/TESTS.md" />
             <file role="doc" name="docs/WORKFLOW-PARAMETERS.md" />
+            <file role="doc" name="docs/async-client-runtime-hooks.md" />
             <file role="doc" name="docs/connection-concurrency.md" />
             <file role="src" name="docs/google-style.xml" />
             <file role="doc" name="docs/http-client-request-body.md" />
+            <file role="doc" name="docs/http-client-response-body.md" />
             <file role="doc" name="docs/http-protocol-support.md" />
+            <file role="doc" name="docs/performance-plan.md" />
             <file role="doc" name="docs/sendfile.md" />
+            <file role="doc" name="docs/server-commands.md" />
             <file role="doc" name="docs/server-events.md" />
+            <file role="doc" name="docs/server-sending.md" />
+            <file role="doc" name="docs/socket-recvmsg.md" />
             <file role="doc" name="docs/sponsors.md" />
             <file role="src" name="docs/swoole-logo.svg" />
             <file role="doc" name="docs/task-batch-results.md" />
             <file role="doc" name="docs/thread-entry.md" />
+            <file role="doc" name="docs/websocket.md" />
             <file role="doc" name="docs/windows-iocp-curl.md" />
             <file role="doc" name="docs/windows-native-support.md" />
             <file role="doc" name="examples/README.md" />
@@ -654,18 +713,16 @@
             <file role="src" name="ext-src/php_swoole_curl.h" />
             <file role="src" name="ext-src/php_swoole_cxx.cc" />
             <file role="src" name="ext-src/php_swoole_cxx.h" />
-            <file role="src" name="ext-src/php_swoole_firebird.h" />
             <file role="src" name="ext-src/php_swoole_ftp_def.h" />
             <file role="src" name="ext-src/php_swoole_http.h" />
             <file role="src" name="ext-src/php_swoole_http_server.h" />
             <file role="src" name="ext-src/php_swoole_library.h" />
-            <file role="src" name="ext-src/php_swoole_odbc.h" />
-            <file role="src" name="ext-src/php_swoole_oracle.h" />
             <file role="src" name="ext-src/php_swoole_pgsql.h" />
             <file role="src" name="ext-src/php_swoole_private.h" />
             <file role="src" name="ext-src/php_swoole_process.h" />
             <file role="src" name="ext-src/php_swoole_sendfile.h" />
             <file role="src" name="ext-src/php_swoole_server.h" />
+            <file role="src" name="ext-src/php_swoole_socket_message.h" />
             <file role="src" name="ext-src/php_swoole_sqlite.h" />
             <file role="src" name="ext-src/php_swoole_ssh2.h" />
             <file role="src" name="ext-src/php_swoole_ssh2_def.h" />
@@ -768,7 +825,6 @@
             <file role="src" name="ext-src/swoole_curl.cc" />
             <file role="src" name="ext-src/swoole_curl_interface.h" />
             <file role="src" name="ext-src/swoole_event.cc" />
-            <file role="src" name="ext-src/swoole_firebird.cc" />
             <file role="src" name="ext-src/swoole_http2_client_coro.cc" />
             <file role="src" name="ext-src/swoole_http2_server.cc" />
             <file role="src" name="ext-src/swoole_http_client_coro.cc" />
@@ -779,8 +835,6 @@
             <file role="src" name="ext-src/swoole_http_server_coro.cc" />
             <file role="src" name="ext-src/swoole_lock.cc" />
             <file role="src" name="ext-src/swoole_name_resolver.cc" />
-            <file role="src" name="ext-src/swoole_odbc.cc" />
-            <file role="src" name="ext-src/swoole_oracle.cc" />
             <file role="src" name="ext-src/swoole_pgsql.cc" />
             <file role="src" name="ext-src/swoole_process.cc" />
             <file role="src" name="ext-src/swoole_process_pool.cc" />
@@ -802,6 +856,32 @@
             <file role="src" name="ext-src/swoole_timer.cc" />
             <file role="src" name="ext-src/swoole_tracer.cc" />
             <file role="src" name="ext-src/swoole_websocket_server.cc" />
+            <file role="src" name="ext-src/tests/.gitignore" />
+            <file role="src" name="ext-src/tests/CMakeLists.txt" />
+            <file role="doc" name="ext-src/tests/COVERAGE_AUDIT.md" />
+            <file role="src" name="ext-src/tests/api_coverage_baseline.txt" />
+            <file role="src" name="ext-src/tests/include/test_zend.h" />
+            <file role="src" name="ext-src/tests/src/cookie_test.cpp" />
+            <file role="src" name="ext-src/tests/src/http2_request_headers_test.cpp" />
+            <file role="src" name="ext-src/tests/src/http_base_test.cpp" />
+            <file role="src" name="ext-src/tests/src/http_context_test.cpp" />
+            <file role="src" name="ext-src/tests/src/http_parse_test.cpp" />
+            <file role="src" name="ext-src/tests/src/http_path_test.cpp" />
+            <file role="src" name="ext-src/tests/src/main.cpp" />
+            <file role="src" name="ext-src/tests/src/php_private_helpers_test.cpp" />
+            <file role="src" name="ext-src/tests/src/php_private_test.cpp" />
+            <file role="src" name="ext-src/tests/src/thread_array_test.cpp" />
+            <file role="src" name="ext-src/tests/src/zend_api_test.cpp" />
+            <file role="src" name="ext-src/tests/src/zend_array_test.cpp" />
+            <file role="src" name="ext-src/tests/src/zend_constant_test.cpp" />
+            <file role="src" name="ext-src/tests/src/zend_integer_test.cpp" />
+            <file role="src" name="ext-src/tests/src/zend_method_test.cpp" />
+            <file role="src" name="ext-src/tests/src/zend_ownership_test.cpp" />
+            <file role="src" name="ext-src/tests/src/zend_property_test.cpp" />
+            <file role="src" name="ext-src/tests/src/zend_runtime_test.cpp" />
+            <file role="src" name="ext-src/tests/src/zend_slot_test.cpp" />
+            <file role="src" name="ext-src/tests/src/zend_string_set_test.cpp" />
+            <file role="src" name="ext-src/tests/src/zend_value_test.cpp" />
             <file role="doc" name="gdbinit" />
             <file role="src" name="include/helper/kqueue.h" />
             <file role="src" name="include/swoole.h" />
@@ -825,7 +905,9 @@
             <file role="src" name="include/swoole_error.h" />
             <file role="src" name="include/swoole_file.h" />
             <file role="src" name="include/swoole_file_hook.h" />
+            <file role="src" name="include/swoole_flat_hash_map.h" />
             <file role="src" name="include/swoole_hash.h" />
+            <file role="src" name="include/swoole_hash_map_impl.h" />
             <file role="src" name="include/swoole_http.h" />
             <file role="src" name="include/swoole_http2.h" />
             <file role="src" name="include/swoole_iocp.h" />
@@ -849,6 +931,7 @@
             <file role="src" name="include/swoole_redis.h" />
             <file role="src" name="include/swoole_server.h" />
             <file role="src" name="include/swoole_signal.h" />
+            <file role="src" name="include/swoole_simd.h" />
             <file role="src" name="include/swoole_socket.h" />
             <file role="src" name="include/swoole_socket_hook.h" />
             <file role="src" name="include/swoole_socket_impl.h" />
@@ -868,6 +951,7 @@
             <file role="src" name="php_swoole_api.h" />
             <file role="src" name="run-core-tests.sh" />
             <file role="src" name="scripts/.gitignore" />
+            <file role="src" name="scripts/check-ext-api-coverage.py" />
             <file role="src" name="scripts/clear.sh" />
             <file role="src" name="scripts/code-format.sh" />
             <file role="src" name="scripts/code-stats.sh" />
@@ -909,7 +993,6 @@
             <file role="src" name="src/core/base64.cc" />
             <file role="src" name="src/core/buffer.cc" />
             <file role="src" name="src/core/channel.cc" />
-            <file role="src" name="src/core/crc32.cc" />
             <file role="src" name="src/core/error.cc" />
             <file role="src" name="src/core/log.cc" />
             <file role="src" name="src/core/misc.cc" />
@@ -925,6 +1008,7 @@
             <file role="src" name="src/coroutine/iocp_socket.cc" />
             <file role="src" name="src/coroutine/iouring.cc" />
             <file role="src" name="src/coroutine/socket.cc" />
+            <file role="src" name="src/coroutine/socket_transfer.h" />
             <file role="src" name="src/coroutine/system.cc" />
             <file role="src" name="src/coroutine/thread_context.cc" />
             <file role="src" name="src/coroutine/uring_socket.cc" />
@@ -983,6 +1067,11 @@
             <file role="src" name="src/server/task_worker.cc" />
             <file role="src" name="src/server/thread.cc" />
             <file role="src" name="src/server/worker.cc" />
+            <file role="src" name="src/simd/hash.cc" />
+            <file role="src" name="src/simd/http.cc" />
+            <file role="src" name="src/simd/internal.h" />
+            <file role="src" name="src/simd/string.cc" />
+            <file role="src" name="src/simd/websocket.cc" />
             <file role="src" name="src/wrapper/event.cc" />
             <file role="src" name="src/wrapper/http.cc" />
             <file role="src" name="src/wrapper/timer.cc" />
@@ -991,10 +1080,14 @@
             <file role="test" name="tests/clean" />
             <file role="test" name="tests/include/Assert.php" />
             <file role="test" name="tests/include/api/curl_multi.php" />
+            <file role="test" name="tests/include/api/event_tcp_pair.php" />
             <file role="test" name="tests/include/api/exit.php" />
+            <file role="test" name="tests/include/api/fastcgi_client.php" />
             <file role="test" name="tests/include/api/http2_flow_control.php" />
             <file role="test" name="tests/include/api/http2_raw_client.php" />
+            <file role="test" name="tests/include/api/http2_raw_peer.php" />
             <file role="test" name="tests/include/api/http2_request_trailer.php" />
+            <file role="test" name="tests/include/api/http2_response_peer.php" />
             <file role="test" name="tests/include/api/http_client_request_body.php" />
             <file role="test" name="tests/include/api/http_client_upload_stream.php" />
             <file role="test" name="tests/include/api/http_server.php" />
@@ -1044,11 +1137,16 @@
             <file role="test" name="tests/include/api/test_classes/A2.php" />
             <file role="test" name="tests/include/api/test_classes/B.php" />
             <file role="test" name="tests/include/api/unwind_exit_server.php" />
+            <file role="test" name="tests/include/api/wait_event_test.php" />
+            <file role="test" name="tests/include/api/websocket_frames.php" />
             <file role="test" name="tests/include/bootstrap.php" />
             <file role="test" name="tests/include/config.php" />
             <file role="test" name="tests/include/curl_hook_comparison.inc" />
             <file role="test" name="tests/include/functions.php" />
             <file role="test" name="tests/include/http_compression_fixture.inc" />
+            <file role="test" name="tests/include/http_compression_negotiation.inc" />
+            <file role="test" name="tests/include/http_compression_preferred.inc" />
+            <file role="test" name="tests/include/http_vary_fixture.inc" />
             <file role="test" name="tests/include/lib/composer.json" />
             <file role="test" name="tests/include/lib/composer.lock" />
             <file role="test" name="tests/include/lib/src/ChildProcess.php" />
@@ -1139,6 +1237,7 @@
             <file role="test" name="tests/swoole_channel_coro/basic.phpt" />
             <file role="test" name="tests/swoole_channel_coro/benchmark.phpt" />
             <file role="test" name="tests/swoole_channel_coro/blocking_timeout.phpt" />
+            <file role="test" name="tests/swoole_channel_coro/buffered.phpt" />
             <file role="test" name="tests/swoole_channel_coro/bug_1947.phpt" />
             <file role="test" name="tests/swoole_channel_coro/bug_clear_timer.phpt" />
             <file role="test" name="tests/swoole_channel_coro/chan_select_timeout.phpt" />
@@ -1152,6 +1251,7 @@
             <file role="test" name="tests/swoole_channel_coro/hybird_chan.phpt" />
             <file role="test" name="tests/swoole_channel_coro/hybird_chan2.phpt" />
             <file role="test" name="tests/swoole_channel_coro/hybird_chan3.phpt" />
+            <file role="test" name="tests/swoole_channel_coro/lifetime.phpt" />
             <file role="test" name="tests/swoole_channel_coro/lock.phpt" />
             <file role="test" name="tests/swoole_channel_coro/no_ctor.phpt" />
             <file role="test" name="tests/swoole_channel_coro/pool.phpt" />
@@ -1172,19 +1272,27 @@
             <file role="test" name="tests/swoole_channel_coro/push_timeout4.phpt" />
             <file role="test" name="tests/swoole_channel_coro/random_bytes_order.phpt" />
             <file role="test" name="tests/swoole_channel_coro/type.phpt" />
+            <file role="test" name="tests/swoole_channel_coro/waiter_removal.phpt" />
+            <file role="test" name="tests/swoole_client/hooked_property.phpt" />
             <file role="test" name="tests/swoole_client/length_func_close.phpt" />
             <file role="test" name="tests/swoole_client/length_func_fragmented.phpt" />
             <file role="test" name="tests/swoole_client/select_distinct_fds.phpt" />
             <file role="test" name="tests/swoole_client_async/base.phpt" />
             <file role="test" name="tests/swoole_client_async/big_package_memory_leak.phpt" />
             <file role="test" name="tests/swoole_client_async/buffer_full.phpt" />
+            <file role="test" name="tests/swoole_client_async/buffer_full_late_bind.phpt" />
             <file role="test" name="tests/swoole_client_async/callback_lifetime.phpt" />
+            <file role="test" name="tests/swoole_client_async/close_in_connect_warning_handler.phpt" />
+            <file role="test" name="tests/swoole_client_async/close_in_error_callback.phpt" />
+            <file role="test" name="tests/swoole_client_async/close_while_connecting_release.phpt" />
             <file role="test" name="tests/swoole_client_async/connect_dns.phpt" />
+            <file role="test" name="tests/swoole_client_async/connect_failure_release.phpt" />
             <file role="test" name="tests/swoole_client_async/connect_refuse.phpt" />
             <file role="test" name="tests/swoole_client_async/connect_refuse_udg.phpt" />
             <file role="test" name="tests/swoole_client_async/connect_refuse_unix.phpt" />
             <file role="test" name="tests/swoole_client_async/connect_timeout.phpt" />
             <file role="test" name="tests/swoole_client_async/connect_twice.phpt" />
+            <file role="test" name="tests/swoole_client_async/destruct_alive_client.phpt" />
             <file role="test" name="tests/swoole_client_async/enableSSL.phpt" />
             <file role="test" name="tests/swoole_client_async/enableSSL_bad_callback.phpt" />
             <file role="test" name="tests/swoole_client_async/enableSSL_before_connect.phpt" />
@@ -1196,13 +1304,21 @@
             <file role="test" name="tests/swoole_client_async/http_proxy_fragmented_response.phpt" />
             <file role="test" name="tests/swoole_client_async/length_protocol.phpt" />
             <file role="test" name="tests/swoole_client_async/length_protocol_func.phpt" />
+            <file role="test" name="tests/swoole_client_async/native_base_client.phpt" />
+            <file role="test" name="tests/swoole_client_async/native_connect_error.phpt" />
+            <file role="test" name="tests/swoole_client_async/native_tcp.phpt" />
+            <file role="test" name="tests/swoole_client_async/native_udp.phpt" />
+            <file role="test" name="tests/swoole_client_async/on_event_name.phpt" />
             <file role="test" name="tests/swoole_client_async/port_invalid.phpt" />
+            <file role="test" name="tests/swoole_client_async/proxy_initial_send_failure.phpt" />
             <file role="test" name="tests/swoole_client_async/sendfile.phpt" />
             <file role="test" name="tests/swoole_client_async/sendfile_empty_range.phpt" />
             <file role="test" name="tests/swoole_client_async/sendfile_error.phpt" />
             <file role="test" name="tests/swoole_client_async/sendfile_truncated.phpt" />
             <file role="test" name="tests/swoole_client_async/sleep_wake.phpt" />
             <file role="test" name="tests/swoole_client_async/socks5_fragmented_response.phpt" />
+            <file role="test" name="tests/swoole_client_async/udp_roundtrip_peer.phpt" />
+            <file role="test" name="tests/swoole_client_async/udp_without_close_callback.phpt" />
             <file role="test" name="tests/swoole_client_coro/bug_2346.phpt" />
             <file role="test" name="tests/swoole_client_coro/close.phpt" />
             <file role="test" name="tests/swoole_client_coro/close_in_other_co.phpt" />
@@ -1212,6 +1328,7 @@
             <file role="test" name="tests/swoole_client_coro/connect_dns_timeout.phpt" />
             <file role="test" name="tests/swoole_client_coro/connect_timeout.phpt" />
             <file role="test" name="tests/swoole_client_coro/connect_with_dns.phpt" />
+            <file role="test" name="tests/swoole_client_coro/destruct_connected_client.phpt" />
             <file role="test" name="tests/swoole_client_coro/dtls.phpt" />
             <file role="test" name="tests/swoole_client_coro/enableSSL.phpt" />
             <file role="test" name="tests/swoole_client_coro/eof.phpt" />
@@ -1232,6 +1349,7 @@
             <file role="test" name="tests/swoole_client_coro/length_protocol_func.phpt" />
             <file role="test" name="tests/swoole_client_coro/length_types.phpt" />
             <file role="test" name="tests/swoole_client_coro/package_max_length_partial_setting.phpt" />
+            <file role="test" name="tests/swoole_client_coro/peek_buffer_ownership.phpt" />
             <file role="test" name="tests/swoole_client_coro/peek_invalid_length.phpt" />
             <file role="test" name="tests/swoole_client_coro/read_and_write.phpt" />
             <file role="test" name="tests/swoole_client_coro/reconnect.phpt" />
@@ -1243,11 +1361,13 @@
             <file role="test" name="tests/swoole_client_coro/recv_timeout2.phpt" />
             <file role="test" name="tests/swoole_client_coro/recvfrom.phpt" />
             <file role="test" name="tests/swoole_client_coro/recvfrom_2.phpt" />
+            <file role="test" name="tests/swoole_client_coro/recvfrom_buffer_ownership.phpt" />
             <file role="test" name="tests/swoole_client_coro/recvfrom_timeout.phpt" />
             <file role="test" name="tests/swoole_client_coro/recvfrom_timeout2.phpt" />
             <file role="test" name="tests/swoole_client_coro/send_big.phpt" />
             <file role="test" name="tests/swoole_client_coro/sendfile.phpt" />
             <file role="test" name="tests/swoole_client_coro/sendto.phpt" />
+            <file role="test" name="tests/swoole_client_coro/socket_close_during_recv.phpt" />
             <file role="test" name="tests/swoole_client_coro/socks5_fragmented_response.phpt" />
             <file role="test" name="tests/swoole_client_coro/socks5_handshake_timeout.phpt" />
             <file role="test" name="tests/swoole_client_coro/ssl.phpt" />
@@ -1263,32 +1383,49 @@
             <file role="test" name="tests/swoole_client_sync/connect_1.phpt" />
             <file role="test" name="tests/swoole_client_sync/connect_2.phpt" />
             <file role="test" name="tests/swoole_client_sync/connect_3.phpt" />
+            <file role="test" name="tests/swoole_client_sync/destructor_close_override.phpt" />
             <file role="test" name="tests/swoole_client_sync/enableSSL.phpt" />
             <file role="test" name="tests/swoole_client_sync/enableSSL_2.phpt" />
             <file role="test" name="tests/swoole_client_sync/eof.phpt" />
+            <file role="test" name="tests/swoole_client_sync/eof_buffer_growth.phpt" />
             <file role="test" name="tests/swoole_client_sync/eof_close.phpt" />
             <file role="test" name="tests/swoole_client_sync/eof_timeout.phpt" />
+            <file role="test" name="tests/swoole_client_sync/hooked_setting_property.phpt" />
             <file role="test" name="tests/swoole_client_sync/http_proxy.phpt" />
             <file role="test" name="tests/swoole_client_sync/http_proxy_fragmented_response.phpt" />
+            <file role="test" name="tests/swoole_client_sync/integer_arguments.phpt" />
             <file role="test" name="tests/swoole_client_sync/keep1.phpt" />
             <file role="test" name="tests/swoole_client_sync/keep2.phpt" />
             <file role="test" name="tests/swoole_client_sync/keep3.phpt" />
             <file role="test" name="tests/swoole_client_sync/keep4.phpt" />
             <file role="test" name="tests/swoole_client_sync/keep5.phpt" />
             <file role="test" name="tests/swoole_client_sync/keep6.phpt" />
+            <file role="test" name="tests/swoole_client_sync/keep_incomplete_io.phpt" />
+            <file role="test" name="tests/swoole_client_sync/keep_length_callback_changes_client.phpt" />
+            <file role="test" name="tests/swoole_client_sync/keep_pool_fork.phpt" />
+            <file role="test" name="tests/swoole_client_sync/keep_pool_identity.phpt" />
+            <file role="test" name="tests/swoole_client_sync/keep_pool_timeout.phpt" />
+            <file role="test" name="tests/swoole_client_sync/keep_protocol_reconfigured.phpt" />
+            <file role="test" name="tests/swoole_client_sync/keep_reconnect.phpt" />
             <file role="test" name="tests/swoole_client_sync/keep_shutdown.phpt" />
             <file role="test" name="tests/swoole_client_sync/keep_socket_state.phpt" />
+            <file role="test" name="tests/swoole_client_sync/keep_tcp_nodelay.phpt" />
+            <file role="test" name="tests/swoole_client_sync/keep_tls_unread_data.phpt" />
+            <file role="test" name="tests/swoole_client_sync/keep_unread_data.phpt" />
             <file role="test" name="tests/swoole_client_sync/length_protocol.phpt" />
             <file role="test" name="tests/swoole_client_sync/length_protocol_02.phpt" />
+            <file role="test" name="tests/swoole_client_sync/length_protocol_buffered.phpt" />
             <file role="test" name="tests/swoole_client_sync/length_protocol_func.phpt" />
             <file role="test" name="tests/swoole_client_sync/recv_framing_edge_cases.phpt" />
             <file role="test" name="tests/swoole_client_sync/recv_in_task.phpt" />
             <file role="test" name="tests/swoole_client_sync/recv_timeout.phpt" />
+            <file role="test" name="tests/swoole_client_sync/recv_timeout_signal.phpt" />
             <file role="test" name="tests/swoole_client_sync/recv_with_open_eof_check.phpt" />
             <file role="test" name="tests/swoole_client_sync/select.phpt" />
             <file role="test" name="tests/swoole_client_sync/select_null.phpt" />
             <file role="test" name="tests/swoole_client_sync/send_recv.phpt" />
             <file role="test" name="tests/swoole_client_sync/sendfile.phpt" />
+            <file role="test" name="tests/swoole_client_sync/sendfile_offset_64bit.phpt" />
             <file role="test" name="tests/swoole_client_sync/sendto.phpt" />
             <file role="test" name="tests/swoole_client_sync/socks5_coalesced_response.phpt" />
             <file role="test" name="tests/swoole_client_sync/socks5_fragmented_response.phpt" />
@@ -1296,6 +1433,7 @@
             <file role="test" name="tests/swoole_client_sync/socks5_handshake_timeout.phpt" />
             <file role="test" name="tests/swoole_client_sync/socks5_proxy.phpt" />
             <file role="test" name="tests/swoole_client_sync/ssl_recv_timeout.phpt" />
+            <file role="test" name="tests/swoole_client_sync/ssl_verify_peer_name.phpt" />
             <file role="test" name="tests/swoole_client_sync/sync_send_recv.phpt" />
             <file role="test" name="tests/swoole_client_sync/udg_send_timeout.phpt" />
             <file role="test" name="tests/swoole_client_sync/udp_client_sendto.phpt" />
@@ -1336,6 +1474,7 @@
             <file role="test" name="tests/swoole_coroutine/cancel/error.phpt" />
             <file role="test" name="tests/swoole_coroutine/cancel/gethostbyname.phpt" />
             <file role="test" name="tests/swoole_coroutine/cancel/kill.phpt" />
+            <file role="test" name="tests/swoole_coroutine/cancel/reason_getter_ownership.phpt" />
             <file role="test" name="tests/swoole_coroutine/cancel/recursive_directory_iterator.phpt" />
             <file role="test" name="tests/swoole_coroutine/cancel/recursive_iterator_iterator.phpt" />
             <file role="test" name="tests/swoole_coroutine/cancel/sleep.phpt" />
@@ -1351,9 +1490,12 @@
             <file role="test" name="tests/swoole_coroutine/cancel/wait_signal.phpt" />
             <file role="test" name="tests/swoole_coroutine/check.phpt" />
             <file role="test" name="tests/swoole_coroutine/cid.phpt" />
+            <file role="test" name="tests/swoole_coroutine/cid_64bit.phpt" />
             <file role="test" name="tests/swoole_coroutine/create_after_rshutdown.phpt" />
+            <file role="test" name="tests/swoole_coroutine/create_array_callable_yield.phpt" />
             <file role="test" name="tests/swoole_coroutine/current.phpt" />
             <file role="test" name="tests/swoole_coroutine/dead_lock.phpt" />
+            <file role="test" name="tests/swoole_coroutine/defer/callback_lifetime.phpt" />
             <file role="test" name="tests/swoole_coroutine/defer/defer.phpt" />
             <file role="test" name="tests/swoole_coroutine/defer/defer_close.phpt" />
             <file role="test" name="tests/swoole_coroutine/defer/defer_exception.phpt" />
@@ -1372,6 +1514,7 @@
             <file role="test" name="tests/swoole_coroutine/dnslookup_cache_family.phpt" />
             <file role="test" name="tests/swoole_coroutine/dnslookup_ipv6.phpt" />
             <file role="test" name="tests/swoole_coroutine/dnslookup_query_hosts.phpt" />
+            <file role="test" name="tests/swoole_coroutine/dnslookup_trailing_dot.phpt" />
             <file role="test" name="tests/swoole_coroutine/empty.phpt" />
             <file role="test" name="tests/swoole_coroutine/empty_settings.phpt" />
             <file role="test" name="tests/swoole_coroutine/error_reporting_after_silenced_create.phpt" />
@@ -1397,6 +1540,7 @@
             <file role="test" name="tests/swoole_coroutine/exit_84.phpt" />
             <file role="test" name="tests/swoole_coroutine/exit_exception_backtrace.phpt" />
             <file role="test" name="tests/swoole_coroutine/exit_exception_backtrace_84.phpt" />
+            <file role="test" name="tests/swoole_coroutine/exit_status_no_leak.phpt" />
             <file role="test" name="tests/swoole_coroutine/fatal_error.phpt" />
             <file role="test" name="tests/swoole_coroutine/fiber_mock_nested_switch.phpt" />
             <file role="test" name="tests/swoole_coroutine/forbidden_case/array_map.phpt" />
@@ -1420,6 +1564,7 @@
             <file role="test" name="tests/swoole_coroutine/join/duplicate_cleanup.phpt" />
             <file role="test" name="tests/swoole_coroutine/kernel_coroutine.phpt" />
             <file role="test" name="tests/swoole_coroutine/list_and_backtrace.phpt" />
+            <file role="test" name="tests/swoole_coroutine/list_constructor_ownership.phpt" />
             <file role="test" name="tests/swoole_coroutine/max_num.phpt" />
             <file role="test" name="tests/swoole_coroutine/max_num_limit.phpt" />
             <file role="test" name="tests/swoole_coroutine/memory_limit_unwind_exit.phpt" />
@@ -1444,8 +1589,11 @@
             <file role="test" name="tests/swoole_coroutine/rearm_after_timeout.phpt" />
             <file role="test" name="tests/swoole_coroutine/resume_loop.phpt" />
             <file role="test" name="tests/swoole_coroutine/scheduler.phpt" />
+            <file role="test" name="tests/swoole_coroutine/serialization_magic_yield.phpt" />
+            <file role="test" name="tests/swoole_coroutine/serialize_context_isolation.phpt" />
             <file role="test" name="tests/swoole_coroutine/settings_array_cow.phpt" />
             <file role="test" name="tests/swoole_coroutine/settings_exception.phpt" />
+            <file role="test" name="tests/swoole_coroutine/settings_null_value.phpt" />
             <file role="test" name="tests/swoole_coroutine/shortname_variadic.phpt" />
             <file role="test" name="tests/swoole_coroutine/signal_listener.phpt" />
             <file role="test" name="tests/swoole_coroutine/stats.phpt" />
@@ -1453,6 +1601,7 @@
             <file role="test" name="tests/swoole_coroutine/timeout_cleanup.phpt" />
             <file role="test" name="tests/swoole_coroutine/timeout_disable.phpt" />
             <file role="test" name="tests/swoole_coroutine/timeout_fraction.phpt" />
+            <file role="test" name="tests/swoole_coroutine/unserialize_context_isolation.phpt" />
             <file role="test" name="tests/swoole_coroutine/use_process.phpt" />
             <file role="test" name="tests/swoole_coroutine/user_coroutine.phpt" />
             <file role="test" name="tests/swoole_coroutine/user_coroutine_2.phpt" />
@@ -1494,11 +1643,14 @@
             <file role="test" name="tests/swoole_coroutine_scheduler/start_creation_failure.phpt" />
             <file role="test" name="tests/swoole_coroutine_scheduler/start_in_server_shutdown.phpt" />
             <file role="test" name="tests/swoole_coroutine_scheduler/start_in_server_worker_stop.phpt" />
+            <file role="test" name="tests/swoole_coroutine_system/aio_reconfigure_after_reactor_exit.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/aio_thread_num.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/aio_worker_scheduling.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/empty_path.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/empty_path1.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/empty_path2.phpt" />
+            <file role="test" name="tests/swoole_coroutine_system/exec_command.phpt" />
+            <file role="test" name="tests/swoole_coroutine_system/exec_nul_byte.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/getaddrinfo.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/getaddrinfo_timeout.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/getaddrinfo_without_service.phpt" />
@@ -1512,10 +1664,14 @@
             <file role="test" name="tests/swoole_coroutine_system/waitEvent.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/waitPid.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/waitPid_exit_before_loop.phpt" />
+            <file role="test" name="tests/swoole_coroutine_system/waitPid_overlap.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/waitSignal.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/waitSignal_2.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/waitSignal_ignored.phpt" />
+            <file role="test" name="tests/swoole_coroutine_system/wait_event_lifecycle.phpt" />
+            <file role="test" name="tests/swoole_coroutine_system/wait_event_readiness.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/wait_signal_invalid_arguments.phpt" />
+            <file role="test" name="tests/swoole_coroutine_system/wait_signal_overlap.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/writefile.phpt" />
             <file role="test" name="tests/swoole_coroutine_system/writefile_append.phpt" />
             <file role="test" name="tests/swoole_coroutine_util/dns_lookup.phpt" />
@@ -1565,6 +1721,7 @@
             <file role="test" name="tests/swoole_curl/curl_callback_lifetime_destructor.phpt" />
             <file role="test" name="tests/swoole_curl/curl_clone_progress_callback_isolation.phpt" />
             <file role="test" name="tests/swoole_curl/curl_copy_handle_callbacks.phpt" />
+            <file role="test" name="tests/swoole_curl/curl_copy_handle_cleanup.phpt" />
             <file role="test" name="tests/swoole_curl/curl_copy_handle_progress_null_uaf.phpt" />
             <file role="test" name="tests/swoole_curl/curl_copy_handle_stderr_uaf.phpt" />
             <file role="test" name="tests/swoole_curl/curl_manager_cleanup.phpt" />
@@ -1627,7 +1784,12 @@
             <file role="test" name="tests/swoole_curl/multi/http2_duplex_stall.phpt" />
             <file role="test" name="tests/swoole_curl/multi/multiple_binding.phpt" />
             <file role="test" name="tests/swoole_curl/multi/no_hook.phpt" />
+            <file role="test" name="tests/swoole_curl/multi/ownership_marker.phpt" />
+            <file role="test" name="tests/swoole_curl/multi/reject_native_easy.phpt" />
+            <file role="test" name="tests/swoole_curl/multi/reject_native_multi.inc" />
+            <file role="test" name="tests/swoole_curl/multi/reject_native_multi.phpt" />
             <file role="test" name="tests/swoole_curl/multi/remove_from_wrong_multi.phpt" />
+            <file role="test" name="tests/swoole_curl/multi/remove_handle_semantics.phpt" />
             <file role="test" name="tests/swoole_curl/multi/select_cancel.phpt" />
             <file role="test" name="tests/swoole_curl/multi/select_ready_data.phpt" />
             <file role="test" name="tests/swoole_curl/multi/select_timeout.phpt" />
@@ -1641,6 +1803,7 @@
             <file role="test" name="tests/swoole_curl/protocol_restrictions.phpt" />
             <file role="test" name="tests/swoole_curl/proxy_default_type.phpt" />
             <file role="test" name="tests/swoole_curl/proxy_reconfigure_comparison.phpt" />
+            <file role="test" name="tests/swoole_curl/readfunction_upload.phpt" />
             <file role="test" name="tests/swoole_curl/redirect_credentials.phpt" />
             <file role="test" name="tests/swoole_curl/redirect_protocols_https.phpt" />
             <file role="test" name="tests/swoole_curl/redirect_request_body.phpt" />
@@ -1693,6 +1856,8 @@
             <file role="test" name="tests/swoole_event/add_after_server_start.phpt" />
             <file role="test" name="tests/swoole_event/cycle.phpt" />
             <file role="test" name="tests/swoole_event/defer.phpt" />
+            <file role="test" name="tests/swoole_event/defer_callable.phpt" />
+            <file role="test" name="tests/swoole_event/defer_lifetime.phpt" />
             <file role="test" name="tests/swoole_event/defer_with_sleep.phpt" />
             <file role="test" name="tests/swoole_event/defer_without_io.phpt" />
             <file role="test" name="tests/swoole_event/del.phpt" />
@@ -1701,17 +1866,41 @@
             <file role="test" name="tests/swoole_event/dispatch.phpt" />
             <file role="test" name="tests/swoole_event/dispatch_nested_defer.phpt" />
             <file role="test" name="tests/swoole_event/dispatch_nested_io.phpt" />
+            <file role="test" name="tests/swoole_event/exit_cancels_timers_before_wait.phpt" />
+            <file role="test" name="tests/swoole_event/exit_cancels_timers_while_running.phpt" />
             <file role="test" name="tests/swoole_event/function_alias.phpt" />
+            <file role="test" name="tests/swoole_event/iocp_handle_overflow.phpt" />
             <file role="test" name="tests/swoole_event/isset.phpt" />
             <file role="test" name="tests/swoole_event/kqueue.phpt" />
+            <file role="test" name="tests/swoole_event/native_accept.phpt" />
+            <file role="test" name="tests/swoole_event/native_callback_commit.phpt" />
+            <file role="test" name="tests/swoole_event/native_callback_failure.phpt" />
+            <file role="test" name="tests/swoole_event/native_cycle_destroy_reentry.phpt" />
+            <file role="test" name="tests/swoole_event/native_destroy_reentry.phpt" />
+            <file role="test" name="tests/swoole_event/native_eof.phpt" />
+            <file role="test" name="tests/swoole_event/native_handler_initialization.phpt" />
+            <file role="test" name="tests/swoole_event/native_loop_control.phpt" />
+            <file role="test" name="tests/swoole_event/native_operations_without_reactor.phpt" />
+            <file role="test" name="tests/swoole_event/native_reactor_cleanup.phpt" />
+            <file role="test" name="tests/swoole_event/native_rshutdown.phpt" />
+            <file role="test" name="tests/swoole_event/native_socket_object.phpt" />
+            <file role="test" name="tests/swoole_event/native_tcp.phpt" />
+            <file role="test" name="tests/swoole_event/native_udp.phpt" />
+            <file role="test" name="tests/swoole_event/poll_invalid_fd.phpt" />
+            <file role="test" name="tests/swoole_event/registry_growth.phpt" />
             <file role="test" name="tests/swoole_event/rshutdown.phpt" />
             <file role="test" name="tests/swoole_event/set.phpt" />
+            <file role="test" name="tests/swoole_event/set_backend_failure_keeps_callbacks.phpt" />
+            <file role="test" name="tests/swoole_event/set_callback_commit.phpt" />
+            <file role="test" name="tests/swoole_event/set_failure_keeps_callbacks.phpt" />
             <file role="test" name="tests/swoole_event/simple.phpt" />
             <file role="test" name="tests/swoole_event/sockets.phpt" />
             <file role="test" name="tests/swoole_event/sync_client_1.phpt" />
             <file role="test" name="tests/swoole_event/sync_client_2.phpt" />
             <file role="test" name="tests/swoole_event/unwind_exit.phpt" />
             <file role="test" name="tests/swoole_event/wait.phpt" />
+            <file role="test" name="tests/swoole_event/wait_release_reentrant_destructor.phpt" />
+            <file role="test" name="tests/swoole_event/wait_releases_registered_fds.phpt" />
             <file role="test" name="tests/swoole_event/write.phpt" />
             <file role="test" name="tests/swoole_feature/cross_close/client.phpt" />
             <file role="test" name="tests/swoole_feature/cross_close/client_by_server.phpt" />
@@ -1787,19 +1976,31 @@
             <file role="test" name="tests/swoole_ftp/gh10521.phpt" />
             <file role="test" name="tests/swoole_ftp/gh10562.phpt" />
             <file role="test" name="tests/swoole_ftp/server.inc" />
+            <file role="test" name="tests/swoole_function/constant_registration.phpt" />
+            <file role="test" name="tests/swoole_function/constants_shortname_disabled.phpt" />
+            <file role="test" name="tests/swoole_function/get_object_by_handle_invalid.phpt" />
+            <file role="test" name="tests/swoole_function/log_date_with_microseconds.phpt" />
+            <file role="test" name="tests/swoole_function/mime_type_case_insensitive.phpt" />
+            <file role="test" name="tests/swoole_function/name_resolver_cluster_request_lifetime.inc" />
+            <file role="test" name="tests/swoole_function/name_resolver_cluster_request_lifetime.phpt" />
             <file role="test" name="tests/swoole_function/name_resolver_contract.phpt" />
+            <file role="test" name="tests/swoole_function/name_resolver_fastcgi_request.inc" />
+            <file role="test" name="tests/swoole_function/name_resolver_fastcgi_request.phpt" />
             <file role="test" name="tests/swoole_function/name_resolver_lifetime.phpt" />
+            <file role="test" name="tests/swoole_function/name_resolver_reentrancy.phpt" />
             <file role="test" name="tests/swoole_function/sendfile_object.phpt" />
             <file role="test" name="tests/swoole_function/substr_json_decode.phpt" />
             <file role="test" name="tests/swoole_function/substr_unserialize.phpt" />
             <file role="test" name="tests/swoole_function/swoole_clear_dns_cache.phpt" />
             <file role="test" name="tests/swoole_function/swoole_cpu_num.phpt" />
+            <file role="test" name="tests/swoole_function/swoole_cpu_num_affinity.phpt" />
             <file role="test" name="tests/swoole_function/swoole_error_log.phpt" />
             <file role="test" name="tests/swoole_function/swoole_get_local_ip.phpt" />
             <file role="test" name="tests/swoole_function/swoole_get_local_mac.phpt" />
             <file role="test" name="tests/swoole_function/swoole_set_process_name.phpt" />
             <file role="test" name="tests/swoole_function/swoole_strerror.phpt" />
             <file role="test" name="tests/swoole_function/swoole_version.phpt" />
+            <file role="test" name="tests/swoole_function/tracer_clock_win64.phpt" />
             <file role="test" name="tests/swoole_global/channel_construct_check.phpt" />
             <file role="test" name="tests/swoole_global/closed_stdout.phpt" />
             <file role="test" name="tests/swoole_global/create_deny.phpt" />
@@ -1814,26 +2015,42 @@
             <file role="test" name="tests/swoole_http2_client_coro/bug_5127.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/close_before_connect.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/close_on_send_failure.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/connect_request.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/connect_twice.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/construct_twice.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/content_length_mismatch.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/content_length_pipeline.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/content_length_trailers.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/content_length_validation.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/continuation_frames.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/cookie_limit.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/cookies.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/data_peer_frame_size.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/discarded_data_window.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/discarded_headers_hpack.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/empty_form_data.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/error.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/flow_control_connection_window.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/goaway.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/goaway_debug_data_limit.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/goaway_draining.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/goaway_frame_length.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/goaway_many_streams.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/gzip_members.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/gzip_repeated_encoding.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/header_buffer_bounds.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/headers.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/hooked_request_property.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/host.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/hpack_receive_capacity.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/hpack_table_size_update.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/http_proxy.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/huge_headers.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/invalid_params.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/invalid_status_resets_stream.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/issues_2374.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/max-frame-size.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/max_concurrent_streams.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/multi.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/no-gzip.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/number.phpt" />
@@ -1843,6 +2060,7 @@
             <file role="test" name="tests/swoole_http2_client_coro/pipeline.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/post.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/receive_window_updates.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/recv_timeout_control_frames.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/recv_timeout_fragmented_frame.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/reset_while_sending.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/response_trailers.phpt" />
@@ -1852,11 +2070,15 @@
             <file role="test" name="tests/swoole_http2_client_coro/set-cookies.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/settings_max_frame_size.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/sock_type_unix.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/socket_close.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/socket_close_during_recv.phpt" />
+            <file role="test" name="tests/swoole_http2_client_coro/upload_flow_control.phpt" />
             <file role="test" name="tests/swoole_http2_client_coro/wrong_headers.phpt" />
             <file role="test" name="tests/swoole_http2_server/413.phpt" />
             <file role="test" name="tests/swoole_http2_server/big_data.phpt" />
             <file role="test" name="tests/swoole_http2_server/body_limit_reset_frame.phpt" />
             <file role="test" name="tests/swoole_http2_server/cancel_queued_request_on_stream_reset.phpt" />
+            <file role="test" name="tests/swoole_http2_server/cancel_request_after_header_send.phpt" />
             <file role="test" name="tests/swoole_http2_server/cancel_request_during_flow_control.phpt" />
             <file role="test" name="tests/swoole_http2_server/cancel_request_during_goaway.phpt" />
             <file role="test" name="tests/swoole_http2_server/cancel_request_during_header_send.phpt" />
@@ -1865,12 +2087,15 @@
             <file role="test" name="tests/swoole_http2_server/cancel_request_on_stream_reset.phpt" />
             <file role="test" name="tests/swoole_http2_server/cancel_request_on_stream_reset_uncaught.phpt" />
             <file role="test" name="tests/swoole_http2_server/compression.phpt" />
+            <file role="test" name="tests/swoole_http2_server/compression_preferred.phpt" />
+            <file role="test" name="tests/swoole_http2_server/compression_repeated_headers.phpt" />
             <file role="test" name="tests/swoole_http2_server/compression_types.phpt" />
             <file role="test" name="tests/swoole_http2_server/content_length.phpt" />
             <file role="test" name="tests/swoole_http2_server/data_frame_send_limit.phpt" />
             <file role="test" name="tests/swoole_http2_server/data_peer_frame_size.phpt" />
             <file role="test" name="tests/swoole_http2_server/data_peer_frame_size_update.phpt" />
             <file role="test" name="tests/swoole_http2_server/duplicate_content_type.phpt" />
+            <file role="test" name="tests/swoole_http2_server/duplicate_request_headers.phpt" />
             <file role="test" name="tests/swoole_http2_server/flow_control_cancel_refund.phpt" />
             <file role="test" name="tests/swoole_http2_server/flow_control_close.phpt" />
             <file role="test" name="tests/swoole_http2_server/flow_control_connection_contention.phpt" />
@@ -1891,9 +2116,14 @@
             <file role="test" name="tests/swoole_http2_server/getMethod.phpt" />
             <file role="test" name="tests/swoole_http2_server/goaway.phpt" />
             <file role="test" name="tests/swoole_http2_server/goaway_debug_data_limit.phpt" />
+            <file role="test" name="tests/swoole_http2_server/goaway_last_stream.phpt" />
+            <file role="test" name="tests/swoole_http2_server/header_array_many_values.phpt" />
+            <file role="test" name="tests/swoole_http2_server/header_block_order.phpt" />
             <file role="test" name="tests/swoole_http2_server/header_block_send_failure.phpt" />
             <file role="test" name="tests/swoole_http2_server/header_buffer_bounds.phpt" />
             <file role="test" name="tests/swoole_http2_server/header_path_bounds.phpt" />
+            <file role="test" name="tests/swoole_http2_server/header_turn_error.phpt" />
+            <file role="test" name="tests/swoole_http2_server/hpack_table_size_capped.phpt" />
             <file role="test" name="tests/swoole_http2_server/http2_headers.phpt" />
             <file role="test" name="tests/swoole_http2_server/issue_4365.phpt" />
             <file role="test" name="tests/swoole_http2_server/malformed_fixed_frames.phpt" />
@@ -1901,17 +2131,26 @@
             <file role="test" name="tests/swoole_http2_server/max_concurrent_streams.phpt" />
             <file role="test" name="tests/swoole_http2_server/max_headers.phpt" />
             <file role="test" name="tests/swoole_http2_server/max_headers_cookie_crumbs.phpt" />
+            <file role="test" name="tests/swoole_http2_server/missing_pseudo_headers.phpt" />
             <file role="test" name="tests/swoole_http2_server/multipart_validation.phpt" />
             <file role="test" name="tests/swoole_http2_server/negative_content_length.phpt" />
             <file role="test" name="tests/swoole_http2_server/nghttp2_big_data.phpt" />
             <file role="test" name="tests/swoole_http2_server/no_compression.phpt" />
             <file role="test" name="tests/swoole_http2_server/padded_data.phpt" />
+            <file role="test" name="tests/swoole_http2_server/peer_settings_initial_values.phpt" />
             <file role="test" name="tests/swoole_http2_server/ping.phpt" />
             <file role="test" name="tests/swoole_http2_server/ping_output_buffer_full.phpt" />
             <file role="test" name="tests/swoole_http2_server/ping_payload.phpt" />
+            <file role="test" name="tests/swoole_http2_server/request_authority_host_precedence.phpt" />
             <file role="test" name="tests/swoole_http2_server/request_body_limit.phpt" />
             <file role="test" name="tests/swoole_http2_server/request_body_limit_output_buffer_full.phpt" />
             <file role="test" name="tests/swoole_http2_server/request_body_limit_send_failure.phpt" />
+            <file role="test" name="tests/swoole_http2_server/request_content_length_boundaries.phpt" />
+            <file role="test" name="tests/swoole_http2_server/request_content_length_mismatch.phpt" />
+            <file role="test" name="tests/swoole_http2_server/request_pseudo_header_continuation.phpt" />
+            <file role="test" name="tests/swoole_http2_server/request_pseudo_header_hpack_state.phpt" />
+            <file role="test" name="tests/swoole_http2_server/request_pseudo_header_parsing.phpt" />
+            <file role="test" name="tests/swoole_http2_server/request_pseudo_header_validation.phpt" />
             <file role="test" name="tests/swoole_http2_server/request_trailer.phpt" />
             <file role="test" name="tests/swoole_http2_server/request_trailer_continuation.phpt" />
             <file role="test" name="tests/swoole_http2_server/request_trailer_incomplete_multipart.phpt" />
@@ -1924,23 +2163,30 @@
             <file role="test" name="tests/swoole_http2_server/sendfile_disconnect.phpt" />
             <file role="test" name="tests/swoole_http2_server/sendfile_memory.phpt" />
             <file role="test" name="tests/swoole_http2_server/sendfile_range.phpt" />
+            <file role="test" name="tests/swoole_http2_server/sendfile_read_failure.phpt" />
             <file role="test" name="tests/swoole_http2_server/sendfile_set_content_type.phpt" />
             <file role="test" name="tests/swoole_http2_server/sendfile_stream_termination.phpt" />
             <file role="test" name="tests/swoole_http2_server/server_addr.phpt" />
             <file role="test" name="tests/swoole_http2_server/session_shutdown.phpt" />
+            <file role="test" name="tests/swoole_http2_server/session_stream_growth.phpt" />
             <file role="test" name="tests/swoole_http2_server/settings_max_frame_size.phpt" />
             <file role="test" name="tests/swoole_http2_server/static_file_short_read.phpt" />
             <file role="test" name="tests/swoole_http2_server/static_handler.phpt" />
             <file role="test" name="tests/swoole_http2_server/streaming.phpt" />
             <file role="test" name="tests/swoole_http2_server/streaming_2.phpt" />
             <file role="test" name="tests/swoole_http2_server/streaming_trailer.phpt" />
+            <file role="test" name="tests/swoole_http2_server/sync_write_backpressure.phpt" />
+            <file role="test" name="tests/swoole_http2_server/sync_write_flow_control.phpt" />
             <file role="test" name="tests/swoole_http2_server/trailer.phpt" />
             <file role="test" name="tests/swoole_http2_server/upload_reserved_header.phpt" />
+            <file role="test" name="tests/swoole_http2_server/vary_accept_encoding.phpt" />
             <file role="test" name="tests/swoole_http2_server/worker_max_concurrency.phpt" />
+            <file role="test" name="tests/swoole_http2_server/write_deadline_concurrent_writers.phpt" />
             <file role="test" name="tests/swoole_http2_server_coro/concurrent_writes.phpt" />
             <file role="test" name="tests/swoole_http2_server_coro/cookies.phpt" />
             <file role="test" name="tests/swoole_http2_server_coro/final_reply.phpt" />
             <file role="test" name="tests/swoole_http2_server_coro/receive_during_backpressure.phpt" />
+            <file role="test" name="tests/swoole_http2_server_coro/write_deadline_other_stream.phpt" />
             <file role="test" name="tests/swoole_http2_server_coro/write_timeout_backpressure.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/204.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/accept_encoding.phpt" />
@@ -1960,9 +2206,11 @@
             <file role="test" name="tests/swoole_http_client_coro/connection_close_reuse.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/construct_failed.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/construct_twice.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/content_encoding_layers.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/cookies_set_bug.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/defer.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/defer_02.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/defer_pending_request.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/disable_keep_alive.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/download.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/download_302.phpt" />
@@ -1981,6 +2229,7 @@
             <file role="test" name="tests/swoole_http_client_coro/head_method.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/header_and_cookie_limits.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/header_value_whitespace.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/hooked_request_body_property.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/host.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/http_chunk.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/http_proxy.phpt" />
@@ -1997,15 +2246,19 @@
             <file role="test" name="tests/swoole_http_client_coro/long_domain.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/lowercase_header.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/max_retries_negative.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/method_case_sensitive.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/multi.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/multi_and_reuse.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/multipart_field_snapshot.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/multipart_header_out_stats.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/multipart_long_headers.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/multipart_memory.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/multipart_retries.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/name_resolver.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/nul_byte_paths.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/parser.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/post_array.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/property_getters_ownership.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/raw_body_backpressure.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/raw_body_memory.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/raw_body_retries.phpt" />
@@ -2020,19 +2273,31 @@
             <file role="test" name="tests/swoole_http_client_coro/response_socket_lifetime.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/set_basic_auth.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/slow_server.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/socket_close_error_properties.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/socket_close_mid_body_releases_decoder.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/socket_close_outside_request.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/socket_close_repeated.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/socket_close_reuse.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/socket_close_then_client_close.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/socket_close_twice.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/socks5_proxy.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/socks5_proxy_ipv6.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/sse_backpressure.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/sse_close_delimited.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/sse_socket_handoff.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/ssl.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/ssl_host_name.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/ssl_verify_host.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/ssl_verify_peer_1.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/ssl_verify_peer_2.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/state_property_hooks.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/stream_body.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/stream_body_errors.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/stream_body_framing.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/stream_body_incremental.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/stream_body_retries.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/stream_body_send_failure.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/stream_body_socket_close.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/stream_body_validation.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/timeout_before_connect.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/timeout_when_recv.phpt" />
@@ -2058,6 +2323,7 @@
             <file role="test" name="tests/swoole_http_client_coro/websocket/ping.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/websocket/priority.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/websocket/priority1.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/websocket/reconnect_clears_fragments.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/websocket/recv_timeout_keeps_connection.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/websocket/send_more_continue_frame.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/websocket/send_more_continue_frame2.phpt" />
@@ -2066,11 +2332,15 @@
             <file role="test" name="tests/swoole_http_client_coro/websocket/ssl_2.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/websocket/timeout.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/websocket/upgrade_after_get.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/websocket/upgrade_frame_prefix.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/websocket/upgrade_rejected.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/websocket/upgrade_token_parser_error.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/websocket_reserved_bits.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/write_func_1.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/write_func_2.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/write_func_abort.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/write_func_close_socket.phpt" />
+            <file role="test" name="tests/swoole_http_client_coro/write_func_closes_socket.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/write_func_compression.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/write_func_compression_reuse.phpt" />
             <file role="test" name="tests/swoole_http_client_coro/write_func_invalid.phpt" />
@@ -2103,6 +2373,8 @@
             <file role="test" name="tests/swoole_http_server/callback_with_private.phpt" />
             <file role="test" name="tests/swoole_http_server/callback_with_protected.phpt" />
             <file role="test" name="tests/swoole_http_server/chunk.phpt" />
+            <file role="test" name="tests/swoole_http_server/chunk_end_capacity.phpt" />
+            <file role="test" name="tests/swoole_http_server/chunk_first_write.phpt" />
             <file role="test" name="tests/swoole_http_server/chunk_with_end_data.phpt" />
             <file role="test" name="tests/swoole_http_server/chunked_multipart.phpt" />
             <file role="test" name="tests/swoole_http_server/chunked_package_max_length.phpt" />
@@ -2111,23 +2383,33 @@
             <file role="test" name="tests/swoole_http_server/client_compress.phpt" />
             <file role="test" name="tests/swoole_http_server/co_switching.phpt" />
             <file role="test" name="tests/swoole_http_server/compression.phpt" />
+            <file role="test" name="tests/swoole_http_server/compression_constants.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_content_type_release.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_deflate.phpt" />
+            <file role="test" name="tests/swoole_http_server/compression_level_unsigned.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_min_length.phpt" />
+            <file role="test" name="tests/swoole_http_server/compression_negotiation.phpt" />
+            <file role="test" name="tests/swoole_http_server/compression_preferred.phpt" />
+            <file role="test" name="tests/swoole_http_server/compression_preferred_settings.phpt" />
             <file role="test" name="tests/swoole_http_server/compression_types.phpt" />
             <file role="test" name="tests/swoole_http_server/content_length_package_max_length.phpt" />
             <file role="test" name="tests/swoole_http_server/cookieAlias.phpt" />
             <file role="test" name="tests/swoole_http_server/cookie_construct_twice.phpt" />
+            <file role="test" name="tests/swoole_http_server/cookie_cpp_setters.phpt" />
             <file role="test" name="tests/swoole_http_server/cookie_delete.phpt" />
             <file role="test" name="tests/swoole_http_server/cookie_no_ctor.phpt" />
             <file role="test" name="tests/swoole_http_server/cookie_samesite.phpt" />
+            <file role="test" name="tests/swoole_http_server/cookie_toarray_keeps_strings.phpt" />
             <file role="test" name="tests/swoole_http_server/cookie_validation_retry.phpt" />
             <file role="test" name="tests/swoole_http_server/cookie_vs_rawcookie.phpt" />
             <file role="test" name="tests/swoole_http_server/cookies.phpt" />
             <file role="test" name="tests/swoole_http_server/cookies_parse.phpt" />
             <file role="test" name="tests/swoole_http_server/create_request.phpt" />
+            <file role="test" name="tests/swoole_http_server/create_request_compression_level.phpt" />
+            <file role="test" name="tests/swoole_http_server/create_request_consumed_data.phpt" />
             <file role="test" name="tests/swoole_http_server/create_request_large_upgrade.phpt" />
             <file role="test" name="tests/swoole_http_server/create_request_metadata.phpt" />
+            <file role="test" name="tests/swoole_http_server/create_request_multipart_header_case.phpt" />
             <file role="test" name="tests/swoole_http_server/create_request_multipart_limits.phpt" />
             <file role="test" name="tests/swoole_http_server/create_request_trailer.phpt" />
             <file role="test" name="tests/swoole_http_server/create_request_upload_nested.phpt" />
@@ -2145,9 +2427,11 @@
             <file role="test" name="tests/swoole_http_server/form_data_1.phpt" />
             <file role="test" name="tests/swoole_http_server/form_data_with_charset.phpt" />
             <file role="test" name="tests/swoole_http_server/head_method.phpt" />
+            <file role="test" name="tests/swoole_http_server/header_simd_validation.phpt" />
             <file role="test" name="tests/swoole_http_server/header_value_ownership.phpt" />
             <file role="test" name="tests/swoole_http_server/headers_sent.phpt" />
             <file role="test" name="tests/swoole_http_server/headers_sent_coroutine.phpt" />
+            <file role="test" name="tests/swoole_http_server/hotpath_path_and_status.phpt" />
             <file role="test" name="tests/swoole_http_server/http_autoindex.phpt" />
             <file role="test" name="tests/swoole_http_server/http_index_files.phpt" />
             <file role="test" name="tests/swoole_http_server/http_index_files_autoindex.phpt" />
@@ -2164,6 +2448,7 @@
             <file role="test" name="tests/swoole_http_server/max_input_vars.phpt" />
             <file role="test" name="tests/swoole_http_server/memory_limit_unwind_exit.phpt" />
             <file role="test" name="tests/swoole_http_server/mixed_server.phpt" />
+            <file role="test" name="tests/swoole_http_server/multipart_content_type_nul.phpt" />
             <file role="test" name="tests/swoole_http_server/name_resolver_base_lifecycle.phpt" />
             <file role="test" name="tests/swoole_http_server/name_resolver_lifecycle.inc" />
             <file role="test" name="tests/swoole_http_server/name_resolver_lifecycle.phpt" />
@@ -2183,13 +2468,23 @@
             <file role="test" name="tests/swoole_http_server/rawContent.phpt" />
             <file role="test" name="tests/swoole_http_server/rawCookie.phpt" />
             <file role="test" name="tests/swoole_http_server/redirect.phpt" />
+            <file role="test" name="tests/swoole_http_server/request_buffer_ownership.phpt" />
             <file role="test" name="tests/swoole_http_server/request_cookie_header.phpt" />
+            <file role="test" name="tests/swoole_http_server/request_property_arrays.phpt" />
             <file role="test" name="tests/swoole_http_server/request_trailer.phpt" />
             <file role="test" name="tests/swoole_http_server/reset_concurrency_with_base.phpt" />
             <file role="test" name="tests/swoole_http_server/reset_concurrency_with_process.phpt" />
+            <file role="test" name="tests/swoole_http_server/response_append_threshold.phpt" />
             <file role="test" name="tests/swoole_http_server/response_create.phpt" />
+            <file role="test" name="tests/swoole_http_server/response_create_rebind.phpt" />
+            <file role="test" name="tests/swoole_http_server/response_default_header_batching.phpt" />
+            <file role="test" name="tests/swoole_http_server/response_fields_crlf.phpt" />
             <file role="test" name="tests/swoole_http_server/response_init_header.phpt" />
+            <file role="test" name="tests/swoole_http_server/response_property_arrays.phpt" />
+            <file role="test" name="tests/swoole_http_server/response_property_callback_snapshot.phpt" />
+            <file role="test" name="tests/swoole_http_server/response_property_references.phpt" />
             <file role="test" name="tests/swoole_http_server/response_status_reason.phpt" />
+            <file role="test" name="tests/swoole_http_server/response_status_reason_crlf.phpt" />
             <file role="test" name="tests/swoole_http_server/send_500_to_client.phpt" />
             <file role="test" name="tests/swoole_http_server/send_empty_file.phpt" />
             <file role="test" name="tests/swoole_http_server/send_yield.phpt" />
@@ -2225,6 +2520,7 @@
             <file role="test" name="tests/swoole_http_server/static_handler/relative_path.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler/relative_path_2.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler/relative_path_3.phpt" />
+            <file role="test" name="tests/swoole_http_server/static_handler/request_target_without_leading_slash.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler/urldecode.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler_http_semantics.phpt" />
             <file role="test" name="tests/swoole_http_server/task/enable_coroutine.phpt" />
@@ -2233,6 +2529,8 @@
             <file role="test" name="tests/swoole_http_server/tmp-content-type.phpt" />
             <file role="test" name="tests/swoole_http_server/too_many_special_chars_in_cookie.phpt" />
             <file role="test" name="tests/swoole_http_server/trailer.phpt" />
+            <file role="test" name="tests/swoole_http_server/trailer_batch.phpt" />
+            <file role="test" name="tests/swoole_http_server/trailer_crlf.phpt" />
             <file role="test" name="tests/swoole_http_server/trailer_empty_keepalive.phpt" />
             <file role="test" name="tests/swoole_http_server/trailer_null.phpt" />
             <file role="test" name="tests/swoole_http_server/trailer_send_failure.phpt" />
@@ -2248,6 +2546,7 @@
             <file role="test" name="tests/swoole_http_server/upload_big_file.phpt" />
             <file role="test" name="tests/swoole_http_server/upload_dispatch_failure.phpt" />
             <file role="test" name="tests/swoole_http_server/upload_duplicate_disposition_fds.phpt" />
+            <file role="test" name="tests/swoole_http_server/upload_empty_parts_limit.phpt" />
             <file role="test" name="tests/swoole_http_server/upload_file_array_default.phpt" />
             <file role="test" name="tests/swoole_http_server/upload_file_array_parsed.phpt" />
             <file role="test" name="tests/swoole_http_server/upload_file_empty.phpt" />
@@ -2265,6 +2564,7 @@
             <file role="test" name="tests/swoole_http_server/upload_reserved_header_request_shutdown.phpt" />
             <file role="test" name="tests/swoole_http_server/upload_reserved_header_split.phpt" />
             <file role="test" name="tests/swoole_http_server/url_rewrite.phpt" />
+            <file role="test" name="tests/swoole_http_server/vary_accept_encoding_head.phpt" />
             <file role="test" name="tests/swoole_http_server/worker_max_concurrency.phpt" />
             <file role="test" name="tests/swoole_http_server/zstd.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/accept_failure.phpt" />
@@ -2282,7 +2582,13 @@
             <file role="test" name="tests/swoole_http_server_coro/chunked_pipeline_request.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/close_socket.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compress_continue_frames.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_level_repeated_header.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_level_unsigned.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compression_min_length.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_negotiation.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_preferred.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_preferred_http2.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/compression_preferred_settings.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/compression_types.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/construct_twice.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/continue_frames.phpt" />
@@ -2316,12 +2622,14 @@
             <file role="test" name="tests/swoole_http_server_coro/random_port.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/rawContent_get_big_data.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/remote_addr.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/response_header_unique_array.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/restart.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/reuse_port.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/sendfile.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/sendfile_delete.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/sendfile_object.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/server_addr.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/shutdown_release_server.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/slow_client.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/slow_large_post.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/ssl_bad_client.phpt" />
@@ -2331,15 +2639,18 @@
             <file role="test" name="tests/swoole_http_server_coro/upload.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/upload_reserved_header.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/websocket.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/websocket_auto_close.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/websocket_close.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/websocket_compression.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/websocket_mixed.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/websocket_ping.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/websocket_ping_pong.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/websocket_reserved_bits.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/websocket_settings_snapshot.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/xdebug_fiber_mock_accept.phpt" />
             <file role="test" name="tests/swoole_iouring/bug_1161.phpt" />
             <file role="test" name="tests/swoole_iouring/mix.phpt" />
+            <file role="test" name="tests/swoole_iouring/sendfile_backpressure.phpt" />
             <file role="test" name="tests/swoole_iouring/setting.phpt" />
             <file role="test" name="tests/swoole_library/array_object/base.phpt" />
             <file role="test" name="tests/swoole_library/database/mysqli.phpt" />
@@ -2349,6 +2660,7 @@
             <file role="test" name="tests/swoole_library/exec/exec/2.phpt" />
             <file role="test" name="tests/swoole_library/exec/shell_exec/1.phpt" />
             <file role="test" name="tests/swoole_library/fastcgi/response.phpt" />
+            <file role="test" name="tests/swoole_library/http/ipv6_literal.phpt" />
             <file role="test" name="tests/swoole_library/multibyte_string_object/base.phpt" />
             <file role="test" name="tests/swoole_library/name_resolver/1.phpt" />
             <file role="test" name="tests/swoole_library/name_resolver/local.phpt" />
@@ -2377,7 +2689,9 @@
             <file role="test" name="tests/swoole_pdo_odbc/pdo_connect.phpt" />
             <file role="test" name="tests/swoole_pdo_odbc/query.phpt" />
             <file role="test" name="tests/swoole_pdo_odbc/race.phpt" />
+            <file role="test" name="tests/swoole_pdo_odbc/remote_pdo.phpt" />
             <file role="test" name="tests/swoole_pdo_odbc/server_info.phpt" />
+            <file role="test" name="tests/swoole_pdo_odbc/skipif.inc" />
             <file role="test" name="tests/swoole_pdo_odbc/sleep.phpt" />
             <file role="test" name="tests/swoole_pdo_odbc/transaction.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/bug41996.phpt" />
@@ -2410,7 +2724,6 @@
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_class_constants.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_debugdumpparams.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_fread_1.phpt" />
-            <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_phpinfo.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_quote1.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_stmt_getcolumnmeta.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pdo_oci_stream_1.phpt" />
@@ -2420,6 +2733,7 @@
             <file role="test" name="tests/swoole_pdo_oracle/pecl_bug_11345.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/pecl_bug_6364.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/reexecute_cursor.phpt" />
+            <file role="test" name="tests/swoole_pdo_oracle/remote_pdo.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/transcation.phpt" />
             <file role="test" name="tests/swoole_pdo_oracle/transcation2.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/base.phpt" />
@@ -2439,8 +2753,18 @@
             <file role="test" name="tests/swoole_pdo_pgsql/connect_timeout_pending.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/connect_timeout_per_address.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/connect_timeout_per_host.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/copy_cancel.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/copy_cancel_pgsql_class.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/copy_cancel_pgsql_class_persistent.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/copy_from_array_non_stringable.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/copy_receive_async.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/copy_round_trip.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/copy_send_async.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/copy_wait_pgsql_class.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/cursor_scroll_lazy_fetch.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/large_result_fetch_all.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/libpq_version.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/notice_callback_persistent.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/pdo_connect.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/pdo_pgsql.inc" />
             <file role="test" name="tests/swoole_pdo_pgsql/persistent_reconnect.phpt" />
@@ -2512,10 +2836,12 @@
             <file role="test" name="tests/swoole_process/ignore_sigpipe.phpt" />
             <file role="test" name="tests/swoole_process/ignore_sigpipe_2.phpt" />
             <file role="test" name="tests/swoole_process/kill.phpt" />
+            <file role="test" name="tests/swoole_process/kill_pid_out_of_range.phpt" />
             <file role="test" name="tests/swoole_process/kqueue_signal_clear.phpt" />
             <file role="test" name="tests/swoole_process/kqueue_signal_clear_in_manager.phpt" />
             <file role="test" name="tests/swoole_process/message_queue_key_range.phpt" />
             <file role="test" name="tests/swoole_process/msgq_capacity.phpt" />
+            <file role="test" name="tests/swoole_process/msgqueue_concurrent_oversized.phpt" />
             <file role="test" name="tests/swoole_process/name.phpt" />
             <file role="test" name="tests/swoole_process/null_callback.phpt" />
             <file role="test" name="tests/swoole_process/pop.phpt" />
@@ -2541,6 +2867,7 @@
             <file role="test" name="tests/swoole_process/signal_in_manager_3.phpt" />
             <file role="test" name="tests/swoole_process/signal_in_manager_4.phpt" />
             <file role="test" name="tests/swoole_process/signal_in_task_worker.phpt" />
+            <file role="test" name="tests/swoole_process/signal_invalid_and_ignore.phpt" />
             <file role="test" name="tests/swoole_process/signal_listener_after_fork.phpt" />
             <file role="test" name="tests/swoole_process/signal_raised_in_callback.phpt" />
             <file role="test" name="tests/swoole_process/signal_raised_in_callback_kqueue.phpt" />
@@ -2549,6 +2876,7 @@
             <file role="test" name="tests/swoole_process/signal_twice.phpt" />
             <file role="test" name="tests/swoole_process/start.phpt" />
             <file role="test" name="tests/swoole_process/timeout.phpt" />
+            <file role="test" name="tests/swoole_process/unsafe_pcntl_functions.phpt" />
             <file role="test" name="tests/swoole_process/useQueue.phpt" />
             <file role="test" name="tests/swoole_process/wait.phpt" />
             <file role="test" name="tests/swoole_process/wait_signal.phpt" />
@@ -2556,6 +2884,7 @@
             <file role="test" name="tests/swoole_process/write_in_worker.phpt" />
             <file role="test" name="tests/swoole_process_pool/bug_2652.phpt" />
             <file role="test" name="tests/swoole_process_pool/construct_twice.phpt" />
+            <file role="test" name="tests/swoole_process_pool/crash_restart_backoff.phpt" />
             <file role="test" name="tests/swoole_process_pool/create_websocket_server.phpt" />
             <file role="test" name="tests/swoole_process_pool/detach.phpt" />
             <file role="test" name="tests/swoole_process_pool/enable_coroutine.phpt" />
@@ -2566,6 +2895,8 @@
             <file role="test" name="tests/swoole_process_pool/getprocess_3.phpt" />
             <file role="test" name="tests/swoole_process_pool/getprocess_4.phpt" />
             <file role="test" name="tests/swoole_process_pool/getprocess_5.phpt" />
+            <file role="test" name="tests/swoole_process_pool/getprocess_pipe_type.phpt" />
+            <file role="test" name="tests/swoole_process_pool/getprocess_release.phpt" />
             <file role="test" name="tests/swoole_process_pool/master_callback.phpt" />
             <file role="test" name="tests/swoole_process_pool/master_pid.phpt" />
             <file role="test" name="tests/swoole_process_pool/max_package_size_negative.phpt" />
@@ -2587,12 +2918,15 @@
             <file role="test" name="tests/swoole_process_pool/restore_signal_disposition.phpt" />
             <file role="test" name="tests/swoole_process_pool/reuse_port.phpt" />
             <file role="test" name="tests/swoole_process_pool/send_message_invalid_worker.phpt" />
+            <file role="test" name="tests/swoole_process_pool/set_coroutine_failure_preserves_sync_ipc.phpt" />
+            <file role="test" name="tests/swoole_process_pool/set_coroutine_ipc_validation.phpt" />
             <file role="test" name="tests/swoole_process_pool/shutdown.phpt" />
             <file role="test" name="tests/swoole_process_pool/shutdown_cancels_timeout.phpt" />
             <file role="test" name="tests/swoole_process_pool/socket_coro.phpt" />
             <file role="test" name="tests/swoole_process_pool/start_failure_preserves_reactor.phpt" />
             <file role="test" name="tests/swoole_process_pool/start_pool_twice_in_same_process.phpt" />
             <file role="test" name="tests/swoole_process_pool/start_twice.phpt" />
+            <file role="test" name="tests/swoole_process_pool/stream_silent_client.phpt" />
             <file role="test" name="tests/swoole_process_pool/sync_timer_worker_stop.phpt" />
             <file role="test" name="tests/swoole_process_pool/timer_after_start.phpt" />
             <file role="test" name="tests/swoole_process_pool/timer_after_start_destructor_timers.phpt" />
@@ -2603,6 +2937,7 @@
             <file role="test" name="tests/swoole_redis_server/big_packet.phpt" />
             <file role="test" name="tests/swoole_redis_server/empty.phpt" />
             <file role="test" name="tests/swoole_redis_server/format.phpt" />
+            <file role="test" name="tests/swoole_redis_server/format_invalid_array.phpt" />
             <file role="test" name="tests/swoole_redis_server/fragmented_bulk_string.phpt" />
             <file role="test" name="tests/swoole_redis_server/fragmented_request.phpt" />
             <file role="test" name="tests/swoole_redis_server/getHandler.phpt" />
@@ -2611,9 +2946,11 @@
             <file role="test" name="tests/swoole_redis_server/long_command_names.phpt" />
             <file role="test" name="tests/swoole_redis_server/malformed_bulk_length.phpt" />
             <file role="test" name="tests/swoole_redis_server/nested_map.phpt" />
+            <file role="test" name="tests/swoole_redis_server/pipeline.phpt" />
             <file role="test" name="tests/swoole_redis_server/unknown_command_memory.phpt" />
             <file role="test" name="tests/swoole_runtime/accept.phpt" />
             <file role="test" name="tests/swoole_runtime/accept_timeout.phpt" />
+            <file role="test" name="tests/swoole_runtime/accept_timeout_not_inherited.phpt" />
             <file role="test" name="tests/swoole_runtime/async_protocol.phpt" />
             <file role="test" name="tests/swoole_runtime/base.phpt" />
             <file role="test" name="tests/swoole_runtime/bindto.phpt" />
@@ -2626,6 +2963,9 @@
             <file role="test" name="tests/swoole_runtime/destruct.phpt" />
             <file role="test" name="tests/swoole_runtime/enable_crypto.phpt" />
             <file role="test" name="tests/swoole_runtime/exec/exec.phpt" />
+            <file role="test" name="tests/swoole_runtime/fclose_leaked_stream_at_shutdown.phpt" />
+            <file role="test" name="tests/swoole_runtime/fclose_outside_coroutine_stale_fd.phpt" />
+            <file role="test" name="tests/swoole_runtime/fclose_pending_reader.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/a.inc" />
             <file role="test" name="tests/swoole_runtime/file_hook/async_file.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/b.inc" />
@@ -2645,6 +2985,7 @@
             <file role="test" name="tests/swoole_runtime/file_hook/open_basedir.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/read.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/readdir.phpt" />
+            <file role="test" name="tests/swoole_runtime/file_hook/stream_errors.phpt" />
             <file role="test" name="tests/swoole_runtime/file_lock/async_file.phpt" />
             <file role="test" name="tests/swoole_runtime/file_lock/lock_ex.phpt" />
             <file role="test" name="tests/swoole_runtime/file_lock/lock_nb.phpt" />
@@ -2657,7 +2998,9 @@
             <file role="test" name="tests/swoole_runtime/hook_native_curl_to_curl.phpt" />
             <file role="test" name="tests/swoole_runtime/hook_set_flags.phpt" />
             <file role="test" name="tests/swoole_runtime/library.phpt" />
+            <file role="test" name="tests/swoole_runtime/library_lazy_load_scope.phpt" />
             <file role="test" name="tests/swoole_runtime/library_trigraphs.phpt" />
+            <file role="test" name="tests/swoole_runtime/native_curl_arginfo.phpt" />
             <file role="test" name="tests/swoole_runtime/nonblock.phpt" />
             <file role="test" name="tests/swoole_runtime/out_of_coroutine.phpt" />
             <file role="test" name="tests/swoole_runtime/pdo.phpt" />
@@ -2750,6 +3093,7 @@
             <file role="test" name="tests/swoole_runtime/sockets/recv_empty_datagram_comparison.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/recv_eof_comparison.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/recvfrom_empty_datagram_comparison.phpt" />
+            <file role="test" name="tests/swoole_runtime/sockets/recvmsg.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/socketpair.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/socketpair_close_comparison.phpt" />
             <file role="test" name="tests/swoole_runtime/sockets/socketpair_shutdown_comparison.phpt" />
@@ -2761,6 +3105,7 @@
             <file role="test" name="tests/swoole_runtime/ssl/cancel_connect.phpt" />
             <file role="test" name="tests/swoole_runtime/ssl/capture_peer_cert.phpt" />
             <file role="test" name="tests/swoole_runtime/ssl/client.phpt" />
+            <file role="test" name="tests/swoole_runtime/ssl/close_listener_during_handshake.phpt" />
             <file role="test" name="tests/swoole_runtime/ssl/enable_crypto.phpt" />
             <file role="test" name="tests/swoole_runtime/ssl/local_cert.phpt" />
             <file role="test" name="tests/swoole_runtime/ssl/server.phpt" />
@@ -2768,11 +3113,14 @@
             <file role="test" name="tests/swoole_runtime/ssl/without_key.phpt" />
             <file role="test" name="tests/swoole_runtime/ssl/zero_timeout.phpt" />
             <file role="test" name="tests/swoole_runtime/stdin.phpt" />
+            <file role="test" name="tests/swoole_runtime/stream_close_outside_coroutine.phpt" />
+            <file role="test" name="tests/swoole_runtime/stream_close_pending_io.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_context.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_context_pass_null.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_copy_to_stream_socket.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_default_timeout.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_get_meta_data.phpt" />
+            <file role="test" name="tests/swoole_runtime/stream_recvfrom_nonblocking.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/base.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/blocked.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/bug46024.phpt" />
@@ -2783,12 +3131,14 @@
             <file role="test" name="tests/swoole_runtime/stream_select/bug69521.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/bug72075.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/conflict.phpt" />
+            <file role="test" name="tests/swoole_runtime/stream_select/duplicate_entries.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/never_timeout.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/preserve_keys.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/return_val.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/rw_events.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/stream_set_blocking.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/timeout.phpt" />
+            <file role="test" name="tests/swoole_runtime/stream_sendto_backpressure.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_socket_accept_peername.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_socket_null_bytes.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_socket_pair.phpt" />
@@ -2822,6 +3172,7 @@
             <file role="test" name="tests/swoole_server/addProcess_with_tick.phpt" />
             <file role="test" name="tests/swoole_server/admin_command_invalid_parameters.phpt" />
             <file role="test" name="tests/swoole_server/admin_command_numeric_ids.phpt" />
+            <file role="test" name="tests/swoole_server/admin_get_all_unix_sockets_task_ipc_modes.phpt" />
             <file role="test" name="tests/swoole_server/admin_thread_info_roles.phpt" />
             <file role="test" name="tests/swoole_server/base/connection_bounds_after_other_worker_close.phpt" />
             <file role="test" name="tests/swoole_server/base/exit_after_start_in_process.phpt" />
@@ -2829,10 +3180,14 @@
             <file role="test" name="tests/swoole_server/base/reload_2.phpt" />
             <file role="test" name="tests/swoole_server/base/shutdown.phpt" />
             <file role="test" name="tests/swoole_server/base/shutdown_single.phpt" />
+            <file role="test" name="tests/swoole_server/base_shutdown_close_callback.phpt" />
             <file role="test" name="tests/swoole_server/bigPipeMessage.phpt" />
             <file role="test" name="tests/swoole_server/big_session_id.phpt" />
             <file role="test" name="tests/swoole_server/big_udp_packet.phpt" />
             <file role="test" name="tests/swoole_server/bind.phpt" />
+            <file role="test" name="tests/swoole_server/buffer_full_repeated.phpt" />
+            <file role="test" name="tests/swoole_server/buffer_watermark_invalid_settings.phpt" />
+            <file role="test" name="tests/swoole_server/buffer_watermark_send_yield.phpt" />
             <file role="test" name="tests/swoole_server/bug_11000_01.phpt" />
             <file role="test" name="tests/swoole_server/bug_1864.phpt" />
             <file role="test" name="tests/swoole_server/bug_2308.phpt" />
@@ -2862,8 +3217,15 @@
             <file role="test" name="tests/swoole_server/close_queued_before_worker_restart.phpt" />
             <file role="test" name="tests/swoole_server/close_reset.phpt" />
             <file role="test" name="tests/swoole_server/command.phpt" />
+            <file role="test" name="tests/swoole_server/command_base_shutdown.phpt" />
+            <file role="test" name="tests/swoole_server/command_cancel_shutdown.phpt" />
             <file role="test" name="tests/swoole_server/command_invalid_process_id.phpt" />
+            <file role="test" name="tests/swoole_server/command_local_handler_shutdown.phpt" />
+            <file role="test" name="tests/swoole_server/command_pipe_lifetime.phpt" />
             <file role="test" name="tests/swoole_server/command_reentrant.phpt" />
+            <file role="test" name="tests/swoole_server/command_task_stats.phpt" />
+            <file role="test" name="tests/swoole_server/command_worker_exit.phpt" />
+            <file role="test" name="tests/swoole_server/connection_iterator_method_override.phpt" />
             <file role="test" name="tests/swoole_server/connection_iterator_offset_exists.phpt" />
             <file role="test" name="tests/swoole_server/connections.phpt" />
             <file role="test" name="tests/swoole_server/constructor_lifecycle.phpt" />
@@ -2871,21 +3233,29 @@
             <file role="test" name="tests/swoole_server/cpu_affinity_ignore_type.phpt" />
             <file role="test" name="tests/swoole_server/cpu_affinity_ignore_values.phpt" />
             <file role="test" name="tests/swoole_server/cpu_affinity_workers.phpt" />
+            <file role="test" name="tests/swoole_server/daemon_unix_path.phpt" />
             <file role="test" name="tests/swoole_server/deferred_events.phpt" />
             <file role="test" name="tests/swoole_server/discard_timeout_packet.phpt" />
+            <file role="test" name="tests/swoole_server/dispatch_dgram_fallback.phpt" />
             <file role="test" name="tests/swoole_server/dispatch_fallback.phpt" />
             <file role="test" name="tests/swoole_server/dispatch_func.phpt" />
+            <file role="test" name="tests/swoole_server/dispatch_func_close.phpt" />
             <file role="test" name="tests/swoole_server/dispatch_func_discard.phpt" />
             <file role="test" name="tests/swoole_server/dispatch_func_discard_keepalive.phpt" />
             <file role="test" name="tests/swoole_server/dispatch_func_memory_leak.phpt" />
+            <file role="test" name="tests/swoole_server/dispatch_ipmod_ipv6.phpt" />
+            <file role="test" name="tests/swoole_server/dispatch_ipmod_unix.phpt" />
             <file role="test" name="tests/swoole_server/dispatch_mode_1.phpt" />
             <file role="test" name="tests/swoole_server/dispatch_mode_10.phpt" />
             <file role="test" name="tests/swoole_server/dispatch_mode_3.phpt" />
             <file role="test" name="tests/swoole_server/dispatch_mode_7.phpt" />
             <file role="test" name="tests/swoole_server/dispatch_mode_8.phpt" />
             <file role="test" name="tests/swoole_server/dispatch_mode_9.phpt" />
+            <file role="test" name="tests/swoole_server/dispatch_udp6_crc.phpt" />
+            <file role="test" name="tests/swoole_server/dispatch_unix_dgram_crc.phpt" />
             <file role="test" name="tests/swoole_server/dns_resolver_error.phpt" />
             <file role="test" name="tests/swoole_server/duplicate_registered.phpt" />
+            <file role="test" name="tests/swoole_server/empty_datagram.phpt" />
             <file role="test" name="tests/swoole_server/enable_coroutine.phpt" />
             <file role="test" name="tests/swoole_server/enable_delay_receive.phpt" />
             <file role="test" name="tests/swoole_server/enable_reuse_port.phpt" />
@@ -2896,10 +3266,12 @@
             <file role="test" name="tests/swoole_server/event/manager_stop.phpt" />
             <file role="test" name="tests/swoole_server/event/manager_unwind_exit.phpt" />
             <file role="test" name="tests/swoole_server/event/shutdown.phpt" />
+            <file role="test" name="tests/swoole_server/event/shutdown_deadline.phpt" />
             <file role="test" name="tests/swoole_server/event/start.phpt" />
             <file role="test" name="tests/swoole_server/event/worker_exit.phpt" />
             <file role="test" name="tests/swoole_server/event/worker_start_unwind_exit.phpt" />
             <file role="test" name="tests/swoole_server/exist.phpt" />
+            <file role="test" name="tests/swoole_server/exit_status_no_leak.phpt" />
             <file role="test" name="tests/swoole_server/force_reload.phpt" />
             <file role="test" name="tests/swoole_server/force_reload2.phpt" />
             <file role="test" name="tests/swoole_server/force_reload3.phpt" />
@@ -2922,6 +3294,7 @@
             <file role="test" name="tests/swoole_server/idle_worekr_num.phpt" />
             <file role="test" name="tests/swoole_server/invalid_fd.phpt" />
             <file role="test" name="tests/swoole_server/invalid_option.phpt" />
+            <file role="test" name="tests/swoole_server/isolation_settings.phpt" />
             <file role="test" name="tests/swoole_server/kill_user_process_01.phpt" />
             <file role="test" name="tests/swoole_server/kill_user_process_02.phpt" />
             <file role="test" name="tests/swoole_server/kill_worker_01.phpt" />
@@ -2950,6 +3323,7 @@
             <file role="test" name="tests/swoole_server/mqtt/length_offset.phpt" />
             <file role="test" name="tests/swoole_server/mqtt/recv_fail.phpt" />
             <file role="test" name="tests/swoole_server/mqtt/send_big_pack.phpt" />
+            <file role="test" name="tests/swoole_server/negative_session_id.phpt" />
             <file role="test" name="tests/swoole_server/new_twice.phpt" />
             <file role="test" name="tests/swoole_server/object/event.phpt" />
             <file role="test" name="tests/swoole_server/object/getManagerPid.phpt" />
@@ -2962,10 +3336,12 @@
             <file role="test" name="tests/swoole_server/object/task_result.phpt" />
             <file role="test" name="tests/swoole_server/onReload.phpt" />
             <file role="test" name="tests/swoole_server/parse_option_to_size.phpt" />
+            <file role="test" name="tests/swoole_server/pause_buffered_frames_with_write.phpt" />
             <file role="test" name="tests/swoole_server/pause_in_eof_callback.phpt" />
             <file role="test" name="tests/swoole_server/pause_with_max_queued_bytes.phpt" />
             <file role="test" name="tests/swoole_server/pause_with_pending_output.phpt" />
             <file role="test" name="tests/swoole_server/pid_file.phpt" />
+            <file role="test" name="tests/swoole_server/port_method_delegation.phpt" />
             <file role="test" name="tests/swoole_server/protect.phpt" />
             <file role="test" name="tests/swoole_server/protect_false.phpt" />
             <file role="test" name="tests/swoole_server/protocol_error_close_reset.phpt" />
@@ -2974,6 +3350,7 @@
             <file role="test" name="tests/swoole_server/reload_manager_callbacks.phpt" />
             <file role="test" name="tests/swoole_server/reload_process.phpt" />
             <file role="test" name="tests/swoole_server/reopen_log_idle_sync_processes.phpt" />
+            <file role="test" name="tests/swoole_server/retired_worker_slot.phpt" />
             <file role="test" name="tests/swoole_server/sendMessage_1.phpt" />
             <file role="test" name="tests/swoole_server/sendMessage_2.phpt" />
             <file role="test" name="tests/swoole_server/sendMessage_3.phpt" />
@@ -2996,6 +3373,7 @@
             <file role="test" name="tests/swoole_server/sendfile_truncated.phpt" />
             <file role="test" name="tests/swoole_server/sendto_invalid_server_socket.phpt" />
             <file role="test" name="tests/swoole_server/sendto_timeout.phpt" />
+            <file role="test" name="tests/swoole_server/sendwait_output_order.phpt" />
             <file role="test" name="tests/swoole_server/shutdown.phpt" />
             <file role="test" name="tests/swoole_server/shutdown_in_master.phpt" />
             <file role="test" name="tests/swoole_server/shutdown_in_process.phpt" />
@@ -3012,6 +3390,7 @@
             <file role="test" name="tests/swoole_server/slow_worker.phpt" />
             <file role="test" name="tests/swoole_server/ssl/00.phpt" />
             <file role="test" name="tests/swoole_server/ssl/bad_client.phpt" />
+            <file role="test" name="tests/swoole_server/ssl/client_cert_tempfile.phpt" />
             <file role="test" name="tests/swoole_server/ssl/code/client.go" />
             <file role="test" name="tests/swoole_server/ssl/code/client.js" />
             <file role="test" name="tests/swoole_server/ssl/dtls.phpt" />
@@ -3023,6 +3402,7 @@
             <file role="test" name="tests/swoole_server/ssl/heartbeat_1.phpt" />
             <file role="test" name="tests/swoole_server/ssl/heartbeat_2.phpt" />
             <file role="test" name="tests/swoole_server/ssl/nodejs.phpt" />
+            <file role="test" name="tests/swoole_server/ssl/optional_client_cert_on_connect.phpt" />
             <file role="test" name="tests/swoole_server/ssl/ssl_send_wait.phpt" />
             <file role="test" name="tests/swoole_server/ssl/verify_01.phpt" />
             <file role="test" name="tests/swoole_server/ssl/verify_02.phpt" />
@@ -3042,6 +3422,7 @@
             <file role="test" name="tests/swoole_server/task/finish_outside_task.phpt" />
             <file role="test" name="tests/swoole_server/task/finish_serialize_exception.phpt" />
             <file role="test" name="tests/swoole_server/task/finish_timeout.phpt" />
+            <file role="test" name="tests/swoole_server/task/finish_unpack_failure.phpt" />
             <file role="test" name="tests/swoole_server/task/global_task_ids.phpt" />
             <file role="test" name="tests/swoole_server/task/huge_data.phpt" />
             <file role="test" name="tests/swoole_server/task/idle_worekr_num.phpt" />
@@ -3053,11 +3434,14 @@
             <file role="test" name="tests/swoole_server/task/onfinish_after_worker_reload.phpt" />
             <file role="test" name="tests/swoole_server/task/return_serialize_exception.phpt" />
             <file role="test" name="tests/swoole_server/task/scheduler_warning.phpt" />
+            <file role="test" name="tests/swoole_server/task/sync_wait_batch_deadline.phpt" />
             <file role="test" name="tests/swoole_server/task/sync_wait_batch_isolation.phpt" />
+            <file role="test" name="tests/swoole_server/task/sync_wait_batch_write_failure.phpt" />
             <file role="test" name="tests/swoole_server/task/task_after_worker_shutdown.phpt" />
             <file role="test" name="tests/swoole_server/task/task_array_input_snapshot.phpt" />
             <file role="test" name="tests/swoole_server/task/task_batch_api_consistency.phpt" />
             <file role="test" name="tests/swoole_server/task/task_callback.phpt" />
+            <file role="test" name="tests/swoole_server/task/task_callback_growth.phpt" />
             <file role="test" name="tests/swoole_server/task/task_callback_reload.phpt" />
             <file role="test" name="tests/swoole_server/task/task_co.phpt" />
             <file role="test" name="tests/swoole_server/task/task_co_empty_limit_and_delegation.phpt" />
@@ -3083,6 +3467,7 @@
             <file role="test" name="tests/swoole_server/task/task_ipc_mode_3.phpt" />
             <file role="test" name="tests/swoole_server/task/task_max_request.phpt" />
             <file role="test" name="tests/swoole_server/task/task_pack.phpt" />
+            <file role="test" name="tests/swoole_server/task/task_preemptive_mixed_types.phpt" />
             <file role="test" name="tests/swoole_server/task/task_queue.phpt" />
             <file role="test" name="tests/swoole_server/task/task_queue_access.phpt" />
             <file role="test" name="tests/swoole_server/task/task_queue_preserve_backlog.phpt" />
@@ -3099,8 +3484,10 @@
             <file role="test" name="tests/swoole_server/task/without_onfinish.phpt" />
             <file role="test" name="tests/swoole_server/taskWaitMulti.phpt" />
             <file role="test" name="tests/swoole_server/task_tmpdir_empty.phpt" />
+            <file role="test" name="tests/swoole_server/task_tmpdir_validation.phpt" />
             <file role="test" name="tests/swoole_server/taskwait_01.phpt" />
             <file role="test" name="tests/swoole_server/taskwait_02.phpt" />
+            <file role="test" name="tests/swoole_server/udp_packet_handler_grows_buffer.phpt" />
             <file role="test" name="tests/swoole_server/unregistered_signal.phpt" />
             <file role="test" name="tests/swoole_server/unsock_dgram.phpt" />
             <file role="test" name="tests/swoole_server/unsock_stream.phpt" />
@@ -3123,6 +3510,7 @@
             <file role="test" name="tests/swoole_server_port/heartbeat_3.phpt" />
             <file role="test" name="tests/swoole_server_port/http.phpt" />
             <file role="test" name="tests/swoole_server_port/multi_port.phpt" />
+            <file role="test" name="tests/swoole_server_port/set_after_start.phpt" />
             <file role="test" name="tests/swoole_server_port/set_exception.phpt" />
             <file role="test" name="tests/swoole_server_port/set_failure.phpt" />
             <file role="test" name="tests/swoole_server_port/set_inherited_exception.phpt" />
@@ -3136,12 +3524,14 @@
             <file role="test" name="tests/swoole_socket_coro/all.phpt" />
             <file role="test" name="tests/swoole_socket_coro/bound_error.phpt" />
             <file role="test" name="tests/swoole_socket_coro/cancel.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/cancel_during_name_resolution.phpt" />
             <file role="test" name="tests/swoole_socket_coro/check_writev_readv_param_type.phpt" />
             <file role="test" name="tests/swoole_socket_coro/close_listener.phpt" />
             <file role="test" name="tests/swoole_socket_coro/close_unix_socket.phpt" />
             <file role="test" name="tests/swoole_socket_coro/closed.phpt" />
             <file role="test" name="tests/swoole_socket_coro/complete_test.phpt" />
             <file role="test" name="tests/swoole_socket_coro/concurrency.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/concurrent_close_barrier.phpt" />
             <file role="test" name="tests/swoole_socket_coro/construct_parse_args_failed.phpt" />
             <file role="test" name="tests/swoole_socket_coro/export.phpt" />
             <file role="test" name="tests/swoole_socket_coro/export_imported_stream.phpt" />
@@ -3162,30 +3552,40 @@
             <file role="test" name="tests/swoole_socket_coro/import_3.phpt" />
             <file role="test" name="tests/swoole_socket_coro/import_4.phpt" />
             <file role="test" name="tests/swoole_socket_coro/import_5.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/import_buffered_stream.phpt" />
             <file role="test" name="tests/swoole_socket_coro/import_unconnected_state.phpt" />
             <file role="test" name="tests/swoole_socket_coro/iov_max.phpt" />
             <file role="test" name="tests/swoole_socket_coro/peek_and_checkLiveness.phpt" />
             <file role="test" name="tests/swoole_socket_coro/protocol/bug_3586.phpt" />
             <file role="test" name="tests/swoole_socket_coro/protocol/package_length_func.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/protocol/recv_eof_packet_timeout.phpt" />
             <file role="test" name="tests/swoole_socket_coro/protocol/recv_packet_timeout.phpt" />
             <file role="test" name="tests/swoole_socket_coro/protocol_callback_lifetime.phpt" />
             <file role="test" name="tests/swoole_socket_coro/readVectorAll.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/readVectorAll_fragmented.phpt" />
             <file role="test" name="tests/swoole_socket_coro/readVectorAll_ssl.phpt" />
             <file role="test" name="tests/swoole_socket_coro/readVector_ssl.phpt" />
             <file role="test" name="tests/swoole_socket_coro/readVector_ssl_eagain.phpt" />
             <file role="test" name="tests/swoole_socket_coro/readVector_zero_length.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/readiness_reuse.phpt" />
             <file role="test" name="tests/swoole_socket_coro/readv.phpt" />
             <file role="test" name="tests/swoole_socket_coro/readv_eagain.phpt" />
             <file role="test" name="tests/swoole_socket_coro/recvAll.phpt" />
             <file role="test" name="tests/swoole_socket_coro/recvAll_timeout.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvAll_timeout_budget.phpt" />
             <file role="test" name="tests/swoole_socket_coro/recv_bad_packet.phpt" />
             <file role="test" name="tests/swoole_socket_coro/recv_line.phpt" />
             <file role="test" name="tests/swoole_socket_coro/recv_timeout.phpt" />
             <file role="test" name="tests/swoole_socket_coro/recv_with_buffer.phpt" />
             <file role="test" name="tests/swoole_socket_coro/recvfrom_empty_datagram.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvmsg.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvmsg_control.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvmsg_ipv6.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/recvmsg_wait.phpt" />
             <file role="test" name="tests/swoole_socket_coro/reuse.phpt" />
             <file role="test" name="tests/swoole_socket_coro/reuse_2.phpt" />
             <file role="test" name="tests/swoole_socket_coro/sendfile.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/sendfile_range.phpt" />
             <file role="test" name="tests/swoole_socket_coro/sendto.phpt" />
             <file role="test" name="tests/swoole_socket_coro/sendto_big.phpt" />
             <file role="test" name="tests/swoole_socket_coro/sendto_large_packet.phpt" />
@@ -3199,12 +3599,14 @@
             <file role="test" name="tests/swoole_socket_coro/shutdown.phpt" />
             <file role="test" name="tests/swoole_socket_coro/ssl.phpt" />
             <file role="test" name="tests/swoole_socket_coro/ssl_bad_server.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/ssl_handshake_without_application_data.phpt" />
             <file role="test" name="tests/swoole_socket_coro/ssl_protocol_reapply.phpt" />
             <file role="test" name="tests/swoole_socket_coro/tcp-c10k.phpt" />
             <file role="test" name="tests/swoole_socket_coro/tcp_nodelay_udp.phpt" />
             <file role="test" name="tests/swoole_socket_coro/ulimit.phpt" />
             <file role="test" name="tests/swoole_socket_coro/unix_dgram.phpt" />
             <file role="test" name="tests/swoole_socket_coro/unix_dgram_address.phpt" />
+            <file role="test" name="tests/swoole_socket_coro/unix_path_owner.phpt" />
             <file role="test" name="tests/swoole_socket_coro/unix_stream.phpt" />
             <file role="test" name="tests/swoole_socket_coro/writeVectorAll.phpt" />
             <file role="test" name="tests/swoole_socket_coro/writeVectorAll_ssl.phpt" />
@@ -3216,6 +3618,7 @@
             <file role="test" name="tests/swoole_ssh2/bug63480.phpt" />
             <file role="test" name="tests/swoole_ssh2/bug79631.phpt" />
             <file role="test" name="tests/swoole_ssh2/fixtures/release_audit.c" />
+            <file role="test" name="tests/swoole_ssh2/handshake_read_timeout.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_auth.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_auth_pubkey.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_auth_pubkey_ecdsa.phpt" />
@@ -3239,6 +3642,7 @@
             <file role="test" name="tests/swoole_ssh2/ssh2_keepalive.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_listener_release.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_native_release.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_publickey_init_refused.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_release_test.inc" />
             <file role="test" name="tests/swoole_ssh2/ssh2_request_shutdown_coroutine_release.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_request_shutdown_release.phpt" />
@@ -3256,12 +3660,23 @@
             <file role="test" name="tests/swoole_ssh2/ssh2_set_timeout.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_001.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_002.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_append_create_modes.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_close_refused.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_directory.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_directory_stream_errors.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_path_special_chars.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_posix_rename.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_posix_rename_interrupted.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_read_then_write.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_release.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_rename_destination.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_resource_registration.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_seek.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_stat_cache.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_stream_errors.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_metadata.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_metadata_release.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_metadata_time_range.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_release.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_sftp_wrapper_session_ownership.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_shell.phpt" />
@@ -3269,20 +3684,24 @@
             <file role="test" name="tests/swoole_ssh2/ssh2_shell_dimensions.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_shell_empty_environment.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_shell_incomplete_dimensions.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_shell_wrapper_terminal.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_skip.inc" />
             <file role="test" name="tests/swoole_ssh2/ssh2_stream_select.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_test.inc" />
             <file role="test" name="tests/swoole_ssh2/ssh2_thread_fatal_release.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_url_without_path_release.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_wrapper_terminal_options.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_write_backpressure.phpt" />
             <file role="test" name="tests/swoole_ssh2/testkey_ecdsa" />
             <file role="test" name="tests/swoole_ssh2/testkey_ecdsa.pub" />
             <file role="test" name="tests/swoole_ssh2/testkey_ed25519" />
             <file role="test" name="tests/swoole_ssh2/testkey_ed25519.pub" />
             <file role="test" name="tests/swoole_table/argument_coercion_lifecycle.phpt" />
+            <file role="test" name="tests/swoole_table/argument_metadata.phpt" />
             <file role="test" name="tests/swoole_table/big_size.phpt" />
             <file role="test" name="tests/swoole_table/bug_2263.phpt" />
             <file role="test" name="tests/swoole_table/bug_2290.phpt" />
+            <file role="test" name="tests/swoole_table/column_name_bytes.phpt" />
             <file role="test" name="tests/swoole_table/conditional_conversion.phpt" />
             <file role="test" name="tests/swoole_table/conditional_lifecycle.phpt" />
             <file role="test" name="tests/swoole_table/conditional_race.phpt" />
@@ -3290,6 +3709,7 @@
             <file role="test" name="tests/swoole_table/conditional_types.phpt" />
             <file role="test" name="tests/swoole_table/conditional_validation.phpt" />
             <file role="test" name="tests/swoole_table/conditional_write.phpt" />
+            <file role="test" name="tests/swoole_table/conflict_stats_exhaustion.phpt" />
             <file role="test" name="tests/swoole_table/constructor_count_reentrancy.phpt" />
             <file role="test" name="tests/swoole_table/create_10k_object.phpt" />
             <file role="test" name="tests/swoole_table/del.phpt" />
@@ -3297,6 +3717,7 @@
             <file role="test" name="tests/swoole_table/existing_conversion_safety.phpt" />
             <file role="test" name="tests/swoole_table/force_unlock.phpt" />
             <file role="test" name="tests/swoole_table/foreach.phpt" />
+            <file role="test" name="tests/swoole_table/foreach_delete_collision.phpt" />
             <file role="test" name="tests/swoole_table/getMemorySize_1.phpt" />
             <file role="test" name="tests/swoole_table/get_after_destroy.phpt" />
             <file role="test" name="tests/swoole_table/get_before_create.phpt" />
@@ -3317,6 +3738,7 @@
             <file role="test" name="tests/swoole_test_runner/port_reservation.phpt" />
             <file role="test" name="tests/swoole_thread/add_update.phpt" />
             <file role="test" name="tests/swoole_thread/affinity.phpt" />
+            <file role="test" name="tests/swoole_thread/array_conversion_exception.phpt" />
             <file role="test" name="tests/swoole_thread/arraylist.phpt" />
             <file role="test" name="tests/swoole_thread/arraylist_offset_set_exception.phpt" />
             <file role="test" name="tests/swoole_thread/async-io.phpt" />
@@ -3324,6 +3746,9 @@
             <file role="test" name="tests/swoole_thread/atomic_timeout.phpt" />
             <file role="test" name="tests/swoole_thread/atomic_wait_nonzero.phpt" />
             <file role="test" name="tests/swoole_thread/barrier.phpt" />
+            <file role="test" name="tests/swoole_thread/barrier_reuse.phpt" />
+            <file role="test" name="tests/swoole_thread/client_keep_pool.phpt" />
+            <file role="test" name="tests/swoole_thread/client_keep_pool_capacity.phpt" />
             <file role="test" name="tests/swoole_thread/co-stream.phpt" />
             <file role="test" name="tests/swoole_thread/co-user-yield.phpt" />
             <file role="test" name="tests/swoole_thread/construct_twice.phpt" />
@@ -3333,6 +3758,7 @@
             <file role="test" name="tests/swoole_thread/entry_result_failure.phpt" />
             <file role="test" name="tests/swoole_thread/entry_result_script_ini.phpt" />
             <file role="test" name="tests/swoole_thread/entry_result_shutdown.phpt" />
+            <file role="test" name="tests/swoole_thread/event_release_per_thread.phpt" />
             <file role="test" name="tests/swoole_thread/exit.phpt" />
             <file role="test" name="tests/swoole_thread/fatal_error_1.inc" />
             <file role="test" name="tests/swoole_thread/fatal_error_1.phpt" />
@@ -3348,9 +3774,12 @@
             <file role="test" name="tests/swoole_thread/internal_entry_file_fallback.phpt" />
             <file role="test" name="tests/swoole_thread/internal_function_entry.phpt" />
             <file role="test" name="tests/swoole_thread/internal_static_method_entry.phpt" />
+            <file role="test" name="tests/swoole_thread/library_concurrent_eval.phpt" />
             <file role="test" name="tests/swoole_thread/lock.phpt" />
+            <file role="test" name="tests/swoole_thread/lock_timed_handoff.phpt" />
             <file role="test" name="tests/swoole_thread/map.phpt" />
             <file role="test" name="tests/swoole_thread/map2array.phpt" />
+            <file role="test" name="tests/swoole_thread/mutex_handoff.phpt" />
             <file role="test" name="tests/swoole_thread/name.phpt" />
             <file role="test" name="tests/swoole_thread/name_resolver.phpt" />
             <file role="test" name="tests/swoole_thread/numeric_strkey.phpt" />
@@ -3368,12 +3797,18 @@
             <file role="test" name="tests/swoole_thread/putenv.phpt" />
             <file role="test" name="tests/swoole_thread/queue.phpt" />
             <file role="test" name="tests/swoole_thread/queue_notify_all.phpt" />
+            <file role="test" name="tests/swoole_thread/recursive_array_resource_cleanup.phpt" />
+            <file role="test" name="tests/swoole_thread/recursive_arrays.phpt" />
+            <file role="test" name="tests/swoole_thread/recursive_thread_arguments.phpt" />
             <file role="test" name="tests/swoole_thread/request_startup.phpt" />
+            <file role="test" name="tests/swoole_thread/rwlock_writer_timeout.phpt" />
+            <file role="test" name="tests/swoole_thread/server/active_count.phpt" />
             <file role="test" name="tests/swoole_thread/server/base.phpt" />
             <file role="test" name="tests/swoole_thread/server/before_shutdown_user_process_restart_window.phpt" />
             <file role="test" name="tests/swoole_thread/server/bug_5662.phpt" />
             <file role="test" name="tests/swoole_thread/server/bug_5694.phpt" />
             <file role="test" name="tests/swoole_thread/server/close_callback_once.phpt" />
+            <file role="test" name="tests/swoole_thread/server/command_boundaries.phpt" />
             <file role="test" name="tests/swoole_thread/server/cpu_affinity.phpt" />
             <file role="test" name="tests/swoole_thread/server/create_response.phpt" />
             <file role="test" name="tests/swoole_thread/server/dispatch_func.phpt" />
@@ -3395,8 +3830,10 @@
             <file role="test" name="tests/swoole_thread/server/manager_timer.phpt" />
             <file role="test" name="tests/swoole_thread/server/name_resolver.phpt" />
             <file role="test" name="tests/swoole_thread/server/package_length_func.phpt" />
+            <file role="test" name="tests/swoole_thread/server/port_set_after_start.phpt" />
             <file role="test" name="tests/swoole_thread/server/reload.phpt" />
             <file role="test" name="tests/swoole_thread/server/reload_manager_callbacks.phpt" />
+            <file role="test" name="tests/swoole_thread/server/reload_sequential.phpt" />
             <file role="test" name="tests/swoole_thread/server/reload_task_workers.phpt" />
             <file role="test" name="tests/swoole_thread/server/reload_task_workers_async.phpt" />
             <file role="test" name="tests/swoole_thread/server/reset_concurrency.phpt" />
@@ -3404,6 +3841,7 @@
             <file role="test" name="tests/swoole_thread/server/send_large_packet.phpt" />
             <file role="test" name="tests/swoole_thread/server/sendfile_delete.phpt" />
             <file role="test" name="tests/swoole_thread/server/sendfile_delete_pipe_discard.phpt" />
+            <file role="test" name="tests/swoole_thread/server/sendwait_rejected.phpt" />
             <file role="test" name="tests/swoole_thread/server/setting.phpt" />
             <file role="test" name="tests/swoole_thread/server/shutdown_callback_queued_send.phpt" />
             <file role="test" name="tests/swoole_thread/server/shutdown_request_processed_by_manager.phpt" />
@@ -3426,6 +3864,7 @@
             <file role="test" name="tests/swoole_thread/sort.phpt" />
             <file role="test" name="tests/swoole_thread/ssl_socket_dup.phpt" />
             <file role="test" name="tests/swoole_thread/start_failure_argument_cleanup.phpt" />
+            <file role="test" name="tests/swoole_thread/startup_count.phpt" />
             <file role="test" name="tests/swoole_thread/stdio.phpt" />
             <file role="test" name="tests/swoole_thread/stdio_fd_leak.phpt" />
             <file role="test" name="tests/swoole_thread/stream.phpt" />
@@ -3445,6 +3884,7 @@
             <file role="test" name="tests/swoole_timer/bug_4794_8.phpt" />
             <file role="test" name="tests/swoole_timer/call_private.phpt" />
             <file role="test" name="tests/swoole_timer/callback_bug_with_array.phpt" />
+            <file role="test" name="tests/swoole_timer/callback_elapsed_time.phpt" />
             <file role="test" name="tests/swoole_timer/clearAll.phpt" />
             <file role="test" name="tests/swoole_timer/clear_all_destructor_clears.phpt" />
             <file role="test" name="tests/swoole_timer/deadline_overflow.phpt" />
@@ -3454,8 +3894,11 @@
             <file role="test" name="tests/swoole_timer/fork_destructor_clears.phpt" />
             <file role="test" name="tests/swoole_timer/function_alias.phpt" />
             <file role="test" name="tests/swoole_timer/greater_than_0.phpt" />
+            <file role="test" name="tests/swoole_timer/id_64bit.phpt" />
             <file role="test" name="tests/swoole_timer/info.phpt" />
+            <file role="test" name="tests/swoole_timer/interval_64bit.phpt" />
             <file role="test" name="tests/swoole_timer/list.phpt" />
+            <file role="test" name="tests/swoole_timer/list_constructor_ownership.phpt" />
             <file role="test" name="tests/swoole_timer/manager.phpt" />
             <file role="test" name="tests/swoole_timer/manager_inherited_timer.phpt" />
             <file role="test" name="tests/swoole_timer/master.phpt" />
@@ -3508,8 +3951,10 @@
             <file role="test" name="tests/swoole_websocket_server/pingpong.phpt" />
             <file role="test" name="tests/swoole_websocket_server/pingpong_open_ping_pong_frame.phpt" />
             <file role="test" name="tests/swoole_websocket_server/pipelined_request_after_upgrade.phpt" />
+            <file role="test" name="tests/swoole_websocket_server/push_before_handshake.phpt" />
             <file role="test" name="tests/swoole_websocket_server/query.phpt" />
             <file role="test" name="tests/swoole_websocket_server/recv_decode.phpt" />
+            <file role="test" name="tests/swoole_websocket_server/reserved_bits_and_opcodes.phpt" />
             <file role="test" name="tests/swoole_websocket_server/send_close_frame.phpt" />
             <file role="test" name="tests/swoole_websocket_server/send_encode.phpt" />
             <file role="test" name="tests/swoole_websocket_server/send_encode_async.phpt" />
@@ -3517,6 +3962,7 @@
             <file role="test" name="tests/swoole_websocket_server/set_cookie_on_handshake.phpt" />
             <file role="test" name="tests/swoole_websocket_server/unpack_close_code_unsigned.phpt" />
             <file role="test" name="tests/swoole_websocket_server/unpack_compressed.phpt" />
+            <file role="test" name="tests/swoole_websocket_server/unpack_compressed_buffer_boundary.phpt" />
             <file role="test" name="tests/swoole_websocket_server/unpack_invalid_frame.phpt" />
             <file role="test" name="tests/swoole_websocket_server/unpack_preserves_input.phpt" />
             <file role="test" name="tests/swoole_websocket_server/websocket_compress_on_handshake.phpt" />
@@ -3531,11 +3977,15 @@
             <file role="test" name="tests/swoole_windows/iocp_curl_multi.phpt" />
             <file role="test" name="tests/swoole_windows/iocp_descriptor_reuse.phpt" />
             <file role="test" name="tests/swoole_windows/iocp_file.phpt" />
+            <file role="test" name="tests/swoole_windows/iocp_file_offset.phpt" />
+            <file role="test" name="tests/swoole_windows/iocp_proxy_poll_cancel.phpt" />
+            <file role="test" name="tests/swoole_windows/iocp_proxy_poll_wait.phpt" />
             <file role="test" name="tests/swoole_windows/iocp_shutdown.phpt" />
             <file role="test" name="tests/swoole_windows/iocp_socket.phpt" />
             <file role="test" name="tests/swoole_windows/local_ip.phpt" />
             <file role="test" name="tests/swoole_windows/local_mac.phpt" />
             <file role="test" name="tests/swoole_windows/socket_error_domain.phpt" />
+            <file role="test" name="tests/swoole_windows/wait_event_descriptor_width.phpt" />
             <file role="test" name="tests/template" />
             <file role="test" name="tests/test.sql" />
             <file role="doc" name="thirdparty/boost/asm/LICENSE" />
@@ -3589,6 +4039,8 @@
             <file role="src" name="thirdparty/llhttp/http.c" />
             <file role="src" name="thirdparty/llhttp/llhttp.c" />
             <file role="src" name="thirdparty/llhttp/llhttp.h" />
+            <file role="src" name="thirdparty/llhttp/simd.c" />
+            <file role="src" name="thirdparty/llhttp/simd.h" />
             <file role="src" name="thirdparty/multipart_parser.c" />
             <file role="src" name="thirdparty/multipart_parser.h" />
             <file role="doc" name="thirdparty/nghttp2/COPYING" />
@@ -3642,12 +4094,6 @@
             <file role="src" name="thirdparty/nlohmann/json_fwd.hpp" />
             <file role="src" name="thirdparty/nlohmann/thirdparty/hedley/hedley.hpp" />
             <file role="src" name="thirdparty/nlohmann/thirdparty/hedley/hedley_undef.hpp" />
-            <file role="doc" name="thirdparty/pdo_oci/CREDITS" />
-            <file role="doc" name="thirdparty/pdo_oci/README.md" />
-            <file role="src" name="thirdparty/pdo_oci/oci_driver.c" />
-            <file role="src" name="thirdparty/pdo_oci/oci_statement.c" />
-            <file role="src" name="thirdparty/pdo_oci/pdo_oci.c" />
-            <file role="src" name="thirdparty/pdo_oci/php_pdo_oci_int.h" />
             <file role="src" name="thirdparty/pdo_sqlite/php_pdo_sqlite.h" />
             <file role="src" name="thirdparty/pdo_sqlite/php_pdo_sqlite_int.h" />
             <file role="src" name="thirdparty/pdo_sqlite/sqlite_driver.c" />
@@ -3674,20 +4120,11 @@
             <file role="src" name="thirdparty/php/ssh2/ssh2_sftp.cc" />
             <file role="src" name="thirdparty/php/standard/proc_open.cc" />
             <file role="src" name="thirdparty/php/standard/proc_open.h" />
+            <file role="src" name="thirdparty/php/standard/url.h" />
             <file role="src" name="thirdparty/php/standard/var_decoder.cc" />
             <file role="src" name="thirdparty/php/streams/php_streams_int.h" />
             <file role="src" name="thirdparty/php/streams/plain_wrapper.c" />
             <file role="src" name="thirdparty/php/zend/zend_execute.c" />
-            <file role="src" name="thirdparty/php82/pdo_odbc/odbc_driver.c" />
-            <file role="src" name="thirdparty/php82/pdo_odbc/odbc_stmt.c" />
-            <file role="src" name="thirdparty/php82/pdo_odbc/php_pdo_odbc_int.h" />
-            <file role="src" name="thirdparty/php82/pdo_pgsql/pgsql_driver.c" />
-            <file role="src" name="thirdparty/php82/pdo_pgsql/pgsql_driver_arginfo.h" />
-            <file role="src" name="thirdparty/php82/pdo_pgsql/pgsql_statement.c" />
-            <file role="src" name="thirdparty/php82/pdo_pgsql/php_pdo_pgsql_int.h" />
-            <file role="src" name="thirdparty/php83/pdo_odbc/odbc_driver.c" />
-            <file role="src" name="thirdparty/php83/pdo_odbc/odbc_stmt.c" />
-            <file role="src" name="thirdparty/php83/pdo_odbc/php_pdo_odbc_int.h" />
             <file role="src" name="thirdparty/php83/pdo_pgsql/pgsql_driver.c" />
             <file role="src" name="thirdparty/php83/pdo_pgsql/pgsql_driver_arginfo.h" />
             <file role="src" name="thirdparty/php83/pdo_pgsql/pgsql_statement.c" />
@@ -3702,30 +4139,11 @@
             <file role="src" name="thirdparty/php84/ftp/ftp.h" />
             <file role="src" name="thirdparty/php84/ftp/php_ftp.c" />
             <file role="src" name="thirdparty/php84/ftp/php_ftp.h" />
-            <file role="doc" name="thirdparty/php84/pdo_firebird/CREDITS" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/firebird_driver.c" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/firebird_statement.c" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/pdo_firebird_utils.cpp" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/pdo_firebird_utils.h" />
-            <file role="src" name="thirdparty/php84/pdo_firebird/php_pdo_firebird_int.h" />
-            <file role="src" name="thirdparty/php84/pdo_odbc/odbc_driver.c" />
-            <file role="src" name="thirdparty/php84/pdo_odbc/odbc_stmt.c" />
-            <file role="src" name="thirdparty/php84/pdo_odbc/php_pdo_odbc_int.h" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_driver.c" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_driver_arginfo.h" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_sql_parser.c" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_statement.c" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/php_pdo_pgsql_int.h" />
-            <file role="doc" name="thirdparty/php85/pdo_firebird/CREDITS" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/firebird_driver.c" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/firebird_statement.c" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/pdo_firebird_utils.cpp" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/pdo_firebird_utils.h" />
-            <file role="src" name="thirdparty/php85/pdo_firebird/php_pdo_firebird_int.h" />
-            <file role="src" name="thirdparty/php85/pdo_odbc/odbc_driver.c" />
-            <file role="src" name="thirdparty/php85/pdo_odbc/odbc_stmt.c" />
-            <file role="src" name="thirdparty/php85/pdo_odbc/php_pdo_odbc.h" />
-            <file role="src" name="thirdparty/php85/pdo_odbc/php_pdo_odbc_int.h" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/pdo_pgsql_arginfo.h" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/pgsql_driver.c" />
             <file role="src" name="thirdparty/php85/pdo_pgsql/pgsql_driver_arginfo.h" />
@@ -3751,13 +4169,14 @@
             <file role="src" name="tools/show-big-files.php" />
             <file role="src" name="tools/templates/class.c" />
             <file role="src" name="tools/templates/version.tpl.h" />
+            <file role="src" name="tools/tests/setting-keys.php" />
         </dir>
     </contents>
     <dependencies>
         <required>
             <php>
-                <min>8.2.0</min>
-                <max>8.5.99</max>
+                <min>8.3.0</min>
+                <max>8.6.99</max>
             </php>
             <pearinstaller>
                 <min>1.4.0</min>
@@ -3775,10 +4194,7 @@
         <configureoption default="no" name="with-brotli-dir" prompt="specify brotli installation directory?"/>
         <configureoption default="no" name="enable-zstd" prompt="enable zstd support (requires zstd 1.4.0 or later)?"/>
         <configureoption default="no" name="enable-swoole-pgsql" prompt="enable PostgreSQL database support?"/>
-        <configureoption default="no" name="with-swoole-odbc" prompt="enable ODBC database support?"/>
-        <configureoption default="no" name="with-swoole-oracle" prompt="enable Oracle database support?"/>
         <configureoption default="no" name="enable-swoole-sqlite" prompt="enable Sqlite database support?"/>
-        <configureoption default="no" name="with-swoole-firebird" prompt="enable Firebird database support?"/>
         <configureoption default="no" name="enable-swoole-thread" prompt="enable swoole thread support (need php zts support)?"/>
         <configureoption default="no" name="enable-iouring" prompt="enable iouring for file async support?"/>
         <configureoption default="no" name="with-liburing-dir" prompt="specify liburing installation directory (requires liburing 2.8 or later)?"/>

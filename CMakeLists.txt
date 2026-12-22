@@ -2,12 +2,27 @@ cmake_minimum_required(VERSION 3.10)
 project(libswoole)
 
 enable_language(ASM)
-set(SWOOLE_VERSION 6.3.1-dev)
+set(SWOOLE_VERSION 6.4.0-dev)
 
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -g")
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -g")
+
+include(CheckCSourceCompiles)
+include(CheckCXXSourceCompiles)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_x86_simd.c" SWOOLE_X86_SIMD_PROBE)
+check_c_source_compiles("${SWOOLE_X86_SIMD_PROBE}" SWOOLE_C_X86_TARGET_INTRINSICS)
+check_cxx_source_compiles("${SWOOLE_X86_SIMD_PROBE}" SWOOLE_CXX_X86_TARGET_INTRINSICS)
+if (SWOOLE_C_X86_TARGET_INTRINSICS AND SWOOLE_CXX_X86_TARGET_INTRINSICS)
+    add_definitions(-DSW_HAVE_X86_TARGET_INTRINSICS=1)
+endif()
+
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_crc32c_intrinsics.cc" SWOOLE_CRC32C_PROBE)
+check_cxx_source_compiles("${SWOOLE_CRC32C_PROBE}" SWOOLE_CXX_CRC32C_INTRINSICS)
+if (SWOOLE_CXX_CRC32C_INTRINSICS)
+    add_definitions(-DSW_HAVE_CRC32C_INTRINSICS=1)
+endif()
 
 file(READ ./config.h SWOOLE_CONFIG_FILE)
 
@@ -69,6 +84,7 @@ file(GLOB_RECURSE SRC_LIST FOLLOW_SYMLINKS src/*.c src/*.cc
             thirdparty/llhttp/api.c
             thirdparty/llhttp/http.c
             thirdparty/llhttp/llhttp.c
+            thirdparty/llhttp/simd.c
         	thirdparty/multipart_parser.c
 )
 file(GLOB_RECURSE HEAD_FILES FOLLOW_SYMLINKS include/*.h)
@@ -145,6 +161,19 @@ else ()
     set(PHP_CONFIG "php-config")
 endif()
 
+execute_process(COMMAND ${PHP_CONFIG} --vernum OUTPUT_VARIABLE PHP_VERSION_ID
+                OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE PHP_CONFIG_RESULT)
+if (NOT PHP_CONFIG_RESULT EQUAL 0 OR NOT PHP_VERSION_ID MATCHES "^80[3-6][0-9][0-9]$")
+    message(FATAL_ERROR "Swoole 6.4 requires PHP 8.3 through 8.6 (check ${PHP_CONFIG})")
+endif()
+if (PHP_VERSION_ID LESS 80400)
+    set(PHP_PDO_DIR thirdparty/php83)
+elseif (PHP_VERSION_ID LESS 80500)
+    set(PHP_PDO_DIR thirdparty/php84)
+else()
+    set(PHP_PDO_DIR thirdparty/php85)
+endif()
+
 execute_process(COMMAND ${PHP_CONFIG} --includes OUTPUT_VARIABLE PHP_INCLUDES OUTPUT_STRIP_TRAILING_WHITESPACE  RESULT_VARIABLE PHP_CONFIG_RESULT)
 if (NOT PHP_CONFIG_RESULT EQUAL 0)
     message(FATAL_ERROR "Failed to execute php-config: ${PHP_CONFIG_RESULT}")
@@ -211,6 +240,15 @@ set(ext_src_list  ${ext_cxx_files}
         thirdparty/php/sockets/sockaddr_conv.cc
         thirdparty/php/standard/proc_open.cc
         thirdparty/php/standard/var_decoder.cc
+        ${PHP_PDO_DIR}/pdo_pgsql/pgsql_driver.c
+        ${PHP_PDO_DIR}/pdo_pgsql/pgsql_statement.c
+        thirdparty/pdo_sqlite/sqlite_driver.c
+        thirdparty/pdo_sqlite/sqlite_statement.c
+        thirdparty/php/ssh2/ssh2.cc
+        thirdparty/php/ssh2/ssh2_fopen_wrappers.cc
+        thirdparty/php/ssh2/ssh2_sftp.cc
+        thirdparty/php84/ftp/ftp.c
+        thirdparty/php84/ftp/php_ftp.c
 	    thirdparty/nghttp2/nghttp2_hd.c
         thirdparty/nghttp2/nghttp2_rcbuf.c
         thirdparty/nghttp2/nghttp2_helper.c
@@ -219,6 +257,11 @@ set(ext_src_list  ${ext_cxx_files}
         thirdparty/nghttp2/nghttp2_hd_huffman.c
         thirdparty/nghttp2/nghttp2_hd_huffman_data.c
     )
+if (PHP_VERSION_ID GREATER_EQUAL 80400)
+    list(APPEND ext_src_list
+        ${PHP_PDO_DIR}/pdo_pgsql/pgsql_sql_parser.c
+        thirdparty/pdo_sqlite/sqlite_sql_parser.c)
+endif()
 add_library(ext-swoole SHARED ${ext_src_list})
 set_target_properties(ext-swoole PROPERTIES PREFIX "")
 set_target_properties(ext-swoole PROPERTIES OUTPUT_NAME "swoole")
@@ -256,7 +299,17 @@ else()
     target_include_directories(ext-swoole PRIVATE ${LIBPQ_INCLUDE_DIRS})
 endif()
 
-target_link_libraries(ext-swoole swoole pq curl)
+target_link_libraries(ext-swoole swoole pq curl ssh2 sqlite3)
+# The HTTP compression tests call the codecs directly to check the encoded bytes.
+if (SWOOLE_CONFIG_FILE MATCHES "define SW_HAVE_ZSTD 1")
+    target_link_libraries(ext-swoole zstd)
+endif()
+if (SWOOLE_CONFIG_FILE MATCHES "define SW_HAVE_BROTLI 1")
+    target_link_libraries(ext-swoole brotlienc brotlidec)
+endif()
+
+# ext-src white-box tests (gtest + embed SAPI)
+add_subdirectory(ext-src/tests)
 
 # install
 INSTALL(TARGETS ext-swoole LIBRARY DESTINATION ${PHP_EXTENSION_DIR})

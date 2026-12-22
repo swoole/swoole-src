@@ -29,7 +29,8 @@ function ssh2t_run_with_native_audit(string $script, bool $failFree = false): vo
         // TEST_PHP_EXTRA_ARGS includes -n and the extension under test, not merely PHP_BINARY's defaults.
         $command = escapeshellarg(getenv('TEST_PHP_EXECUTABLE') ?: PHP_BINARY)
             . ' ' . getenv('TEST_PHP_EXTRA_ARGS')
-            . ' -d report_memleaks=0 -d display_errors=1 -d log_errors=0 '
+            . (PHP_VERSION_ID < 80500 ? ' -d report_memleaks=0' : '')
+            . ' -d display_errors=1 -d log_errors=0 '
             . escapeshellarg($script) . ' child';
         $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $environment);
         if (!is_resource($process)) {

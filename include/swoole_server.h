@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "swoole_hash_map_impl.h"
 #include "swoole_string.h"
 #include "swoole_socket.h"
 #include "swoole_timer.h"
@@ -56,9 +57,7 @@ class StaticHandler;
 
 class Server;
 struct ListenPort;
-#ifndef _WIN32
 struct Manager;
-#endif
 class Thread;
 
 typedef std::function<void(void)> WorkerFn;
@@ -153,6 +152,9 @@ struct Connection {
     uint16_t waiting_time;
     uint16_t local_port;
     uint16_t local_addr_index;
+    // Uses alignment padding before recv_queued_bytes. Published under the slot
+    // lock; the owning reactor unlinks the session-keyed file at retirement.
+    bool has_ssl_client_cert;
     // PROCESS has concurrent producer/consumer writes: reactor adds dispatched payload and worker
     // subtracts consumption, so even an approximate flow-control count needs atomic RMW there.
     // BASE/THREAD account synchronously on the owner reactor through the compile-time policy.
@@ -182,11 +184,6 @@ struct Connection {
     // Owner WebSocket fragment assembly. Physical close frees it; dispatching a frame never
     // transfers ownership of this native buffer to application callbacks or another process.
     String *websocket_buffer;
-
-    // Certificate objects are worker-private. Pair pointer access with ssl_client_cert_pid and
-    // the slot lock; another process must not dereference the pointer even if it is non-null.
-    String *ssl_client_cert;
-    pid_t ssl_client_cert_pid;
     // Worker publishes the process that claimed CLOSE while holding the slot lock. The owner
     // reads this scalar atomically, without locking every entry in the waiting-close map.
     // Unlike Worker::pid, this identity does not change during asynchronous worker replacement.
@@ -586,7 +583,7 @@ struct ListenPort {
     using DTLSSessionMap = std::unordered_map<int, std::unique_ptr<dtls::Session>>;
     std::unique_ptr<DTLSSessionMap> dtls_sessions;
     mutable std::mutex dtls_sessions_mutex;
-    dtls::Session *create_dtls_session(network::Socket *sock) const;
+    dtls::Session *register_dtls_session(network::Socket *sock, std::unique_ptr<dtls::Session> session) const;
     dtls::Session *get_dtls_session(int fd) const;
     void remove_dtls_session(int fd) const;
 #endif
@@ -856,14 +853,12 @@ class Factory {
     explicit Factory(Server *_server) {
         server_ = _server;
     }
-#ifndef _WIN32
     pid_t spawn_event_worker(Worker *worker) const;
     pid_t spawn_user_worker(Worker *worker) const;
     pid_t spawn_task_worker(Worker *worker) const;
     void kill_user_workers() const;
     void kill_event_workers() const;
     void kill_task_workers() const;
-#endif
     void check_worker_exit_status(Worker *worker, const ExitStatus &exit_status) const;
     virtual ~Factory() = default;
     virtual bool start() = 0;
@@ -887,7 +882,6 @@ class BaseFactory : public Factory {
     bool forward_message(const Session *session, SendData *data) const;
 };
 
-#ifndef _WIN32
 class ProcessFactory : public Factory {
   public:
     explicit ProcessFactory(Server *server);
@@ -899,7 +893,6 @@ class ProcessFactory : public Factory {
     bool notify(DataHead *) override;
     bool end(SessionId session_id, int flags) override;
 };
-#endif
 
 struct ThreadReloadTask {
     Server *server_;
@@ -1039,7 +1032,7 @@ class Server {
 
     struct MultiTask {
         uint16_t count;
-        std::unordered_map<TaskId, uint16_t> map;
+        HashMapImpl<TaskId, uint16_t> map;
 
         std::function<TaskId(uint16_t index, EventData *buf)> pack;
         std::function<void(uint16_t index, EventData *result)> unpack;
@@ -1055,18 +1048,14 @@ class Server {
 
     enum Mode {
         MODE_BASE = 1,
-#ifndef _WIN32
         MODE_PROCESS = 2,
-#endif
         MODE_THREAD = 3,
     };
 
     enum TaskIpcMode {
-#ifndef _WIN32
         TASK_IPC_UNIXSOCK = 1,
         TASK_IPC_MSGQUEUE = 2,
         TASK_IPC_PREEMPTIVE = 3,
-#endif
         TASK_IPC_STREAM = 4,
     };
 
@@ -1288,11 +1277,9 @@ class Server {
     int *cpu_affinity_available = nullptr;
     int cpu_affinity_available_num = 0;
 
-#ifndef _WIN32
     // Owns the command endpoints. MessageBus wrappers only borrow their descriptors.
     // Declare the owner first so the member message_bus releases its wrappers before the pair.
     std::unique_ptr<UnixSocket> pipe_command;
-#endif
     MessageBus message_bus;
 
     double send_timeout = 0;
@@ -1323,14 +1310,10 @@ class Server {
     void *private_data_4 = nullptr;
 
     Factory *factory_ = nullptr;
-#ifndef _WIN32
     Manager *manager_ = nullptr;
-#endif
 
     std::vector<ListenPort *> ports;
-#ifndef _WIN32
     std::vector<std::shared_ptr<UnixSocket>> worker_pipes;
-#endif
 
     ListenPort *get_primary_port() const {
         return ports.front();
@@ -1385,7 +1368,11 @@ class Server {
         return get_port_by_fd(conn->fd)->protocol.package_max_length;
     }
 
+    // fd may come from user code (Server::sendto), so it is the only get_connection() caller that validates the range.
     network::Socket *get_server_socket(int fd) const {
+        if (sw_unlikely(static_cast<uint32_t>(fd) >= max_connection)) {
+            return nullptr;
+        }
         Connection *conn = get_connection(fd);
         if (sw_unlikely(!conn || conn->fd != fd || !conn->socket)) {
             return nullptr;
@@ -1517,7 +1504,9 @@ class Server {
     /**
      * http compression level for gzip/br
      */
-    uint8_t http_compression_level = 0;
+    int http_compression_level = 0;
+    // Zero preserves automatic HTTP compression negotiation.
+    uint8_t http_compression_preferred = 0;
     uint32_t compression_min_length;
     /**
      * master process pid
@@ -1988,6 +1977,8 @@ class Server {
     bool is_healthy_connection(double now, const Connection *conn) const;
     std::vector<SessionId> heartbeat(bool close_connection) const;
     bool get_client_info(SessionId session_id, ClientInfoSnapshot &snapshot) const;
+    bool store_ssl_client_cert(Connection *conn, const String &certificate) const;
+    std::string get_ssl_client_cert_file(const Connection *conn) const;
     bool get_client_list(SessionId start_session_id, int find_count, std::vector<SessionId> &sessions) const;
 
     static bool is_dgram_event(uint8_t type) {
@@ -2012,7 +2003,7 @@ class Server {
     }
 
     int get_connection_fd(SessionId session_id) const {
-        return session_list[session_id % SW_SESSION_LIST_SIZE].fd;
+        return get_session(session_id)->fd;
     }
 
     // Lookup available to master/worker processes and reactor/worker threads. This is only an
@@ -2039,10 +2030,11 @@ class Server {
         return conn;
     }
 
+    /**
+     * fd must be a real socket fd already validated against max_connection (listen/pipe fds at startup,
+     * accepted fds in add_connection). Datagram routing keys are not fds and must never be passed here.
+     */
     Connection *get_connection(const int fd) const {
-        if (sw_unlikely(static_cast<uint32_t>(fd) >= max_connection)) {
-            return nullptr;
-        }
         return &connection_list[fd];
     }
 
@@ -2063,11 +2055,13 @@ class Server {
      */
     Connection *get_connection_by_session_id(SessionId session_id) const {
         Connection *conn = get_connection(get_connection_fd(session_id));
-        return sw_likely(conn->session_id == session_id) ? conn : nullptr;
+        return sw_likely(conn && conn->session_id == session_id) ? conn : nullptr;
     }
 
+    // The id is converted to unsigned so a negative value maps to a valid slot instead of indexing before
+    // session_list. Callers must still compare session->id with the requested id.
     Session *get_session(SessionId session_id) const {
-        return &session_list[session_id % SW_SESSION_LIST_SIZE];
+        return &session_list[static_cast<uint64_t>(session_id) % SW_SESSION_LIST_SIZE];
     }
 
     void clear_timer();
@@ -2076,9 +2070,7 @@ class Server {
     bool create_event_workers();
     bool create_task_workers();
     bool create_user_workers();
-#ifndef _WIN32
     int start_manager_process();
-#endif
 
     void call_hook(enum HookType type, void *arg);
     void call_worker_start_callback(Worker *worker);
@@ -2096,10 +2088,9 @@ class Server {
     void close_idle_connection(Reactor *reactor, SessionId session_id) const;
     static int accept_connection(Reactor *reactor, Event *event);
 #ifdef SW_SUPPORT_DTLS
-    network::Socket *accept_dtls_socket(const ListenPort *ls,
-                                        const network::Address *sa,
-                                        const char *packet,
-                                        size_t length);
+    dtls::Session *accept_dtls_socket(const ListenPort *port,
+                                      const network::Address *peer,
+                                      std::unique_ptr<dtls::Session> session);
 #endif
     static int accept_command_result(Reactor *reactor, Event *event);
     static int close_connection(Reactor *reactor, network::Socket *_socket);
@@ -2132,9 +2123,13 @@ class Server {
      * This function is used for sending files in the HTTP server.
      * It will read the file from disk and send it to the client.
      */
-    bool sendfile(SessionId session_id, const char *file, uint32_t l_file, off_t offset, size_t length) const;
-    bool sendfile(
-        SessionId session_id, const char *file, uint32_t l_file, off_t offset, size_t length, bool &delete_file) const;
+    bool sendfile(SessionId session_id, const char *file, uint32_t l_file, int64_t offset, size_t length) const;
+    bool sendfile(SessionId session_id,
+                  const char *file,
+                  uint32_t l_file,
+                  int64_t offset,
+                  size_t length,
+                  bool &delete_file) const;
     bool sendwait(SessionId session_id, const void *data, uint32_t length) const;
     bool close(SessionId session_id, bool reset = false) const;
 
@@ -2225,9 +2220,7 @@ class Server {
 
     void disable_accept();
     int schedule_worker(int fd, SendData *data);
-#ifndef _WIN32
     pid_t restart_worker_process(const ExitStatus &exit_status);
-#endif
 
     size_t get_connection_num() const {
         if (gs->connection_nums) {
@@ -2296,9 +2289,14 @@ class Server {
 
   private:
     struct TaskResultChannel;
+    class TaskResultSlot;
     size_t pending_task_count_ = 0;
     std::shared_ptr<TaskResultChannel> task_result_channel_;
     std::string task_result_directory_;
+    std::string ssl_client_cert_file_prefix_;
+    pid_t ssl_client_cert_file_creator_ = 0;
+    uid_t ssl_client_cert_uid_ = 0;
+    gid_t ssl_client_cert_gid_ = 0;
     std::string get_task_result_socket_path(pid_t pid) const;
     TaskResultChannel &get_task_result_channel();
     bool prepare_task_result_channel();
@@ -2344,32 +2342,93 @@ class Server {
     std::unordered_map<uint16_t, network::Address> local_addr_v4_map;
     std::unordered_map<uint16_t, network::Address> local_addr_v6_map;
 
+    bool dispatch_command_request(WorkerId process_id,
+                                  Command::ProcessType process_type,
+                                  int command_id,
+                                  int64_t request_id,
+                                  const std::string &msg);
+    static bool send_command_response(
+        MessageBus &bus, network::Socket *socket, int64_t request_id, WorkerId worker_id, const std::string &result);
+    void dispatch_command_response(const MessageBus &bus);
+    ssize_t send_async_task_result(const Worker *worker, const EventData &result, const char *data, size_t length);
+    int handle_task_command(const Worker *worker, EventData *request);
+    static int on_task_worker_message(ProcessPool *pool, Worker *worker, EventData *task);
+
+    class ConnectionLock {
+        Connection *conn_;
+
+      public:
+        explicit ConnectionLock(Connection *conn) : conn_(conn) {
+            sw_spinlock(&conn_->lock);
+        }
+        ~ConnectionLock() {
+            sw_spinlock_release(&conn_->lock);
+        }
+        ConnectionLock(const ConnectionLock &) = delete;
+        ConnectionLock &operator=(const ConnectionLock &) = delete;
+    };
+
+    bool reserve_session(int fd, ReactorId reactor_id, SessionId &session_id) const;
+    void publish_connection(Connection *conn) const;
+    std::string retire_connection(Connection *conn) const;
+
+    struct ConnectionBounds {
+        int min_fd;
+        int max_fd;
+    };
+    ConnectionBounds get_connection_bounds() const;
+    int prepare_feedback(DataHead &info) const;
+    static Buffer *ensure_output_buffer(network::Socket *socket);
+    static bool take_sendfile_delete_flag(DataHead &info);
+    static int queue_sendfile(network::Socket *socket, SendData &event, const std::shared_ptr<File> *file);
+    static bool try_direct_send(Connection *conn, const char *&data, uint32_t &length);
+    int handle_close_command(Reactor *reactor, Connection *conn, uint16_t flags) const;
+    bool update_buffer_watermark(Connection *conn, ServerEventType event) const;
+    static int on_connection_read(Reactor *reactor, Event *event);
+    static int on_connection_write(Reactor *reactor, Event *event);
+    static int64_t get_datagram_dispatch_key(const network::Address &peer);
+    static ReturnCode advance_ssl_handshake(Reactor *reactor, ListenPort *port, network::Socket *socket);
+    static int on_packet_received(Reactor *reactor, Event *event);
+    static uint32_t get_ipmod_key(const network::Address &peer, uint32_t fallback);
+    int call_dispatch_func(Connection *conn, SendData *data);
+    uint8_t get_datagram_dispatch_mode() const;
+
+    bool claim_connect_callback(SessionId session_id) const;
+    struct CloseClaim;
+    CloseClaim claim_close_worker(Connection *conn, SessionId session_id, int flags) const;
+    static int on_connection_close(Reactor *reactor, Event *event);
+
+    static SendData get_pipe_response(const MessageBus &bus) {
+        const auto packet = bus.get_packet();
+        SendData response{bus.get_buffer()->info, packet.data};
+        // The header can describe a PacketPtr. Use the payload length and borrow its data until pop().
+        response.info.len = packet.length;
+        return response;
+    }
+
+    static int on_reactor_process_pipe_read(Reactor *reactor, Event *event);
+    static int on_reactor_thread_pipe_read(Reactor *reactor, Event *event);
+    friend int ReactorThread::init(Server *serv, Reactor *reactor, uint16_t reactor_id);
+
     void create_pipe_buffers();
     void release_pipe_buffers();
-    void create_worker(Worker *worker);
+    bool create_worker(Worker *worker);
     Factory *create_base_factory();
     Factory *create_thread_factory();
-#ifndef _WIN32
     Factory *create_process_factory();
-#endif
     int start_check();
     void check_port_type(const ListenPort *ls);
     void store_listen_socket();
-#ifndef _WIN32
-    void store_pipe_fd(UnixSocket *p);
-#endif
+    bool store_pipe_fd(UnixSocket *p);
     void destroy_base_factory();
     void destroy_thread_factory() const;
-#ifndef _WIN32
     void destroy_process_factory();
-#endif
     void destroy_worker(Worker *worker);
     void destroy_task_workers();
     int start_reactor_threads();
-#ifndef _WIN32
     int start_reactor_processes();
-#endif
     int start_worker_threads();
+    Reactor *init_master_reactor();
     int start_master_thread(Reactor *reactor);
     void start_heartbeat_thread();
     bool reload_worker_threads(bool only_reload_taskworker) const;
@@ -2380,28 +2439,18 @@ class Server {
     bool init_network_interface_addr_map();
     uint16_t get_local_addr_index(network::Address *addr);
 
-    int get_lowest_load_worker_id() const {
-        uint32_t lowest_load_worker_id = 0;
-        size_t min_coroutine = workers[0].coroutine_num;
+    template <typename Counter>
+    int get_least_loaded_worker_id(Counter Worker::*counter) const {
+        uint32_t selected = 0;
+        auto minimum = workers[0].*counter;
         for (uint32_t i = 1; i < worker_num; i++) {
-            if (workers[i].coroutine_num < min_coroutine) {
-                min_coroutine = workers[i].coroutine_num;
-                lowest_load_worker_id = i;
+            const auto load = workers[i].*counter;
+            if (load < minimum) {
+                minimum = load;
+                selected = i;
             }
         }
-        return lowest_load_worker_id;
-    }
-
-    int get_lowest_concurrent_worker_id() const {
-        uint32_t lowest_concurrent_worker_id = 0;
-        size_t min_concurrency = workers[0].concurrency;
-        for (uint32_t i = 1; i < worker_num; i++) {
-            if (workers[i].concurrency < min_concurrency) {
-                min_concurrency = workers[i].concurrency;
-                lowest_concurrent_worker_id = i;
-            }
-        }
-        return lowest_concurrent_worker_id;
+        return selected;
     }
 
     int get_idle_worker_id() {

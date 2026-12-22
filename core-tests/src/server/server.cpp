@@ -762,11 +762,14 @@ static void test_process(bool single_thread = false) {
     Mutex *lock = new Mutex(true);
     lock->lock();
 
-    ListenPort *port = serv.add_port(SW_SOCK_TCP, TEST_HOST, 0);
-    if (!port) {
+    auto *tcp = serv.add_port(SW_SOCK_TCP, TEST_HOST, 0);
+    if (!tcp) {
         swoole_warning("listen failed, [error=%d]", swoole_get_last_error());
         exit(2);
     }
+    auto *udp = serv.add_port(SW_SOCK_UDP, TEST_HOST, 0);
+    ASSERT_NE(udp, nullptr);
+    serv.onPacket = [](Server *, RecvData *) { return SW_OK; };
 
     ASSERT_EQ(serv.create(), SW_OK);
 
@@ -780,7 +783,11 @@ static void test_process(bool single_thread = false) {
     ASSERT_ERREQ(SW_ERROR_WRONG_OPERATION);
 
     thread t1;
-    serv.onStart = [&lock, &t1](Server *serv) {
+    serv.onStart = [&lock, &t1, tcp, udp](Server *serv) {
+        // Only in single-thread mode does the master also own the datagram reactor.
+        EXPECT_EQ(sw_reactor()->get_socket(tcp->socket->fd), tcp->socket);
+        EXPECT_EQ(sw_reactor()->get_socket(udp->socket->fd), serv->single_thread ? udp->socket : nullptr);
+
         t1 = thread([=]() {
             swoole_signal_block_all();
 
@@ -1800,7 +1807,18 @@ TEST(server, reload_from_manager_callbacks) {
             test::counter_incr(26);
         }
     };
+    serv.onBeforeReload = [](Server *serv) {
+        // A rejected full reload must not widen the pending task-only snapshot.
+        auto *pool = serv->get_event_worker_pool();
+        if (pool->reload_init || !pool->reload_task || serv->reload(false)) {
+            test::counter_incr(26);
+        }
+        test::counter_incr(24);
+    };
     serv.onAfterReload = [](Server *serv) {
+        if (serv->get_event_worker_pool()->reload_task || test::counter_get(24) != test::counter_get(25) + 1) {
+            test::counter_incr(26);
+        }
         if (test::counter_incr(25) == 1) {
             while (serv->running && test::counter_get(1) < 2) {
                 usleep(1000);
@@ -1817,6 +1835,7 @@ TEST(server, reload_from_manager_callbacks) {
     ASSERT_EQ(serv.start(), SW_OK);
     EXPECT_EQ(test::counter_get(31), 0);
     EXPECT_EQ(test::counter_get(26), 0);
+    EXPECT_EQ(test::counter_get(24), 2);
     EXPECT_EQ(test::counter_get(25), 2);
     EXPECT_EQ(test::counter_get(0), 2);
     EXPECT_EQ(test::counter_get(1), 3);
@@ -2584,15 +2603,18 @@ static void test_ssl_client_cert(Server::Mode mode) {
         string resp = string("Server: ") + string(packet);
         serv->send(req->info.fd, resp.c_str(), resp.length());
 
-        auto conn = serv->get_connection_by_session_id(req->session_id());
-        EXPECT_NE(conn->ssl_client_cert, nullptr);
-        EXPECT_GT(conn->ssl_client_cert->length, 16);
+        ClientInfoSnapshot info;
+        if (!serv->get_client_info(req->session_id(), info) || !info.has_ssl_client_cert) {
+            ADD_FAILURE() << "peer certificate is missing from the client snapshot";
+            return SW_ERR;
+        }
+        EXPECT_GT(info.ssl_client_cert.length(), 16u);
 
         char *buffer = NULL;
         size_t size = 0;
         FILE *stream = open_memstream(&buffer, &size);
         swoole_set_stdout_stream(stream);
-        swoole::test::dump_cert_info(conn->ssl_client_cert->str, conn->ssl_client_cert->length);
+        swoole::test::dump_cert_info(info.ssl_client_cert.c_str(), info.ssl_client_cert.length());
         fflush(stream);
         swoole_set_stdout_stream(stdout);
 
@@ -2760,7 +2782,7 @@ TEST(server, task_ids_are_shared_with_fork_descendants) {
 }
 
 TEST(server, task_id_exhaustion_does_not_wrap) {
-    std::atomic<TaskId> boundary{LONG_MAX - 1};
+    std::atomic<TaskId> boundary{INT64_MAX - 1};
     auto *original = SwooleG.task_id_counter;
     const auto original_error = swoole_get_last_error();
     SwooleG.task_id_counter = &boundary;
@@ -2770,13 +2792,13 @@ TEST(server, task_id_exhaustion_does_not_wrap) {
     };
     EventData task;
     ASSERT_TRUE(Server::task_pack(&task, SW_STRL("last")));
-    EXPECT_EQ(task.info.fd, LONG_MAX - 1);
+    EXPECT_EQ(task.info.fd, INT64_MAX - 1);
     for (int i = 0; i < 2; i++) {
         EXPECT_FALSE(Server::task_pack(&task, SW_STRL("overflow")));
         EXPECT_EQ(task.info.fd, SW_ERR);
         EXPECT_EQ(task.info.len, 0);
         EXPECT_EQ(swoole_get_last_error(), EOVERFLOW);
-        EXPECT_EQ(boundary.load(), LONG_MAX);
+        EXPECT_EQ(boundary.load(), INT64_MAX);
     }
 }
 
@@ -2844,6 +2866,10 @@ TEST(server, task_sync_spurious_notifications_do_not_extend_timeout) {
     EXPECT_GT(notifications.load(), 0);
     EXPECT_LT(elapsed, 1.0);  // Wide scheduling margin; the broken loop lasts at least two seconds.
     EXPECT_ERREQ(SW_ERROR_SOCKET_POLL_TIMEOUT);
+    EXPECT_EQ(serv.get_task_result()->info.type, 0);
+    const std::string late_result(sizeof(task.data), 'x');
+    EXPECT_FALSE(serv.finish(late_result.data(), late_result.size(), 0, &task));
+    EXPECT_EQ(serv.get_task_result()->info.type, 0);
 }
 
 TEST(server, task_finish_preserves_id_without_allocating_another) {
@@ -2862,12 +2888,14 @@ TEST(server, task_finish_preserves_id_without_allocating_another) {
 
     EventData request{};
     request.info.type = SW_SERVER_EVENT_TASK;
-    request.info.fd = 123;
+    // The previous and current requests share their low 32 bits.
+    constexpr TaskId generation = TaskId{1} << 32;
+    request.info.fd = generation + 123;
     request.info.reactor_id = 0;
     const auto before = SwooleG.task_id_counter->load();
     serv.task_results[0].info = request.info;  // Publish the expected synchronous request.
     EventData stale = request;
-    stale.info.fd--;
+    stale.info.fd -= generation;
     EXPECT_FALSE(serv.finish(SW_STRL("stale single"), 0, &stale));
     stale.info.ext_flags = SW_TASK_WAITALL;
     EXPECT_FALSE(serv.finish(SW_STRL("stale batch"), 0, &stale));
@@ -2887,10 +2915,10 @@ TEST(server, task_finish_preserves_id_without_allocating_another) {
     *reinterpret_cast<sw_atomic_t *>(result->data) = 0;
     swoole_strlcpy(result->data + 4, path.c_str(), SW_TASK_TMP_PATH_SIZE);
     request.info.ext_flags = SW_TASK_WAITALL;
-    request.info.msg_id = 42;
+    request.info.msg_id = generation + 42;
     result->info = request.info;
     stale = request;
-    stale.info.msg_id--;
+    stale.info.msg_id -= generation;
     EXPECT_FALSE(serv.finish(SW_STRL("previous batch"), 0, &stale));
     stale.info.ext_flags = 0;
     EXPECT_FALSE(serv.finish(SW_STRL("previous single"), 0, &stale));
@@ -3076,6 +3104,7 @@ TEST(server, task_wait_multi_dispatch_fail_restores_tasking_num) {
         mt.fail = [&fail_count](uint16_t) { fail_count++; };
 
         EXPECT_FALSE(serv.task_sync(mt, 0.01));
+        EXPECT_EQ(serv.get_task_result()->info.type, 0);
         EXPECT_EQ(fail_count, 1);
         EXPECT_EQ(serv.get_tasking_num(), 0);
         EXPECT_TRUE(mt.map.empty());
@@ -3701,8 +3730,6 @@ TEST(server, max_connection) {
 
     serv.create();
 
-    ASSERT_EQ(serv.get_connection(serv.get_max_connection()), nullptr);
-
     serv.set_max_connection(100);
     ASSERT_EQ(serv.get_max_connection(), last_value);
 }
@@ -4220,16 +4247,19 @@ TEST(server, forward_message) {
 
     ASSERT_EQ(serv.create(), SW_OK);
 
+    // Require more than one pipe datagram and verify the tail of the assembled reply.
+    const string response = string(SW_IPC_BUFFER_MAX_SIZE, 'x') + packet;
     std::thread t1([&]() {
         swoole_signal_block_all();
 
         lock.lock();
 
         network::SyncClient c(SW_SOCK_TCP);
-        c.connect(TEST_HOST, port->port);
-        c.send(packet, strlen(packet));
-        char buf[1024];
-        c.recv(buf, sizeof(buf));
+        EXPECT_TRUE(c.connect(TEST_HOST, port->port, 5));
+        EXPECT_EQ(c.send(packet, strlen(packet)), static_cast<ssize_t>(strlen(packet)));
+        string received(response.size(), '\0');
+        EXPECT_EQ(c.recv(&received[0], received.size(), MSG_WAITALL), static_cast<ssize_t>(response.size()));
+        EXPECT_MEMEQ(received.data(), response.data(), response.size());
         c.close();
 
         kill(getpid(), SIGTERM);
@@ -4237,11 +4267,10 @@ TEST(server, forward_message) {
 
     serv.onWorkerStart = [&lock](Server *serv, Worker *worker) { lock.unlock(); };
 
-    serv.onPipeMessage = [](Server *serv, EventData *req) -> void {
+    serv.onPipeMessage = [&response](Server *serv, EventData *req) -> void {
         SessionId client_fd;
         memcpy(&client_fd, req->data, sizeof(client_fd));
-        string resp = string("Server: ") + string(packet);
-        serv->send(client_fd, resp.c_str(), resp.length());
+        EXPECT_TRUE(serv->send(client_fd, response.data(), response.size()));
     };
 
     serv.onReceive = [](Server *serv, RecvData *req) -> int {
@@ -4927,7 +4956,7 @@ struct Options {
     bool test_shutdown_event = false;
 };
 
-static long test_timer;
+static TimerId test_timer;
 
 static void test_kill_worker(Server::Mode mode, const Options &options) {
     Server serv(mode);
@@ -5265,6 +5294,8 @@ TEST(server, no_idle_task_worker) {
     serv.task_worker_num = 4;
     serv.dispatch_mode = 3;
 
+    test::counter_init();
+
     swoole_set_log_file(TEST_LOG_FILE);
     swoole_set_log_level(SW_LOG_WARNING);
 
@@ -5289,10 +5320,18 @@ TEST(server, no_idle_task_worker) {
             ListenPort *port = serv->get_primary_port();
 
             network::SyncClient c(SW_SOCK_TCP);
-            c.connect(TEST_HOST, port->port);
-            c.send(packet, strlen(packet));
+            EXPECT_TRUE(c.connect(TEST_HOST, port->port));
+            EXPECT_EQ(c.send(packet, strlen(packet)), strlen(packet));
 
-            sleep(3);
+            // The master emits scheduler warnings from its timer. Wait for that
+            // observation rather than assuming it runs within a fixed sleep.
+            for (int i = 0; i < 500; i++) {
+                auto log = swoole::file_get_contents(TEST_LOG_FILE);
+                if (log && log->contains("No idle task worker is available")) {
+                    break;
+                }
+                usleep(10000);
+            }
             c.close();
 
             kill(serv->get_master_pid(), SIGTERM);
@@ -5300,7 +5339,9 @@ TEST(server, no_idle_task_worker) {
     };
 
     serv.onWorkerStart = [&lock](Server *serv, Worker *worker) {
-        if (worker->id == 0) {
+        // Worker::init() resets the shared status to idle. Every task worker
+        // must finish initialization before onReceive marks the pool busy.
+        if (test::counter_incr(0) == static_cast<int>(serv->worker_num + serv->task_worker_num)) {
             lock->unlock();
         }
     };

@@ -1,7 +1,7 @@
 #include "test_core.h"
 #include "swoole_server.h"
 #include "swoole_util.h"
-#include "swoole_hash.h"
+#include "swoole_simd.h"
 
 using namespace swoole;
 
@@ -10,6 +10,7 @@ class DatagramKeyFactory : public BaseFactory {
   public:
     std::vector<uint32_t> keys;
     std::vector<std::string> packets;
+    bool reject = false;
 
     explicit DatagramKeyFactory(Server *server) : BaseFactory(server) {}
 
@@ -19,7 +20,7 @@ class DatagramKeyFactory : public BaseFactory {
         EXPECT_EQ(data->info.type, SW_SERVER_EVENT_RECV_DGRAM);
         EXPECT_EQ(data->info.len, sizeof(*packet) + packet->length);
         packets.emplace_back(packet->data, packet->length);
-        return true;
+        return !reject;
     }
 };
 
@@ -63,7 +64,7 @@ class DatagramReceiveTest : public testing::TestWithParam<swSocketType> {
         }
     }
 
-    void send_and_receive(const std::vector<std::string> &packets) {
+    void send_and_receive(const std::vector<std::string> &packets, int expected = SW_OK) {
         for (const auto &packet : packets) {
             ASSERT_EQ(peer->send(packet.data(), packet.length(), 0), static_cast<ssize_t>(packet.length()));
         }
@@ -72,7 +73,7 @@ class DatagramReceiveTest : public testing::TestWithParam<swSocketType> {
         errno = EIO;
         auto receive = reactor.get_handler(SW_FD_DGRAM_SERVER, SW_EVENT_READ);
         ASSERT_NE(receive, nullptr);
-        ASSERT_EQ(receive(&reactor, &event), SW_OK);
+        ASSERT_EQ(receive(&reactor, &event), expected);
     }
 
     Server server{Server::MODE_PROCESS};
@@ -89,6 +90,16 @@ class DatagramReceiveTest : public testing::TestWithParam<swSocketType> {
 class DatagramIpReceiveTest : public DatagramReceiveTest {};
 #endif
 }  // namespace
+
+TEST_P(DatagramReceiveTest, dispatch_failure_leaves_later_datagrams_for_the_next_read) {
+    factory.reject = true;
+    send_and_receive({"first", "second"}, SW_ERR);
+    ASSERT_EQ(factory.packets, std::vector<std::string>{"first"});
+
+    factory.reject = false;
+    send_and_receive({});
+    EXPECT_EQ(factory.packets, (std::vector<std::string>{"first", "second"}));
+}
 
 TEST_P(DatagramReceiveTest, empty_packets_are_dispatched_and_do_not_stop_draining) {
     EXPECT_FALSE(server.enable_empty_packet);
@@ -176,8 +187,9 @@ TEST(server, udp6_dispatch_key_ignores_text_buffer_history_and_source_port) {
         ASSERT_STREQ(previous.get_addr(), history);
         ASSERT_EQ(receive(&reactor, &event), SW_OK);
         ASSERT_EQ(factory.keys.size(), clients.size() + 1);
-        // CRC32 of the 16 network-order bytes of ::1, independently checked with zlib.
-        EXPECT_EQ(factory.keys.back(), 0x9bbc7bc3u);
+        // CRC32C of the 16 network-order bytes of ::1, independently checked
+        // with a bitwise Castagnoli calculation and PHP hash('crc32c', ...).
+        EXPECT_EQ(factory.keys.back(), 0xb01b19e9u);
         clients.push_back(std::move(client));
     }
     EXPECT_EQ(source_ports.size(), clients.size());
@@ -222,7 +234,7 @@ TEST(server, unix_dgram_dispatch_key_ignores_padding_and_unnamed_peer_history) {
                                                                  free_socket);
     ASSERT_NE(peer, nullptr);
     ASSERT_EQ(peer->bind(peer_path, 0), SW_OK);
-    const auto expected = swoole_crc32(peer_path.data(), peer_path.size());
+    const auto expected = swoole::simd::hash_crc32c(peer_path.data(), peer_path.size());
     for (int padding : {0, 0xa5, 0x7f}) {
         ASSERT_EQ(peer->sendto(server_path.c_str(), 0, "ping", 4), 4);
         ASSERT_EQ(port->socket->wait_event(1000, SW_EVENT_READ), SW_OK);
