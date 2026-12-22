@@ -2767,6 +2767,7 @@
             <file role="test" name="tests/swoole_pdo_pgsql/notice_callback_persistent.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/pdo_connect.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/pdo_pgsql.inc" />
+            <file role="test" name="tests/swoole_pdo_pgsql/pdo_pgsql_class.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/persistent_reconnect.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/poll_error.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/query.phpt" />
@@ -4139,6 +4140,7 @@
             <file role="src" name="thirdparty/php84/ftp/ftp.h" />
             <file role="src" name="thirdparty/php84/ftp/php_ftp.c" />
             <file role="src" name="thirdparty/php84/ftp/php_ftp.h" />
+            <file role="src" name="thirdparty/php84/pdo_pgsql/pdo_pgsql_arginfo.h" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_driver.c" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_driver_arginfo.h" />
             <file role="src" name="thirdparty/php84/pdo_pgsql/pgsql_sql_parser.c" />
