@@ -96,6 +96,12 @@ int php_swoole_http_server_onReceive(Server *serv, RecvData *req) {
         !(port->open_websocket_protocol && php_swoole_server_isset_callback(serv, port, SW_SERVER_CB_onMessage))) {
         return php_swoole_server_onReceive(serv, req);
     }
+    // An upload pipelined behind the handshake request can no longer be handled once the connection is upgraded.
+    if ((req->info.ext_flags & swoole::http_server::SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED) &&
+        (conn->is_websocket_active() || conn->http_upgrade)) {
+        swoole::http_server::remove_preprocessed_uploads(req->info, req->data, req->info.len);
+        return SW_OK;
+    }
     // websocket client
     if (conn->is_websocket_active()) {
         return swoole_websocket_onMessage(serv, req);

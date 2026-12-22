@@ -8,12 +8,12 @@ require __DIR__ . '/../include/bootstrap.php';
 
 use Swoole\Coroutine\Socket;
 
-const PACKAGE_MAX_LENGTH = 256 * 1024;
+const PACKAGE_MAX_LENGTH = 64 * 1024;
 
 $tmp_dir = sys_get_temp_dir() . '/swoole_upload_rejected_' . getmypid();
 mkdir($tmp_dir);
 
-function upload(int $port, string $request_line, string $extra_header = ''): string
+function upload(int $port, string $request_line, string $extra_header = '', string $preceding = ''): string
 {
     // The field value imitates the reactor's marker; only real part headers may be treated as one.
     $body = "--b\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\n" .
@@ -23,7 +23,7 @@ function upload(int $port, string $request_line, string $extra_header = ''): str
     $socket = new Socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
     Assert::true($socket->connect('127.0.0.1', $port, 2));
     $socket->sendAll(
-        "$request_line\r\nHost: localhost\r\nConnection: close\r\n$extra_header" .
+        "$preceding$request_line\r\nHost: localhost\r\nConnection: close\r\n$extra_header" .
         "Content-Type: multipart/form-data; boundary=b\r\nContent-Length: " . strlen($body) . "\r\n\r\n" . $body
     );
     $response = '';
@@ -44,7 +44,10 @@ function check(string $tmp_dir, string $name): void
     array_map('unlink', $files);
 }
 
-foreach (['bad request line', 'bad header', 'discard', 'close'] as $case) {
+const HANDSHAKE = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" .
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+
+foreach (['bad request line', 'bad header', 'discard', 'close', 'upgrade'] as $case) {
     $pm = new ProcessManager;
     $pm->parentFunc = function () use ($pm, $tmp_dir, $case) {
         Swoole\Coroutine\run(function () use ($pm, $tmp_dir, $case) {
@@ -52,6 +55,7 @@ foreach (['bad request line', 'bad header', 'discard', 'close'] as $case) {
             $response = match ($case) {
                 'bad request line' => upload($port, 'POST/ HTTP/1.1'),
                 'bad header' => upload($port, 'POST / HTTP/1.1', "X Y: z\r\n"),
+                'upgrade' => upload($port, 'POST / HTTP/1.1', preceding: HANDSHAKE),
                 default => upload($port, 'POST / HTTP/1.1'),
             };
             if (str_starts_with($case, 'bad')) {
@@ -62,7 +66,8 @@ foreach (['bad request line', 'bad header', 'discard', 'close'] as $case) {
         $pm->kill();
     };
     $pm->childFunc = function () use ($pm, $tmp_dir, $case) {
-        $server = new Swoole\Http\Server('127.0.0.1', $pm->getFreePort(), SWOOLE_PROCESS);
+        $class = $case === 'upgrade' ? Swoole\WebSocket\Server::class : Swoole\Http\Server::class;
+        $server = new $class('127.0.0.1', $pm->getFreePort(), SWOOLE_PROCESS);
         $options = [
             'worker_num' => 1,
             'log_file' => '/dev/null',
@@ -79,12 +84,22 @@ foreach (['bad request line', 'bad header', 'discard', 'close'] as $case) {
             };
         }
         $server->set($options);
-        $server->on('workerStart', function () use ($pm) {
+        $server->on('workerStart', function () use ($pm, $case) {
             $pm->wakeup();
+            // Let the reactor queue the upload before the worker upgrades the connection.
+            if ($case === 'upgrade') {
+                // busy wait: a hooked sleep would not block the worker
+                for ($end = microtime(true) + 0.5; microtime(true) < $end;);
+            }
         });
         $server->on('request', function ($request, $response) {
             $response->end('OK');
         });
+        if ($case === 'upgrade') {
+            $server->on('message', function () {
+                echo "the upload request must not be delivered as a message\n";
+            });
+        }
         $server->start();
     };
     $pm->childFirst();
@@ -98,3 +113,4 @@ bad request line: 0
 bad header: 0
 discard: 0
 close: 0
+upgrade: 0
