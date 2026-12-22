@@ -31,11 +31,12 @@
 #include "php_pdo_pgsql_int.h"
 #include "zend_exceptions.h"
 #include "zend_smart_str.h"
-// Declare COPY entry points before arginfo so its declarations inherit internal linkage.
+// Declare COPY and notify entry points before arginfo so their declarations inherit internal linkage.
 static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray);
 static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile);
 static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray);
 static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile);
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlGetNotify);
 
 #include "pgsql_driver_arginfo.h"
 
@@ -1192,7 +1193,6 @@ PHP_METHOD(PDO_PGSql_Ext, pgsqlLOBUnlink) {
 
 void pgsqlGetNotify_internal(INTERNAL_FUNCTION_PARAMETERS) {
     pdo_dbh_t *dbh;
-    pdo_pgsql_db_handle *H;
     zend_long result_type = PDO_FETCH_USE_DEFAULT;
     zend_long ms_timeout = 0;
     PGnotify *pgsql_notify;
@@ -1219,28 +1219,16 @@ void pgsqlGetNotify_internal(INTERNAL_FUNCTION_PARAMETERS) {
 #ifdef ZEND_ENABLE_ZVAL_LONG64
     } else if (ms_timeout > INT_MAX) {
         php_error_docref(NULL, E_WARNING, "Timeout was shrunk to %d", INT_MAX);
+        if (UNEXPECTED(EG(exception))) {
+            RETURN_THROWS();
+        }
         ms_timeout = INT_MAX;
 #endif
     }
 
-    H = (pdo_pgsql_db_handle *) dbh->driver_data;
-
-    if (!PQconsumeInput(H->server)) {
-        pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
+    if (!php_swoole_pgsql_wait_notify(dbh, (int) ms_timeout, &pgsql_notify)) {
         PDO_HANDLE_DBH_ERR();
         RETURN_FALSE;
-    }
-    pgsql_notify = PQnotifies(H->server);
-
-    if (ms_timeout && !pgsql_notify) {
-        php_pollfd_for_ms(PQsocket(H->server), PHP_POLLREADABLE, (int) ms_timeout);
-
-        if (!PQconsumeInput(H->server)) {
-            pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
-            PDO_HANDLE_DBH_ERR();
-            RETURN_FALSE;
-        }
-        pgsql_notify = PQnotifies(H->server);
     }
 
     if (!pgsql_notify) {
@@ -1267,7 +1255,7 @@ void pgsqlGetNotify_internal(INTERNAL_FUNCTION_PARAMETERS) {
 }
 
 /* {{{ Get asynchronous notification */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlGetNotify) {
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlGetNotify) {
     pgsqlGetNotify_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
 /* }}} */
