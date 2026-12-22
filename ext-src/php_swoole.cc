@@ -294,6 +294,9 @@ static const zend_module_dep swoole_deps[] = {
     defined(SW_USE_FIREBIRD)
     ZEND_MOD_REQUIRED("pdo")
 #endif
+#ifdef SW_USE_SQLITE
+    ZEND_MOD_OPTIONAL("pdo_sqlite")
+#endif
 #ifdef SW_HAVE_FTP
 	ZEND_MOD_CONFLICTS("ftp")
 #endif
