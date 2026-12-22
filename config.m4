@@ -575,6 +575,7 @@ EOF
             AC_MSG_ERROR([postgresql support needs libpq libraries to build])
         ])
 
+        AC_CHECK_LIB(pq, PQresultMemorySize, AC_DEFINE([HAVE_PG_RESULT_MEMORY_SIZE], [1], [Define to 1 if libpq has the 'PQresultMemorySize' function (PostgreSQL 12 or later).]), [])
         AC_CHECK_LIB(pq, PQsendClosePrepared, AC_DEFINE([HAVE_PQCLOSEPREPARED], [1], [Define to 1 if libpq has the 'PQsendClosePrepared' function (PostgreSQL 17 or later).]), [])
 
         LIBS="$_libpq_saved_libs"
