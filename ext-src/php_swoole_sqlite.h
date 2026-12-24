@@ -27,6 +27,12 @@ BEGIN_EXTERN_C()
 
 #include "thirdparty/pdo_sqlite/php_pdo_sqlite_int.h"
 
+#if PHP_VERSION_ID >= 80400
+/* Avoid colliding with native pdo_sqlite's exported Pdo\Sqlite method symbols. */
+#define zim_Pdo_Sqlite_loadExtension swoole_pdo_sqlite_load_extension
+#define zim_Pdo_Sqlite_openBlob swoole_pdo_sqlite_open_blob
+#endif
+
 extern const pdo_driver_t swoole_pdo_sqlite_driver;
 void swoole_sqlite_set_blocking(bool blocking);
 
