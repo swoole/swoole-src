@@ -30,16 +30,19 @@ function assertNativeBalanced(string $label, int $expectedSessions): void
 }
 
 Co\run(function (): void {
-    $stallReplies = false;
+    $stallPhase = 'off';
 
     // Relay the SSH fixture through a local proxy that can hold back the server's replies.
-    $connect = static function () use (&$stallReplies) {
+    $connect = static function (
+        ?Swoole\Coroutine\Channel $stalled = null,
+        ?Swoole\Coroutine\Channel $release = null
+    ) use (&$stallPhase) {
         $listener = new Swoole\Coroutine\Socket(AF_INET, SOCK_STREAM, 0);
         $listener->bind('127.0.0.1', 0);
         $listener->listen();
         $port = $listener->getsockname()['port'];
 
-        go(function () use ($listener, &$stallReplies): void {
+        go(function () use ($listener, &$stallPhase, $stalled, $release): void {
             $downstream = $listener->accept();
             $listener->close();
             $upstream = new Swoole\Coroutine\Socket(AF_INET, SOCK_STREAM, 0);
@@ -47,11 +50,34 @@ Co\run(function (): void {
                 throw new RuntimeException('Failed to connect the SSH proxy.');
             }
 
-            $relay = static function ($source, $destination, bool $serverToClient) use (&$stallReplies): void {
+            $relay = static function ($source, $destination, bool $serverToClient) use (
+                &$stallPhase,
+                $stalled,
+                $release
+            ): void {
                 try {
                     while (($data = $source->recv(4096)) !== false && $data !== '') {
-                        while ($serverToClient && $stallReplies) {
-                            Co::sleep(0.05);
+                        if ($serverToClient) {
+                            if ($stallPhase === 'await_reply') {
+                                $stallPhase = 'await_next_request';
+                            } elseif ($stallPhase === 'hold' || $stallPhase === 'stalled') {
+                                $stallPhase = 'stalled';
+                                if ($stalled !== null) {
+                                    $stalled->push(true);
+                                    $stalled = null;
+                                }
+                                if ($release !== null) {
+                                    $release->pop(5);
+                                    $release = null;
+                                    $stallPhase = 'off';
+                                } else {
+                                    while ($stallPhase === 'stalled') {
+                                        Co::sleep(0.05);
+                                    }
+                                }
+                            }
+                        } elseif ($stallPhase === 'await_next_request') {
+                            $stallPhase = 'hold';
                         }
                         if ($destination->sendAll($data) !== strlen($data)) {
                             break;
@@ -129,10 +155,10 @@ Co\run(function (): void {
         return true;
     });
     ssh2_set_timeout($session, 0, 200000);
-    $stallReplies = true;
+    $stallPhase = 'hold';
     fclose($stream);
     closedir($dir);
-    $stallReplies = false;
+    $stallPhase = 'off';
     restore_error_handler();
     var_dump(count($warnings) >= 1 && str_contains($warnings[0], 'SFTP CLOSE not confirmed'));
     unset($stream, $dir, $sftp);
@@ -147,15 +173,50 @@ Co\run(function (): void {
     $id = (int) $sftp;
     $stream = fopen("ssh2.sftp://{$id}{$files[0]}", 'rb');
     ssh2_set_timeout($session, 0, 200000);
-    $stallReplies = true;
+    $stallPhase = 'hold';
     var_dump(@ssh2_sftp_rename($sftp, $files[1], "{$base}-renamed"));
-    $stallReplies = false;
+    $stallPhase = 'off';
     var_dump(@fopen("ssh2.sftp://{$id}{$files[1]}", 'rb'));
     @fclose($stream);
     unset($stream, $sftp);
     ssh2_disconnect($session);
     unset($session);
     assertNativeBalanced('abandoned session', $sessions);
+
+    // 5. ssh2_sftp_scandir() timed out during READDIR after OPENDIR succeeded still releases its handle.
+    $session = $connect();
+    $sessions++;
+    $sftp = ssh2_sftp($session);
+    ssh2_set_timeout($session, 0, 200000);
+    $stallPhase = 'await_reply';
+    var_dump(@ssh2_sftp_scandir($sftp, $dirPath));
+    $reached = $stallPhase === 'stalled';
+    $stallPhase = 'off';
+    if (!$reached) {
+        throw new RuntimeException('Expected READDIR reply to stall after OPENDIR.');
+    }
+    unset($sftp);
+    ssh2_disconnect($session);
+    unset($session);
+    assertNativeBalanced('scandir timeout', $sessions);
+
+    // 6. ssh2_sftp_scandir() concurrently disconnected during READDIR releases its handle without UAF.
+    $stalled = new Swoole\Coroutine\Channel(1);
+    $release = new Swoole\Coroutine\Channel(1);
+    $session = $connect($stalled, $release);
+    $sessions++;
+    $sftp = ssh2_sftp($session);
+    ssh2_set_timeout($session, 5);
+    $stallPhase = 'await_reply';
+    var_dump(ssh2t_disconnect_during_wait(
+        $session,
+        $stalled,
+        $release,
+        static fn () => @ssh2_sftp_scandir($sftp, $dirPath)
+    ));
+    $stallPhase = 'off';
+    unset($sftp, $session);
+    assertNativeBalanced('scandir concurrent disconnect', $sessions);
 
     $cleanup = ssh2_connect(TEST_SSH2_HOSTNAME, TEST_SSH2_PORT);
     if ($cleanup === false || !ssh2t_auth($cleanup)) {
@@ -183,4 +244,8 @@ delayed close: balanced
 bool(false)
 bool(false)
 abandoned session: balanced
+bool(false)
+scandir timeout: balanced
+bool(false)
+scandir concurrent disconnect: balanced
 cleanup: balanced
