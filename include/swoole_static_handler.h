@@ -16,27 +16,63 @@
 
 #pragma once
 
-#include "swoole_server.h"
+#include "swoole_file.h"
 #include "swoole_http.h"
 #include "swoole_mime_type.h"
 
 #include <string>
 #include <set>
 #include <memory>
-#include <regex>
+#include <unordered_set>
 
 namespace swoole {
+class File;
 namespace http_server {
 
-struct RewriteRule {
-    std::string pattern;
-    std::string replacement;
-    std::unique_ptr<const std::regex> regex;
+class StaticHandler;
+struct RewriteRule;
+
+class StaticHandlerConfig {
+    friend class StaticHandler;
+    std::string document_root;
+    std::unordered_set<std::string> locations;
+    std::vector<std::string> index_files;
+    std::shared_ptr<std::vector<RewriteRule>> rewrite_rules;
+
+  public:
+    bool enabled = false;
+    bool autoindex = false;
+
+    bool set_document_root(const std::string &path);
+    const std::string &get_document_root() const {
+        return document_root;
+    }
+    void add_location(const std::string &location);
+    void add_index_file(const std::string &file);
+    void add_rewrite_rule(const std::string &pattern, const std::string &replacement);
+    bool apply_rewrite_rules(StaticHandler *handler) const;
+};
+
+struct StaticRequestHeaders {
+    std::string if_match;
+    std::string if_unmodified_since;
+    std::string if_none_match;
+    std::string if_modified_since;
+    std::string range;
+    std::string if_range;
+};
+
+// HTTP/1 transports own the connection and send offsets from the selected descriptor.
+class StaticResponseWriter {
+  public:
+    virtual ~StaticResponseWriter() = default;
+    virtual bool write(const char *data, size_t length) = 0;
+    virtual bool send_file(const std::shared_ptr<File> &file, int64_t offset, size_t length) = 0;
 };
 
 class StaticHandler {
   private:
-    Server *serv;
+    const StaticHandlerConfig &config;
     std::string request_url;
     std::string original_url;
     std::string dir_path;
@@ -51,21 +87,41 @@ class StaticHandler {
 
     size_t l_filename = 0;
     char filename[PATH_MAX];
-    struct stat file_stat{};
+    FileStatus file_stat{};
     std::shared_ptr<File> file;
     bool location_matched = false;
     std::string content_type;
     std::string boundary;
     std::string end_part;
+    std::string redirect;
+    std::string content_range;
+    std::unique_ptr<String> index_page;
     size_t content_length = 0;
 
     bool matches_location(const char *path, size_t length, bool directory = false) const;
 
   public:
     int status_code = SW_HTTP_OK;
-    StaticHandler(Server *_server, const char *url, size_t url_length)
-        : request_url(url, url_length), original_url(url, url_length) {
-        serv = _server;
+    StaticHandler(const StaticHandlerConfig &config, const char *url, size_t url_length)
+        : config(config), request_url(url, url_length), original_url(url, url_length) {}
+
+    // Select and open the file before building headers or letting the transport write.
+    bool select();
+    void prepare_http1_response(const char *request, size_t header_length);
+    void prepare_response(const StaticRequestHeaders &headers);
+    bool send_http1(bool head, bool keep_alive, StaticResponseWriter &writer);
+    const std::string &get_redirect() const {
+        return redirect;
+    }
+    const std::string &get_content_range() const {
+        return content_range;
+    }
+    const char *get_body() const;
+    bool has_file_body() const {
+        return !tasks.empty();
+    }
+    bool accepts_ranges() const {
+        return status_code == SW_HTTP_OK && has_file_body();
     }
 
     /**
@@ -106,7 +162,7 @@ class StaticHandler {
     }
 
     bool is_enabled_auto_index() const {
-        return serv->http_autoindex;
+        return config.autoindex;
     }
 
     static std::string get_date();
@@ -147,9 +203,11 @@ class StaticHandler {
         if (tasks.size() > 1) {
             content_type = std::string("multipart/byteranges; boundary=") + get_boundary();
             return content_type;
-        } else {
+        } else if (has_file_body() || status_code == SW_HTTP_RANGE_NOT_SATISFIABLE) {
             return get_mimetype();
         }
+        content_type = "text/html";
+        return content_type;
     }
 
     const std::string &get_mimetype() const {
@@ -190,13 +248,7 @@ class StaticHandler {
         return swoole_strnpos(filename, l_filename, SW_STRL("..")) == -1;
     }
 
-    bool is_located_in_document_root() {
-        const std::string &document_root = serv->get_document_root();
-        const size_t l_document_root = document_root.length();
-
-        return l_filename > l_document_root && filename[l_document_root] == '/' &&
-               swoole_str_starts_with(filename, l_filename, document_root.c_str(), l_document_root);
-    }
+    bool is_located_in_document_root() const;
 
     size_t get_content_length() const {
         return content_length;

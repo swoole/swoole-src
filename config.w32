@@ -113,6 +113,7 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "src\\protocol\\base.cc ";
 	swoole_source_files += "src\\protocol\\dtls.cc ";
 	swoole_source_files += "src\\protocol\\http.cc ";
+	swoole_source_files += "src\\protocol\\static_handler.cc ";
 	swoole_source_files += "src\\protocol\\http2.cc ";
 	swoole_source_files += "src\\protocol\\mime_type.cc ";
 	swoole_source_files += "src\\protocol\\mqtt.cc ";

@@ -28,6 +28,7 @@
 #include "swoole_pipe.h"
 #include "swoole_channel.h"
 #include "swoole_message_bus.h"
+#include "swoole_static_handler.h"
 
 #ifdef SW_SUPPORT_DTLS
 #include "swoole_dtls.h"
@@ -51,8 +52,6 @@ namespace swoole {
 
 namespace http_server {
 struct Request;
-struct RewriteRule;
-class StaticHandler;
 }  // namespace http_server
 
 class Server;
@@ -1219,11 +1218,7 @@ class Server {
     /**
      * handle static files
      */
-    bool enable_static_handler = false;
-    /**
-     * show file list in the current directory
-     */
-    bool http_autoindex = false;
+    http_server::StaticHandlerConfig static_handler;
     /**
      * enable onConnect/onClose event when use dispatch_mode=1/3
      */
@@ -1487,8 +1482,6 @@ class Server {
     ServerGS *gs = nullptr;
 
   public:
-    std::shared_ptr<std::unordered_set<std::string>> locations = nullptr;
-    std::shared_ptr<std::vector<std::string>> http_index_files = nullptr;
     std::shared_ptr<std::unordered_set<std::string>> http_compression_types = nullptr;
 
     Barrier reactor_thread_barrier = {};
@@ -1577,13 +1570,7 @@ class Server {
     explicit Server(Mode _mode = MODE_BASE);
     ~Server();
 
-    bool set_document_root(const std::string &path);
-    void add_static_handler_location(const std::string &);
-    void add_static_handler_index_files(const std::string &);
-    bool select_static_handler(const http_server::Request *request, const Connection *conn);
-    bool apply_rewrite_rules(http_server::StaticHandler *handler);
     void add_http_compression_type(const std::string &type);
-    void add_rewrite_rule(const std::string &pattern, const std::string &replacement);
 
     int create();
     bool create_worker_pipes();
@@ -1762,10 +1749,6 @@ class Server {
 
     pid_t get_worker_pid(WorkerId worker_id) const {
         return get_worker(worker_id)->pid;
-    }
-
-    const std::string &get_document_root() {
-        return document_root;
     }
 
     String *get_recv_buffer(network::Socket *_socket) const {
@@ -2310,12 +2293,6 @@ class Server {
     mutable int max_fd_ = 0;
     Session *session_list = nullptr;
     ServerPortGS *port_gs_list = nullptr;
-    /**
-     * http static file directory
-     */
-    std::string document_root;
-
-    std::shared_ptr<std::vector<http_server::RewriteRule>> rewrite_rules;
     // Coordinates active/bounds publication between reactors in this process. This mutex is not
     // process-shared; worker generation access uses Connection::lock. Lock order: bounds, then slot.
     mutable std::mutex lock_;

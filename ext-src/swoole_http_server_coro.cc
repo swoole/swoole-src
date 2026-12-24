@@ -56,6 +56,21 @@ static bool http2_server_send_queued(Http2Session *session);
 namespace swoole {
 namespace coroutine {
 
+class CoroutineStaticResponseWriter final : public http_server::StaticResponseWriter {
+    SocketImpl &socket;
+
+  public:
+    explicit CoroutineStaticResponseWriter(SocketImpl &socket) : socket(socket) {}
+
+    bool write(const char *data, size_t length) override {
+        return socket.send_all(data, length) == static_cast<ssize_t>(length);
+    }
+
+    bool send_file(const std::shared_ptr<File> &file, int64_t offset, size_t length) override {
+        return socket.sendfile(*file, offset, length);
+    }
+};
+
 class HttpServer {
   public:
     SocketImpl *socket;
@@ -83,6 +98,8 @@ class HttpServer {
     uint32_t compression_min_length;
     std::shared_ptr<std::unordered_set<std::string>> compression_types = nullptr;
 #endif
+
+    http_server::StaticHandlerConfig static_handler;
 
     explicit HttpServer(SocketType type) {
         socket = new SocketImpl(type);
@@ -177,6 +194,35 @@ class HttpServer {
         zend::object_update(&ctx->response.zobject, known_strings.Socket, zconn);
 
         return ctx;
+    }
+
+    bool try_static_file(HttpContext *ctx, bool keep_alive) const {
+        const bool head = ctx->parser.method == HTTP_HEAD;
+        if (!static_handler.enabled || static_handler.get_document_root().empty() ||
+            (!head && ctx->parser.method != HTTP_GET) || ctx->parser.upgrade || ctx->recv_chunked ||
+            ctx->get_content_length() != 0 || !ctx->request.path) {
+            return false;
+        }
+
+        std::string target(ZSTR_VAL(ctx->request.path), ZSTR_LEN(ctx->request.path));
+        zval *zserver = zend::object_get(&ctx->request.zobject, swoole::http::request_properties.server);
+        zval *query = zend::array_get(zserver, known_strings.QueryString);
+        if (query && Z_TYPE_P(query) == IS_STRING) {
+            target.append(1, '?').append(Z_STRVAL_P(query), Z_STRLEN_P(query));
+        }
+        http_server::StaticHandler handler(static_handler, target.data(), target.size());
+        if (!handler.select()) {
+            return false;
+        }
+        handler.prepare_http1_response(Z_STRVAL(ctx->request.zdata), Z_STRLEN(ctx->request.zdata));
+
+        ctx->end_ = true;
+        auto *socket = ctx->get_co_socket();
+        CoroutineStaticResponseWriter writer(*socket);
+        if (!handler.send_http1(head, keep_alive, writer)) {
+            socket->close();
+        }
+        return true;
     }
 
     void recv_http2_frame(HttpContext *ctx) {
@@ -500,6 +546,15 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
     }
     HashTable *vht = Z_ARRVAL_P(zsettings);
     zval *ztmp;
+#if SWOOLE_VERSION_ID >= 60400
+    // Rebuild from the current settings on each start, including after shutdown.
+    swoole::http_server::StaticHandlerConfig static_handler;
+    if (!php_swoole_http_set_static_handler(static_handler, vht)) {
+        RETURN_FALSE;
+    }
+    hs->static_handler = std::move(static_handler);
+#endif
+
     // parse cookie header
     if (swoole::get_setting(vht, "http_parse_cookie", ztmp)) {
         hs->parse_cookie = zend_is_true(ztmp);
@@ -857,17 +912,19 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
 
         zend::assign_zend_string_by_val(&ctx->request.zdata, buffer->pop(SW_BUFFER_SIZE_BIG), total_length);
 
-        zend::Callable *cb = hs->get_handler(ctx);
         zval args[2] = {ctx->request.zobject, ctx->response.zobject};
-        bool keep_alive = !!llhttp_should_keep_alive(&ctx->parser) && !ctx->websocket;
+        const bool keep_alive = !!llhttp_should_keep_alive(&ctx->parser) && !ctx->websocket;
         sock->get_socket()->recv_wait = 0;
 
-        if (cb) {
-            if (UNEXPECTED(!zend::function::call(cb, 2, args, nullptr, 0))) {
-                php_swoole_error(E_WARNING, "handler error");
+        if (!hs->try_static_file(ctx, keep_alive)) {
+            zend::Callable *cb = hs->get_handler(ctx);
+            if (cb) {
+                if (UNEXPECTED(!zend::function::call(cb, 2, args, nullptr, 0))) {
+                    php_swoole_error(E_WARNING, "handler error");
+                }
+            } else {
+                ctx->response.status = SW_HTTP_NOT_FOUND;
             }
-        } else {
-            ctx->response.status = SW_HTTP_NOT_FOUND;
         }
 
         zval_ptr_dtor_nogc(&args[0]);
@@ -936,6 +993,11 @@ static void http2_server_onRequest(const std::shared_ptr<Http2Session> &session,
     http_server_add_server_array(Z_ARRVAL_P(zserver_http2), known_strings.ServerProtocol, known_strings.Http2);
 
     auto *hs = static_cast<HttpServer *>(session->private_data);
+    if (swoole_http2_server_try_static_file(hs->static_handler, session, stream)) {
+        zval_ptr_dtor(&ctx->request.zobject);
+        zval_ptr_dtor(&ctx->response.zobject);
+        return;
+    }
     zend::Callable *cb = hs->get_handler(ctx);
     zval args[2] = {ctx->request.zobject, ctx->response.zobject};
 

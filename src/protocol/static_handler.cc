@@ -16,9 +16,11 @@
 
 #include "swoole_static_handler.h"
 #include "swoole_util.h"
+#ifndef _WIN32
+#include <dirent.h>
+#endif
 
 #include <string>
-#include <dirent.h>
 #include <algorithm>
 #include <memory>
 #include <cctype>
@@ -26,6 +28,59 @@
 
 namespace swoole {
 namespace http_server {
+struct RewriteRule {
+    std::string pattern;
+    std::string replacement;
+    std::unique_ptr<const std::regex> regex;
+};
+
+#ifdef _WIN32
+static bool resolve_static_handle(HANDLE handle, char (&resolved)[PATH_MAX]) {
+    char path[PATH_MAX];
+    const DWORD length = GetFinalPathNameByHandleA(handle, path, sizeof(path), FILE_NAME_NORMALIZED);
+    if (!length || length >= sizeof(path)) {
+        return false;
+    }
+    std::string normalized(path, length);
+    if (normalized.compare(0, 8, "\\\\?\\UNC\\") == 0) {
+        normalized.replace(0, 8, "//");
+    } else if (normalized.compare(0, 4, "\\\\?\\") == 0) {
+        normalized.erase(0, 4);
+    }
+    std::replace(normalized.begin(), normalized.end(), '\\', '/');
+    memcpy(resolved, normalized.c_str(), normalized.length() + 1);
+    return true;
+}
+#endif
+
+static bool resolve_static_path(const char *path, char (&resolved)[PATH_MAX]) {
+#ifdef _WIN32
+    HANDLE handle = CreateFileA(path,
+                                FILE_READ_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr,
+                                OPEN_EXISTING,
+                                FILE_FLAG_BACKUP_SEMANTICS,
+                                nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const bool ok = resolve_static_handle(handle, resolved);
+    CloseHandle(handle);
+    return ok;
+#else
+    return realpath(path, resolved) != nullptr;
+#endif
+}
+
+static bool stat_static_path(const char *path, FileStatus *info, bool follow_link) {
+#ifdef _WIN32
+    return ::_stat64(path, info) == 0;
+#else
+    return (follow_link ? ::stat(path, info) : ::lstat(path, info)) == 0;
+#endif
+}
+
 static std::string html_escape(const std::string &value) {
     std::string escaped;
     escaped.reserve(value.length());
@@ -236,7 +291,7 @@ std::string StaticHandler::get_date_last_modified() const {
 
 bool StaticHandler::get_absolute_path() {
     char abs_path[PATH_MAX];
-    if (!realpath(filename, abs_path)) {
+    if (!resolve_static_path(filename, abs_path)) {
         return false;
     }
 
@@ -250,7 +305,7 @@ bool StaticHandler::get_absolute_path() {
 }
 
 bool StaticHandler::matches_location(const char *path, size_t length, bool directory) const {
-    for (const auto &location : *serv->locations) {
+    for (const auto &location : config.locations) {
         size_t prefix_length = location.size();
         // realpath() drops the trailing slash when resolving the location directory itself.
         if (directory && prefix_length == length + 1 && location.back() == '/') {
@@ -264,7 +319,7 @@ bool StaticHandler::matches_location(const char *path, size_t length, bool direc
 }
 
 bool StaticHandler::try_serve() {
-    serv->apply_rewrite_rules(this);
+    config.apply_rewrite_rules(this);
 
     char *p = filename;
     const char *url = request_url.c_str();
@@ -284,10 +339,10 @@ bool StaticHandler::try_serve() {
         return false;
     }
 
-    const std::string &document_root = serv->get_document_root();
+    const std::string &document_root = config.get_document_root();
     const size_t l_document_root = document_root.length();
 
-    if (!serv->locations->empty()) {
+    if (!config.locations.empty()) {
         location_matched = matches_location(url, url_length);
         if (!location_matched) {
             return false;
@@ -321,7 +376,11 @@ bool StaticHandler::try_serve() {
             c = (hex(url[i + 1]) << 4) | hex(url[i + 2]);
             i += 2;
         }
-        if (c == 0) {
+        if (c == 0
+#ifdef _WIN32
+            || c == '\\' || c == ':'
+#endif
+        ) {
             status_code = SW_HTTP_BAD_REQUEST;
             return true;
         }
@@ -332,10 +391,21 @@ bool StaticHandler::try_serve() {
     l_filename = p - filename;
 
     // The file does not exist
-    if (lstat(filename, &file_stat) < 0) {
+    if (!stat_static_path(filename, &file_stat, false)) {
         return catch_error();
     }
 
+#ifdef _WIN32
+    // Windows resolves reparse points and normalizes separators through the file handle.
+    if (config.document_root.empty() || !get_absolute_path() || !is_located_in_document_root() ||
+        !stat_static_path(filename, &file_stat, false)) {
+        return catch_error();
+    }
+    const size_t path_offset = l_document_root - (document_root.back() == '/');
+    if (location_matched && !matches_location(filename + path_offset, l_filename - path_offset, is_dir())) {
+        return false;
+    }
+#else
     // The filename is relative path, allows for the resolution of symbolic links.
     // This path is formed by concatenating the document root and that is permitted for access.
     if (is_absolute_path()) {
@@ -344,7 +414,7 @@ bool StaticHandler::try_serve() {
             if (!get_absolute_path()) {
                 return catch_error();
             }
-            if (lstat(filename, &file_stat) < 0) {
+            if (!stat_static_path(filename, &file_stat, false)) {
                 return catch_error();
             }
         }
@@ -358,11 +428,13 @@ bool StaticHandler::try_serve() {
         }
     }
 
-    if (serv->http_index_files && !serv->http_index_files->empty() && is_dir()) {
+#endif
+
+    if (!config.index_files.empty() && is_dir()) {
         return true;
     }
 
-    if (serv->http_autoindex && is_dir()) {
+    if (config.autoindex && is_dir()) {
         return true;
     }
 
@@ -378,9 +450,9 @@ bool StaticHandler::try_serve() {
 }
 
 bool StaticHandler::try_serve_index_file() {
-    if (serv->http_index_files && !serv->http_index_files->empty() && is_dir()) {
+    if (!config.index_files.empty() && is_dir()) {
         // Index lookup is proportional to the configured candidates, not directory size.
-        for (const auto &candidate : *serv->http_index_files) {
+        for (const auto &candidate : config.index_files) {
             if (set_filename(candidate)) {
                 index_file = candidate;
                 return true;
@@ -396,10 +468,21 @@ bool StaticHandler::open_file() {
         return true;
     }
     auto opened = std::make_shared<File>(filename, File::READ | File::BINARY | File::NONBLOCK);
-    struct stat opened_stat;
+    FileStatus opened_stat;
     if (!opened->ready() || !opened->stat(&opened_stat) || !S_ISREG(opened_stat.st_mode)) {
         return false;
     }
+#ifdef _WIN32
+    char resolved[PATH_MAX];
+    if (!resolve_static_handle(reinterpret_cast<HANDLE>(_get_osfhandle(opened->get_fd())), resolved)) {
+        return false;
+    }
+    l_filename = strlen(resolved);
+    memcpy(filename, resolved, l_filename + 1);
+    if (!is_located_in_document_root()) {
+        return false;
+    }
+#endif
     // Validators and send tasks use this descriptor's metadata, not a later path lookup.
     file_stat = opened_stat;
     file = std::move(opened);
@@ -474,8 +557,8 @@ bool StaticHandler::set_filename(const std::string &name) {
         candidate += '/';
     }
     candidate += name;
-    struct stat candidate_stat;
-    if (::stat(candidate.c_str(), &candidate_stat) < 0 || !S_ISREG(candidate_stat.st_mode)) {
+    FileStatus candidate_stat;
+    if (!stat_static_path(candidate.c_str(), &candidate_stat, true) || !S_ISREG(candidate_stat.st_mode)) {
         return false;
     }
     // Failed candidates leave the directory intact for the next candidate/autoindex.
@@ -638,10 +721,47 @@ void StaticHandler::parse_range(const char *range, const char *if_range) {
     status_code = SW_HTTP_PARTIAL_CONTENT;
 }
 
-}  // namespace http_server
+bool StaticHandlerConfig::set_document_root(const std::string &path) {
+    if (path.length() >= PATH_MAX) {
+        swoole_error_log(
+            SW_LOG_WARNING, SW_ERROR_NAME_TOO_LONG, "The length of document_root must be less than %d", PATH_MAX);
+        return false;
+    }
 
-void Server::add_rewrite_rule(const std::string &pattern, const std::string &replacement) {
-    http_server::RewriteRule rule;
+    char resolved[PATH_MAX];
+    if (path.find('\0') != std::string::npos || !resolve_static_path(path.c_str(), resolved)) {
+        swoole_error_log(SW_LOG_WARNING, SW_ERROR_DIR_NOT_EXIST, "document_root[%s] does not exist", path.c_str());
+        return false;
+    }
+    document_root = resolved;
+    return true;
+}
+
+void StaticHandlerConfig::add_location(const std::string &location) {
+    locations.emplace(location);
+}
+
+void StaticHandlerConfig::add_index_file(const std::string &file) {
+    if (std::find(index_files.begin(), index_files.end(), file) == index_files.end()) {
+        index_files.emplace_back(file);
+    }
+}
+
+bool StaticHandler::is_located_in_document_root() const {
+    const auto &root = config.document_root;
+    const size_t length = root.length();
+#ifdef _WIN32
+    return !root.empty() && l_filename >= length &&
+           (l_filename == length || root.back() == '/' || filename[length] == '/') &&
+           swoole_str_istarts_with(filename, l_filename, root.c_str(), length);
+#else
+    return l_filename > length && filename[length] == '/' &&
+           swoole_str_starts_with(filename, l_filename, root.c_str(), length);
+#endif
+}
+
+void StaticHandlerConfig::add_rewrite_rule(const std::string &pattern, const std::string &replacement) {
+    RewriteRule rule;
     rule.replacement = replacement;
 
     if (pattern.length() >= 2 && pattern.at(0) == '~' && pattern.at(pattern.length() - 1) == '~') {
@@ -656,174 +776,12 @@ void Server::add_rewrite_rule(const std::string &pattern, const std::string &rep
     }
 
     if (rewrite_rules == nullptr) {
-        rewrite_rules = std::make_shared<std::vector<http_server::RewriteRule>>();
+        rewrite_rules = std::make_shared<std::vector<RewriteRule>>();
     }
     rewrite_rules->emplace_back(std::move(rule));
 }
 
-void Server::add_static_handler_location(const std::string &location) {
-    if (locations == nullptr) {
-        locations = std::make_shared<std::unordered_set<std::string>>();
-    }
-    locations->emplace(location);
-}
-
-void Server::add_static_handler_index_files(const std::string &file) {
-    if (http_index_files == nullptr) {
-        http_index_files = std::make_shared<std::vector<std::string>>();
-    }
-
-    auto iter = std::find(http_index_files->begin(), http_index_files->end(), file);
-    if (iter == http_index_files->end()) {
-        http_index_files->emplace_back(file);
-    }
-}
-
-bool Server::select_static_handler(const http_server::Request *request, const Connection *conn) {
-    // Static responses run on the owning reactor. Other methods retain application
-    // handling, including OPTIONS/CORS, rather than bypassing PHP with file content.
-    if (request->method != SW_HTTP_GET && request->method != SW_HTTP_HEAD) {
-        return false;
-    }
-    http_server::StaticHandler handler(this, request->buffer_->str + request->url_offset_, request->url_length_);
-    if (!handler.try_serve()) {
-        return false;
-    }
-    // Decide the redirect from the requested directory before index lookup replaces it with a file.
-    const auto redirect = handler.status_code == SW_HTTP_OK ? handler.get_directory_redirect() : std::string{};
-    if (handler.status_code == SW_HTTP_OK && (!handler.try_serve_index_file() || !handler.open_file())) {
-        return false;
-    }
-
-    const bool head = request->method == SW_HTTP_HEAD;
-    SendData response{};
-    response.info.fd = conn->session_id;
-    bool failed = false;
-    const auto send = [&](const char *data, size_t length) {
-        if (failed || length == 0) {
-            return;
-        }
-        response.info.type = SW_SERVER_EVENT_SEND_DATA;
-        response.info.len = length;
-        response.data = data;
-        failed = send_to_connection(&response) < 0;
-    };
-    const auto complete = [&]() {
-        // All static branches honor connection policy, including 304/404/autoindex.
-        // A partial response cannot safely be reused after a send failure.
-        if (failed || !request->keep_alive) {
-            response.info.type = SW_SERVER_EVENT_CLOSE;
-            response.info.ext_flags = failed ? CLOSE_RESET : 0;
-            response.info.len = 0;
-            response.data = nullptr;
-            send_to_connection(&response);
-        }
-        return true;
-    };
-    const auto send_header = [&](int status, size_t length, const std::string &type, const std::string &extra) {
-        String header(1024);
-        header.append_format("HTTP/1.1 %s\r\nConnection: %s\r\nDate: %s\r\nServer: %s\r\n",
-                             http_server::get_status_message(status),
-                             request->keep_alive ? "keep-alive" : "close",
-                             handler.get_date().c_str(),
-                             SW_HTTP_SERVER_SOFTWARE);
-        if (status != SW_HTTP_NOT_MODIFIED) {
-            header.append_format("Content-Length: %zu\r\nContent-Type: %s\r\n", length, type.c_str());
-        }
-        if (status != SW_HTTP_NOT_FOUND && status != SW_HTTP_BAD_REQUEST) {
-            header.append_format("Last-Modified: %s\r\n", handler.get_date_last_modified().c_str());
-        }
-        if (status == SW_HTTP_OK || status == SW_HTTP_PARTIAL_CONTENT || status == SW_HTTP_NOT_MODIFIED ||
-            status == SW_HTTP_PRECONDITION_FAILED || status == SW_HTTP_RANGE_NOT_SATISFIABLE) {
-            header.append_format("ETag: %s\r\n", handler.get_etag().c_str());
-        }
-        header.append({extra, SW_CRLF});
-        send(header.str, header.length);
-    };
-
-    if (handler.status_code == SW_HTTP_NOT_FOUND || handler.status_code == SW_HTTP_BAD_REQUEST) {
-        const bool not_found = handler.status_code == SW_HTTP_NOT_FOUND;
-        send_header(handler.status_code, not_found ? sizeof(SW_HTTP_PAGE_404) - 1 : 0, "text/html", "");
-        if (!head && not_found) {
-            send(SW_STRL(SW_HTTP_PAGE_404));
-        }
-        return complete();
-    }
-    if (!redirect.empty()) {
-        send_header(SW_HTTP_MOVED_PERMANENTLY, 0, "text/html", "Location: " + redirect + "\r\n");
-        return complete();
-    }
-
-    // Scan once and keep the first occurrence of each field, including empty values.
-    // The values point into the request buffer, which the reactor can reuse after this call.
-    using http_server::detail::HeaderField;
-    HeaderField if_match("If-Match"), if_unmodified_since("If-Unmodified-Since");
-    HeaderField if_none_match("If-None-Match"), if_modified_since("If-Modified-Since");
-    HeaderField range("Range"), if_range("If-Range");
-    http_server::detail::find_headers(
-        *request, {&if_match, &if_unmodified_since, &if_none_match, &if_modified_since, &range, &if_range});
-
-    // Preconditions take precedence over Range. A 304 or 412 needs neither a range plan nor a directory listing.
-    const int condition = handler.evaluate_preconditions(
-        if_match.str(), if_unmodified_since.str(), if_none_match.str(), if_modified_since.str());
-    if (condition != SW_HTTP_OK) {
-        send_header(condition, 0, "text/html", "");
-        return complete();
-    }
-    if (!handler.has_index_file() && handler.is_enabled_auto_index() && handler.is_dir()) {
-        String body(1024);
-        handler.make_index_page(&body);
-        send_header(SW_HTTP_OK, body.length, "text/html", "");
-        if (!head) {
-            send(body.str, body.length);
-        }
-        return complete();
-    }
-
-    // Only file responses need NUL-terminated copies of the range fields. HEAD uses the same plan
-    // as GET to compute the response headers, then skips the file transfer.
-    handler.parse_range(range.str().c_str(), if_range.str().c_str());
-    const auto &tasks = handler.get_tasks();
-    std::string extra;
-    if (handler.status_code == SW_HTTP_RANGE_NOT_SATISFIABLE) {
-        extra = "Content-Range: bytes */" + std::to_string(handler.get_filesize()) + "\r\n";
-    } else if (handler.status_code == SW_HTTP_PARTIAL_CONTENT && tasks.size() == 1) {
-        // Multipart responses carry Content-Range in each part's header.
-        extra = "Content-Range: bytes " + std::to_string(tasks[0].offset) + "-" +
-                std::to_string(tasks[0].offset + tasks[0].length - 1) + "/" + std::to_string(handler.get_filesize()) +
-                "\r\n";
-    } else if (handler.status_code == SW_HTTP_OK) {
-        extra = "Accept-Ranges: bytes\r\n";
-    }
-    // Socket::handle_sendfile owns cork/uncork for large transfers. Pre-corking
-    // here prevents it from claiming that state and can leave small/HEAD replies corked.
-    send_header(handler.status_code, handler.get_content_length(), handler.get_content_type(), extra);
-    if (!head && !failed && !tasks.empty()) {
-        // The explicit opened-file argument stays inside this reactor call; no
-        // filename or smart pointer is copied into a process/worker IPC packet.
-        network::SendfileTask task{};
-        for (const auto &part : tasks) {
-            if (tasks.size() > 1) {
-                send(part.part_header, strlen(part.part_header));
-            }
-            if (failed || part.length == 0) {
-                break;
-            }
-            task.offset = part.offset;
-            task.length = part.length;
-            response.info.type = SW_SERVER_EVENT_SEND_FILE;
-            response.info.len = sizeof(task);
-            response.data = reinterpret_cast<char *>(&task);
-            failed = send_to_connection(&response, &handler.get_file()) < 0;
-        }
-        if (tasks.size() > 1) {
-            send(handler.get_end_part().c_str(), handler.get_end_part().length());
-        }
-    }
-    return complete();
-}
-
-bool Server::apply_rewrite_rules(http_server::StaticHandler *handler) {
+bool StaticHandlerConfig::apply_rewrite_rules(StaticHandler *handler) const {
     if (!rewrite_rules || rewrite_rules->empty()) {
         return false;
     }
@@ -857,4 +815,125 @@ bool Server::apply_rewrite_rules(http_server::StaticHandler *handler) {
 
     return rewritten;
 }
+bool StaticHandler::select() {
+    if (!try_serve()) {
+        return false;
+    }
+    if (status_code != SW_HTTP_OK) {
+        return true;
+    }
+    // Index lookup can replace the directory with a file, so compute the redirect first.
+    redirect = get_directory_redirect();
+    return try_serve_index_file() && open_file();
+}
+
+void StaticHandler::prepare_http1_response(const char *request, size_t header_length) {
+    if (status_code != SW_HTTP_OK || !redirect.empty()) {
+        prepare_response({});
+        return;
+    }
+
+    using detail::HeaderField;
+    HeaderField if_match("If-Match"), if_unmodified_since("If-Unmodified-Since");
+    HeaderField if_none_match("If-None-Match"), if_modified_since("If-Modified-Since");
+    HeaderField range("Range"), if_range("If-Range");
+    detail::find_headers(request,
+                         header_length,
+                         {&if_match, &if_unmodified_since, &if_none_match, &if_modified_since, &range, &if_range});
+    prepare_response({if_match.str(),
+                      if_unmodified_since.str(),
+                      if_none_match.str(),
+                      if_modified_since.str(),
+                      range.str(),
+                      if_range.str()});
+}
+
+void StaticHandler::prepare_response(const StaticRequestHeaders &headers) {
+    if (status_code == SW_HTTP_NOT_FOUND) {
+        content_length = sizeof(SW_HTTP_PAGE_404) - 1;
+        return;
+    }
+    if (status_code != SW_HTTP_OK) {
+        return;
+    }
+    if (!redirect.empty()) {
+        status_code = SW_HTTP_MOVED_PERMANENTLY;
+        return;
+    }
+    status_code = evaluate_preconditions(
+        headers.if_match, headers.if_unmodified_since, headers.if_none_match, headers.if_modified_since);
+    if (status_code != SW_HTTP_OK) {
+        return;
+    }
+    if (!has_index_file() && is_enabled_auto_index() && is_dir()) {
+        index_page = std::make_unique<String>(1024);
+        content_length = make_index_page(index_page.get());
+        return;
+    }
+
+    parse_range(headers.range.c_str(), headers.if_range.c_str());
+    if (status_code == SW_HTTP_RANGE_NOT_SATISFIABLE) {
+        content_range = "bytes */" + std::to_string(get_filesize());
+    } else if (status_code == SW_HTTP_PARTIAL_CONTENT && tasks.size() == 1) {
+        const auto &part = tasks.front();
+        content_range = "bytes " + std::to_string(part.offset) + "-" + std::to_string(part.offset + part.length - 1) +
+                        "/" + std::to_string(get_filesize());
+    }
+}
+
+const char *StaticHandler::get_body() const {
+    if (status_code == SW_HTTP_NOT_FOUND) {
+        return SW_HTTP_PAGE_404;
+    }
+    return index_page ? index_page->str : nullptr;
+}
+
+bool StaticHandler::send_http1(bool head, bool keep_alive, StaticResponseWriter &writer) {
+    String header(1024);
+    header.append_format("HTTP/1.1 %s\r\nConnection: %s\r\nDate: %s\r\nServer: %s\r\n",
+                         get_status_message(status_code),
+                         keep_alive ? "keep-alive" : "close",
+                         get_date().c_str(),
+                         SW_HTTP_SERVER_SOFTWARE);
+    if (status_code != SW_HTTP_NOT_MODIFIED) {
+        header.append_format("Content-Length: %zu\r\nContent-Type: %s\r\n", content_length, get_content_type().c_str());
+    }
+    if (status_code != SW_HTTP_NOT_FOUND && status_code != SW_HTTP_BAD_REQUEST) {
+        header.append_format("Last-Modified: %s\r\n", get_date_last_modified().c_str());
+    }
+    if (status_code == SW_HTTP_OK || status_code == SW_HTTP_PARTIAL_CONTENT || status_code == SW_HTTP_NOT_MODIFIED ||
+        status_code == SW_HTTP_PRECONDITION_FAILED || status_code == SW_HTTP_RANGE_NOT_SATISFIABLE) {
+        header.append_format("ETag: %s\r\n", get_etag().c_str());
+    }
+    if (!redirect.empty()) {
+        header.append_format("Location: %s\r\n", redirect.c_str());
+    }
+    if (!content_range.empty()) {
+        header.append_format("Content-Range: %s\r\n", content_range.c_str());
+    } else if (accepts_ranges()) {
+        header.append(SW_STRL("Accept-Ranges: bytes\r\n"));
+    }
+    header.append(SW_STRL(SW_CRLF));
+    if (!writer.write(header.str, header.length)) {
+        return false;
+    }
+    if (head || content_length == 0) {
+        return true;
+    }
+    if (const auto *body = get_body()) {
+        return writer.write(body, content_length);
+    }
+    const bool multipart = tasks.size() > 1;
+    for (const auto &part : tasks) {
+        if (multipart && !writer.write(part.part_header, strlen(part.part_header))) {
+            return false;
+        }
+        if (part.length && !writer.send_file(file, part.offset, part.length)) {
+            return false;
+        }
+    }
+    return !multipart || writer.write(end_part.data(), end_part.size());
+}
+
+}  // namespace http_server
 }  // namespace swoole

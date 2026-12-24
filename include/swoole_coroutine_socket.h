@@ -160,6 +160,7 @@ class Socket {
     bool bind(const sockaddr *sa, socklen_t len);
     bool listen(int backlog = 0);
     virtual bool sendfile(const char *filename, int64_t offset, size_t length);
+    virtual bool sendfile(const File &file, int64_t offset, size_t length);
     virtual ssize_t sendto(const std::string &host, int port, const void *_buf, size_t _n);
     ssize_t recvfrom(void *_buf, size_t _n);
     virtual ssize_t recvfrom(void *_buf, size_t _n, sockaddr *_addr, socklen_t *_socklen);

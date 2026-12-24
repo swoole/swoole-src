@@ -15,23 +15,30 @@ swoole_async_set(['enable_signalfd' => false, 'enable_kqueue' => false]);
 $server = stream_socket_server('tcp://127.0.0.1:0');
 $port = (int) explode(':', stream_socket_get_name($server, false))[1];
 $client = new Swoole\Client(SWOOLE_SOCK_TCP);
-Assert::true($client->connect('127.0.0.1', $port, 0.1));
+Assert::true($client->connect('127.0.0.1', $port, 0.5));
 $peer = stream_socket_accept($server);
 
-Process::signal(SIGALRM, function () use ($peer) {
+$handled = false;
+Assert::true(Process::signal(SIGALRM, function () use ($peer, &$handled) {
     Process::alarm(-1);
     // The byte becomes readable only after the original receive deadline.
-    usleep(150000);
+    usleep(600000);
     Assert::same(fwrite($peer, 'x'), 1);
-});
-Process::alarm(20000);
-Assert::false(@$client->recv());
-Assert::same($client->errCode, SOCKET_EAGAIN);
-Assert::same($client->recv(), 'x');
-Process::signal(SIGALRM, null);
-$client->close();
-fclose($peer);
-fclose($server);
+    $handled = true;
+}));
+try {
+    Assert::true(Process::alarm(50000));
+    Assert::false(@$client->recv());
+    Assert::true($handled, 'The signal callback must run before the receive returns');
+    Assert::same($client->errCode, SOCKET_EAGAIN);
+    Assert::same($client->recv(), 'x');
+} finally {
+    Process::alarm(-1);
+    Process::signal(SIGALRM, null);
+    $client->close();
+    fclose($peer);
+    fclose($server);
+}
 echo "DONE\n";
 ?>
 --EXPECT--

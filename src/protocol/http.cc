@@ -23,6 +23,7 @@
 #include "swoole_http2.h"
 #include "swoole_websocket.h"
 #include "swoole_static_handler.h"
+#include "swoole_server.h"
 
 #include "thirdparty/multipart_parser.h"
 
@@ -1390,13 +1391,8 @@ int Request::get_chunked_body_length() {
     }
 }
 
-void detail::find_headers(const Request &request, std::initializer_list<HeaderField *> fields) {
-    if (request.header_length_ <= request.request_line_length_) {
-        return;
-    }
-
-    const char *end = request.buffer_->str + request.header_length_;
-    const char *p = request.buffer_->str + request.request_line_length_;
+void detail::find_headers(const char *p, size_t length, std::initializer_list<HeaderField *> fields) {
+    const char *end = p + length;
     const char *line_end = swoole_strnstr(p, end - p, SW_STRL("\r\n"));
     size_t remaining = fields.size();
     while (line_end) {
@@ -1424,6 +1420,14 @@ void detail::find_headers(const Request &request, std::initializer_list<HeaderFi
             }
             break;
         }
+    }
+}
+
+void detail::find_headers(const Request &request, std::initializer_list<HeaderField *> fields) {
+    if (request.header_length_ > request.request_line_length_) {
+        find_headers(request.buffer_->str + request.request_line_length_,
+                     request.header_length_ - request.request_line_length_,
+                     fields);
     }
 }
 

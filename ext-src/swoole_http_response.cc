@@ -1192,11 +1192,9 @@ static PHP_METHOD(swoole_http_response, sendStaticFile) {
     Z_PARAM_OBJECT_OF_CLASS(request, swoole_http_request_ce)
     ZEND_PARSE_PARAMETERS_END();
     auto *ctx = http_response_get_and_check_context(ZEND_THIS);
-#ifndef _WIN32
-    if (ctx && ctx->http2 && !ctx->is_co_socket()) {
+    if (ctx && ctx->http2) {
         swoole_http2_server_send_static_file(ctx);
     }
-#endif
 }
 
 static PHP_METHOD(swoole_http_response, sendHttp2Response) {

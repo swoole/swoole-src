@@ -143,10 +143,10 @@ static void test_base_server(function<void(Server *)> fn) {
 
     test::counter_init();
 
-    serv.enable_static_handler = true;
-    ASSERT_TRUE(serv.set_document_root(test::get_root_path()));
+    serv.static_handler.enabled = true;
+    ASSERT_TRUE(serv.static_handler.set_document_root(test::get_root_path()));
 
-    serv.add_static_handler_location("/examples");
+    serv.static_handler.add_location("/examples");
     serv.add_http_compression_type("text/html");
 
     sw_logger()->set_level(SW_LOG_WARNING);
@@ -287,9 +287,9 @@ static Server *test_http_server(Server::DispatchMode dispatch_mode = Server::DIS
     port->tcp_fastopen = true;
     port->tcp_defer_accept = true;
 
-    server->enable_static_handler = true;
-    server->set_document_root(test::get_root_path());
-    server->add_static_handler_location("/examples");
+    server->static_handler.enabled = true;
+    server->static_handler.set_document_root(test::get_root_path());
+    server->static_handler.add_location("/examples");
 
     server->create();
 
@@ -369,9 +369,9 @@ static Server *test_proxy_server() {
         exit(2);
     }
 
-    server->enable_static_handler = true;
-    server->set_document_root(test::get_root_path());
-    server->add_static_handler_location("/examples");
+    server->static_handler.enabled = true;
+    server->static_handler.set_document_root(test::get_root_path());
+    server->static_handler.add_location("/examples");
 
     server->get_primary_port()->set_package_max_length(64 * 1024);
     port->open_http_protocol = 1;
@@ -535,8 +535,8 @@ TEST(http_server, static_files) {
     const auto expected_index = index_content->to_std_string();
 
     test_base_server([expected_index](Server *serv) {
-        serv->http_autoindex = true;
-        serv->add_static_handler_location("");
+        serv->static_handler.autoindex = true;
+        serv->static_handler.add_location("");
 
         swoole_signal_block_all();
         auto port = serv->get_primary_port();
@@ -563,7 +563,7 @@ TEST(http_server, static_files) {
         EXPECT_EQ(resp->status, 404);
 
         // try again
-        serv->add_static_handler_index_files("README.md");
+        serv->static_handler.add_index_file("README.md");
         resp = cli.Get("/");
         EXPECT_EQ(resp->status, 200);
         EXPECT_EQ(resp->body, expected_index);
@@ -585,9 +585,9 @@ TEST(http_server, static_files_autoindex_escape) {
         ASSERT_GT(fputs("ok", fp), 0);
         ASSERT_EQ(fclose(fp), 0);
 
-        serv->http_autoindex = true;
-        serv->add_static_handler_location("");
-        ASSERT_TRUE(serv->set_document_root(document_root));
+        serv->static_handler.autoindex = true;
+        serv->static_handler.add_location("");
+        ASSERT_TRUE(serv->static_handler.set_document_root(document_root));
 
         swoole_signal_block_all();
         auto port = serv->get_primary_port();
@@ -634,14 +634,14 @@ TEST(http_server, not_modify) {
         ON_SCOPE_EXIT {
             kill(getpid(), SIGTERM);
         };
-        serv->http_autoindex = true;
-        serv->add_static_handler_location("");
+        serv->static_handler.autoindex = true;
+        serv->static_handler.add_location("");
 
         swoole_signal_block_all();
         auto port = serv->get_primary_port();
         httplib::Client cli(TEST_HOST, port->port);
 
-        serv->add_static_handler_index_files("README.md");
+        serv->static_handler.add_index_file("README.md");
         auto resp = cli.Get("/");
         ASSERT_NE(resp, nullptr);
         EXPECT_EQ(resp->status, SW_HTTP_OK);
@@ -1928,8 +1928,8 @@ static bool request_with_if_range_header(const char *date_format, std::string po
 
 TEST(http_server, http_range) {
     Server *server = test_http_server();
-    server->http_autoindex = true;
-    server->add_static_handler_location("/docs");
+    server->static_handler.autoindex = true;
+    server->static_handler.add_location("/docs");
 
     pid_t pid = fork();
 
@@ -1979,8 +1979,8 @@ static bool request_with_diff_range(std::string port, std::string range) {
 
 TEST(http_server, http_range2) {
     Server *server = test_http_server();
-    server->add_static_handler_location("/docs");
-    server->add_static_handler_index_files("swoole-logo.svg");
+    server->static_handler.add_location("/docs");
+    server->static_handler.add_index_file("swoole-logo.svg");
 
     pid_t pid = test::spawn_exec([&]() { server->start(); });
 
@@ -2722,10 +2722,10 @@ TEST(http_server, fail) {
 
     std::string bad_path;
     bad_path.resize(PATH_MAX + 4);
-    ASSERT_FALSE(serv.set_document_root(bad_path));
+    ASSERT_FALSE(serv.static_handler.set_document_root(bad_path));
     ASSERT_ERREQ(SW_ERROR_NAME_TOO_LONG);
 
     std::string not_exists_path("/tmp/swoole-core-tests-not-exists");
-    ASSERT_FALSE(serv.set_document_root(not_exists_path));
+    ASSERT_FALSE(serv.static_handler.set_document_root(not_exists_path));
     ASSERT_ERREQ(SW_ERROR_DIR_NOT_EXIST);
 }

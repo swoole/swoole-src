@@ -41,7 +41,7 @@ TEST(redis, get) {
 TEST(redis, server) {
     Server serv(Server::MODE_BASE);
     serv.worker_num = 1;
-    serv.enable_static_handler = true;
+    serv.static_handler.enabled = true;
 
     sw_logger()->set_level(SW_LOG_WARNING);
 

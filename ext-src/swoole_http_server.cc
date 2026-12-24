@@ -37,6 +37,99 @@ using swoole::RecvData;
 using swoole::Server;
 using swoole::SessionId;
 
+bool php_swoole_http_set_static_handler(swoole::http_server::StaticHandlerConfig &config, HashTable *vht) {
+    zval *ztmp;
+    /**
+     * http static file handler
+     */
+    if (swoole::get_setting(vht, "enable_static_handler", ztmp)) {
+        config.enabled = zend_is_true(ztmp);
+    }
+    if (swoole::get_setting(vht, "document_root", ztmp)) {
+        auto str_v = zend::setting::get_string(ztmp);
+        if (str_v.len() >= PATH_MAX) {
+            php_swoole_throw_setting_exception("The length of document_root must be less than %d", PATH_MAX);
+            return false;
+        }
+        if (sw_unlikely(!config.set_document_root(std::string(str_v.val(), str_v.len())))) {
+            return false;
+        }
+    }
+    if (swoole::get_setting(vht, "http_autoindex", ztmp)) {
+        config.autoindex = zend_is_true(ztmp);
+    }
+    if (swoole::get_setting(vht, "http_index_files", ztmp)) {
+        if (ZVAL_IS_ARRAY(ztmp)) {
+            zval *_http_index_files;
+            SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(ztmp), _http_index_files)
+            auto obj_http_index_files = zend::setting::get_string(_http_index_files);
+            if (obj_http_index_files.len() > 0) {
+                config.add_index_file(obj_http_index_files.to_std_string());
+            }
+            SW_HASHTABLE_FOREACH_END();
+        } else {
+            php_swoole_throw_setting_exception("http_index_files must be array");
+            return false;
+        }
+    }
+    /**
+     * [static_handler] locations
+     */
+    if (swoole::get_setting(vht, "static_handler_locations", ztmp)) {
+        if (ZVAL_IS_ARRAY(ztmp)) {
+            zval *_location;
+            SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(ztmp), _location)
+            auto obj_location = zend::setting::get_string(_location);
+            if (obj_location.len() > 0 && obj_location.val()[0] == '/') {
+                config.add_location(obj_location.to_std_string());
+            }
+            SW_HASHTABLE_FOREACH_END();
+        } else {
+            php_swoole_throw_setting_exception("static_handler_locations num must be array");
+            return false;
+        }
+    }
+    /**
+     * [url_rewrite] rules
+     */
+    if (swoole::get_setting(vht, "url_rewrite_rules", ztmp)) {
+        if (ZVAL_IS_ARRAY(ztmp)) {
+            zval *replacement;
+            zend_string *pattern;
+            ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(ztmp), pattern, replacement) {
+                ZVAL_DEREF(replacement);
+                if (pattern && Z_TYPE_P(replacement) == IS_STRING) {
+                    config.add_rewrite_rule(std::string(ZSTR_VAL(pattern), ZSTR_LEN(pattern)),
+                                            std::string(Z_STRVAL_P(replacement), Z_STRLEN_P(replacement)));
+                } else {
+                    php_swoole_throw_setting_exception("url_rewrite_rules must map strings to strings");
+                    return false;
+                }
+            }
+            ZEND_HASH_FOREACH_END();
+        } else {
+            php_swoole_throw_setting_exception("The `url_rewrite_rules` must be array");
+            return false;
+        }
+    }
+    return !EG(exception);
+}
+
+swoole::http_server::StaticRequestHeaders php_swoole_http_static_request_headers(HttpContext *ctx) {
+    zval *fields = zend::object_get(&ctx->request.zobject, request_properties.header);
+    const auto header = [&](zend_string *name) -> std::string {
+        zval *value = ZVAL_IS_ARRAY(fields) ? zend::array_get(fields, name) : nullptr;
+        return value && Z_TYPE_P(value) == IS_STRING ? std::string(Z_STRVAL_P(value), Z_STRLEN_P(value))
+                                                     : std::string{};
+    };
+    return {header(known_strings.IfMatch),
+            header(known_strings.IfUnmodifiedSince),
+            header(known_strings.IfNoneMatch),
+            header(known_strings.IfModifiedSince),
+            header(known_strings.Range),
+            header(known_strings.IfRange)};
+}
+
 namespace WebSocket = swoole::websocket;
 
 #ifndef _WIN32

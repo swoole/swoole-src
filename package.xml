@@ -1043,6 +1043,7 @@
             <file role="src" name="src/protocol/base.cc" />
             <file role="src" name="src/protocol/dtls.cc" />
             <file role="src" name="src/protocol/http.cc" />
+            <file role="src" name="src/protocol/static_handler.cc" />
             <file role="src" name="src/protocol/http2.cc" />
             <file role="src" name="src/protocol/message_bus.cc" />
             <file role="src" name="src/protocol/mime_type.cc" />
@@ -1063,7 +1064,6 @@
             <file role="src" name="src/server/process.cc" />
             <file role="src" name="src/server/reactor_process.cc" />
             <file role="src" name="src/server/reactor_thread.cc" />
-            <file role="src" name="src/server/static_handler.cc" />
             <file role="src" name="src/server/task_worker.cc" />
             <file role="src" name="src/server/thread.cc" />
             <file role="src" name="src/server/worker.cc" />
@@ -2630,6 +2630,7 @@
             <file role="test" name="tests/swoole_http_server_coro/sendfile_object.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/server_addr.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/shutdown_release_server.phpt" />
+            <file role="test" name="tests/swoole_http_server_coro/static_handler.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/slow_client.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/slow_large_post.phpt" />
             <file role="test" name="tests/swoole_http_server_coro/ssl_bad_client.phpt" />

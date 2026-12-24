@@ -272,6 +272,7 @@ struct HeaderField {
     }
 };
 
+void find_headers(const char *data, size_t length, std::initializer_list<HeaderField *> fields);
 void find_headers(const Request &request, std::initializer_list<HeaderField *> fields);
 }  // namespace detail
 

@@ -565,6 +565,39 @@ TEST(HttpContextCopy, CopiesSettingsAndSharesSocket) {
     to.ctx->private_data = nullptr;
 }
 
+TEST(HttpContextMultipart, RegistersPreprocessedUploadsBeforeParsing) {
+    ZvalGuard request;
+    ASSERT_EQ(zend_eval_string("new class { public $tmpfiles = null; }", request.ptr(), "http_upload_test"), SUCCESS);
+
+    const char path[] = "swoole-test-preprocessed-upload";
+    const std::string packet =
+        std::string(
+            "POST / HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=test\r\n\r\n"
+            "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.txt\"\r\n" SW_HTTP_UPLOAD_FILE
+            ": ") +
+        path + "\r\n\r\n\r\n--test--\r\n";
+
+    ContextGuard g;
+    ZVAL_COPY_VALUE(&g.ctx->request.zobject, request.ptr());
+    g.ctx->adopt_preprocessed_uploads(packet.data(), packet.size());
+    ZVAL_UNDEF(&g.ctx->request.zobject);
+
+    ASSERT_NE(SG(rfc1867_uploaded_files), nullptr);
+    zend::StringSetView uploads(SG(rfc1867_uploaded_files));
+    ZstrGuard upload_path(path);
+    EXPECT_TRUE(uploads.contains(upload_path.get()));
+    uploads.erase(upload_path.get());
+
+    EXPECT_TRUE(g.ctx->request.has_uploaded_files);
+    zval *tmpfiles = zend::object_get(request.ptr(), ZEND_STRL("tmpfiles"));
+    ASSERT_EQ(Z_TYPE_P(tmpfiles), IS_ARRAY);
+    ASSERT_EQ(zend_hash_num_elements(Z_ARRVAL_P(tmpfiles)), 1u);
+    zval *entry = zend_hash_index_find(Z_ARRVAL_P(tmpfiles), 0);
+    ASSERT_NE(entry, nullptr);
+    ASSERT_EQ(Z_TYPE_P(entry), IS_STRING);
+    EXPECT_STREQ(Z_STRVAL_P(entry), path);
+}
+
 // ---------------------------------------------------------------------------
 // Context: multipart boundary extraction
 // ---------------------------------------------------------------------------

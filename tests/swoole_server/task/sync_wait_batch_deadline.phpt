@@ -8,7 +8,7 @@ require __DIR__ . '/../../include/bootstrap.php';
 
 use Swoole\Server;
 
-Co::set(['socket_read_timeout' => 0.2]);
+Co::set(['socket_read_timeout' => 1.0]);
 $server = new Server('127.0.0.1', 0, SWOOLE_BASE);
 $server->set([
     'worker_num' => 1,
@@ -36,12 +36,13 @@ $server->on('WorkerStart', function (Server $server) {
 
         foreach ([0, -1] as $timeout) {
             Assert::same($server->taskWaitMulti([100000], 0.02), [false]);
+            // The worker may still be finishing the previous task. Allow for scheduling delays.
             Assert::same($server->taskWaitMulti([0], $timeout), [0]);
             Assert::same(swoole_last_error(), 0);
         }
         // Zero uses the configured read timeout, while a negative value waits without a deadline.
-        Assert::same($server->taskWaitMulti([350000], 0), [false]);
-        Assert::same($server->taskWaitMulti([350000], -1), [350000]);
+        Assert::same($server->taskWaitMulti([1500000], 0), [false]);
+        Assert::same($server->taskWaitMulti([1500000], -1), [1500000]);
         echo "DONE\n";
     } finally {
         $server->shutdown();

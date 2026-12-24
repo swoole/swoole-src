@@ -73,6 +73,7 @@ class IocpSocket : public Socket {
     ssize_t recv_all(void *_buf, size_t _n) override;
     ssize_t send_all(const void *_buf, size_t _n) override;
     bool sendfile(const char *filename, int64_t offset, size_t length) override;
+    bool sendfile(const File &file, int64_t offset, size_t length) override;
     ssize_t readv(network::IOVector *io_vector) override;
     ssize_t readv_all(network::IOVector *io_vector) override;
     ssize_t writev(network::IOVector *io_vector) override;

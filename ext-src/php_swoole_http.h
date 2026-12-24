@@ -85,6 +85,10 @@ enum swHttpErrorStatusCode {
 };
 
 namespace swoole {
+namespace http_server {
+class StaticHandler;
+}  // namespace http_server
+
 class Server;
 class Coroutine;
 
@@ -248,6 +252,7 @@ struct Context {
         const char *at, size_t length, size_t offset, char **out_boundary_str, int *out_boundary_len);
     size_t parse(const char *data, size_t length);
     bool parse_multipart_data(const char *at, size_t length);
+    // Register reactor-generated upload paths for request cleanup before parsing the trusted packet.
     void adopt_preprocessed_uploads(const char *data, size_t length);
 
     HTTP_API bool set_header(const char *, size_t, zval *, bool);
@@ -401,6 +406,8 @@ class Stream {
     RequestHeaders request_headers;
     bool header_end_stream = false;
     uint64_t content_length = UINT64_MAX;  // UINT64_MAX when the request declares none.
+    // Holds the selected response until its writer coroutine starts.
+    std::unique_ptr<http_server::StaticHandler> static_handler;
     // CID of the opted-in Request coroutine, recorded when it yields to its worker.
     CoroutineId request_cid = 0;
 

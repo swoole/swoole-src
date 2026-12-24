@@ -472,23 +472,6 @@ void Server::set_max_connection(uint32_t _max_connection) {
     }
 }
 
-bool Server::set_document_root(const std::string &path) {
-    if (path.length() > PATH_MAX) {
-        swoole_error_log(
-            SW_LOG_WARNING, SW_ERROR_NAME_TOO_LONG, "The length of document_root must be less than %d", PATH_MAX);
-        return false;
-    }
-
-    char _realpath[PATH_MAX];
-    if (!realpath(path.c_str(), _realpath)) {
-        swoole_error_log(SW_LOG_WARNING, SW_ERROR_DIR_NOT_EXIST, "document_root[%s] does not exist", path.c_str());
-        return false;
-    }
-
-    document_root = std::string(_realpath);
-    return true;
-}
-
 void Server::add_http_compression_type(const std::string &type) {
     if (http_compression_types == nullptr) {
         http_compression_types = std::make_shared<std::unordered_set<std::string>>();
@@ -1135,10 +1118,6 @@ int Server::create() {
     int index = 0;
     for (auto port : ports) {
         port->gs = &port_gs_list[index++];
-    }
-
-    if (enable_static_handler and locations == nullptr) {
-        locations = std::make_shared<std::unordered_set<std::string>>();
     }
 
     if (http_compression_types && !http_compression_types->empty()) {
