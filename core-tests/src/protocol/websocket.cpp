@@ -92,6 +92,87 @@ TEST(websocket, dispatch_checks_negotiation_before_buffering_fragments) {
         EXPECT_EQ(static_cast<uint8_t>(partial->str[0]), 0xf2);
     }
 }
+
+namespace {
+class CaptureFactory : public Factory {
+  public:
+    std::string dispatched;
+    size_t finished = 0;
+
+    explicit CaptureFactory(Server *server) : Factory(server) {}
+    bool start() override {
+        return true;
+    }
+    bool shutdown() override {
+        return true;
+    }
+    bool dispatch(SendData *task) override {
+        dispatched.assign(task->data, task->info.len);
+        return true;
+    }
+    bool notify(DataHead *) override {
+        return true;
+    }
+    bool finish(SendData *) override {
+        finished++;
+        return true;
+    }
+    bool end(SessionId, int) override {
+        return true;
+    }
+};
+}  // namespace
+
+TEST(websocket, dispatch_control_frame_strips_extended_length_header) {
+    Server serv(Server::MODE_BASE);
+    CaptureFactory factory(&serv);
+    serv.factory_ = &factory;
+    Protocol protocol{};
+    protocol.private_data_2 = &serv;
+    Connection conn{};
+    network::Socket socket{};
+    socket.object = &conn;
+
+    // RFC 6455 asks for the minimal length encoding, but a peer can still send a short payload with 16 or 64 bits.
+    const std::string payload(SW_WEBSOCKET_CONTROL_FRAME_PAYLOAD_MAX_LEN - 1, 'p');
+    for (const uint8_t opcode : {websocket::OPCODE_PING, websocket::OPCODE_PONG}) {
+        for (const int length_bytes : {2, 8}) {
+            for (const bool masked : {true, false}) {
+                std::string wire(1, static_cast<char>(0x80 | opcode));
+                wire.push_back(static_cast<char>((masked ? 0x80 : 0) | (length_bytes == 2 ? 126 : 127)));
+                wire.append(length_bytes - 1, '\0');
+                wire.push_back(static_cast<char>(payload.size()));
+                if (masked) {
+                    wire.append(SW_WEBSOCKET_MASK_DATA, SW_WEBSOCKET_MASK_LEN);
+                }
+                for (size_t i = 0; i < payload.size(); i++) {
+                    wire.push_back(masked ? payload[i] ^ SW_WEBSOCKET_MASK_DATA[i % SW_WEBSOCKET_MASK_LEN]
+                                          : payload[i]);
+                }
+                RecvData packet{};
+                packet.data = wire.data();
+                packet.info.len = static_cast<uint32_t>(wire.size());
+                factory.dispatched.clear();
+                ASSERT_EQ(websocket::dispatch_frame(&protocol, &socket, &packet), SW_OK);
+                EXPECT_EQ(factory.dispatched, payload) << "length_bytes=" << length_bytes << ", masked=" << masked;
+            }
+        }
+    }
+    serv.factory_ = nullptr;
+}
+
+TEST(websocket, server_send_rejects_empty_payload) {
+    Server serv(Server::MODE_BASE);
+    CaptureFactory factory(&serv);
+    serv.factory_ = &factory;
+
+    // An empty chunk must not reach the output buffer, which throws on it.
+    swoole_set_last_error(0);
+    EXPECT_FALSE(serv.send(1, "", 0));
+    EXPECT_EQ(factory.finished, 0u);
+    EXPECT_EQ(swoole_get_last_error(), SW_ERROR_NO_PAYLOAD);
+    serv.factory_ = nullptr;
+}
 #endif
 
 TEST(websocket, length_requires_every_header_byte) {
