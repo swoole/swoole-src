@@ -208,6 +208,16 @@ function ssh2_scp_send($session, string $local_file, string $remote_file, int $c
  */
 function ssh2_fetch_stream($channel, int $streamid) {}
 
+/**
+ * Read available output from a command channel's stdout and stderr streams
+ * @param resource $stdout The channel stdout stream
+ * @param resource $stderr The channel stderr stream
+ * @param int $length [optional] Maximum bytes to read from each stream
+ * @param float $timeout [optional] Seconds to wait, 0 for nonblocking, or negative to wait without a timeout
+ * @return array|false|null Returns chunks keyed by stream ID, [] on timeout, null on EOF, or false on failure
+ */
+function ssh2_read_output($stdout, $stderr, int $length = 8192, float $timeout = -1): array|false|null {}
+
 #ifdef PHP_SSH2_CHANNEL_SIGNAL
 /**
  * Send a signal to the remote process of a channel
