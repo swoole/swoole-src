@@ -6,7 +6,7 @@ require __DIR__ . '/../include/skipif.inc';
 require __DIR__ . '/../include/bootstrap.php';
 require __DIR__ . '/pdo_pgsql.inc';
 skip_if_php_version_lower_than('8.4');
-skip_if_extension_not_exist('pdo_pgsql');
+skip_if_not_defined('SWOOLE_HOOK_PDO_PGSQL');
 try {
     pdo_pgsql_test_inc::create();
 } catch (PDOException $e) {
@@ -24,8 +24,12 @@ $dsn = sprintf(
     PGSQL_DBNAME
 );
 $connection = PDO::connect($dsn, PGSQL_USER, PGSQL_PASSWORD);
-
 Assert::true($connection instanceof Pdo\Pgsql);
+Assert::eq($connection->query('SELECT 1')->fetchColumn(), 1);
+
+$direct = new Pdo\Pgsql($dsn, PGSQL_USER, PGSQL_PASSWORD);
+Assert::true($direct instanceof Pdo\Pgsql);
+Assert::eq($direct->query('SELECT 1')->fetchColumn(), 1);
 
 echo "DONE\n";
 ?>
