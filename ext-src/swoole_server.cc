@@ -2510,41 +2510,8 @@ static PHP_METHOD(swoole_server, set) try {
             serv->upload_max_filesize = v;
         }
     }
-    /**
-     * http static file handler
-     */
-    if (swoole::get_setting(vht, "enable_static_handler", ztmp)) {
-        serv->enable_static_handler = zval_is_true(ztmp);
-    }
-    if (swoole::get_setting(vht, "document_root", ztmp)) {
-        auto str_v = zend::setting::get_string(ztmp);
-        if (str_v.len() >= PATH_MAX) {
-            php_swoole_throw_setting_exception("The length of document_root must be less than %d", PATH_MAX);
-            RETURN_THROWS();
-        }
-        if (sw_unlikely(!serv->set_document_root(std::string(str_v.val(), str_v.len())))) {
-            if (UNEXPECTED(EG(exception))) {
-                RETURN_THROWS();
-            }
-            RETURN_FALSE;
-        }
-    }
-    if (swoole::get_setting(vht, "http_autoindex", ztmp)) {
-        serv->http_autoindex = zval_is_true(ztmp);
-    }
-    if (swoole::get_setting(vht, "http_index_files", ztmp)) {
-        if (ZVAL_IS_ARRAY(ztmp)) {
-            zval *_http_index_files;
-            SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(ztmp), _http_index_files)
-            auto obj_http_index_files = zend::setting::get_string(_http_index_files);
-            if (obj_http_index_files.len() > 0) {
-                serv->add_static_handler_index_files(obj_http_index_files.to_std_string());
-            }
-            SW_HASHTABLE_FOREACH_END();
-        } else {
-            php_swoole_throw_setting_exception("http_index_files must be array");
-            RETURN_THROWS();
-        }
+    if (!php_swoole_http_set_static_handler(serv->static_handler, vht)) {
+        RETURN_FALSE;
     }
     if (swoole::get_setting(vht, "http_compression_types", ztmp) ||
         swoole::get_setting(vht, "compression_types", ztmp)) {
@@ -2558,46 +2525,6 @@ static PHP_METHOD(swoole_server, set) try {
             SW_HASHTABLE_FOREACH_END();
         } else {
             php_swoole_throw_setting_exception("http_compression_types must be array");
-            RETURN_THROWS();
-        }
-    }
-    /**
-     * [static_handler] locations
-     */
-    if (swoole::get_setting(vht, "static_handler_locations", ztmp)) {
-        if (ZVAL_IS_ARRAY(ztmp)) {
-            zval *_location;
-            SW_HASHTABLE_FOREACH_START(Z_ARRVAL_P(ztmp), _location)
-            auto obj_location = zend::setting::get_string(_location);
-            if (obj_location.len() > 0 && obj_location.val()[0] == '/') {
-                serv->add_static_handler_location(obj_location.to_std_string());
-            }
-            SW_HASHTABLE_FOREACH_END();
-        } else {
-            php_swoole_throw_setting_exception("static_handler_locations num must be array");
-            RETURN_THROWS();
-        }
-    }
-    /**
-     * [url_rewrite] rules
-     */
-    if (swoole::get_setting(vht, "url_rewrite_rules", ztmp)) {
-        if (ZVAL_IS_ARRAY(ztmp)) {
-            zval *replacement;
-            zend_string *pattern;
-            ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(ztmp), pattern, replacement) {
-                ZVAL_DEREF(replacement);
-                if (Z_TYPE_P(replacement) == IS_STRING) {
-                    serv->add_rewrite_rule(std::string(ZSTR_VAL(pattern), ZSTR_LEN(pattern)),
-                                           std::string(Z_STRVAL_P(replacement), Z_STRLEN_P(replacement)));
-                } else {
-                    php_swoole_throw_setting_exception("The `replacement` must be string");
-                    RETURN_THROWS();
-                }
-            }
-            ZEND_HASH_FOREACH_END();
-        } else {
-            php_swoole_throw_setting_exception("The `url_rewrite_rules` must be array");
             RETURN_THROWS();
         }
     }

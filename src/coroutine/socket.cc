@@ -1529,23 +1529,35 @@ bool Socket::sendfile(const char *filename, int64_t offset, size_t length) {
         return false;
     }
     if (length == 0) {
-        length = file_stat.st_size;
-    } else {
-        // total length of the file
-        length = offset + length;
+        length = file_stat.st_size - offset;
+    }
+    return sendfile(file, offset, length);
+}
+
+bool Socket::sendfile(const File &file, int64_t offset, size_t length) {
+    if (sw_unlikely(!is_available(SW_EVENT_WRITE))) {
+        return false;
+    }
+    if (sw_unlikely(!file.ready() || offset < 0 ||
+                    length > static_cast<uint64_t>(std::numeric_limits<int64_t>::max() - offset))) {
+        set_err(EINVAL);
+        return false;
     }
 
     TimerController timer(&write_timer, socket->write_timeout, this, timer_callback);
-    while ((size_t) offset < length) {
-        ssize_t sent_bytes = (length - offset > SW_SENDFILE_CHUNK_SIZE) ? SW_SENDFILE_CHUNK_SIZE : length - offset;
-        ssize_t n = socket->sendfile(file, &offset, sent_bytes);
+    while (length > 0) {
+        const auto chunk = std::min<size_t>(length, SW_SENDFILE_CHUNK_SIZE);
+        const ssize_t n = socket->sendfile(file, &offset, chunk);
         if (n > 0) {
+            length -= n;
             continue;
         } else if (n == 0) {
             set_err(SW_ERROR_SYSTEM_CALL_FAIL, "sendfile return zero");
             return false;
         } else if (errno != EAGAIN) {
-            set_err(errno, std_string::format("sendfile(%d, %s) failed, %s", sock_fd, filename, strerror(errno)));
+            set_err(
+                errno,
+                std_string::format("sendfile(%d, %s) failed, %s", sock_fd, file.get_path().c_str(), strerror(errno)));
             return false;
         }
         if (!timer.start() || !wait_event(SW_EVENT_WRITE)) {

@@ -533,6 +533,60 @@ static HttpBodyStatus check_http_body(const ListenPort *port, const Connection *
     return buffer->length < length ? HttpBodyStatus::NEED_MORE : HttpBodyStatus::READY;
 }
 
+class ReactorStaticResponseWriter final : public http_server::StaticResponseWriter {
+    Server &server;
+    const SessionId session_id;
+
+  public:
+    ReactorStaticResponseWriter(Server &server, SessionId session_id) : server(server), session_id(session_id) {}
+
+    bool write(const char *data, size_t length) override {
+        SendData response{};
+        response.info.fd = session_id;
+        response.info.type = SW_SERVER_EVENT_SEND_DATA;
+        response.info.len = length;
+        response.data = data;
+        return server.send_to_connection(&response) >= 0;
+    }
+
+    bool send_file(const std::shared_ptr<File> &file, int64_t offset, size_t length) override {
+        // The prepared descriptor stays in this reactor and is held by its output queue.
+        network::SendfileTask task{};
+        task.offset = offset;
+        task.length = length;
+        SendData response{};
+        response.info.fd = session_id;
+        response.info.type = SW_SERVER_EVENT_SEND_FILE;
+        response.info.len = sizeof(task);
+        response.data = reinterpret_cast<const char *>(&task);
+        return server.send_to_connection(&response, &file) >= 0;
+    }
+};
+
+static bool serve_static_request(Server &server, const Request &request, const Connection &conn) {
+    if (request.method != SW_HTTP_GET && request.method != SW_HTTP_HEAD) {
+        return false;
+    }
+    http_server::StaticHandler handler(
+        server.static_handler, request.buffer_->str + request.url_offset_, request.url_length_);
+    if (!handler.select()) {
+        return false;
+    }
+    handler.prepare_http1_response(request.buffer_->str + request.request_line_length_,
+                                   request.header_length_ - request.request_line_length_);
+
+    ReactorStaticResponseWriter writer(server, conn.session_id);
+    const bool sent = handler.send_http1(request.method == SW_HTTP_HEAD, request.keep_alive, writer);
+    if (!sent || !request.keep_alive) {
+        SendData response{};
+        response.info.fd = conn.session_id;
+        response.info.type = SW_SERVER_EVENT_CLOSE;
+        response.info.ext_flags = sent ? 0 : Server::CLOSE_RESET;
+        server.send_to_connection(&response);
+    }
+    return true;
+}
+
 int ListenPort::readable_callback_http(Reactor *reactor, ListenPort *port, Event *event) {
     Socket *_socket = event->socket;
     auto *conn = static_cast<Connection *>(_socket->object);
@@ -739,7 +793,7 @@ _parse:
     // BASE may dispatch inline and close the connection. Save the length and upload paths before dispatch.
     const size_t request_length = request->header_length_ + request->content_length_;
     buffer->offset = request_length;
-    const bool served = header_only && serv->enable_static_handler && serv->select_static_handler(request, conn);
+    const bool served = header_only && serv->static_handler.enabled && serve_static_request(*serv, *request, *conn);
     if (!served) {
         dispatch_data.data = buffer->str;
         dispatch_data.info.len = request_length;

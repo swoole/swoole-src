@@ -14,8 +14,6 @@
 
 #include "test_core.h"
 
-#include "swoole_server.h"
-
 #include <regex>
 
 #define private public
@@ -26,75 +24,75 @@ using namespace swoole;
 using namespace swoole::http_server;
 
 TEST(static_handler, rewrite_first_match_does_not_chain) {
-    Server serv;
-    serv.add_rewrite_rule("/old/", "/new/");
-    serv.add_rewrite_rule("/new/", "/final/");
+    StaticHandlerConfig config;
+    config.add_rewrite_rule("/old/", "/new/");
+    config.add_rewrite_rule("/new/", "/final/");
 
-    StaticHandler handler(&serv, SW_STRL("/old/file.html"));
-    EXPECT_TRUE(serv.apply_rewrite_rules(&handler));
+    StaticHandler handler(config, SW_STRL("/old/file.html"));
+    EXPECT_TRUE(config.apply_rewrite_rules(&handler));
     EXPECT_EQ(handler.get_request_url(), "/new/file.html");
     EXPECT_EQ(handler.get_original_url(), "/old/file.html");
 
-    StaticHandler miss(&serv, SW_STRL("/missing/file.html"));
-    EXPECT_FALSE(serv.apply_rewrite_rules(&miss));
+    StaticHandler miss(config, SW_STRL("/missing/file.html"));
+    EXPECT_FALSE(config.apply_rewrite_rules(&miss));
     EXPECT_EQ(miss.get_request_url(), "/missing/file.html");
 }
 
 TEST(static_handler, rewrite_regex_replaces_all_captures) {
-    Server serv;
-    serv.add_rewrite_rule("~([0-9]+)~", "[$1]");
+    StaticHandlerConfig config;
+    config.add_rewrite_rule("~([0-9]+)~", "[$1]");
 
-    StaticHandler handler(&serv, SW_STRL("/12/34.html"));
-    EXPECT_TRUE(serv.apply_rewrite_rules(&handler));
+    StaticHandler handler(config, SW_STRL("/12/34.html"));
+    EXPECT_TRUE(config.apply_rewrite_rules(&handler));
     EXPECT_EQ(handler.get_request_url(), "/[12]/[34].html");
 }
 
 TEST(static_handler, rewrite_unchanged_regex_uses_next_rule) {
-    Server serv;
-    serv.add_rewrite_rule("~^/same$~", "/same");
-    serv.add_rewrite_rule("/same", "/fallback");
+    StaticHandlerConfig config;
+    config.add_rewrite_rule("~^/same$~", "/same");
+    config.add_rewrite_rule("/same", "/fallback");
 
-    StaticHandler handler(&serv, SW_STRL("/same"));
-    EXPECT_TRUE(serv.apply_rewrite_rules(&handler));
+    StaticHandler handler(config, SW_STRL("/same"));
+    EXPECT_TRUE(config.apply_rewrite_rules(&handler));
     EXPECT_EQ(handler.get_request_url(), "/fallback");
 }
 
 TEST(static_handler, rewrite_invalid_regex_is_ignored) {
-    Server serv;
-    EXPECT_NO_THROW(serv.add_rewrite_rule("~[~", "/invalid"));
-    StaticHandler miss(&serv, SW_STRL("/source"));
-    EXPECT_FALSE(serv.apply_rewrite_rules(&miss));
+    StaticHandlerConfig config;
+    EXPECT_NO_THROW(config.add_rewrite_rule("~[~", "/invalid"));
+    StaticHandler miss(config, SW_STRL("/source"));
+    EXPECT_FALSE(config.apply_rewrite_rules(&miss));
     EXPECT_EQ(miss.get_request_url(), "/source");
 
-    serv.add_rewrite_rule("~^/source$~", "/target");
-    StaticHandler handler(&serv, SW_STRL("/source"));
-    EXPECT_TRUE(serv.apply_rewrite_rules(&handler));
+    config.add_rewrite_rule("~^/source$~", "/target");
+    StaticHandler handler(config, SW_STRL("/source"));
+    EXPECT_TRUE(config.apply_rewrite_rules(&handler));
     EXPECT_EQ(handler.get_request_url(), "/target");
 }
 
 TEST(static_handler, rewrite_empty_regex_and_literal_pattern) {
-    Server serv;
-    serv.add_rewrite_rule("/literal.*", "/target");
-    serv.add_rewrite_rule("~~", "x");
+    StaticHandlerConfig config;
+    config.add_rewrite_rule("/literal.*", "/target");
+    config.add_rewrite_rule("~~", "x");
 
-    StaticHandler literal(&serv, SW_STRL("/literal.*file"));
-    EXPECT_TRUE(serv.apply_rewrite_rules(&literal));
+    StaticHandler literal(config, SW_STRL("/literal.*file"));
+    EXPECT_TRUE(config.apply_rewrite_rules(&literal));
     EXPECT_EQ(literal.get_request_url(), "/targetfile");
 
-    StaticHandler empty(&serv, SW_STRL("/a"));
-    EXPECT_TRUE(serv.apply_rewrite_rules(&empty));
+    StaticHandler empty(config, SW_STRL("/a"));
+    EXPECT_TRUE(config.apply_rewrite_rules(&empty));
     EXPECT_EQ(empty.get_request_url(), "x/xax");
 }
 
 TEST(static_handler, rewrite_compiled_regex_is_shared_between_threads) {
-    Server serv;
-    serv.add_rewrite_rule("~^/item/([0-9]+)$~", "/static/$1.html");
+    StaticHandlerConfig config;
+    config.add_rewrite_rule("~^/item/([0-9]+)$~", "/static/$1.html");
     std::vector<std::thread> threads;
     for (int i = 0; i < 4; i++) {
-        threads.emplace_back([&serv]() {
+        threads.emplace_back([&config]() {
             for (int j = 0; j < 64; j++) {
-                StaticHandler handler(&serv, SW_STRL("/item/42"));
-                EXPECT_TRUE(serv.apply_rewrite_rules(&handler));
+                StaticHandler handler(config, SW_STRL("/item/42"));
+                EXPECT_TRUE(config.apply_rewrite_rules(&handler));
                 EXPECT_EQ(handler.get_request_url(), "/static/42.html");
             }
         });
@@ -105,8 +103,8 @@ TEST(static_handler, rewrite_compiled_regex_is_shared_between_threads) {
 }
 
 TEST(static_handler, set_filename_rejects_path_too_long) {
-    Server serv;
-    StaticHandler handler(&serv, SW_STRL("/"));
+    StaticHandlerConfig config;
+    StaticHandler handler(config, SW_STRL("/"));
 
     memset(handler.filename, 'a', sizeof(handler.filename));
     handler.l_filename = PATH_MAX - strlen("/index.html");
@@ -126,8 +124,8 @@ TEST(static_handler, set_filename_accepts_path_with_room_for_null) {
     ASSERT_GT(fputs("ok", fp), 0);
     ASSERT_EQ(fclose(fp), 0);
 
-    Server serv;
-    StaticHandler handler(&serv, SW_STRL("/"));
+    StaticHandlerConfig config;
+    StaticHandler handler(config, SW_STRL("/"));
 
     memcpy(handler.filename, dir, strlen(dir) + 1);
     handler.l_filename = strlen(dir);
@@ -140,8 +138,8 @@ TEST(static_handler, set_filename_accepts_path_with_room_for_null) {
 }
 
 TEST(static_handler, range_errors_discard_complete_and_partial_plans) {
-    Server serv;
-    StaticHandler handler(&serv, SW_STRL("/asset.txt"));
+    StaticHandlerConfig config;
+    StaticHandler handler(config, SW_STRL("/asset.txt"));
     handler.file_stat.st_size = 10;
     for (const char *range : {"bytes=word",
                               "bytes=0-1,word",
@@ -162,8 +160,8 @@ TEST(static_handler, range_errors_discard_complete_and_partial_plans) {
 }
 
 TEST(static_handler, range_boundaries_and_cost_limits) {
-    Server serv;
-    StaticHandler handler(&serv, SW_STRL("/asset.txt"));
+    StaticHandlerConfig config;
+    StaticHandler handler(config, SW_STRL("/asset.txt"));
     handler.file_stat.st_size = 100;
     handler.parse_range("bytes=0-0,-1", nullptr);
     ASSERT_EQ(handler.status_code, SW_HTTP_PARTIAL_CONTENT);
@@ -197,25 +195,21 @@ TEST(static_handler, http_dates_are_utc_and_strict) {
     ASSERT_EQ(date.length(), 29u);
     EXPECT_EQ(date.substr(25), " GMT");
 
-    Server serv;
-    StaticHandler handler(&serv, SW_STRL("/asset.txt"));
+    StaticHandlerConfig config;
+    StaticHandler handler(config, SW_STRL("/asset.txt"));
     handler.file_stat.st_mtime = 1730000000;
-    // timezone_ deliberately differs from the HTTP date's UTC timezone.
-    for (long timezone : {0L, 28800L, -18000L}) {
-        serv.timezone_ = timezone;
-        EXPECT_EQ(handler.get_date_last_modified(), "Sun, 27 Oct 2024 03:33:20 GMT");
-        EXPECT_TRUE(handler.is_modified("Sun, 27 Oct 2024 03:33:20 GMT"));
-        EXPECT_FALSE(handler.is_modified("Sun, 27 Oct 2024 02:33:20 GMT"));
-        EXPECT_FALSE(handler.is_modified("Sun, 31 Feb 2024 03:33:20 GMT"));
-        EXPECT_FALSE(handler.is_modified("Sun, 27 Oct 2024 03:33:20 GMT trailing"));
-        EXPECT_FALSE(handler.is_modified_range("Sun, 27 Oct 2024 03:33:20 GMT"));
-        EXPECT_TRUE(handler.is_modified_range("invalid"));
-    }
+    EXPECT_EQ(handler.get_date_last_modified(), "Sun, 27 Oct 2024 03:33:20 GMT");
+    EXPECT_TRUE(handler.is_modified("Sun, 27 Oct 2024 03:33:20 GMT"));
+    EXPECT_FALSE(handler.is_modified("Sun, 27 Oct 2024 02:33:20 GMT"));
+    EXPECT_FALSE(handler.is_modified("Sun, 31 Feb 2024 03:33:20 GMT"));
+    EXPECT_FALSE(handler.is_modified("Sun, 27 Oct 2024 03:33:20 GMT trailing"));
+    EXPECT_FALSE(handler.is_modified_range("Sun, 27 Oct 2024 03:33:20 GMT"));
+    EXPECT_TRUE(handler.is_modified_range("invalid"));
 }
 
 TEST(static_handler, preconditions_and_if_range_share_validators) {
-    Server serv;
-    StaticHandler handler(&serv, SW_STRL("/asset.txt"));
+    StaticHandlerConfig config;
+    StaticHandler handler(config, SW_STRL("/asset.txt"));
     handler.file_stat.st_mtime = 1730000000;
     handler.file_stat.st_size = 10;
     const auto tag = handler.get_etag();
@@ -239,8 +233,8 @@ TEST(static_handler, queued_ranges_keep_the_opened_file_after_rename) {
     ASSERT_GE(fd, 0);
     ASSERT_EQ(write(fd, "original", 8), 8);
     close(fd);
-    Server serv;
-    StaticHandler handler(&serv, SW_STRL("/asset.txt"));
+    StaticHandlerConfig config;
+    StaticHandler handler(config, SW_STRL("/asset.txt"));
     strcpy(handler.filename, path);
     handler.l_filename = strlen(path);
     ASSERT_TRUE(handler.open_file());
@@ -272,22 +266,21 @@ TEST(static_handler, request_target_without_leading_slash_cannot_reach_sibling_o
     const std::string inside = std::string(root) + "/public.txt";
     ASSERT_TRUE(file_put_contents(inside.c_str(), "public", 6));
 
-    Server serv;
-    serv.enable_static_handler = true;
-    ASSERT_TRUE(serv.set_document_root(root));
-    serv.locations = std::make_shared<std::unordered_set<std::string>>();
+    StaticHandlerConfig config;
+    config.enabled = true;
+    ASSERT_TRUE(config.set_document_root(root));
 
     // "<docroot>" + "2/secret.txt" == "<docroot>2/secret.txt": the sibling directory must stay out of reach.
-    StaticHandler sibling_handler(&serv, SW_STRL("2/secret.txt"));
+    StaticHandler sibling_handler(config, SW_STRL("2/secret.txt"));
     EXPECT_FALSE(sibling_handler.try_serve());
 
-    StaticHandler encoded(&serv, SW_STRL("%32/secret.txt"));
+    StaticHandler encoded(config, SW_STRL("%32/secret.txt"));
     EXPECT_FALSE(encoded.try_serve());
 
-    StaticHandler empty(&serv, "", 0);
+    StaticHandler empty(config, "", 0);
     EXPECT_FALSE(empty.try_serve());
 
-    StaticHandler ok(&serv, SW_STRL("/public.txt"));
+    StaticHandler ok(config, SW_STRL("/public.txt"));
     EXPECT_TRUE(ok.try_serve());
     EXPECT_EQ(ok.status_code, SW_HTTP_OK);
 
@@ -308,27 +301,26 @@ TEST(static_handler, location_match_does_not_survive_dot_segments_leaving_the_lo
     const std::string script = std::string(root) + "/app.php";
     ASSERT_TRUE(file_put_contents(script.c_str(), "<?php", 5));
 
-    Server serv;
-    serv.enable_static_handler = true;
-    ASSERT_TRUE(serv.set_document_root(root));
-    serv.locations = std::make_shared<std::unordered_set<std::string>>();
-    serv.add_static_handler_location("/static");
+    StaticHandlerConfig config;
+    config.enabled = true;
+    ASSERT_TRUE(config.set_document_root(root));
+    config.add_location("/static");
 
-    StaticHandler direct(&serv, SW_STRL("/app.php"));
+    StaticHandler direct(config, SW_STRL("/app.php"));
     EXPECT_FALSE(direct.try_serve());
 
-    StaticHandler escaped(&serv, SW_STRL("/static/../app.php"));
+    StaticHandler escaped(config, SW_STRL("/static/../app.php"));
     EXPECT_FALSE(escaped.try_serve());
 
-    StaticHandler encoded(&serv, SW_STRL("/static/%2e%2e/app.php"));
+    StaticHandler encoded(config, SW_STRL("/static/%2e%2e/app.php"));
     EXPECT_FALSE(encoded.try_serve());
 
     // Dot segments that stay inside the location are still served.
-    StaticHandler inside(&serv, SW_STRL("/static/./a.txt"));
+    StaticHandler inside(config, SW_STRL("/static/./a.txt"));
     EXPECT_TRUE(inside.try_serve());
     EXPECT_EQ(inside.status_code, SW_HTTP_OK);
 
-    StaticHandler back_inside(&serv, SW_STRL("/static/../static/a.txt"));
+    StaticHandler back_inside(config, SW_STRL("/static/../static/a.txt"));
     EXPECT_TRUE(back_inside.try_serve());
     EXPECT_EQ(back_inside.status_code, SW_HTTP_OK);
 
@@ -336,13 +328,14 @@ TEST(static_handler, location_match_does_not_survive_dot_segments_leaving_the_lo
     ASSERT_EQ(mkdir(images.c_str(), 0755), 0);
     // Resolving the path leaves the narrower location but still matches the parent.
     for (bool reverse : {false, true}) {
-        serv.locations->clear();
-        serv.add_static_handler_location(reverse ? "/static/images" : "/static");
-        serv.add_static_handler_location(reverse ? "/static" : "/static/images");
-        StaticHandler nested(&serv, SW_STRL("/static/images/../a.txt"));
+        StaticHandlerConfig config;
+        ASSERT_TRUE(config.set_document_root(root));
+        config.add_location(reverse ? "/static/images" : "/static");
+        config.add_location(reverse ? "/static" : "/static/images");
+        StaticHandler nested(config, SW_STRL("/static/images/../a.txt"));
         EXPECT_TRUE(nested.try_serve());
         EXPECT_EQ(nested.status_code, SW_HTTP_OK);
-        EXPECT_EQ(nested.get_filename_std_string(), serv.get_document_root() + "/static/a.txt");
+        EXPECT_EQ(nested.get_filename_std_string(), config.get_document_root() + "/static/a.txt");
     }
 
     rmdir(images.c_str());

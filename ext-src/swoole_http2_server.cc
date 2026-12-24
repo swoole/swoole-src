@@ -623,140 +623,97 @@ static ssize_t http2_server_build_trailer(const HttpContext *ctx, String *buffer
     return 0;
 }
 
-#ifndef _WIN32
-static bool http2_server_is_static_file(Server *serv, HttpContext *ctx) {
-    zval *zserver = zend::object_get(&ctx->request.zobject, request_properties.server);
-    if (!ZVAL_IS_ARRAY(zserver)) {
+static void http2_server_send_static_response(HttpContext *ctx, StaticHandler &handler, bool head) {
+    Http2::WriteOperation operation(ctx);
+    ctx->onAfterResponse = nullptr;
+    ctx->onBeforeRequest = nullptr;
+#ifdef SW_HAVE_COMPRESSION
+    ctx->accept_compression = 0;
+#endif
+
+    const int status = handler.status_code;
+    ctx->response.status = status;
+    if (!handler.get_redirect().empty()) {
+        ctx->set_header(known_strings.LocationCapitalized, handler.get_redirect());
+    }
+    if (status != SW_HTTP_NOT_FOUND && status != SW_HTTP_BAD_REQUEST && status != SW_HTTP_MOVED_PERMANENTLY) {
+        ctx->set_header(known_strings.LastModifiedCapitalized, handler.get_date_last_modified());
+        ctx->set_header(known_strings.EtagCapitalized, handler.get_etag());
+    }
+    if (!handler.get_content_range().empty()) {
+        ctx->set_header(known_strings.ContentRangeCapitalized, handler.get_content_range());
+    } else if (handler.accepts_ranges()) {
+        ctx->set_header(known_strings.AcceptRangesCapitalized, SW_STRL("bytes"));
+    }
+    if (handler.has_file_body() && !head) {
+        http2_server_send_range_file(ctx, &handler, operation);
+        return;
+    }
+
+    if (status != SW_HTTP_NOT_MODIFIED) {
+        ctx->set_header(known_strings.ContentLengthCapitalized, std::to_string(handler.get_content_length()));
+    }
+    if (handler.has_file_body() || handler.get_body() || status == SW_HTTP_BAD_REQUEST) {
+        ctx->set_header(known_strings.ContentTypeCapitalized, handler.get_content_type());
+    }
+    String body;
+    if (!head && handler.get_body()) {
+        body.append(handler.get_body(), handler.get_content_length());
+    }
+    http2_server_respond(ctx, &body, operation);
+}
+
+bool swoole_http2_server_try_static_file(const swoole::http_server::StaticHandlerConfig &config,
+                                         const std::shared_ptr<Http2Session> &session,
+                                         const std::shared_ptr<Http2Stream> &stream) {
+    HttpContext *ctx = stream->ctx;
+    if (!config.enabled || (session->is_coro && config.get_document_root().empty()) || !ctx->request.path) {
         return false;
     }
-    zval *method = zend::array_get(zserver, known_strings.RequestMethod2);
+    zval *zserver = zend::object_get(&ctx->request.zobject, request_properties.server);
+    zval *method = ZVAL_IS_ARRAY(zserver) ? zend::array_get(zserver, known_strings.RequestMethod2) : nullptr;
     if (!method || Z_TYPE_P(method) != IS_STRING) {
         return false;
     }
-    const bool head = SW_STREQ(Z_STRVAL_P(method), Z_STRLEN_P(method), "HEAD");
+    const bool head = ctx->parser.method == HTTP_HEAD;
     if (!head && !SW_STREQ(Z_STRVAL_P(method), Z_STRLEN_P(method), "GET")) {
         return false;
     }
-    zval *uri = zend::array_get(zserver, known_strings.RequestUri);
-    if (!uri || Z_TYPE_P(uri) != IS_STRING) {
+
+    StaticHandler handler(config, ZSTR_VAL(ctx->request.path), ZSTR_LEN(ctx->request.path));
+    if (!handler.select()) {
         return false;
     }
-    StaticHandler handler(serv,
-                          ctx->request.path ? ZSTR_VAL(ctx->request.path) : Z_STRVAL_P(uri),
-                          ctx->request.path ? ZSTR_LEN(ctx->request.path) : Z_STRLEN_P(uri));
-    if (!handler.try_serve()) {
-        return false;
-    }
-    const auto redirect = handler.status_code == SW_HTTP_OK ? handler.get_directory_redirect() : std::string{};
-    if (handler.status_code == SW_HTTP_OK && (!handler.try_serve_index_file() || !handler.open_file())) {
-        return false;
-    }
-    if (!swoole_coroutine_is_in()) {
-        // Static responses bypass the PHP request callback. Their internal writer can suspend for credit even
-        // when automatic coroutines for user callbacks are disabled.
+    handler.prepare_response(php_swoole_http_static_request_headers(ctx));
+    if (!swoole_coroutine_is_in() || session->is_coro) {
+        // A separate writer can wait for flow-control credit while the reader handles WINDOW_UPDATE.
+        stream->static_handler = std::make_unique<StaticHandler>(std::move(handler));
         zend_fcall_info_cache fci{};
         fci.function_handler = static_cast<zend_function *>(
             zend_hash_str_find_ptr(&swoole_http_response_ce->function_table, ZEND_STRL("sendstaticfile")));
         fci.object = Z_OBJ(ctx->response.zobject);
         fci.called_scope = swoole_http_response_ce;
         if (swoole::PHPCoroutine::create(&fci, 1, &ctx->request.zobject, nullptr) < 0) {
+            stream->static_handler.reset();
             ctx->end_ = true;
             ctx->close(ctx);
         }
-        return true;
-    }
-    Http2::WriteOperation operation(ctx);
-    ctx->onAfterResponse = nullptr;
-    ctx->onBeforeRequest = nullptr;
-#ifdef SW_HAVE_COMPRESSION
-    // Static lengths describe the selected file/listing, including HEAD responses.
-    ctx->accept_compression = 0;
-#endif
-    const auto respond = [&](int status, String &body) {
-        ctx->response.status = status;
-        if (status != SW_HTTP_NOT_MODIFIED) {
-            ctx->set_header(known_strings.ContentLengthCapitalized, std::to_string(body.length));
-        }
-        String empty;
-        return http2_server_respond(ctx, head ? &empty : &body, operation);
-    };
-    if (handler.status_code == SW_HTTP_NOT_FOUND || handler.status_code == SW_HTTP_BAD_REQUEST) {
-        String body;
-        if (handler.status_code == SW_HTTP_NOT_FOUND) {
-            body.append(SW_STRL(SW_HTTP_PAGE_404));
-        }
-        ctx->set_header(known_strings.ContentTypeCapitalized, SW_STRL("text/html"));
-        respond(handler.status_code, body);
-        return true;
-    }
-    if (!redirect.empty()) {
-        ctx->set_header(known_strings.LocationCapitalized, redirect);
-        String empty;
-        respond(SW_HTTP_MOVED_PERMANENTLY, empty);
-        return true;
-    }
-    ctx->set_header(known_strings.LastModifiedCapitalized, handler.get_date_last_modified());
-    ctx->set_header(known_strings.EtagCapitalized, handler.get_etag());
-    const auto header = [&](zend_string *name) -> const char * {
-        zval *fields = zend::object_get(&ctx->request.zobject, request_properties.header);
-        zval *value = ZVAL_IS_ARRAY(fields) ? zend::array_get(fields, name) : nullptr;
-        return value && Z_TYPE_P(value) == IS_STRING ? Z_STRVAL_P(value) : "";
-    };
-    const int condition = handler.evaluate_preconditions(header(known_strings.IfMatch),
-                                                         header(known_strings.IfUnmodifiedSince),
-                                                         header(known_strings.IfNoneMatch),
-                                                         header(known_strings.IfModifiedSince));
-    if (condition != SW_HTTP_OK) {
-        String empty;
-        respond(condition, empty);
-        return true;
-    }
-    if (!handler.has_index_file() && handler.is_enabled_auto_index() && handler.is_dir()) {
-        String body(1024);
-        handler.make_index_page(&body);
-        ctx->set_header(known_strings.ContentTypeCapitalized, SW_STRL("text/html"));
-        respond(SW_HTTP_OK, body);
-        return true;
-    }
-    handler.parse_range(header(known_strings.Range), header(known_strings.IfRange));
-    ctx->response.status = handler.status_code;
-    const auto &tasks = handler.get_tasks();
-    if (handler.status_code == SW_HTTP_RANGE_NOT_SATISFIABLE) {
-        ctx->set_header(known_strings.ContentRangeCapitalized, "bytes */" + std::to_string(handler.get_filesize()));
-        String empty;
-        respond(handler.status_code, empty);
-        return true;
-    }
-    if (handler.status_code == SW_HTTP_PARTIAL_CONTENT && tasks.size() == 1) {
-        const auto &part = tasks.front();
-        const std::string value = "bytes " + std::to_string(part.offset) + "-" +
-                                  std::to_string(part.offset + part.length - 1) + "/" +
-                                  std::to_string(handler.get_filesize());
-        ctx->set_header(known_strings.ContentRangeCapitalized, value);
-    } else if (handler.status_code == SW_HTTP_OK) {
-        ctx->set_header(known_strings.AcceptRangesCapitalized, SW_STRL("bytes"));
-    }
-    if (head) {
-        ctx->set_header(known_strings.ContentLengthCapitalized, std::to_string(handler.get_content_length()));
-        ctx->set_header(known_strings.ContentTypeCapitalized, handler.get_content_type());
-        String empty;
-        http2_server_respond(ctx, &empty, operation);
     } else {
-        http2_server_send_range_file(ctx, &handler, operation);
+        http2_server_send_static_response(ctx, handler, head);
     }
-    // Once a static response is selected, a send failure must not dispatch PHP.
     return true;
 }
 
 void swoole_http2_server_send_static_file(HttpContext *ctx) {
     auto iter = http2_sessions.find(ctx->fd);
-    if (iter == http2_sessions.end() || !iter->second->get_stream(ctx->stream_id)) {
-        ctx->end_ = true;
-        return;
+    auto stream = iter != http2_sessions.end() ? iter->second->get_stream(ctx->stream_id) : nullptr;
+    if (stream && stream->ctx == ctx && stream->static_handler) {
+        auto handler = std::move(stream->static_handler);
+        http2_server_send_static_response(ctx, *handler, ctx->parser.method == HTTP_HEAD);
     }
-    http2_server_is_static_file(ctx->get_async_server(), ctx);
 }
 
+#ifndef _WIN32
 bool swoole_http2_server_call_request(HttpContext *ctx, zend::Callable *cb, zval *args) {
     auto *serv = ctx->get_async_server();
     if (!serv->http2_cancel_on_stream_reset) {
@@ -797,7 +754,7 @@ static void http2_server_onRequest(const std::shared_ptr<Http2Session> &client,
     }
 
     ctx->request.version = SW_HTTP_VERSION_2;
-    if (serv->enable_static_handler && http2_server_is_static_file(serv, ctx)) {
+    if (swoole_http2_server_try_static_file(serv->static_handler, client, stream)) {
         goto _destroy;
     }
 
@@ -1773,6 +1730,46 @@ static bool http2_server_send_status_code(HttpContext *ctx, int status_code) {
     return stream->send_header(nullptr, true, client, operation);
 }
 
+static bool http2_server_send_file_data(const std::shared_ptr<Http2Session> &client,
+                                        const std::shared_ptr<Http2Stream> &stream,
+                                        const File &file,
+                                        int64_t offset,
+                                        size_t length,
+                                        bool end_stream,
+                                        const Http2::WriteOperation &operation,
+                                        bool *read_failed) {
+    String chunk(SW_FILE_CHUNK_SIZE);
+    while (length > 0) {
+        const size_t read_size = SW_MIN(length, chunk.size);
+        ssize_t n_read;
+        auto read_chunk = [&]() {
+            do {
+                n_read = file.pread(chunk.str, read_size, offset);
+            } while (n_read < 0 && errno == EINTR);
+        };
+
+        if (swoole_coroutine_is_in()) {
+            if (!swoole::coroutine::async(read_chunk)) {
+                return false;
+            }
+        } else {
+            read_chunk();
+        }
+        if (n_read <= 0) {
+            *read_failed = true;
+            return false;
+        }
+
+        chunk.length = n_read;
+        offset += n_read;
+        length -= n_read;
+        if (!stream->send_body(&chunk, length == 0 && end_stream, client, operation)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool http2_server_send_range_file(HttpContext *ctx,
                                          StaticHandler *handler,
                                          const Http2::WriteOperation &operation) {
@@ -1793,9 +1790,9 @@ static bool http2_server_send_range_file(HttpContext *ctx,
     }
 
     bool end_stream = (ztrailer == nullptr);
-    auto body = std::make_shared<String>();
-    body->length = handler->get_content_length();
-    if (!stream->send_header(body.get(), end_stream, client, operation)) {
+    String body;
+    body.length = handler->get_content_length();
+    if (!stream->send_header(&body, end_stream, client, operation)) {
         return false;
     }
 
@@ -1804,70 +1801,28 @@ static bool http2_server_send_range_file(HttpContext *ctx,
 
     bool read_failed = false;
     const auto &tasks = handler->get_tasks();
-    if (!tasks.empty()) {
-        const auto &file = handler->get_file();
-        if (!file || !file->ready()) {
-            ctx->close(ctx);
-            return true;
+    const auto &file = handler->get_file();
+    const bool multipart = tasks.size() > 1;
+    for (const auto &part : tasks) {
+        if (part.length == 0) {
+            continue;
         }
-
-        const auto read_range = [&file, &body](int64_t offset, size_t length) -> bool {
-            // This callback can run on an AIO thread, which must not allocate from Zend's request heap.
-            body = std::make_shared<String>(length);
-            while (body->length < length) {
-                const auto n = file->pread(body->str + body->length, length - body->length, offset + body->length);
-                if (n < 0 && errno == EINTR) {
-                    continue;
-                }
-                if (n <= 0) {
-                    // The advertised range can become stale if the file is truncated/replaced.
-                    // Abort the response rather than expose unread bytes or finish with a false Content-Length.
-                    return false;
-                }
-                body->length += n;
-            }
-            return true;
-        };
-
-        if (tasks.size() > 1) {
-            for (auto i = tasks.begin(); i != tasks.end(); ++i) {
-                body = std::make_shared<String>(i->part_header, strlen(i->part_header));
-                if (!stream->send_body(body.get(), false, client, operation)) {
-                    error = true;
-                    break;
-                }
-
-                if (!read_range(i->offset, i->length)) {
-                    read_failed = true;
-                    error = true;
-                    break;
-                }
-                if (!stream->send_body(body.get(), false, client, operation)) {
-                    error = true;
-                    break;
-                }
-            }
-
-            if (!error) {
-                body = std::make_shared<String>(handler->get_end_part());
-                if (!stream->send_body(body.get(), end_stream, client, operation)) {
-                    error = true;
-                }
-            }
-        } else if (tasks[0].length > 0) {
-            auto callback = [&]() { read_failed = !read_range(tasks[0].offset, tasks[0].length); };
-            if (swoole_coroutine_is_in()) {
-                if (!swoole::coroutine::async(callback)) {
-                    error = true;
-                }
-            } else {
-                callback();
-            }
-            error = error || read_failed;
-            if (!error && !stream->send_body(body.get(), end_stream, client, operation)) {
+        if (multipart) {
+            String part_header(part.part_header, strlen(part.part_header));
+            if (!stream->send_body(&part_header, false, client, operation)) {
                 error = true;
+                break;
             }
         }
+        if (!http2_server_send_file_data(
+                client, stream, *file, part.offset, part.length, end_stream && !multipart, operation, &read_failed)) {
+            error = true;
+            break;
+        }
+    }
+    if (!error && multipart) {
+        String end_part(handler->get_end_part());
+        error = !stream->send_body(&end_part, end_stream, client, operation);
     }
 
     if (!error && ztrailer) {
@@ -1947,44 +1902,8 @@ bool swoole_http2_server_send_file(HttpContext *ctx, zend_string *file, int64_t 
     /* headers has already been sent, retries are no longer allowed (even if send body failed) */
     ctx->end_ = 1;
 
-    bool error = false;
     bool read_failed = false;
-    String chunk(SW_FILE_CHUNK_SIZE);
-    int64_t file_offset = offset;
-    size_t remaining = length;
-
-    while (remaining > 0) {
-        const size_t read_size = SW_MIN(remaining, chunk.size);
-        ssize_t n_read = -1;
-        auto read_chunk = [&]() { n_read = fp.pread(chunk.str, read_size, file_offset); };
-
-        if (swoole_coroutine_is_in()) {
-            if (!swoole::coroutine::async(read_chunk)) {
-                error = true;
-                break;
-            }
-        } else {
-            read_chunk();
-        }
-
-        // A positive short read is progress; a zero-length read before the requested
-        // range ends is a premature end of file.
-        if (n_read <= 0) {
-            read_failed = true;
-            error = true;
-            break;
-        }
-
-        chunk.length = n_read;
-        file_offset += n_read;
-        remaining -= n_read;
-
-        const bool last_data = remaining == 0 && !ztrailer;
-        if (!stream->send_body(&chunk, last_data, client, operation)) {
-            error = true;
-            break;
-        }
-    }
+    bool error = !http2_server_send_file_data(client, stream, fp, offset, length, end_stream, operation, &read_failed);
 
     if (!error && ztrailer) {
         if (!stream->send_trailer(client, operation)) {

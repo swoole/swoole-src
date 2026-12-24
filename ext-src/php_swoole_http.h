@@ -85,6 +85,10 @@ enum swHttpErrorStatusCode {
 };
 
 namespace swoole {
+namespace http_server {
+class StaticHandler;
+}  // namespace http_server
+
 class Server;
 class Coroutine;
 
@@ -401,6 +405,8 @@ class Stream {
     RequestHeaders request_headers;
     bool header_end_stream = false;
     uint64_t content_length = UINT64_MAX;  // UINT64_MAX when the request declares none.
+    // Holds the selected response until its writer coroutine starts.
+    std::unique_ptr<http_server::StaticHandler> static_handler;
     // CID of the opted-in Request coroutine, recorded when it yields to its worker.
     CoroutineId request_cid = 0;
 

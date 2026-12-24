@@ -313,6 +313,13 @@ bool IocpSocket::sendfile(const char *filename, int64_t offset, size_t length) {
         return false;
     }
 
+    return sendfile(file, offset, length);
+}
+
+bool IocpSocket::sendfile(const File &file, int64_t offset, size_t length) {
+    if (sw_unlikely(!is_available(SW_EVENT_WRITE))) {
+        return false;
+    }
     IoBinding binding(this, SW_EVENT_WRITE);
     ssize_t retval = has_ssl() ? ssl_sendfile(file, &offset, length) : iocp_sendfile(file, &offset, length);
 

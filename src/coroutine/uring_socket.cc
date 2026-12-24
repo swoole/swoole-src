@@ -321,6 +321,13 @@ bool UringSocket::sendfile(const char *filename, int64_t offset, size_t length) 
         return false;
     }
 
+    return sendfile(file, offset, length);
+}
+
+bool UringSocket::sendfile(const File &file, int64_t offset, size_t length) {
+    if (sw_unlikely(!is_available(SW_EVENT_WRITE))) {
+        return false;
+    }
     IoBinding binding(this, SW_EVENT_WRITE);
     const bool ssl = has_ssl();
     const ssize_t retval = ssl ? ssl_sendfile(file, &offset, length) : uring_sendfile(file, &offset, length);

@@ -22,6 +22,7 @@
 #include "php_swoole_http.h"
 
 #include "swoole_mime_type.h"
+#include "swoole_static_handler.h"
 
 namespace swoole {
 namespace http {
@@ -91,6 +92,11 @@ bool swoole_http2_server_send_file(swoole::http::Context *ctx, zend_string *file
 bool swoole_http2_server_coro_send(swoole::http::Context *ctx, const char *data, size_t length);
 // Sends the frames the coroutine server's receive loop queued while nothing owned the connection's writes
 void swoole_http2_server_coro_write_queued(SocketImpl *socket);
+bool php_swoole_http_set_static_handler(swoole::http_server::StaticHandlerConfig &config, HashTable *settings);
+swoole::http_server::StaticRequestHeaders php_swoole_http_static_request_headers(swoole::http::Context *ctx);
+bool swoole_http2_server_try_static_file(const swoole::http_server::StaticHandlerConfig &config,
+                                         const std::shared_ptr<swoole::http2::Session> &session,
+                                         const std::shared_ptr<swoole::http2::Stream> &stream);
 void swoole_http2_server_send_static_file(swoole::http::Context *ctx);
 bool swoole_http2_server_ping(swoole::http::Context *ctx);
 bool swoole_http2_server_goaway(swoole::http::Context *ctx, zend_long error_code, zend_string *sdata);
