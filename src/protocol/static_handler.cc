@@ -311,7 +311,9 @@ bool StaticHandler::matches_location(const char *path, size_t length, bool direc
         if (directory && prefix_length == length + 1 && location.back() == '/') {
             --prefix_length;
         }
-        if (swoole_str_istarts_with(path, length, location.c_str(), prefix_length)) {
+        // The location must end at a path boundary: "/static" does not cover "/static-secret.php".
+        if (swoole_str_istarts_with(path, length, location.c_str(), prefix_length) &&
+            (length <= prefix_length || path[prefix_length] == '/' || location.back() == '/')) {
             return true;
         }
     }
@@ -343,7 +345,7 @@ bool StaticHandler::try_serve() {
     const size_t l_document_root = document_root.length();
 
     if (!config.locations.empty()) {
-        location_matched = matches_location(url, url_length);
+        location_matched = matches_location(url, n);
         if (!location_matched) {
             return false;
         }

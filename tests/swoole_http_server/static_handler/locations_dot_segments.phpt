@@ -16,6 +16,7 @@ mkdir($root . '/static/images', 0755, true);
 file_put_contents($root . '/static/index.html', 'directory index');
 file_put_contents($root . '/static/a.txt', 'public asset');
 file_put_contents($root . '/app.php', '<?php // source');
+file_put_contents($root . '/static-secret.php', '<?php // sibling');
 
 function raw_get(int $port, string $target): array
 {
@@ -40,6 +41,10 @@ $pm->parentFunc = function () use ($pm) {
     Assert::same(raw_get($port, '/app.php'), [200, 'dynamic']);
     Assert::same(raw_get($port, '/static/../app.php'), [200, 'dynamic']);
     Assert::same(raw_get($port, '/static/%2e%2e/app.php'), [200, 'dynamic']);
+    // A location without a trailing slash still ends at a path boundary.
+    Assert::same(raw_get($port, '/static?v=1'), raw_get($port, '/static'));
+    Assert::same(raw_get($port, '/static-secret.php'), [200, 'dynamic']);
+    Assert::same(raw_get($port, '/static/../static-secret.php'), [200, 'dynamic']);
     $pm->kill();
     echo "DONE\n";
 };
@@ -49,7 +54,7 @@ $pm->childFunc = function () use ($pm, $root) {
         'log_file' => '/dev/null',
         'enable_static_handler' => true,
         'document_root' => $root,
-        'static_handler_locations' => ['/static/', '/static/images/'],
+        'static_handler_locations' => ['/static', '/static/images/'],
         'http_index_files' => ['index.html'],
     ]);
     $http->on('workerStart', function () use ($pm) {
@@ -65,6 +70,7 @@ $pm->run();
 unlink($root . '/static/index.html');
 unlink($root . '/static/a.txt');
 unlink($root . '/app.php');
+unlink($root . '/static-secret.php');
 rmdir($root . '/static/images');
 rmdir($root . '/static');
 rmdir($root);
