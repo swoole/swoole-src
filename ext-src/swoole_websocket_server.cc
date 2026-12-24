@@ -521,10 +521,15 @@ int swoole_websocket_onMessage(Server *serv, RecvData *req) {
         return SW_ERR;
     }
 
+    WebSocket::parse_ext_flags(req->info.ext_flags, &opcode, &flags);
+    // A frame is never dispatched as a continuation: this is an HTTP request pipelined behind the handshake,
+    // which the reactor framed before the connection was upgraded.
+    if (opcode == WebSocket::OPCODE_CONTINUATION) {
+        return SW_OK;
+    }
+
     zval zdata;
     php_swoole_get_recv_data(serv, &zdata, req);
-
-    WebSocket::parse_ext_flags(req->info.ext_flags, &opcode, &flags);
 
     if ((opcode == WebSocket::OPCODE_CLOSE && !port->websocket_settings.open_close_frame) ||
         (opcode == WebSocket::OPCODE_PING && !port->websocket_settings.open_ping_frame) ||
