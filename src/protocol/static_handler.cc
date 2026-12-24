@@ -793,6 +793,11 @@ bool StaticHandlerConfig::apply_rewrite_rules(StaticHandler *handler) const {
 
     for (const auto &rule : *rewrite_rules) {
         if (rule.regex) {
+            // std::regex recurses once per input byte and overflows the stack on a long request target.
+            // shortcut: longer URLs are not rewritten by regex rules, switch to an iterative matcher to lift this.
+            if (current_url.length() > SW_HTTP_REWRITE_REGEX_URL_MAX) {
+                continue;
+            }
             try {
                 if (std::regex_search(current_url, *rule.regex)) {
                     auto rewritten_url = std::regex_replace(current_url, *rule.regex, rule.replacement);
