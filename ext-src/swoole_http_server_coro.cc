@@ -814,7 +814,8 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
                 ctx->response.status = SW_HTTP_REQUEST_ENTITY_TOO_LARGE;
                 break;
             }
-            total_length = header_length + ctx->get_content_length();
+            // A request that ends with its header block (CONNECT) has no body, whatever length it declares.
+            total_length = header_length + (ctx->completed ? 0 : ctx->get_content_length());
             if (total_length > buffer->size) {
                 buffer->extend(total_length);
             }
