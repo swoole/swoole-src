@@ -49,10 +49,10 @@
         <email>doubaokun@php.net</email>
         <active>yes</active>
     </developer>
-    <date>2026-11-26</date>
+    <date>2026-12-25</date>
     <time>21:00:00</time>
     <version>
-        <release>6.1.14</release>
+        <release>6.1.15</release>
         <api>6.0</api>
     </version>
     <stability>
@@ -61,24 +61,9 @@
     </stability>
     <license uri="http://www.apache.org/licenses/LICENSE-2.0.html">Apache2.0</license>
     <notes>
-        - Fix: dispatch frames only after the handshake response is sent
-        - Fix: memory leak in `http2 Server`
-        - Fix: reject coroutine server requests whose header block holds no request head
-        - Fix: bound bulk string lengths in the server request parser
-        - Test: do not require a connection close for invalid PING frames on 6.1
-        - Fix: release multipart parser state on duplicate headers and unterminated parts
-        - Fix: release request zvals on early returns in the Redis server
-        - Fix: receive fragmented packets with a custom `package_length_func`
-        - Fix: reparse fragmented requests from a clean state
-        - Fix: double free and UAF when the callback closes the connection in BASE mode
-        - Fix: send the correct PING payloads and reject PINGs of the wrong length
-        - Fix: guard against `close()` inside `package_length_func` during recv
-        - Fix: pass the buffer end to `Redis::get_number` in the Redis server parser
-        - Fix: honor `ssl peer_fingerprint` in hooked TLS streams
-        - Fix: limit the inflated message size to `package_max_length`
-        - Fix: honor stream error suppression in hooked socket writes
-        - Fix: avoid signed overflow in `default_length_func`
-        - Fix: bound-check and parse RESP numbers in `get_number`
+        - fix(static_handler): reject request targets without a leading slash
+        - fix(static_handler): keep a location match only while the resolved file stays inside it
+        - fix(http): harden multipart upload handling and WebSocket close race
     </notes>
     <contents>
         <dir name="/">
@@ -1783,12 +1768,14 @@
             <file role="test" name="tests/swoole_http_server/sni/sni_only.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler/locations.phpt" />
+            <file role="test" name="tests/swoole_http_server/static_handler/locations_dot_segments.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler/mimetype_not_exists.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler/read_link_2.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler/read_link_file.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler/relative_path.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler/relative_path_2.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler/relative_path_3.phpt" />
+            <file role="test" name="tests/swoole_http_server/static_handler/request_target_without_leading_slash.phpt" />
             <file role="test" name="tests/swoole_http_server/static_handler/urldecode.phpt" />
             <file role="test" name="tests/swoole_http_server/task/enable_coroutine.phpt" />
             <file role="test" name="tests/swoole_http_server/task/enable_coroutine_with_wrong_usage.phpt" />
@@ -1813,6 +1800,7 @@
             <file role="test" name="tests/swoole_http_server/upload_file_empty.phpt" />
             <file role="test" name="tests/swoole_http_server/upload_file_no_tmp_dir.phpt" />
             <file role="test" name="tests/swoole_http_server/upload_file_request_shutdown.phpt" />
+            <file role="test" name="tests/swoole_http_server/upload_get_no_orphan_and_nul_filename.phpt" />
             <file role="test" name="tests/swoole_http_server/upload_max_filesize.phpt" />
             <file role="test" name="tests/swoole_http_server/upload_reserved_header_lifecycle.phpt" />
             <file role="test" name="tests/swoole_http_server/upload_reserved_header_request_shutdown.phpt" />
