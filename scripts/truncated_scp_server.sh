@@ -7,7 +7,7 @@ start_download() {
     dd bs=1 count=1 of=/dev/null 2>/dev/null
     printf 'T0 0 0 0\n'
     dd bs=1 count=1 of=/dev/null 2>/dev/null
-    printf 'C0644 10 %s\n' "$1"
+    printf 'C0644 %s %s\n' "${2:-10}" "$1"
     dd bs=1 count=1 of=/dev/null 2>/dev/null
 }
 
@@ -33,6 +33,10 @@ case "${SSH_ORIGINAL_COMMAND:-}" in
         start_download changed.txt
         printf '0123456789'
         printf '\001scp: /changed.txt: Broken pipe\r\n'
+        ;;
+    'scp -pf '*negative-size*)
+        start_download negative-size.txt -1
+        head -c 16384 /dev/zero | tr '\0' 'A'
         ;;
     'scp -pf '*missing-status*)
         start_download missing-status.txt
