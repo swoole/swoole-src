@@ -20,10 +20,10 @@
 
 #define SWOOLE_MAJOR_VERSION 6
 #define SWOOLE_MINOR_VERSION 2
-#define SWOOLE_RELEASE_VERSION 7
+#define SWOOLE_RELEASE_VERSION 8
 #define SWOOLE_EXTRA_VERSION ""
-#define SWOOLE_VERSION "6.2.7"
-#define SWOOLE_VERSION_ID 60207
+#define SWOOLE_VERSION "6.2.8"
+#define SWOOLE_VERSION_ID 60208
 #define SWOOLE_API_VERSION_ID 0x202208a
 
 #define SWOOLE_BUG_REPORT                                                                                              \
