@@ -1,5 +1,5 @@
 --TEST--
-swoole_websocket_server: ping whose payload length uses the extended encoding
+swoole_websocket_server: a ping with an extended payload length is rejected
 --SKIPIF--
 <?php require __DIR__ . '/../include/skipif.inc'; ?>
 --FILE--
@@ -48,38 +48,52 @@ function read_frame(Socket $socket): Frame|false
     return Frame::unpack($header . $extended . $payload);
 }
 
+function ws_connect(int $port): Socket
+{
+    $socket = new Socket(AF_INET, SOCK_STREAM, 0);
+    Assert::true($socket->connect('127.0.0.1', $port, 3));
+    $socket->sendAll("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+        . "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " . base64_encode(random_bytes(16)) . "\r\n\r\n");
+    $response = '';
+    while (!str_contains($response, "\r\n\r\n")) {
+        $chunk = $socket->recv(8192, 3);
+        Assert::notEmpty($chunk);
+        $response .= $chunk;
+    }
+    Assert::contains($response, '101 Switching Protocols');
+    return $socket;
+}
+
 foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
     $pm = new ProcessManager();
     $pm->parentFunc = function () use ($pm) {
         Co\run(function () use ($pm) {
-            $socket = new Socket(AF_INET, SOCK_STREAM, 0);
-            Assert::true($socket->connect('127.0.0.1', $pm->getFreePort(), 3));
-            $socket->sendAll("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
-                . "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " . base64_encode(random_bytes(16)) . "\r\n\r\n");
-            $response = '';
-            while (!str_contains($response, "\r\n\r\n")) {
-                $chunk = $socket->recv(8192, 3);
-                Assert::notEmpty($chunk);
-                $response .= $chunk;
-            }
-            Assert::contains($response, '101 Switching Protocols');
-
+            // RFC 6455 5.2 and 5.5: a control frame uses the 7-bit length only.
             $cases = [
-                [str_repeat('a', 10), 0],
-                [str_repeat('b', 10), 2],
-                [str_repeat('c', 124), 2],
-                [str_repeat('d', 125), 2],
-                [str_repeat('e', 125), 8],
+                [str_repeat('a', 10), 0, true],
+                [str_repeat('b', 125), 0, true],
+                [str_repeat('c', 10), 2, false],
+                [str_repeat('d', 124), 2, false],
+                [str_repeat('e', 125), 2, false],
+                [str_repeat('f', 125), 8, false],
             ];
-            foreach ($cases as [$payload, $lengthBytes]) {
+            foreach ($cases as [$payload, $lengthBytes, $accepted]) {
+                $socket = ws_connect($pm->getFreePort());
                 $socket->sendAll(client_frame(WEBSOCKET_OPCODE_PING, $payload, $lengthBytes));
                 $frame = read_frame($socket);
-                Assert::isInstanceOf($frame, Frame::class);
-                Assert::same($frame->opcode, WEBSOCKET_OPCODE_PONG);
-                Assert::same($frame->data, $payload);
+                if ($accepted) {
+                    Assert::isInstanceOf($frame, Frame::class);
+                    Assert::same($frame->opcode, WEBSOCKET_OPCODE_PONG);
+                    Assert::same($frame->data, $payload);
+                } else {
+                    // The connection is closed without a pong.
+                    Assert::false($frame);
+                }
+                $socket->close();
             }
 
-            // The connection and the server keep working after the control frames.
+            // The server keeps working after the rejected frames.
+            $socket = ws_connect($pm->getFreePort());
             $socket->sendAll(client_frame(WEBSOCKET_OPCODE_TEXT, 'still serving', 0));
             $frame = read_frame($socket);
             Assert::isInstanceOf($frame, Frame::class);

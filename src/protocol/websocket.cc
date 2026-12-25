@@ -182,10 +182,12 @@ bool parse_frame(Frame *frame, const char *data, size_t length) {
     /**
      * A control frame must not be compressed(RFC 6455: the RSV1 bit must be 0 for control frames),
      * rejecting such a frame here keeps it away from the permessage-deflate path, see RFC 7692.
+     * Its payload is at most 125 bytes in the minimal encoding (RFC 6455 5.2 and 5.5), so a control frame
+     * never has an extended length, whatever value that field carries.
      */
     if (sw_unlikely(is_control_frame(frame->header.OPCODE) &&
                     (frame->header.RSV1 || !frame->header.FIN ||
-                     frame->payload_length > SW_WEBSOCKET_CONTROL_FRAME_PAYLOAD_MAX_LEN))) {
+                     frame->header.LENGTH > SW_WEBSOCKET_CONTROL_FRAME_PAYLOAD_MAX_LEN))) {
         swoole_warning("invalid websocket control frame received: opcode=%u, rsv1=%u, fin=%u, payload_length=%zu",
                        frame->header.OPCODE,
                        frame->header.RSV1,
@@ -354,8 +356,7 @@ int dispatch_frame(const Protocol *proto, Socket *_socket, const RecvData *rdata
             dispatch_data.data = nullptr;
             dispatch_data.info.len = 0;
         } else {
-            // A peer may encode a short payload with an extended length, so the header is not always 2 bytes.
-            offset = length - ws.payload_length;
+            offset = ws.header.MASK ? SW_WEBSOCKET_HEADER_LEN + SW_WEBSOCKET_MASK_LEN : SW_WEBSOCKET_HEADER_LEN;
             dispatch_data.info.len = length - offset;
             dispatch_data.data = dispatch_data.info.len == 0 ? nullptr : data + offset;
         }

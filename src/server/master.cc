@@ -1695,11 +1695,6 @@ bool Server::store_pipe_fd(UnixSocket *p) {
  * @process Worker
  */
 bool Server::send(SessionId session_id, const void *data, uint32_t length) const {
-    // The output buffer rejects an empty chunk with an exception, which would terminate the reactor.
-    if (sw_unlikely(length == 0)) {
-        swoole_set_last_error(SW_ERROR_NO_PAYLOAD);
-        return false;
-    }
     SendData _send{};
     _send.info.fd = session_id;
     _send.info.type = SW_SERVER_EVENT_SEND_DATA;

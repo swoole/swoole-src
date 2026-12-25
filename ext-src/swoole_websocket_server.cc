@@ -531,9 +531,8 @@ int swoole_websocket_onMessage(Server *serv, RecvData *req) {
         (opcode == WebSocket::OPCODE_PONG && !port->websocket_settings.open_pong_frame)) {
         if (opcode == WebSocket::OPCODE_PING) {
             String frame(SW_WEBSOCKET_FRAME_HEADER_SIZE + req->info.len, sw_php_allocator());
-            if (WebSocket::encode(&frame, req->data, req->info.len, WebSocket::OPCODE_PONG, WebSocket::FLAG_FIN)) {
-                serv->send(fd, frame.str, frame.length);
-            }
+            WebSocket::encode(&frame, req->data, req->info.len, WebSocket::OPCODE_PONG, WebSocket::FLAG_FIN);
+            serv->send(fd, frame.str, frame.length);
         }
         zval_ptr_dtor(&zdata);
         return SW_OK;
