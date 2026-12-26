@@ -2910,6 +2910,7 @@
             <file role="test" name="tests/swoole_runtime/file_hook/open_basedir.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/read.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/readdir.phpt" />
+            <file role="test" name="tests/swoole_runtime/file_hook/rename_cross_device_umask.phpt" />
             <file role="test" name="tests/swoole_runtime/file_lock/async_file.phpt" />
             <file role="test" name="tests/swoole_runtime/file_lock/lock_ex.phpt" />
             <file role="test" name="tests/swoole_runtime/file_lock/lock_nb.phpt" />
