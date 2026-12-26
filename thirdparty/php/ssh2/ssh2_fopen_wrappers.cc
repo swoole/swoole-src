@@ -1542,6 +1542,12 @@ PHP_FUNCTION(ssh2_scp_recv) {
         RETURN_FALSE;
     }
 
+    // The size comes from the peer's SCP header; a negative one would turn into a huge read length below.
+    if (sb.st_size < 0) {
+        php_error_docref(NULL, E_WARNING, "Invalid remote file size");
+        goto cleanup;
+    }
+
     if (!php_ssh2_scp_ignore_stderr(session, session_rsrc, remote_file, "Error reading from remote file")) {
         goto cleanup;
     }
