@@ -729,6 +729,7 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS)
 		if (Z_TYPE_P(pg_rows) == IS_ARRAY) {
 			ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(pg_rows), tmp) {
 				if (!_pdo_pgsql_send_copy_data(dbh, tmp)) {
+					php_swoole_pgsql_copy_abort(dbh, true);
 					if (EG(exception)) {
 						RETURN_THROWS();
 					}
@@ -739,12 +740,14 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS)
 		} else {
 			iter = Z_OBJCE_P(pg_rows)->get_iterator(Z_OBJCE_P(pg_rows), pg_rows, 0);
 			if (iter == NULL || EG(exception)) {
+				php_swoole_pgsql_copy_abort(dbh, true);
 				RETURN_THROWS();
 			}
 
 			if (iter->funcs->rewind) {
 				iter->funcs->rewind(iter);
 				if (EG(exception)) {
+					php_swoole_pgsql_copy_abort(dbh, true);
 					RETURN_THROWS();
 				}
 			}
@@ -752,6 +755,7 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS)
 			for (; iter->funcs->valid(iter) == SUCCESS && EG(exception) == NULL; iter->funcs->move_forward(iter)) {
 				tmp = iter->funcs->get_current_data(iter);
 				if (!_pdo_pgsql_send_copy_data(dbh, tmp)) {
+					php_swoole_pgsql_copy_abort(dbh, true);
 					zend_iterator_dtor(iter);
 					if (EG(exception)) {
 						RETURN_THROWS();
@@ -850,6 +854,7 @@ void pgsqlCopyFromFile_internal(INTERNAL_FUNCTION_PARAMETERS)
 			if (PQputCopyData(H->server, buf, line_len) != 1) {
 				efree(buf);
 				pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
+				php_swoole_pgsql_copy_abort(dbh, true);
 				php_stream_close(stream);
 				PDO_HANDLE_DBH_ERR();
 				RETURN_FALSE;
@@ -947,6 +952,7 @@ void pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAMETERS)
 			} else if (ret > 0) {
 				if (php_stream_write(stream, csv, ret) != (size_t)ret) {
 					pdo_pgsql_error_msg(dbh, PGRES_FATAL_ERROR, "Unable to write to file");
+					php_swoole_pgsql_copy_abort(dbh, false);
 					PQfreemem(csv);
 					php_stream_close(stream);
 					PDO_HANDLE_DBH_ERR();

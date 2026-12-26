@@ -361,6 +361,38 @@ bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh) {
     }
 }
 
+// Only the COPY caller knows that it gave the transfer up, so it ends it here: left open, the connection
+// refuses every later command and a later COPY spins on PQgetResult(). The server's reply is dropped
+// to keep the caller's own error or pending exception.
+void php_swoole_pgsql_copy_abort(pdo_dbh_t *dbh, bool copy_in) {
+    PGconn *conn = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data)->server;
+    if (copy_in) {
+        if (swoole_pgsql_put_copy_end(conn, "COPY aborted by the client") != 1) {
+            return;
+        }
+    } else {
+        char *buffer;
+        int length;
+        while ((length = swoole_pgsql_get_copy_data(conn, &buffer, 0)) > 0) {
+            PQfreemem(buffer);
+        }
+        if (length != -1) {
+            return;
+        }
+    }
+    for (;;) {
+        if (pgsql_io_errors.count(conn) ||
+            (!swoole_pgsql_blocking && Coroutine::get_current() && !swoole_pgsql_wait_result(conn))) {
+            return;
+        }
+        PGresult *result = PQgetResult(conn);
+        if (!result) {
+            return;
+        }
+        PQclear(result);
+    }
+}
+
 #ifdef HAVE_PQCLOSEPREPARED
 PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName) {
     return swoole_pgsql_get_result_after_send(conn, PQsendClosePrepared(conn, stmtName));
