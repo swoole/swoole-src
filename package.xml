@@ -2731,6 +2731,7 @@
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_connect.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_fetch_func_001_1.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_sqlite.inc" />
+            <file role="test" name="tests/swoole_pdo_sqlite/pdo_sqlite_close_open_statement.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_sqlite_extendederror_attr.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_sqlite_filename_uri.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_sqlite_get_attribute.phpt" />

@@ -959,11 +959,11 @@ EOF
         AC_DEFINE(HAVE_SW_PDO_SQLITELIB, 1, [Define to 1 if you have the pdo_sqlite extension enabled.])
 
         PHP_CHECK_LIBRARY(sqlite3, sqlite3_close_v2, [
-            AC_DEFINE(HAVE_SW_SQLITE3_CLOSE_V2, 1, [have sqlite3_close_v2])
+            AC_DEFINE(HAVE_SQLITE3_CLOSE_V2, 1, [have sqlite3_close_v2])
         ], [], [$SWOOLE_SHARED_LIBADD])
 
         PHP_CHECK_LIBRARY(sqlite3, sqlite3_column_table_name, [
-            AC_DEFINE(HAVE_SW_SQLITE3_COLUMN_TABLE_NAME, 1, [have sqlite3_column_table_name])
+            AC_DEFINE(HAVE_SQLITE3_COLUMN_TABLE_NAME, 1, [have sqlite3_column_table_name])
         ], [], [$SWOOLE_SHARED_LIBADD])
 
         AC_DEFINE(SW_USE_SQLITE, 1, [do we enable sqlite coro support])
