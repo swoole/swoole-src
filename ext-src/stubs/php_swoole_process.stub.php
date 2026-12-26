@@ -15,7 +15,7 @@ namespace Swoole {
         public static function daemon(bool $nochdir = true, bool $noclose = true, array $pipes = []): bool {}
         #ifdef HAVE_CPU_AFFINITY
         public static function setAffinity(array $cpu_settings): bool {}
-        public static function getAffinity(): array {}
+        public static function getAffinity(): array|false {}
         #endif
         public function set(array $settings): void {}
         public function setTimeout(float $seconds): bool {}
@@ -26,7 +26,7 @@ namespace Swoole {
         public function write(string $data): false|int {}
         public function read(int $size = 8192): false|string {}
         public function close(int $which = 0): bool {}
-        public function exit(int $exit_code = 0): void {}
+        public function exit(int $exit_code = 0): null|false {}
         public function exec(string $exec_file, array $args): bool {}
         public function exportSocket(): \Swoole\Coroutine\Socket|false {}
         public function name(string $process_name): bool {}

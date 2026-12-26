@@ -5,7 +5,7 @@ namespace Swoole\Server {
         public function __destruct() {}
         public function set(array $settings): bool {}
         public function on(string $event_name, callable $callback): bool {}
-        public function getCallback(string $event_name): \Closure|null {}
+        public function getCallback(string $event_name): ?callable {}
         #ifdef SW_SOCKETS
         public function getSocket(): \Socket|false {}
         #endif

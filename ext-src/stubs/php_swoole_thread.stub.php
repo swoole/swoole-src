@@ -1,6 +1,7 @@
 <?php
 namespace Swoole {
-    class Thread {
+    #ifdef SW_THREAD
+    final class Thread {
         public int $id;
         /**
          * Registered internal function names and public static methods of internal
@@ -24,10 +25,11 @@ namespace Swoole {
         public static function setName(string $name): bool {}
         #ifdef HAVE_CPU_AFFINITY
         public static function setAffinity(array $cpu_settings): bool {}
-        public static function getAffinity(): array {}
+        public static function getAffinity(): array|false {}
         #endif
         public static function setPriority(int $priority, int $policy = -1): bool {}
-        public static function getPriority(): array {}
+        public static function getPriority(): array|false {}
         public static function getNativeId(): int {}
     }
+    #endif
 }

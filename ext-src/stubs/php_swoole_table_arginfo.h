@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 5f2ce47a44f40c44379603fe77f648f1cffe7290 */
+ * Stub hash: 8825dcc053460afe8e29b796ed98196cb26d2dd9 */
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Swoole_Table___construct, 0, 0, 1)
 	ZEND_ARG_TYPE_INFO(0, table_size, IS_LONG, 0)
@@ -44,12 +44,16 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_class_Swoole_Table_del, 0, 1, _I
 	ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
+#define arginfo_class_Swoole_Table_delete arginfo_class_Swoole_Table_del
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_class_Swoole_Table_cmpdel, 0, 2, _IS_BOOL, 0)
 	ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, expected, IS_ARRAY, 0)
 ZEND_END_ARG_INFO()
 
 #define arginfo_class_Swoole_Table_exists arginfo_class_Swoole_Table_del
+
+#define arginfo_class_Swoole_Table_exist arginfo_class_Swoole_Table_del
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(arginfo_class_Swoole_Table_incr, 0, 2, MAY_BE_FALSE|MAY_BE_DOUBLE|MAY_BE_LONG)
 	ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
@@ -84,4 +88,3 @@ ZEND_END_ARG_INFO()
 #define arginfo_class_Swoole_Table_key arginfo_class_Swoole_Table_current
 
 #define arginfo_class_Swoole_Table_valid arginfo_class_Swoole_Table_create
-
