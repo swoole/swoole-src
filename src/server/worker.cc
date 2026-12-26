@@ -22,6 +22,7 @@
 #include "swoole_memory.h"
 #include "swoole_coroutine.h"
 #include "swoole_http.h"
+#include "swoole_thread.h"
 
 #include "swoole_api.h"
 
@@ -284,14 +285,8 @@ static void Worker_set_cpu_affinity(const Server *serv, const Worker *worker) {
             break;
         }
     }
-    int error = 0;
-    if (serv->is_thread_mode()) {
-        error = pthread_setaffinity_np(pthread_self(), sizeof(selected), &selected);
-    } else if (swoole_set_cpu_affinity(&selected) < 0) {
-        error = errno;
-    }
-    if (error != 0) {
-        errno = error;
+    int ret = serv->is_thread_mode() ? swoole_thread_set_cpu_affinity(&selected) : swoole_set_cpu_affinity(&selected);
+    if (ret < 0) {
         swoole_sys_warning("set CPU affinity for worker#%d failed", worker->id);
     }
 }

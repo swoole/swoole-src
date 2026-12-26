@@ -740,9 +740,9 @@ bool Server::create_task_workers() {
     pool->set_type(SW_TASK_WORKER);
 
     if (ipc_mode == SW_IPC_SOCKET) {
-        char sockfile[sizeof(struct sockaddr_un)];
         // Task endpoints are created before daemonization and before master_pid is initialized.
-        snprintf(sockfile, sizeof(sockfile), "/tmp/swoole.task.%d.sock", getpid());
+        const auto path = get_task_socket_dir() + "/swoole.task." + std::to_string(getpid()) + ".sock";
+        const char *sockfile = path.c_str();
         do {
             mode_t old_umask = umask(0177);
             ON_SCOPE_EXIT {

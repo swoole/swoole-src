@@ -2278,6 +2278,7 @@ class Server {
     pid_t ssl_client_cert_file_creator_ = 0;
     uid_t ssl_client_cert_uid_ = 0;
     gid_t ssl_client_cert_gid_ = 0;
+    static std::string get_task_socket_dir();
     std::string get_task_result_socket_path(pid_t pid) const;
     TaskResultChannel &get_task_result_channel();
     bool prepare_task_result_channel();

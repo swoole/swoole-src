@@ -442,7 +442,10 @@ int swoole_get_cpu_affinity(cpu_set_t *set) {
 }
 
 int swoole_thread_set_cpu_affinity(cpu_set_t *set) {
-#ifdef __linux__
+#ifdef __ANDROID__
+    // Bionic only exposes pthread affinity APIs from API 36. A zero TID selects the calling thread.
+    return sched_setaffinity(0, sizeof(*set), set);
+#elif defined(__linux__)
     int retval = pthread_setaffinity_np(pthread_self(), sizeof(*set), set);
     if (retval != 0) {
         errno = retval;
@@ -456,7 +459,9 @@ int swoole_thread_set_cpu_affinity(cpu_set_t *set) {
 }
 
 int swoole_thread_get_cpu_affinity(cpu_set_t *set) {
-#ifdef __linux__
+#ifdef __ANDROID__
+    return sched_getaffinity(0, sizeof(*set), set);
+#elif defined(__linux__)
     int retval = pthread_getaffinity_np(pthread_self(), sizeof(*set), set);
     if (retval != 0) {
         errno = retval;

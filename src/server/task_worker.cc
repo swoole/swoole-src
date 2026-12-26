@@ -325,6 +325,15 @@ struct Server::TaskResultChannel {
     }
 };
 
+std::string Server::get_task_socket_dir() {
+#ifdef __ANDROID__
+    // Android has no /tmp. The task temporary file template includes the filename.
+    return swoole::dirname(swoole_get_task_tmpdir());
+#else
+    return "/tmp";
+#endif
+}
+
 std::string Server::get_task_result_socket_path(pid_t pid) const {
     return task_result_directory_ + '/' + std::to_string(pid) + ".sock";
 }
@@ -356,12 +365,17 @@ void Server::finish_task(EventData *result) {
 }
 
 bool Server::create_task_result_directory(uid_t uid, gid_t gid) {
-    char path[] = "/tmp/swoole.task-result.XXXXXX";
-    if (!mkdtemp(path)) {
+    std::string path = get_task_socket_dir() + "/swoole.task-result.XXXXXX";
+    if (path.size() + sizeof("/2147483647.sock") >= sizeof(sockaddr_un::sun_path)) {
+        swoole_warning("task result socket path is too long");
+        return false;
+    }
+    if (!mkdtemp(&path[0])) {
+        swoole_sys_warning("mkdtemp(%s) failed", path.c_str());
         return false;
     }
     task_result_directory_ = path;
-    if ((uid != geteuid() || gid != getegid()) && chown(path, uid, gid) < 0) {
+    if ((uid != geteuid() || gid != getegid()) && chown(path.c_str(), uid, gid) < 0) {
         destroy_task_result_directory();
         return false;
     }

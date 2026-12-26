@@ -20,7 +20,8 @@ $logFile = sys_get_temp_dir() . '/swoole-task-socket-access-' . getmypid() . '.l
 $pm = new ProcessManager();
 $pm->setWaitTimeout(5);
 $pm->parentFunc = function () use ($pm, $processed, $creatorPid, &$mode, &$owner) {
-    $socketFile = "/tmp/swoole.task.{$creatorPid->get()}.sock";
+    $socketDir = is_dir('/tmp') ? '/tmp' : sys_get_temp_dir();
+    $socketFile = "$socketDir/swoole.task.{$creatorPid->get()}.sock";
     clearstatcache(true, $socketFile);
     $mode = fileperms($socketFile) & 0777;
     $owner = fileowner($socketFile);

@@ -170,6 +170,27 @@ The automated test scripts in this directory can not only run on Github Action C
 SWOOLE_BRANCH=alpine ./scripts/route.sh
 ```
 
+### Android (Termux)
+
+The `android.yml` workflow runs on native ARM64 and x86-64 Linux runners.
+Each job builds a ZTS PHP CLI with Termux's Clang, compiles Swoole with
+`--enable-swoole-thread` and runs basic and thread PHPTs. The worker affinity
+tests require at least two available CPUs. A skipped test fails the job.
+
+Run the following command from the repository root on an ARM64 or x86-64
+Linux Docker host. It tests the committed source at `HEAD` and discards the
+container when the tests finish.
+
+```sh
+git -c core.autocrlf=false archive HEAD | docker run --rm --init -i \
+    "termux/termux-docker:$(uname -m)" \
+    bash -ec 'mkdir swoole && cd swoole && tar -xf - && bash scripts/ci-android.sh'
+```
+
+CI pins the image digest in `.github/workflows/android.yml`. The container
+provides Android's Bionic libc and Termux filesystem layout. It shares the
+host kernel, so device-specific Android restrictions need separate testing.
+
 ### Enter the container
 
 > You can cancel the unit test by `CTRL+C`

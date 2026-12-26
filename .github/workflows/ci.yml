@@ -6,6 +6,9 @@ permissions:
   contents: read
 
 jobs:
+  android:
+    uses: ./.github/workflows/android.yml
+
   core:
     uses: ./.github/workflows/core.yml
     secrets:
