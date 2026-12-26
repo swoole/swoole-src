@@ -557,6 +557,13 @@ int swoole_websocket_onMessage(Server *serv, RecvData *req) {
     }
 
     auto cb = php_swoole_server_get_callback(serv, req->info.server_fd, SW_SERVER_CB_onMessage);
+    // A port with onReceive but no onMessage passes the startup check, yet its handshake still succeeds.
+    if (sw_unlikely(!cb)) {
+        swoole_warning("no onMessage callback is set, session#%" PRId64 " is closed", fd);
+        zval_ptr_dtor(&zdata);
+        serv->close(fd, false);
+        return SW_OK;
+    }
     zval args[2];
 
     args[0] = *php_swoole_server_zval_ptr(serv);
