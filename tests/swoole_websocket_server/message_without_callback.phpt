@@ -23,6 +23,7 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
             Assert::true($client->push('hello'));
             // No callback can take the message, so the server closes the connection.
             Assert::isEmpty($client->recv());
+            Assert::false($client->connected);
             $client->close();
 
             // The same worker keeps serving.
