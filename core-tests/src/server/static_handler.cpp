@@ -38,6 +38,22 @@ TEST(static_handler, rewrite_first_match_does_not_chain) {
     EXPECT_EQ(miss.get_request_url(), "/missing/file.html");
 }
 
+TEST(static_handler, rewrite_regex_skips_oversized_url) {
+    http_server::StaticHandlerConfig config;
+    config.add_rewrite_rule("~^/old/(.*)$~", "/new/$1");
+
+    // Long enough to overflow the stack inside std::regex when matched.
+    const std::string huge = "/old/" + std::string(1024 * 1024, 'a');
+    http_server::StaticHandler oversized(config, huge.data(), huge.size());
+    EXPECT_FALSE(config.apply_rewrite_rules(&oversized));
+    EXPECT_EQ(oversized.get_request_url(), huge);
+
+    const std::string limit = "/old/" + std::string(SW_HTTP_REWRITE_REGEX_URL_MAX - 5, 'a');
+    http_server::StaticHandler longest(config, limit.data(), limit.size());
+    EXPECT_TRUE(config.apply_rewrite_rules(&longest));
+    EXPECT_EQ(longest.get_request_url(), "/new/" + limit.substr(5));
+}
+
 TEST(static_handler, rewrite_regex_replaces_all_captures) {
     StaticHandlerConfig config;
     config.add_rewrite_rule("~([0-9]+)~", "[$1]");
