@@ -252,9 +252,14 @@ if (PHP_SWOOLE != "no") {
 
 	// Check for PostgreSQL
 	if (PHP_SWOOLE_PGSQL == "yes") {
-		if (CHECK_LIB("libpq.lib", "swoole", PHP_PGSQL_DIR) &&
-			CHECK_HEADER_ADD_INCLUDE("libpq-fe.h", "CFLAGS_SWOOLE", PHP_PGSQL_DIR)) {
+		var pgsql_include_paths = PHP_PHP_BUILD + "\\include\\pgsql;" + PHP_PHP_BUILD + "\\include\\libpq";
+		var pgsql_include_dir;
+		if (CHECK_LIB("libpq.lib", "swoole", null) &&
+			(pgsql_include_dir = CHECK_HEADER_ADD_INCLUDE("libpq-fe.h", "CFLAGS_SWOOLE", pgsql_include_paths))) {
 			AC_DEFINE("SW_USE_PGSQL", 1, "Enable PostgreSQL support");
+			if (GREP_HEADER("libpq-fe.h", "PQresultMemorySize", typeof(pgsql_include_dir) == "string" ? pgsql_include_dir : WshShell.Environment("Process").Item("INCLUDE"))) {
+				AC_DEFINE("HAVE_PG_RESULT_MEMORY_SIZE", 1, "Define to 1 if libpq has the 'PQresultMemorySize' function (PostgreSQL 12 or later).");
+			}
 		}
 	}
 
