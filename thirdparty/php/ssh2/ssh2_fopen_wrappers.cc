@@ -43,11 +43,13 @@ static inline ssize_t php_ssh2_channel_read_raw(LIBSSH2_CHANNEL *channel, int st
     return (libssh2_channel_read_ex)(channel, streamid, buf, count);
 }
 
-static inline ssize_t php_ssh2_channel_write_raw(LIBSSH2_CHANNEL *channel,
-                                                 int streamid,
-                                                 const char *buf,
-                                                 size_t count) {
-    return (libssh2_channel_write_ex)(channel, streamid, buf, count);
+static inline ssize_t php_ssh2_channel_write_raw(
+    zend_resource *session_rsrc, LIBSSH2_CHANNEL *channel, int streamid, const char *buf, size_t count) {
+    ssize_t rc = (libssh2_channel_write_ex) (channel, streamid, buf, count);
+    if (php_ssh2_session_is_open(session_rsrc)) {
+        ssh2_channel_track_pending_send(static_cast<LIBSSH2_SESSION *>(session_rsrc->ptr), channel, streamid, rc);
+    }
+    return rc;
 }
 
 static inline int php_ssh2_channel_eof_raw(LIBSSH2_CHANNEL *channel) {
@@ -195,9 +197,9 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
     auto session = ssh2_get_session(abstract);
 
     // PHP's close-time filter flush can write buffered filter output before ops->close runs.
-    // Fail that write while another coroutine owns the session socket so fclose can proceed
-    // without hitting check_bound_co() or claiming discarded bytes were sent.
-    if (stream->in_free && ssh2_get_socket(session)->has_bound()) {
+    // Fail that write while another coroutine owns the session socket or an outbound packet is pending,
+    // so fclose can proceed without hitting check_bound_co(), spinning, or claiming discarded bytes were sent.
+    if (stream->in_free && (ssh2_get_socket(session)->has_bound() || ssh2_has_pending_send(session))) {
         abstract->close_write_skipped = true;
         return -1;
     }
@@ -217,8 +219,12 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
     }
 
     if (!abstract->is_blocking) {
+        if (ssh2_get_socket(session)->has_bound(SW_EVENT_WRITE)) {
+            return 0;
+        }
         StreamNoFcloseGuard no_fclose(stream);
-        writestate = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, length);
+        writestate =
+            php_ssh2_channel_write_raw(abstract->session_rsrc, abstract->channel, abstract->streamid, buf, length);
         php_ssh2_channel_track_write(abstract, writestate, buf, length);
         if (writestate == LIBSSH2_ERROR_EAGAIN) {
             return 0;
@@ -227,7 +233,8 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
     }
 
     writestate = php_ssh2_channel_call(stream, abstract, [&]() {
-        ssize_t rc = php_ssh2_channel_write_raw(abstract->channel, abstract->streamid, buf, length);
+        ssize_t rc =
+            php_ssh2_channel_write_raw(abstract->session_rsrc, abstract->channel, abstract->streamid, buf, length);
         php_ssh2_channel_track_write(abstract, rc, buf, length);
         return rc;
     });
@@ -251,6 +258,10 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
     }
 
     if (!abstract->is_blocking) {
+        if (ssh2_get_socket(ssh2_get_session(abstract))->has_bound(SW_EVENT_WRITE)) {
+            stream->eof = 0;
+            return 0;
+        }
         {
             StreamNoFcloseGuard no_fclose(stream);
             readstate = php_ssh2_channel_read_raw(abstract->channel, abstract->streamid, buf, count);
@@ -332,6 +343,10 @@ static int php_ssh2_channel_stream_flush(php_stream *stream) {
     }
 
     auto session = ssh2_get_session(abstract);
+
+    if (ssh2_has_pending_send(session)) {
+        return stream->in_free ? 0 : -1;
+    }
 
     // PHP flushes a written stream before closing it; skip that read-buffer discard when any
     // coroutine owns the session socket so close can either cancel this stream or leave others alone.
@@ -561,20 +576,22 @@ php_url *php_ssh2_fopen_wraper_parse_path(const char *path,
         if (session) {
             if (psftp) {
                 /* We need an sftp layer too */
+                zend_resource *session_rsrc = Z_RES_P(zresource);
+                GC_ADDREF(session_rsrc);
                 LIBSSH2_SFTP *sftp = libssh2_sftp_init(session);
 
-                if (!sftp) {
+                if (!sftp || !php_ssh2_session_is_open(session_rsrc)) {
+                    zend_list_delete(session_rsrc);
                     php_url_free(resource);
                     return NULL;
                 }
                 sftp_data = (php_ssh2_sftp_data *) emalloc(sizeof(php_ssh2_sftp_data));
                 sftp_data->sftp = sftp;
                 sftp_data->session = session;
-                sftp_data->session_rsrc = Z_RES_P(zresource);
-                Z_ADDREF_P(zresource);
+                sftp_data->session_rsrc = session_rsrc;
                 *psftp_rsrc = zend_register_resource(sftp_data, le_ssh2_sftp);
                 *psftp = sftp;
-                *presource = Z_RES_P(zresource);
+                *presource = session_rsrc;
                 *psession = session;
                 return resource;
             }
@@ -612,21 +629,23 @@ php_url *php_ssh2_fopen_wraper_parse_path(const char *path,
         if (session) {
             if (psftp) {
                 /* We need an SFTP layer too! */
+                zend_resource *session_rsrc = Z_RES_P(tmpzval);
+                GC_ADDREF(session_rsrc);
                 LIBSSH2_SFTP *sftp = libssh2_sftp_init(session);
                 php_ssh2_sftp_data *sftp_data;
 
-                if (!sftp) {
+                if (!sftp || !php_ssh2_session_is_open(session_rsrc)) {
+                    zend_list_delete(session_rsrc);
                     php_url_free(resource);
                     return NULL;
                 }
                 sftp_data = (php_ssh2_sftp_data *) emalloc(sizeof(php_ssh2_sftp_data));
                 sftp_data->sftp = sftp;
                 sftp_data->session = session;
-                sftp_data->session_rsrc = Z_RES_P(tmpzval);
-                Z_ADDREF_P(tmpzval);
+                sftp_data->session_rsrc = session_rsrc;
                 *psftp_rsrc = zend_register_resource(sftp_data, le_ssh2_sftp);
                 *psftp = sftp;
-                *presource = Z_RES_P(tmpzval);
+                *presource = session_rsrc;
                 *psession = session;
                 return resource;
             }
@@ -711,7 +730,7 @@ php_url *php_ssh2_fopen_wraper_parse_path(const char *path,
         return NULL;
     }
 
-    ZVAL_RES(&zsession, zend_register_resource(session, le_ssh2_session));
+    ZVAL_RES(&zsession, ssh2_register_session_resource(session, le_ssh2_session));
 
     /* Authenticate */
     if (pubkey_file && privkey_file) {
@@ -1461,7 +1480,7 @@ static int php_ssh2_scp_write(zend_resource *session_rsrc,
                               const char *buffer,
                               size_t length) {
     for (;;) {
-        auto n = php_ssh2_channel_write_raw(channel, 0, buffer, length);
+        auto n = php_ssh2_channel_write_raw(session_rsrc, channel, 0, buffer, length);
         if (n != 0 && n != LIBSSH2_ERROR_EAGAIN) {
             return (int) n;
         }
