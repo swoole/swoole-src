@@ -2686,6 +2686,7 @@
             <file role="test" name="tests/swoole_pdo_pgsql/copy_send_async.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/copy_wait_pgsql_class.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/cursor_scroll_lazy_fetch.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/get_notify_wait.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/large_result_fetch_all.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/libpq_version.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/notice_callback_persistent.phpt" />

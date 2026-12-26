@@ -28,11 +28,12 @@ BEGIN_EXTERN_C()
 /* Keep native pdo_pgsql from overriding Swoole's coroutine I/O error handler. */
 #define _pdo_pgsql_error swoole_pdo_pgsql_error
 
-/* Keep shared COPY helpers from binding to native pdo_pgsql implementations. */
+/* Keep shared COPY and notify helpers from binding to native pdo_pgsql implementations. */
 #define pgsqlCopyFromArray_internal swoole_pgsql_copy_from_array
 #define pgsqlCopyFromFile_internal swoole_pgsql_copy_from_file
 #define pgsqlCopyToArray_internal swoole_pgsql_copy_to_array
 #define pgsqlCopyToFile_internal swoole_pgsql_copy_to_file
+#define pgsqlGetNotify_internal swoole_pgsql_get_notify
 
 #if PHP_VERSION_ID < 80300
 #include "thirdparty/php82/pdo_pgsql/php_pdo_pgsql_int.h"
@@ -54,6 +55,7 @@ void swoole_pgsql_finish(PGconn *conn);
 bool php_swoole_pgsql_handle_io_error(pdo_dbh_t *dbh, const char **message);
 zend_result php_swoole_pgsql_check_liveness(pdo_dbh_t *dbh);
 bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh);
+bool php_swoole_pgsql_wait_notify(pdo_dbh_t *dbh, int ms_timeout, PGnotify **notify);
 
 int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async);
 int swoole_pgsql_put_copy_data(PGconn *conn, const char *buffer, int length);

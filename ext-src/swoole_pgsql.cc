@@ -19,6 +19,7 @@
 #include "php_swoole_pgsql.h"
 #include "php_swoole_private.h"
 #include "php_swoole_coroutine.h"
+#include "swoole_coroutine_socket.h"
 
 #include <algorithm>
 #include <unordered_map>
@@ -361,6 +362,71 @@ bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh) {
     }
 }
 
+bool php_swoole_pgsql_wait_notify(pdo_dbh_t *dbh, int ms_timeout, PGnotify **notify) {
+    auto *handle = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data);
+    *notify = nullptr;
+
+    if (pgsql_io_errors.count(handle->server)) {
+        pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
+        return false;
+    }
+
+    const bool hooked = !swoole_pgsql_blocking && Coroutine::get_current() != nullptr;
+    if (hooked) {
+        int fd = PQsocket(handle->server);
+        if (fd >= 0 && sw_reactor()) {
+            auto *registered = sw_reactor()->get_socket(fd);
+            if (registered && !swoole::coroutine::Socket::release_idle_event(registered)) {
+                pdo_pgsql_error_msg(dbh, PGRES_FATAL_ERROR, swoole_strerror(EBUSY));
+                return false;
+            }
+        }
+    }
+
+    const int64_t deadline = hooked && ms_timeout > 0 ? Timer::get_absolute_msec() + ms_timeout : 0;
+
+    for (;;) {
+        if (!PQconsumeInput(handle->server)) {
+            pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
+            return false;
+        }
+#if PHP_VERSION_ID >= 80400
+        if (handle->notice_callback) {
+            // Parse buffered packets before PQnotifies() pops a notification so a throwing notice callback
+            // leaves any following notification queued for a subsequent getNotify() call.
+            (void) PQisBusy(handle->server);
+            if (UNEXPECTED(EG(exception))) {
+                return true;
+            }
+        }
+#endif
+        *notify = PQnotifies(handle->server);
+        if (*notify || ms_timeout <= 0) {
+            return true;
+        }
+
+        if (!hooked) {
+            php_pollfd_for_ms(PQsocket(handle->server), PHP_POLLREADABLE, ms_timeout);
+            ms_timeout = 0;
+            continue;
+        }
+
+        int64_t remaining_ms = deadline - Timer::get_absolute_msec();
+        if (remaining_ms <= 0) {
+            return true;
+        }
+        int events = System::wait_event(PQsocket(handle->server), SW_EVENT_READ, remaining_ms / 1000.0);
+        if (events < 0) {
+            int error = errno;
+            if (error == ETIMEDOUT || error == ECANCELED) {
+                return true;
+            }
+            pdo_pgsql_error_msg(dbh, PGRES_FATAL_ERROR, swoole_strerror(error));
+            return false;
+        }
+    }
+}
+
 #ifdef HAVE_PQCLOSEPREPARED
 PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName) {
     return swoole_pgsql_get_result_after_send(conn, PQsendClosePrepared(conn, stmtName));
@@ -444,6 +510,10 @@ static PHP_FUNCTION(swoole_pgsql_copy_to_array) {
 static PHP_FUNCTION(swoole_pgsql_copy_to_file) {
     pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
+
+static PHP_FUNCTION(swoole_pgsql_get_notify) {
+    pgsqlGetNotify_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
 #endif
 
 void php_swoole_pgsql_minit(int module_id) {
@@ -472,14 +542,16 @@ void php_swoole_pgsql_minit(int module_id) {
     auto *ce = static_cast<zend_class_entry *>(zend_hash_str_find_ptr(CG(class_table), ZEND_STRL("pdo\\pgsql")));
     if (ce) {
         php_pdo_register_driver_specific_ce(&swoole_pdo_pgsql_driver, ce);
-        // Native pdo_pgsql may have registered the class first. Reuse our COPY helpers while retaining its signatures.
-        const std::pair<const char *, zif_handler> copy_methods[] = {
+        // Native pdo_pgsql may have registered the class first. Reuse our COPY and notify helpers while retaining its
+        // signatures.
+        const std::pair<const char *, zif_handler> overridden_methods[] = {
             {"copyfromarray", ZEND_FN(swoole_pgsql_copy_from_array)},
             {"copyfromfile", ZEND_FN(swoole_pgsql_copy_from_file)},
             {"copytoarray", ZEND_FN(swoole_pgsql_copy_to_array)},
             {"copytofile", ZEND_FN(swoole_pgsql_copy_to_file)},
+            {"getnotify", ZEND_FN(swoole_pgsql_get_notify)},
         };
-        for (const auto &method : copy_methods) {
+        for (const auto &method : overridden_methods) {
             auto *fn = static_cast<zend_function *>(
                 zend_hash_str_find_ptr(&ce->function_table, method.first, strlen(method.first)));
             if (fn && fn->type == ZEND_INTERNAL_FUNCTION) {
