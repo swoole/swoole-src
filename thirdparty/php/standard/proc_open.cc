@@ -52,11 +52,44 @@ static int le_proc_open;
 static const char *le_proc_name = "process/coroutine";
 
 static pid_t _co_waitpid(pid_t __pid, int *__stat_loc, int __options) {
-#ifdef SW_THREAD
+#if defined(SW_THREAD) || defined(SW_USE_IOURING)
     return System::waitpid_safe(__pid, __stat_loc, __options);
 #else
     return System::waitpid(__pid, __stat_loc, __options);
 #endif
+}
+
+static pid_t _co_waitpid_cached(sw_php_process_handle *proc, int *wait_status, int options) {
+#if PHP_VERSION_ID >= 80300 && HAVE_SYS_WAIT_H
+    if (proc->has_cached_exit_wait_status) {
+        *wait_status = proc->cached_exit_wait_status_value;
+        return proc->child;
+    }
+#endif
+    if (!proc->running) {
+        errno = ECHILD;
+        return -1;
+    }
+
+    pid_t wait_pid = _co_waitpid(proc->child, wait_status, options);
+
+#if PHP_VERSION_ID >= 80300 && HAVE_SYS_WAIT_H
+    if (wait_pid == proc->child && WIFEXITED(*wait_status)) {
+        proc->has_cached_exit_wait_status = true;
+        proc->cached_exit_wait_status_value = *wait_status;
+    }
+#endif
+
+    return wait_pid;
+}
+
+static bool is_swoole_proc_call(zend_execute_data *execute_data) {
+    if (ZEND_NUM_ARGS() < 1) {
+        return false;
+    }
+    zval *zproc = ZEND_CALL_ARG(execute_data, 1);
+    ZVAL_DEREF(zproc);
+    return Z_TYPE_P(zproc) == IS_RESOURCE && Z_RES_P(zproc)->type == le_proc_open;
 }
 
 /* {{{ _php_array_to_envp
@@ -165,6 +198,7 @@ static void _php_free_envp(sw_php_process_env env) {
 static void proc_co_rsrc_dtor(zend_resource *rsrc) {
     sw_php_process_handle *proc = (sw_php_process_handle *) rsrc->ptr;
     int wstatus = 0;
+    pid_t wait_pid = -1;
 
     /* Close all handles to avoid a deadlock */
     for (int i = 0; i < proc->npipes; i++) {
@@ -175,11 +209,20 @@ static void proc_co_rsrc_dtor(zend_resource *rsrc) {
         }
     }
 
-    if (proc->running) {
-        _co_waitpid(proc->child, &wstatus, 0);
-    }
+    do {
+        errno = 0;
+        wait_pid = _co_waitpid_cached(proc, &wstatus, 0);
+    } while (wait_pid == -1 && errno == EINTR);
+
     if (proc->wstatus) {
-        *proc->wstatus = wstatus;
+        if (wait_pid <= 0) {
+            *proc->wstatus = -1;
+        } else {
+            if (WIFEXITED(wstatus)) {
+                wstatus = WEXITSTATUS(wstatus);
+            }
+            *proc->wstatus = wstatus;
+        }
     }
 
     _php_free_envp(proc->env);
@@ -197,6 +240,11 @@ void swoole_proc_open_init(int module_number) {
 
 /* {{{ Kill a process opened by `proc_open` */
 PHP_FUNCTION(swoole_proc_terminate) {
+    if (!is_swoole_proc_call(execute_data)) {
+        php_swoole_call_original_handler(ZEND_STRL("proc_terminate"), INTERNAL_FUNCTION_PARAM_PASSTHRU);
+        return;
+    }
+
     zval *zproc;
     sw_php_process_handle *proc;
     zend_long sig_no = SIGTERM;
@@ -222,6 +270,11 @@ PHP_FUNCTION(swoole_proc_terminate) {
 
 /* {{{ Close a process opened by `proc_open` */
 PHP_FUNCTION(swoole_proc_close) {
+    if (!is_swoole_proc_call(execute_data)) {
+        php_swoole_call_original_handler(ZEND_STRL("proc_close"), INTERNAL_FUNCTION_PARAM_PASSTHRU);
+        return;
+    }
+
     zval *zproc;
     int wstatus = 0;
     sw_php_process_handle *proc;
@@ -241,6 +294,11 @@ PHP_FUNCTION(swoole_proc_close) {
 
 /* {{{ Get information about a process opened by `proc_open` */
 PHP_FUNCTION(swoole_proc_get_status) {
+    if (!is_swoole_proc_call(execute_data)) {
+        php_swoole_call_original_handler(ZEND_STRL("proc_get_status"), INTERNAL_FUNCTION_PARAM_PASSTHRU);
+        return;
+    }
+
     zval *zproc;
     sw_php_process_handle *proc;
     int wstatus;
@@ -261,7 +319,7 @@ PHP_FUNCTION(swoole_proc_get_status) {
     add_assoc_long(return_value, "pid", (zend_long) proc->child);
 
     errno = 0;
-    wait_pid = _co_waitpid(proc->child, &wstatus, WNOHANG | WUNTRACED);
+    wait_pid = _co_waitpid_cached(proc, &wstatus, WNOHANG | WUNTRACED);
 
     if (wait_pid == proc->child) {
         if (WIFEXITED(wstatus)) {
@@ -277,14 +335,17 @@ PHP_FUNCTION(swoole_proc_get_status) {
             stopped = 1;
             stopsig = WSTOPSIG(wstatus);
         }
-    } else if (wait_pid == -1) {
-        /* The only error which could occur here is ECHILD, which means that the PID we were
-         * looking for either does not exist or is not a child of this process */
+    } else if (wait_pid == -1 && errno == ECHILD) {
+        /* ECHILD means the PID does not exist or is no longer our child.
+         * Leave running unchanged on EBUSY from a concurrent System::waitPid(). */
         running = 0;
     }
 
     proc->running = running;
 
+#if PHP_VERSION_ID >= 80300 && HAVE_SYS_WAIT_H
+    add_assoc_bool(return_value, "cached", proc->has_cached_exit_wait_status);
+#endif
     add_assoc_bool(return_value, "running", running);
     add_assoc_bool(return_value, "signaled", signaled);
     add_assoc_bool(return_value, "stopped", stopped);
@@ -1188,6 +1249,10 @@ PHP_FUNCTION(swoole_proc_open) {
     proc->npipes = ndesc;
     proc->child = child;
     proc->env = env;
+#if HAVE_SYS_WAIT_H
+    proc->cached_exit_wait_status_value = 0;
+    proc->has_cached_exit_wait_status = false;
+#endif
 
     /* Clean up all the child ends and then open streams on the parent
      *   ends, where appropriate */

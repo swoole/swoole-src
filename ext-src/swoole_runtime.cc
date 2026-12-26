@@ -2025,10 +2025,9 @@ static void hook_all_func(uint32_t flags) {
         }
     } else {
         if (runtime_hook_flags & PHPCoroutine::HOOK_PROC) {
+            // Keep proc_close/proc_get_status/proc_terminate hooked until RSHUTDOWN so
+            // live process/coroutine handles remain usable after hooks are disabled.
             SW_UNHOOK_FUNC(proc_open);
-            SW_UNHOOK_FUNC(proc_close);
-            SW_UNHOOK_FUNC(proc_get_status);
-            SW_UNHOOK_FUNC(proc_terminate);
         }
     }
 #endif // _WIN32

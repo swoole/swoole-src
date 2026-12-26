@@ -23,6 +23,7 @@
 
 #include <list>
 #include <unordered_map>
+#include <vector>
 
 using swoole::Coroutine;
 using swoole::Reactor;
@@ -43,36 +44,122 @@ struct WaitTask {
  */
 static std::list<WaitTask *> wait_list;
 static std::unordered_map<pid_t, WaitTask *> waitpid_map;
-static std::unordered_map<pid_t, int> child_processes;
 
 bool signal_ready = false;
+
+static void deliver_wait_task(WaitTask *task, pid_t pid, int status) {
+    task->status = status;
+    task->pid = pid;
+    task->co->resume();
+}
+
+static bool deliver_specific_waiter(pid_t pid, int status) {
+    auto iter = waitpid_map.find(pid);
+    if (iter == waitpid_map.end()) {
+        return false;
+    }
+    WaitTask *task = iter->second;
+    waitpid_map.erase(iter);
+    deliver_wait_task(task, pid, status);
+    return true;
+}
+
+static pid_t probe_waitpid(pid_t _pid, int *_stat_loc, int _options) {
+    for (;;) {
+        int status = 0;
+        pid_t pid = ::sw_waitpid(_pid, &status, _options);
+        if (pid > 0 && _pid <= 0 && deliver_specific_waiter(pid, status)) {
+            continue;
+        }
+        if (pid > 0 && _stat_loc) {
+            *_stat_loc = status;
+        }
+        return pid;
+    }
+}
+
+static void reap_specific_waiters_targeted() {
+    std::vector<pid_t> pids;
+    pids.reserve(waitpid_map.size());
+    for (const auto &entry : waitpid_map) {
+        pids.push_back(entry.first);
+    }
+    for (pid_t key : pids) {
+        auto iter = waitpid_map.find(key);
+        if (iter == waitpid_map.end()) {
+            continue;
+        }
+        auto exit_status = swoole::wait_process(key, WNOHANG);
+        if (exit_status.get_pid() <= 0) {
+            continue;
+        }
+        if (deliver_specific_waiter(exit_status.get_pid(), exit_status.get_status())) {
+            continue;
+        }
+        WaitTask *task = iter->second;
+        waitpid_map.erase(iter);
+        deliver_wait_task(task, exit_status.get_pid(), exit_status.get_status());
+    }
+}
+
+static void reap_specific_waiters() {
+    while (!waitpid_map.empty()) {
+        if (waitpid_map.size() == 1) {
+            auto iter = waitpid_map.begin();
+            auto exit_status = swoole::wait_process(iter->first, WNOHANG);
+            if (exit_status.get_pid() <= 0) {
+                break;
+            }
+            WaitTask *task = iter->second;
+            waitpid_map.erase(iter);
+            deliver_wait_task(task, exit_status.get_pid(), exit_status.get_status());
+            continue;
+        }
+#if defined(WNOWAIT) && defined(WEXITED)
+        siginfo_t info{};
+        if (::waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT) == 0) {
+            if (info.si_pid <= 0) {
+                break;
+            }
+            if (waitpid_map.find(info.si_pid) != waitpid_map.end()) {
+                auto exit_status = swoole::wait_process(info.si_pid, WNOHANG);
+                if (exit_status.get_pid() <= 0) {
+                    break;
+                }
+                deliver_specific_waiter(exit_status.get_pid(), exit_status.get_status());
+                continue;
+            }
+        } else if (errno == ECHILD) {
+            break;
+        }
+#endif
+        reap_specific_waiters_targeted();
+        break;
+    }
+}
 
 static void signal_handler(int signo) {
     if (signo != SIGCHLD) {
         return;
     }
 
-    while (true) {
+    while (!wait_list.empty()) {
         auto exit_status = swoole::wait_process(-1, WNOHANG);
         if (exit_status.get_pid() <= 0) {
             break;
         }
 
-        WaitTask *task = nullptr;
-        auto iter = waitpid_map.find(exit_status.get_pid());
-        if (iter != waitpid_map.end()) {
-            task = iter->second;
-        } else if (!wait_list.empty()) {
-            task = wait_list.front();
-        } else {
-            child_processes[exit_status.get_pid()] = exit_status.get_status();
+        if (deliver_specific_waiter(exit_status.get_pid(), exit_status.get_status())) {
+            continue;
         }
 
-        if (task) {
-            task->status = exit_status.get_status();
-            task->pid = exit_status.get_pid();
-            task->co->resume();
-        }
+        WaitTask *task = wait_list.front();
+        wait_list.pop_front();
+        deliver_wait_task(task, exit_status.get_pid(), exit_status.get_status());
+    }
+
+    if (!waitpid_map.empty()) {
+        reap_specific_waiters();
     }
 }
 
@@ -132,32 +219,16 @@ pid_t System::waitpid(pid_t _pid, int *_stat_loc, int _options, double timeout) 
         swoole_set_last_error(EBUSY);
         return -1;
     }
-    if (_pid < 0) {
-        if (!child_processes.empty()) {
-            auto i = child_processes.begin();
-            pid_t pid = i->first;
-            *_stat_loc = i->second;
-            child_processes.erase(i);
-            return pid;
-        }
-    } else {
-        auto i = child_processes.find(_pid);
-        if (i != child_processes.end()) {
-            *_stat_loc = i->second;
-            child_processes.erase(i);
-            return _pid;
-        }
-    }
 
     if (sw_unlikely(SwooleTG.reactor == nullptr || !Coroutine::get_current() || (_options & WNOHANG))) {
-        return ::sw_waitpid(_pid, _stat_loc, _options);
+        return probe_waitpid(_pid, _stat_loc, _options);
     }
 
     /* try once if failed to init the task, and must register SIGCHLD before try waitpid, or may lose the SIGCHLD
      */
     WaitTask task;
     signal_init();
-    task.pid = ::sw_waitpid(_pid, _stat_loc, _options | WNOHANG);
+    task.pid = probe_waitpid(_pid, _stat_loc, _options | WNOHANG);
     if (task.pid != 0) {
         return task.pid;
     }
@@ -177,10 +248,8 @@ pid_t System::waitpid(pid_t _pid, int *_stat_loc, int _options, double timeout) 
 
     /* dequeue */
     if (_pid < 0) {
-        if (task.pid > 0) {
-            wait_list.pop_front();
-        } else {
-            /* timeout so we should remove it from the list */
+        if (task.pid <= 0) {
+            /* timeout or cancel so we should remove it from the list */
             wait_list.remove(&task);
         }
     } else {

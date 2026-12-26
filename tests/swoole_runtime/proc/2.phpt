@@ -25,13 +25,27 @@ go(function() {
 
     var_dump(proc_terminate($cat, 0)); // status check
     usleep(20000);
-    var_dump(proc_get_status($cat));
+    $status = proc_get_status($cat);
+    if (PHP_VERSION_ID >= 80300) {
+        Assert::same(
+            array_keys($status),
+            ['command', 'pid', 'cached', 'running', 'signaled', 'stopped', 'exitcode', 'termsig', 'stopsig']
+        );
+        Assert::false($status['cached']);
+        unset($status['cached']);
+    }
+    var_dump($status);
 
     var_dump(proc_terminate($cat)); // now really quit it
     usleep(20000);
-    var_dump(proc_get_status($cat));
+    $status = proc_get_status($cat);
+    if (PHP_VERSION_ID >= 80300) {
+        Assert::false($status['cached']);
+        unset($status['cached']);
+    }
+    var_dump($status);
 
-    proc_close($cat);
+    Assert::same(proc_close($cat), -1);
 
     echo "Done!\n";
 });
