@@ -156,6 +156,7 @@ if (PHP_SWOOLE != "no") {
 
 	// Add PostgreSQL support
 	if (PHP_SWOOLE_PGSQL == "yes") {
+	    swoole_source_files += "ext-src\\swoole_pgsql.cc ";
 		swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_pgsql\\pgsql_driver.c ";
 		swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_pgsql\\pgsql_statement.c ";
 		if (PHP_VERSION_ID >= 84) {
@@ -177,6 +178,7 @@ if (PHP_SWOOLE != "no") {
 
 	// Add SQLite support
 	if (PHP_SWOOLE_SQLITE == "yes") {
+	    swoole_source_files += "ext-src\\swoole_sqlite.cc ";
 		swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_driver.c ";
 		swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_statement.c ";
 		if (PHP_VERSION_ID >= 84) {
