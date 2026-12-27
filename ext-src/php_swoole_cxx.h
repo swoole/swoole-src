@@ -1062,6 +1062,14 @@ zend_function *get_function(const std::string &fname);
 zend_function *get_function(const zend_string *fname);
 zend_function *get_function(const zend_array *function_table, const char *name, size_t name_len);
 
+// Zend stores method names in lowercase. Keep the original signature when replacing the handler.
+static inline void hook_internal_method(zend_class_entry *ce, const char *name, size_t name_len, zif_handler handler) {
+    auto *fn = get_function(&ce->function_table, name, name_len);
+    if (fn && fn->type == ZEND_INTERNAL_FUNCTION) {
+        fn->internal_function.handler = handler;
+    }
+}
+
 template <typename... Args>
 // @ownership OUTPUT  Call an instance method with up to two borrowed zval arguments.
 // obj must be a live object. retval must be empty storage; the caller owns the

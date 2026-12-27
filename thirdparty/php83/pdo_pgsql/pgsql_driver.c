@@ -81,9 +81,6 @@ int _pdo_pgsql_error(pdo_dbh_t *dbh, pdo_stmt_t *stmt, int errcode, const char *
 	pdo_pgsql_db_handle *H = (pdo_pgsql_db_handle *)dbh->driver_data;
 	pdo_error_type *pdo_err = stmt ? &stmt->error_code : &dbh->error_code;
 	pdo_pgsql_error_info *einfo = &H->einfo;
-	if (php_swoole_pgsql_handle_io_error(dbh, &msg)) {
-	    sqlstate = PHP_PDO_PGSQL_CONNECTION_FAILURE_SQLSTATE;
-	}
 	char *errmsg = PQerrorMessage(H->server);
 
 	einfo->errcode = errcode;
@@ -556,7 +553,11 @@ static int pdo_pgsql_get_attribute(pdo_dbh_t *dbh, zend_long attr, zval *return_
 /* {{{ */
 static zend_result pdo_pgsql_check_liveness(pdo_dbh_t *dbh)
 {
-    return php_swoole_pgsql_check_liveness(dbh);
+	pdo_pgsql_db_handle *H = (pdo_pgsql_db_handle *)dbh->driver_data;
+	if (!PQconsumeInput(H->server) || PQstatus(H->server) == CONNECTION_BAD) {
+		PQreset(H->server);
+	}
+	return (PQstatus(H->server) == CONNECTION_OK) ? SUCCESS : FAILURE;
 }
 /* }}} */
 
@@ -709,7 +710,13 @@ static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray)
 			RETURN_FALSE;
 		}
 
-		command_failed = !php_swoole_pgsql_copy_complete(dbh);
+		while ((pgsql_result = PQgetResult(H->server))) {
+			if (PGRES_COMMAND_OK != PQresultStatus(pgsql_result)) {
+				pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(pgsql_result));
+				command_failed = 1;
+			}
+			PQclear(pgsql_result);
+		}
 
 		PDO_HANDLE_DBH_ERR();
 		RETURN_BOOL(!command_failed);
@@ -799,7 +806,13 @@ static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile)
 			RETURN_FALSE;
 		}
 
-		command_failed = !php_swoole_pgsql_copy_complete(dbh);
+		while ((pgsql_result = PQgetResult(H->server))) {
+			if (PGRES_COMMAND_OK != PQresultStatus(pgsql_result)) {
+				pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(pgsql_result));
+				command_failed = 1;
+			}
+			PQclear(pgsql_result);
+		}
 
 		PDO_HANDLE_DBH_ERR();
 		RETURN_BOOL(!command_failed);
@@ -894,9 +907,8 @@ static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile)
 		}
 		php_stream_close(stream);
 
-		if (!php_swoole_pgsql_copy_complete(dbh)) {
-			PDO_HANDLE_DBH_ERR();
-			RETURN_FALSE;
+		while ((pgsql_result = PQgetResult(H->server))) {
+			PQclear(pgsql_result);
 		}
 		RETURN_TRUE;
 	} else {
@@ -973,10 +985,8 @@ static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray)
 			}
 		}
 
-		if (!php_swoole_pgsql_copy_complete(dbh)) {
-			zval_ptr_dtor(return_value);
-			PDO_HANDLE_DBH_ERR();
-			RETURN_FALSE;
+		while ((pgsql_result = PQgetResult(H->server))) {
+			PQclear(pgsql_result);
 		}
 	} else {
 		pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(pgsql_result));

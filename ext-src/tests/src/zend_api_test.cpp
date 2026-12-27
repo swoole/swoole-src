@@ -120,6 +120,35 @@ TEST(ZendApi, GetFunction) {
     zend_string_release(zname);
 }
 
+TEST(ZendApi, HookInternalMethod) {
+    auto *original = zend::get_function(ZEND_STRL("strlen"));
+    auto *replacement = zend::get_function(ZEND_STRL("strcmp"));
+    ASSERT_NE(original, nullptr);
+    ASSERT_NE(replacement, nullptr);
+    const auto handler = replacement->internal_function.handler;
+    ASSERT_NE(original->internal_function.handler, handler);
+
+    // Use a local method table so the test never patches a registered PHP function.
+    zend_class_entry ce = {};
+    zend_function method = {};
+    method.internal_function = original->internal_function;
+    zend_hash_init(&ce.function_table, 1, nullptr, nullptr, 0);
+    zend_hash_str_add_ptr(&ce.function_table, ZEND_STRL("example"), &method);
+
+    zend::hook_internal_method(&ce, ZEND_STRL("example"), handler);
+    EXPECT_EQ(method.internal_function.handler, handler);
+    EXPECT_EQ(method.common.arg_info, original->common.arg_info);
+    EXPECT_EQ(method.common.num_args, original->common.num_args);
+
+    method.internal_function.type = ZEND_USER_FUNCTION;
+    zend::hook_internal_method(&ce, ZEND_STRL("example"), original->internal_function.handler);
+    EXPECT_EQ(method.internal_function.handler, handler);
+
+    zend::hook_internal_method(&ce, ZEND_STRL("missing"), handler);
+    EXPECT_EQ(zend_hash_num_elements(&ce.function_table), 1u);
+    zend_hash_destroy(&ce.function_table);
+}
+
 // ---------------------------------------------------------------------------
 // ConcurrencyHashMap (pure C++, no Zend state)
 // ---------------------------------------------------------------------------

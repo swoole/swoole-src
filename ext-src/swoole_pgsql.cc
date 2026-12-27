@@ -17,34 +17,37 @@
  */
 
 #include "php_swoole_pgsql.h"
-#include "php_swoole_private.h"
-#include "php_swoole_coroutine.h"
+#include "php_swoole_cxx.h"
 
 #include <algorithm>
-#include <unordered_map>
 
 #ifdef SW_USE_PGSQL
 
 using swoole::Coroutine;
 using swoole::EventType;
-using swoole::Reactor;
 using swoole::Timer;
+using swoole::translate_events_from_poll;
 using swoole::translate_events_to_poll;
 using swoole::coroutine::System;
 
 static bool swoole_pgsql_blocking = true;
-struct PgsqlIoError {
-    int code;
-    bool handled;
+
+struct PgsqlError {
+    int code = 0;
+    bool handled = false;
+    char sqlstate[6] = {};
 };
-// Only interrupted I/O is recorded. PDO owns connection disposal and persistent-pool eviction.
-static SW_THREAD_LOCAL std::unordered_map<PGconn *, PgsqlIoError> pgsql_io_errors;
-/**
- * In macOS, under special circumstances, the poll function will not return a readable or writable signal. It is
- * necessary to set a relatively short poll timeout value to allow it to fail quickly. Then, re-execute PQconnectPoll,
- * and let the libpq underlying code determine whether the connection is ready or if an error has occurred.
- */
-static const double swoole_pgsql_poll_timeout = 0.1;
+// I/O errors persist until PQfinish. COPY SQLSTATEs are consumed by the next PDO error callback.
+static SW_THREAD_LOCAL std::unordered_map<const PGconn *, PgsqlError> pgsql_errors;
+
+static bool swoole_pgsql_in_coroutine() {
+    return !swoole_pgsql_blocking && Coroutine::get_current();
+}
+
+static bool swoole_pgsql_has_io_error(const PGconn *conn) {
+    auto it = pgsql_errors.find(conn);
+    return it != pgsql_errors.end() && it->second.code != 0;
+}
 
 void swoole_libpq_version(char *buf, size_t len) {
     int version = PQlibVersion();
@@ -59,19 +62,28 @@ void swoole_libpq_version(char *buf, size_t len) {
     }
 }
 
-static int swoole_pgsql_socket_poll(PGconn *conn, EventType event) {
-    if (swoole_pgsql_blocking || !Coroutine::get_current()) {
-        struct pollfd fds[1];
-        fds[0].fd = PQsocket(conn);
-        fds[0].events = translate_events_to_poll(event);
-        fds[0].revents = 0;
-
-        int result = poll(fds, 1, swoole_pgsql_poll_timeout * 1000);
-        return result < 0 && errno == EINTR ? 0 : result;
+// Return a readiness mask, zero for retry, or -1 on failure.
+static int swoole_pgsql_socket_poll(PGconn *conn, EventType event, int timeout_msec = -1) {
+    if (!swoole_pgsql_in_coroutine()) {
+        const int socket_fd = PQsocket(conn);
+        // poll ignores negative descriptors, which would leave an unbounded wait stuck.
+        if (socket_fd < 0) {
+            errno = EBADF;
+            return -1;
+        }
+        pollfd fd = {static_cast<swSocketFd>(socket_fd), translate_events_to_poll(event), 0};
+        int result = poll(&fd, 1, timeout_msec);
+        if (result <= 0) {
+            return result < 0 && errno == EINTR ? 0 : result;
+        }
+        // Let libpq inspect the socket on hangup or error, as it did for a positive poll result.
+        int ready = translate_events_from_poll(fd.revents) & event;
+        return ready ? ready : event;
     }
 
     // libpq owns the descriptor. Wait directly on its readiness, including combined read/write waits.
-    int events = System::wait_event(PQsocket(conn), event, swoole_pgsql_poll_timeout);
+    const double timeout = timeout_msec < 0 ? -1.0 : timeout_msec / 1000.0;
+    int events = System::wait_event(PQsocket(conn), event, timeout);
     if (events >= 0) {
         return events;
     }
@@ -82,26 +94,34 @@ static int swoole_pgsql_socket_poll(PGconn *conn, EventType event) {
     if (error == SW_ERROR_CO_CANCELED) {
         error = ECANCELED;
     }
-    pgsql_io_errors.emplace(conn, PgsqlIoError{error ? error : EIO, false});
+    auto &pending = pgsql_errors[conn];
+    if (!pending.code) {
+        pending.code = error ? error : EIO;
+    }
     return -1;
 }
 
 static int swoole_pgsql_flush(PGconn *conn) {
-    int flush_ret;
-
-    while ((flush_ret = PQflush(conn)) == 1) {
-        int ret = swoole_pgsql_socket_poll(conn, SW_EVENT_WRITE);
-        if (sw_unlikely(ret < 0)) {
+    int result;
+    while ((result = PQflush(conn)) == 1) {
+        int ready = swoole_pgsql_socket_poll(conn, SW_EVENT_RDWR);
+        if (sw_unlikely(ready < 0)) {
+            return -1;
+        }
+        // PostgreSQL may stop reading client input while its NOTICE output is blocked.
+        if ((ready & SW_EVENT_READ) && !PQconsumeInput(conn)) {
             return -1;
         }
         swoole_trace_log(SW_TRACE_CO_PGSQL, "PQflush(conn=%p)", conn);
     }
-
-    return flush_ret;
+    return result;
 }
 
 // PQgetResult() blocks the process while PQisBusy() so wait for each part of the reply in the coroutine
 static bool swoole_pgsql_wait_result(PGconn *conn) {
+    if (!swoole_pgsql_in_coroutine()) {
+        return true;
+    }
     while (PQisBusy(conn)) {
         if (swoole_pgsql_socket_poll(conn, SW_EVENT_READ) < 0) {
             return false;
@@ -115,12 +135,7 @@ static bool swoole_pgsql_wait_result(PGconn *conn) {
 
 static PGresult *swoole_pgsql_get_result(PGconn *conn) {
     PGresult *result, *last_result = nullptr;
-    // without the hook PQgetResult() may block
-    if (swoole_pgsql_blocking && sw_unlikely(swoole_pgsql_socket_poll(conn, SW_EVENT_READ) < 0)) {
-        return nullptr;
-    }
-
-    while (swoole_pgsql_blocking || swoole_pgsql_wait_result(conn)) {
+    while (swoole_pgsql_wait_result(conn)) {
         swoole_trace_log(SW_TRACE_CO_PGSQL, "PQgetResult(conn=%p)", conn);
         result = PQgetResult(conn);
         if (!result) {
@@ -151,85 +166,129 @@ static PGresult *swoole_pgsql_get_result_after_send(PGconn *conn, int send_ret) 
     return swoole_pgsql_get_result(conn);
 }
 
-static bool swoole_pgsql_wait_connect(PGconn *conn, PostgresPollingStatusType (*poll_connection)(PGconn *)) {
+static uint64_t swoole_pgsql_get_connect_timeout(PGconn *conn) {
+    const auto count_targets = [](const char *value) {
+        size_t count = 1;
+        for (; *value; ++value) {
+            if (*value == ',') {
+                ++count;
+            }
+        }
+        return count;
+    };
+
     // PQconnectPoll() ignores connect_timeout, so the caller has to enforce it.
     long timeout = 0;
     size_t host_count = 1;
     size_t address_count = 0;
     PQconninfoOption *options = PQconninfo(conn);
-    for (PQconninfoOption *option = options; option && option->keyword; option++) {
-        if (!option->val || option->val[0] == '\0') {
+    for (auto *option = options; option && option->keyword; option++) {
+        const char *value = option->val;
+        if (!value || !*value) {
             continue;
         }
         if (strcmp(option->keyword, "connect_timeout") == 0) {
-            timeout = strtol(option->val, nullptr, 10);
+            timeout = strtol(value, nullptr, 10);
         } else if (strcmp(option->keyword, "host") == 0) {
-            host_count = std::count(option->val, option->val + strlen(option->val), ',') + 1;
+            host_count = count_targets(value);
         } else if (strcmp(option->keyword, "hostaddr") == 0) {
-            address_count = std::count(option->val, option->val + strlen(option->val), ',') + 1;
+            address_count = count_targets(value);
         }
     }
     PQconninfoFree(options);
+    if (timeout <= 0) {
+        return 0;
+    }
     // libpq before 17 treats a connect_timeout of 1 as 2.
     if (timeout == 1 && PQlibVersion() < 170000) {
         timeout = 2;
     }
     // The public polling API cannot skip an expired target. Give the complete configured list its combined budget
     // instead, allowing libpq to perform failover without depending on private target indexes or address APIs.
-    const size_t target_count = address_count ? address_count : host_count;
-    const int64_t start_msec = Timer::get_absolute_msec();
-    int r = PGRES_POLLING_WRITING;
+    const size_t targets = address_count ? address_count : host_count;
+    const uint64_t seconds = static_cast<uint64_t>(timeout);
+    if (seconds > UINT64_MAX / 1000 / targets) {
+        return UINT64_MAX;
+    }
+    return seconds * 1000 * targets;
+}
+
+static void swoole_pgsql_wait_connect(PGconn *conn, PostgresPollingStatusType (*poll_connection)(PGconn *)) {
+    if (!conn || PQsocket(conn) < 0) {
+        return;
+    }
+    PQsetnonblocking(conn, 1);
+    const uint64_t timeout_msec = swoole_pgsql_get_connect_timeout(conn);
+    const uint64_t start_msec = Timer::get_absolute_msec();
+    EventType event = SW_EVENT_WRITE;
 
     SW_LOOP {
-        EventType event;
+        int wait_msec = -1;
+        if (timeout_msec > 0) {
+            const uint64_t elapsed = Timer::get_absolute_msec() - start_msec;
+            if (elapsed >= timeout_msec) {
+                return;
+            }
+            // poll takes an int. Recalculate the remaining budget after each bounded wait.
+            wait_msec = static_cast<int>(std::min<uint64_t>(timeout_msec - elapsed, INT_MAX));
+        }
+        const int ready = swoole_pgsql_socket_poll(conn, event, wait_msec);
+        if (ready < 0) {
+            return;
+        }
+        if (timeout_msec > 0 && Timer::get_absolute_msec() - start_msec >= timeout_msec) {
+            return;
+        }
+        if (ready == 0) {
+            continue;
+        }
 
-        switch (r) {
+        const auto status = poll_connection(conn);
+        switch (status) {
         case PGRES_POLLING_READING:
             event = SW_EVENT_READ;
             break;
         case PGRES_POLLING_WRITING:
             event = SW_EVENT_WRITE;
             break;
+        case PGRES_POLLING_OK:
+        case PGRES_POLLING_FAILED:
+            return;
         default:
-            swoole_warning("unexpected PQconnectPoll() status[%d]", r);
-            return false;
-        }
-
-        int poll_result = swoole_pgsql_socket_poll(conn, event);
-        if (poll_result < 0) {
-            break;
-        }
-        // Divide the elapsed time to avoid overflowing when multiplying a user-supplied timeout by the target count.
-        const uint64_t elapsed_sec = (Timer::get_absolute_msec() - start_msec) / 1000;
-        if (timeout > 0 && elapsed_sec / target_count >= static_cast<uint64_t>(timeout)) {
-            break;
-        }
-        // libpq sends its first packet from these states and assumes the socket is writable.
-        if (poll_result == 0 && (PQstatus(conn) == CONNECTION_STARTED || PQstatus(conn) == CONNECTION_MADE)) {
-            continue;
-        }
-        r = poll_connection(conn);
-        if (r == PGRES_POLLING_OK || r == PGRES_POLLING_FAILED) {
-            break;
+            swoole_warning("unexpected libpq polling status[%d]", status);
+            return;
         }
     }
-
-    return PQstatus(conn) == CONNECTION_OK;
 }
 
 PGconn *swoole_pgsql_connectdb(const char *conninfo) {
-    if (swoole_pgsql_blocking || !Coroutine::get_current()) {
+    if (!swoole_pgsql_in_coroutine()) {
         // libpq's blocking connector can advance to the next host when a connection times out.
         return PQconnectdb(conninfo);
     }
 
     PGconn *conn = PQconnectStart(conninfo);
-    if (conn == nullptr || PQsocket(conn) < 0) {
-        return conn;
-    }
-    PQsetnonblocking(conn, 1);
     swoole_pgsql_wait_connect(conn, PQconnectPoll);
     return conn;
+}
+
+ConnStatusType swoole_pgsql_status(const PGconn *conn) {
+    // An interrupted reply can leave libpq reporting CONNECTION_OK until it reads EOF.
+    return swoole_pgsql_has_io_error(conn) ? CONNECTION_BAD : PQstatus(conn);
+}
+
+void swoole_pgsql_reset(PGconn *conn) {
+    // Never reconnect a canceled handle still referenced by PDO statements or LOBs.
+    if (swoole_pgsql_has_io_error(conn)) {
+        return;
+    }
+    if (!swoole_pgsql_in_coroutine()) {
+        PQreset(conn);
+        return;
+    }
+    if (PQresetStart(conn)) {
+        swoole_pgsql_wait_connect(conn, PQresetPoll);
+    }
 }
 
 PGresult *swoole_pgsql_prepare(
@@ -271,13 +330,36 @@ PGresult *swoole_pgsql_exec_params(PGconn *conn,
             conn, command, n_params, param_types, param_values, param_lengths, param_formats, result_format));
 }
 
-int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async) {
-    if (swoole_pgsql_blocking || !Coroutine::get_current() || async) {
-        return PQgetCopyData(conn, buffer, async);
+// Drain through ReadyForQuery before PDO's blocking result loop. COPY OUT discards the results,
+// so report a failed command through the transfer's error return instead of signaling EOF.
+static bool swoole_pgsql_finish_copy(PGconn *conn) {
+    PgsqlError copy_error;
+    for (;;) {
+        if (swoole_pgsql_has_io_error(conn) || !swoole_pgsql_wait_result(conn)) {
+            return false;
+        }
+        PGresult *result = PQgetResult(conn);
+        if (!result) {
+            if (!copy_error.sqlstate[0]) {
+                return true;
+            }
+            pgsql_errors.emplace(conn, copy_error);
+            return false;
+        }
+        if (PQresultStatus(result) != PGRES_COMMAND_OK) {
+            const char *state = pdo_pgsql_sqlstate(result);
+            if (!state || strlen(state) != sizeof(copy_error.sqlstate) - 1) {
+                state = "HY000";
+            }
+            memcpy(copy_error.sqlstate, state, sizeof(copy_error.sqlstate));
+        }
+        PQclear(result);
     }
+}
 
+static int swoole_pgsql_read_copy_data(PGconn *conn, char **buffer) {
     *buffer = nullptr;
-    while (!pgsql_io_errors.count(conn)) {
+    while (!swoole_pgsql_has_io_error(conn)) {
         int result = PQgetCopyData(conn, buffer, 1);
         if (result != 0) {
             return result;
@@ -290,75 +372,48 @@ int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async) {
     return -2;
 }
 
-static int swoole_pgsql_copy_flush(PGconn *conn) {
-    int result;
-    while ((result = PQflush(conn)) == 1) {
-        // PostgreSQL may stop reading COPY input while its NOTICE output is blocked.
-        int events = swoole_pgsql_socket_poll(conn, SW_EVENT_RDWR);
-        if (events < 0) {
-            return -1;
-        }
-        if ((events & SW_EVENT_READ) && !PQconsumeInput(conn)) {
-            return -1;
-        }
+int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async) {
+    int result = 0;
+    if (swoole_pgsql_in_coroutine()) {
+        result = swoole_pgsql_read_copy_data(conn, buffer);
+    } else {
+        result = PQgetCopyData(conn, buffer, async);
     }
+
+    if (result != -1) {
+        return result;
+    }
+
+    // -1 COPY complete. -2 COPY failed.
+    return swoole_pgsql_finish_copy(conn) ? -1 : -2;
+}
+
+template <typename Operation>
+static int swoole_pgsql_copy_write(PGconn *conn, const Operation &operation) {
+    if (!swoole_pgsql_in_coroutine()) {
+        return operation();
+    }
+    // A connection created before enabling the hook can still be in blocking mode.
+    if (swoole_pgsql_has_io_error(conn) || PQsetnonblocking(conn, 1) != 0) {
+        return -1;
+    }
+    int result;
+    do {
+        result = operation();
+        if (result < 0 || swoole_pgsql_flush(conn) < 0) {
+            return -1;
+        }
+    } while (result == 0);
     return result;
 }
 
 int swoole_pgsql_put_copy_data(PGconn *conn, const char *buffer, int length) {
-    if (swoole_pgsql_blocking || !Coroutine::get_current()) {
-        return PQputCopyData(conn, buffer, length);
-    }
-    // A connection created before enabling the hook can still be in blocking mode.
-    if (pgsql_io_errors.count(conn) || PQsetnonblocking(conn, 1) != 0) {
-        return -1;
-    }
-    int result;
-    do {
-        result = PQputCopyData(conn, buffer, length);
-        if (result < 0 || swoole_pgsql_copy_flush(conn) < 0) {
-            return -1;
-        }
-    } while (result == 0);
-    return result;
+    return swoole_pgsql_copy_write(conn, [=]() { return PQputCopyData(conn, buffer, length); });
 }
 
 int swoole_pgsql_put_copy_end(PGconn *conn, const char *error) {
-    if (swoole_pgsql_blocking || !Coroutine::get_current()) {
-        return PQputCopyEnd(conn, error);
-    }
-    if (pgsql_io_errors.count(conn) || PQsetnonblocking(conn, 1) != 0) {
-        return -1;
-    }
-    int result;
-    do {
-        result = PQputCopyEnd(conn, error);
-        if (result < 0 || swoole_pgsql_copy_flush(conn) < 0) {
-            return -1;
-        }
-    } while (result == 0);
-    return result;
-}
-
-bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh) {
-    auto *handle = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data);
-    bool success = true;
-    for (;;) {
-        if (pgsql_io_errors.count(handle->server) ||
-            (!swoole_pgsql_blocking && Coroutine::get_current() && !swoole_pgsql_wait_result(handle->server))) {
-            pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
-            return false;
-        }
-        PGresult *result = PQgetResult(handle->server);
-        if (!result) {
-            return success;
-        }
-        if (PQresultStatus(result) != PGRES_COMMAND_OK) {
-            pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(result));
-            success = false;
-        }
-        PQclear(result);
-    }
+    int result = swoole_pgsql_copy_write(conn, [=]() { return PQputCopyEnd(conn, error); });
+    return result == 1 && !swoole_pgsql_finish_copy(conn) ? -1 : result;
 }
 
 #ifdef HAVE_PQCLOSEPREPARED
@@ -372,59 +427,53 @@ void swoole_pgsql_set_blocking(bool blocking) {
 }
 
 void swoole_pgsql_finish(PGconn *conn) {
-    pgsql_io_errors.erase(conn);
+    pgsql_errors.erase(conn);
     PQfinish(conn);
 }
 
-bool php_swoole_pgsql_handle_io_error(pdo_dbh_t *dbh, const char **message) {
-    auto *handle = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data);
-    auto error = pgsql_io_errors.find(handle->server);
-    if (error == pgsql_io_errors.end()) {
-        return false;
+static void php_swoole_pgsql_evict_persistent_connection(pdo_dbh_t *dbh) {
+    if (!dbh->is_persistent || !dbh->persistent_id) {
+        return;
     }
-    int error_code = error->second.code;
-
-    // An incomplete reply must not be reused. Keep PGconn alive for PDO statements and LOBs
-    // that still reference it; their normal destructors release it through PQfinish().
-    if (!error->second.handled) {
-        error->second.handled = true;
-        int fd = PQsocket(handle->server);
-        if (fd >= 0) {
-            shutdown(fd, SHUT_RDWR);
-            PQconsumeInput(handle->server);
-        }
-        if (dbh->is_persistent && dbh->persistent_id) {
-            auto *resource = static_cast<zend_resource *>(
-                zend_hash_str_find_ptr(&EG(persistent_list), dbh->persistent_id, dbh->persistent_id_len));
-            if (resource && resource->ptr == dbh) {
-                // Drop only the pool's ownership. Live PDO/statement objects must retain their handle.
-                resource->ptr = nullptr;
-                ZEND_ASSERT(dbh->refcount > 1);
-                dbh->refcount--;
-                zend_hash_str_del(&EG(persistent_list), dbh->persistent_id, dbh->persistent_id_len);
-            }
-        }
+    auto *resource = static_cast<zend_resource *>(
+        zend_hash_str_find_ptr(&EG(persistent_list), dbh->persistent_id, dbh->persistent_id_len));
+    if (!resource || resource->ptr != dbh) {
+        return;
     }
-    *message = swoole_strerror(error_code);
-    return true;
+    // Drop only the pool's ownership. Live PDO/statement objects must retain their handle.
+    resource->ptr = nullptr;
+    ZEND_ASSERT(dbh->refcount > 1);
+    dbh->refcount--;
+    zend_hash_str_del(&EG(persistent_list), dbh->persistent_id, dbh->persistent_id_len);
 }
 
-zend_result php_swoole_pgsql_check_liveness(pdo_dbh_t *dbh) {
-    auto *handle = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data);
-    if (pgsql_io_errors.count(handle->server)) {
-        return FAILURE;
+int swoole_pdo_pgsql_error(
+    pdo_dbh_t *dbh, pdo_stmt_t *stmt, int errcode, const char *sqlstate, const char *msg, const char *file, int line) {
+    auto *conn = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data)->server;
+    auto it = pgsql_errors.find(conn);
+    if (it == pgsql_errors.end()) {
+        return swoole_pdo_pgsql_error_original(dbh, stmt, errcode, sqlstate, msg, file, line);
     }
-    if (!PQconsumeInput(handle->server) || PQstatus(handle->server) == CONNECTION_BAD) {
-        if (!swoole_pgsql_blocking) {
-            if (!PQresetStart(handle->server) || PQsocket(handle->server) < 0) {
-                return FAILURE;
+
+    const auto error = it->second;
+    if (error.code == 0) {
+        pgsql_errors.erase(it);
+        sqlstate = error.sqlstate;
+    } else {
+        // Discard the interrupted connection once. Statements and LOBs may still reference PGconn.
+        if (!error.handled) {
+            it->second.handled = true;
+            int fd = PQsocket(conn);
+            if (fd >= 0) {
+                shutdown(fd, SHUT_RDWR);
+                PQconsumeInput(conn);
             }
-            PQsetnonblocking(handle->server, 1);
-            return swoole_pgsql_wait_connect(handle->server, PQresetPoll) ? SUCCESS : FAILURE;
+            php_swoole_pgsql_evict_persistent_connection(dbh);
         }
-        PQreset(handle->server);
+        msg = swoole_strerror(error.code);
+        sqlstate = PHP_PDO_PGSQL_CONNECTION_FAILURE_SQLSTATE;
     }
-    return PQstatus(handle->server) == CONNECTION_OK ? SUCCESS : FAILURE;
+    return swoole_pdo_pgsql_error_original(dbh, stmt, errcode, sqlstate, msg, file, line);
 }
 
 #if PHP_VERSION_ID >= 80400
@@ -449,22 +498,14 @@ static PHP_FUNCTION(swoole_pgsql_copy_to_file) {
 void php_swoole_pgsql_minit(int module_id) {
     if (zend_hash_str_find(&php_pdo_get_dbh_ce()->constants_table, ZEND_STRL("PGSQL_ATTR_DISABLE_PREPARES")) ==
         nullptr) {
-#if PHP_VERSION_ID >= 80500
-        REGISTER_PDO_CLASS_CONST_LONG_DEPRECATED_85("PGSQL_ATTR_DISABLE_PREPARES", PDO_PGSQL_ATTR_DISABLE_PREPARES);
-        REGISTER_PDO_CLASS_CONST_LONG_DEPRECATED_85("PGSQL_TRANSACTION_IDLE", (zend_long) PGSQL_TRANSACTION_IDLE);
-        REGISTER_PDO_CLASS_CONST_LONG_DEPRECATED_85("PGSQL_TRANSACTION_ACTIVE", (zend_long) PGSQL_TRANSACTION_ACTIVE);
-        REGISTER_PDO_CLASS_CONST_LONG_DEPRECATED_85("PGSQL_TRANSACTION_INTRANS", (zend_long) PGSQL_TRANSACTION_INTRANS);
-        REGISTER_PDO_CLASS_CONST_LONG_DEPRECATED_85("PGSQL_TRANSACTION_INERROR", (zend_long) PGSQL_TRANSACTION_INERROR);
-        REGISTER_PDO_CLASS_CONST_LONG_DEPRECATED_85("PGSQL_TRANSACTION_UNKNOWN", (zend_long) PGSQL_TRANSACTION_UNKNOWN);
-#else
-        REGISTER_PDO_CLASS_CONST_LONG("PGSQL_ATTR_DISABLE_PREPARES", PDO_PGSQL_ATTR_DISABLE_PREPARES);
-        REGISTER_PDO_CLASS_CONST_LONG("PGSQL_TRANSACTION_IDLE", (zend_long) PGSQL_TRANSACTION_IDLE);
-        REGISTER_PDO_CLASS_CONST_LONG("PGSQL_TRANSACTION_ACTIVE", (zend_long) PGSQL_TRANSACTION_ACTIVE);
-        REGISTER_PDO_CLASS_CONST_LONG("PGSQL_TRANSACTION_INTRANS", (zend_long) PGSQL_TRANSACTION_INTRANS);
-        REGISTER_PDO_CLASS_CONST_LONG("PGSQL_TRANSACTION_INERROR", (zend_long) PGSQL_TRANSACTION_INERROR);
-        REGISTER_PDO_CLASS_CONST_LONG("PGSQL_TRANSACTION_UNKNOWN", (zend_long) PGSQL_TRANSACTION_UNKNOWN);
-#endif
+        SW_REGISTER_PGSQL_CONST("PGSQL_ATTR_DISABLE_PREPARES", PDO_PGSQL_ATTR_DISABLE_PREPARES);
+        SW_REGISTER_PGSQL_CONST("PGSQL_TRANSACTION_IDLE", (zend_long) PGSQL_TRANSACTION_IDLE);
+        SW_REGISTER_PGSQL_CONST("PGSQL_TRANSACTION_ACTIVE", (zend_long) PGSQL_TRANSACTION_ACTIVE);
+        SW_REGISTER_PGSQL_CONST("PGSQL_TRANSACTION_INTRANS", (zend_long) PGSQL_TRANSACTION_INTRANS);
+        SW_REGISTER_PGSQL_CONST("PGSQL_TRANSACTION_INERROR", (zend_long) PGSQL_TRANSACTION_INERROR);
+        SW_REGISTER_PGSQL_CONST("PGSQL_TRANSACTION_UNKNOWN", (zend_long) PGSQL_TRANSACTION_UNKNOWN);
     }
+
     php_pdo_unregister_driver(&swoole_pdo_pgsql_driver);
     php_pdo_register_driver(&swoole_pdo_pgsql_driver);
 
@@ -473,19 +514,10 @@ void php_swoole_pgsql_minit(int module_id) {
     if (ce) {
         php_pdo_register_driver_specific_ce(&swoole_pdo_pgsql_driver, ce);
         // Native pdo_pgsql may have registered the class first. Reuse our COPY helpers while retaining its signatures.
-        const std::pair<const char *, zif_handler> copy_methods[] = {
-            {"copyfromarray", ZEND_FN(swoole_pgsql_copy_from_array)},
-            {"copyfromfile", ZEND_FN(swoole_pgsql_copy_from_file)},
-            {"copytoarray", ZEND_FN(swoole_pgsql_copy_to_array)},
-            {"copytofile", ZEND_FN(swoole_pgsql_copy_to_file)},
-        };
-        for (const auto &method : copy_methods) {
-            auto *fn = static_cast<zend_function *>(
-                zend_hash_str_find_ptr(&ce->function_table, method.first, strlen(method.first)));
-            if (fn && fn->type == ZEND_INTERNAL_FUNCTION) {
-                fn->internal_function.handler = method.second;
-            }
-        }
+        zend::hook_internal_method(ce, ZEND_STRL("copyfromarray"), ZEND_FN(swoole_pgsql_copy_from_array));
+        zend::hook_internal_method(ce, ZEND_STRL("copyfromfile"), ZEND_FN(swoole_pgsql_copy_from_file));
+        zend::hook_internal_method(ce, ZEND_STRL("copytoarray"), ZEND_FN(swoole_pgsql_copy_to_array));
+        zend::hook_internal_method(ce, ZEND_STRL("copytofile"), ZEND_FN(swoole_pgsql_copy_to_file));
     }
 #endif
 }

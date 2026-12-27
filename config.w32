@@ -156,6 +156,7 @@ if (PHP_SWOOLE != "no") {
 
 	// Add PostgreSQL support
 	if (PHP_SWOOLE_PGSQL == "yes") {
+		swoole_source_files += "ext-src\\swoole_pgsql.cc ";
 		swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_pgsql\\pgsql_driver.c ";
 		swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_pgsql\\pgsql_statement.c ";
 		if (PHP_VERSION_ID >= 84) {
@@ -252,10 +253,12 @@ if (PHP_SWOOLE != "no") {
 
 	// Check for PostgreSQL
 	if (PHP_SWOOLE_PGSQL == "yes") {
-		if (CHECK_LIB("libpq.lib", "swoole", PHP_PGSQL_DIR) &&
-			CHECK_HEADER_ADD_INCLUDE("libpq-fe.h", "CFLAGS_SWOOLE", PHP_PGSQL_DIR)) {
-			AC_DEFINE("SW_USE_PGSQL", 1, "Enable PostgreSQL support");
+		var pgsql_includes = PHP_PHP_BUILD + "\\include\\pgsql;" + PHP_PHP_BUILD + "\\include\\libpq";
+		if (!CHECK_LIB("libpq.lib", "swoole", null) ||
+			!CHECK_HEADER_ADD_INCLUDE("libpq-fe.h", "CFLAGS_SWOOLE", pgsql_includes)) {
+			ERROR("Swoole PostgreSQL support requires libpq.lib and libpq-fe.h");
 		}
+		AC_DEFINE("SW_USE_PGSQL", 1, "Enable PostgreSQL support");
 	}
 
 	// Check for Firebird
