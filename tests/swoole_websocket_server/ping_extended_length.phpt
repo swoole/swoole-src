@@ -79,25 +79,33 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
             ];
             foreach ($cases as [$payload, $lengthBytes, $accepted]) {
                 $socket = ws_connect($pm->getFreePort());
-                $socket->sendAll(client_frame(WEBSOCKET_OPCODE_PING, $payload, $lengthBytes));
-                $frame = read_frame($socket);
+                $wire = client_frame(WEBSOCKET_OPCODE_PING, $payload, $lengthBytes);
+                Assert::same($socket->sendAll($wire), strlen($wire));
                 if ($accepted) {
+                    $frame = read_frame($socket);
                     Assert::isInstanceOf($frame, Frame::class);
                     Assert::same($frame->opcode, WEBSOCKET_OPCODE_PONG);
                     Assert::same($frame->data, $payload);
                 } else {
                     // The connection is closed without a pong.
-                    Assert::false($frame);
+                    $data = $socket->recv(1, 3);
+                    if ($data === false) {
+                        Assert::same($socket->errCode, SOCKET_ECONNRESET);
+                    } else {
+                        Assert::same($data, '');
+                    }
                 }
                 $socket->close();
             }
 
             // The server keeps working after the rejected frames.
             $socket = ws_connect($pm->getFreePort());
-            $socket->sendAll(client_frame(WEBSOCKET_OPCODE_TEXT, 'still serving', 0));
+            $payload = str_repeat('t', 126);
+            $socket->sendAll(client_frame(WEBSOCKET_OPCODE_TEXT, $payload, 2));
             $frame = read_frame($socket);
             Assert::isInstanceOf($frame, Frame::class);
-            Assert::same($frame->data, 'still serving');
+            Assert::same($frame->opcode, WEBSOCKET_OPCODE_TEXT);
+            Assert::same($frame->data, $payload);
             $socket->close();
         });
         $pm->kill();

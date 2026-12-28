@@ -114,12 +114,15 @@ TEST(websocket, control_frame_rejects_extended_length) {
         }
     }
 
-    // A data frame may still use an extended length for a short payload.
-    std::string text{static_cast<char>(0x80 | websocket::OPCODE_TEXT), 126, 0, static_cast<char>(payload.size())};
-    text += payload;
+    // A 126-byte text frame uses the 16-bit extended length.
+    const std::string text_payload(126, 't');
+    auto text = websocket_header(text_payload.size(), false);
+    text[0] = static_cast<char>(0x80 | websocket::OPCODE_TEXT);
+    text += text_payload;
     websocket::Frame frame{};
     ASSERT_TRUE(websocket::parse_frame(&frame, text.data(), text.size()));
-    EXPECT_EQ(frame.payload_length, payload.size());
+    EXPECT_EQ(frame.payload_length, text_payload.size());
+    EXPECT_EQ(frame.payload, text.data() + SW_WEBSOCKET_HEADER_LEN + sizeof(uint16_t));
 }
 
 TEST(websocket, length_requires_every_header_byte) {

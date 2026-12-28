@@ -3873,6 +3873,7 @@
             <file role="test" name="tests/swoole_websocket_server/pack_compression_incompressible.phpt" />
             <file role="test" name="tests/swoole_websocket_server/pack_invalid_opcode.phpt" />
             <file role="test" name="tests/swoole_websocket_server/ping.phpt" />
+            <file role="test" name="tests/swoole_websocket_server/ping_extended_length.phpt" />
             <file role="test" name="tests/swoole_websocket_server/pingloop.phpt" />
             <file role="test" name="tests/swoole_websocket_server/pingloop_open_ping_pong_frame.phpt" />
             <file role="test" name="tests/swoole_websocket_server/pingpong.phpt" />
