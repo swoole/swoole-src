@@ -156,6 +156,7 @@ if (PHP_SWOOLE != "no") {
 
 	// Add PostgreSQL support
 	if (PHP_SWOOLE_PGSQL == "yes") {
+		swoole_source_files += "ext-src\\swoole_pgsql.cc ";
 		swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_pgsql\\pgsql_driver.c ";
 		swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_pgsql\\pgsql_statement.c ";
 		if (PHP_VERSION_ID >= 84) {
@@ -177,6 +178,7 @@ if (PHP_SWOOLE != "no") {
 
 	// Add SQLite support
 	if (PHP_SWOOLE_SQLITE == "yes") {
+		swoole_source_files += "ext-src\\swoole_sqlite.cc ";
 		swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_driver.c ";
 		swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_statement.c ";
 		if (PHP_VERSION_ID >= 84) {
@@ -252,10 +254,12 @@ if (PHP_SWOOLE != "no") {
 
 	// Check for PostgreSQL
 	if (PHP_SWOOLE_PGSQL == "yes") {
-		if (CHECK_LIB("libpq.lib", "swoole", PHP_PGSQL_DIR) &&
-			CHECK_HEADER_ADD_INCLUDE("libpq-fe.h", "CFLAGS_SWOOLE", PHP_PGSQL_DIR)) {
-			AC_DEFINE("SW_USE_PGSQL", 1, "Enable PostgreSQL support");
+		var pgsql_include_paths = PHP_PHP_BUILD + "\\include\\pgsql;" + PHP_PHP_BUILD + "\\include\\libpq";
+		if (!CHECK_LIB("libpq.lib", "swoole", null) ||
+			!CHECK_HEADER_ADD_INCLUDE("libpq-fe.h", "CFLAGS_SWOOLE", pgsql_include_paths)) {
+			ERROR("Swoole PostgreSQL support requires libpq and its development headers");
 		}
+		AC_DEFINE("SW_USE_PGSQL", 1, "Enable PostgreSQL support");
 	}
 
 	// Check for Firebird
@@ -306,11 +310,12 @@ if (PHP_SWOOLE != "no") {
 
 	// Check for SQLite
 	if (PHP_SWOOLE_SQLITE == "yes") {
-		if (CHECK_LIB("sqlite3.lib", "swoole", null) &&
-			CHECK_HEADER_ADD_INCLUDE("sqlite3.h", "CFLAGS_SWOOLE", null)) {
-			AC_DEFINE("HAVE_SW_PDO_SQLITELIB", 1, "Define to 1 if you have the pdo_sqlite extension enabled");
-			AC_DEFINE("SW_USE_SQLITE", 1, "Enable SQLite support");
+		if (!CHECK_LIB("libsqlite3.lib;libsqlite3_a.lib;sqlite3.lib", "swoole", null) ||
+			!CHECK_HEADER_ADD_INCLUDE("sqlite3.h", "CFLAGS_SWOOLE", null)) {
+			ERROR("Swoole SQLite support requires SQLite and its development headers");
 		}
+		AC_DEFINE("HAVE_SW_PDO_SQLITELIB", 1, "Define to 1 if you have the pdo_sqlite extension enabled");
+		AC_DEFINE("SW_USE_SQLITE", 1, "Enable SQLite support");
 	}
 
 	// Check for ODBC
