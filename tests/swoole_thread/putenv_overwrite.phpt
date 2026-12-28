@@ -4,6 +4,8 @@ swoole_thread: putenv() overwrites and unsets a variable without freeing the str
 <?php
 require __DIR__ . '/../include/skipif.inc';
 skip_if_nts();
+// Windows CRT copies the string and limits environment variables to 32,767 characters.
+skip_if_win();
 ?>
 --FILE--
 <?php
