@@ -209,7 +209,9 @@ static std::vector<std::string> unsafe_functions {
 };
 
 #if defined(HAVE_PUTENV) && defined(SW_THREAD)
-static std::unordered_map<std::string, std::string> swoole_runtime_environ;
+// putenv() does not copy: `environ` keeps the pointer to the string. So each string has a stable address, and is freed
+// only once `environ` no longer points to it. The map is never destroyed, `environ` outlives the extension.
+static auto &swoole_runtime_environ = *new std::unordered_map<std::string, std::unique_ptr<std::string>>();
 #endif
 
 static constexpr zend_function_entry swoole_runtime_methods[] = {
@@ -2981,18 +2983,19 @@ static PHP_FUNCTION(swoole_putenv) {
         key = std::string(setting, setting_len);
     }
 
-    tsrm_env_lock();
-    swoole_runtime_environ[key] = std::string(setting, setting_len);
-    auto iter = swoole_runtime_environ.find(key);
+    std::unique_ptr<std::string> env(new std::string(setting, setting_len));
 
+    tsrm_env_lock();
 #ifdef HAVE_UNSETENV
     if (!p) { /* no '=' means we want to unset it */
-        unsetenv(iter->second.c_str());
+        unsetenv(env->c_str());
     }
-    if (!p || putenv((char *) iter->second.c_str()) == 0) { /* success */
+    if (!p || putenv(&(*env)[0]) == 0) { /* success */
 #else
-    if (putenv((char *) iter->second.c_str()) == 0) { /* success */
+    if (putenv(&(*env)[0]) == 0) { /* success */
 #endif
+        // `environ` has let go of the previous string of this key, `env` now owns and frees it
+        swoole_runtime_environ[key].swap(env);
 
 #ifdef HAVE_TZSET
         if (zend_binary_strcasecmp(key.c_str(), key.length(), ZEND_STRL("TZ")) == 0) {
