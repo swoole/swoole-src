@@ -636,7 +636,8 @@ static void http2_server_send_static_response(HttpContext *ctx, StaticHandler &h
     if (!handler.get_redirect().empty()) {
         ctx->set_header(known_strings.LocationCapitalized, handler.get_redirect());
     }
-    if (status != SW_HTTP_NOT_FOUND && status != SW_HTTP_BAD_REQUEST && status != SW_HTTP_MOVED_PERMANENTLY) {
+    if (status != SW_HTTP_NOT_FOUND && status != SW_HTTP_BAD_REQUEST && status != SW_HTTP_MOVED_PERMANENTLY &&
+        status != SW_HTTP_SERVICE_UNAVAILABLE) {
         ctx->set_header(known_strings.LastModifiedCapitalized, handler.get_date_last_modified());
         ctx->set_header(known_strings.EtagCapitalized, handler.get_etag());
     }

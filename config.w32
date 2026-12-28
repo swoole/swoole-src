@@ -45,6 +45,7 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "ext-src\\swoole_curl.cc ";
 	swoole_source_files += "ext-src\\swoole_event.cc ";
 	swoole_source_files += "ext-src\\swoole_http_server.cc ";
+	swoole_source_files += "ext-src\\swoole_static_rewrite.cc ";
 	swoole_source_files += "ext-src\\swoole_websocket_server.cc ";
 	swoole_source_files += "ext-src\\swoole_http2_server.cc ";
 	swoole_source_files += "ext-src\\swoole_http2_client_coro.cc ";
@@ -364,7 +365,8 @@ if (PHP_SWOOLE != "no") {
 	CHECK_LIB("brotlicommon.lib", "swoole", null);
 
 	// Register the extension
-	EXTENSION("swoole", swoole_source_files, PHP_SWOOLE_SHARED, "/D ENABLE_PHP_SWOOLE /D SW_USE_ASM_CONTEXT /D SW_USE_IOCP_SOCKET /DHAVE_RWLOCK /EHsc");
+	// PHP for Windows bundles PCRE2 and exports its php_pcre2_* entry points.
+	EXTENSION("swoole", swoole_source_files, PHP_SWOOLE_SHARED, "/D ENABLE_PHP_SWOOLE /D SW_USE_PCRE2_STATIC_REWRITE /D SW_USE_ASM_CONTEXT /D SW_USE_IOCP_SOCKET /DHAVE_RWLOCK /EHsc");
 
 	ADD_EXTENSION_DEP("swoole", "spl");
 

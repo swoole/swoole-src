@@ -47,6 +47,48 @@ TEST(static_handler, rewrite_regex_replaces_all_captures) {
     EXPECT_EQ(handler.get_request_url(), "/[12]/[34].html");
 }
 
+TEST(static_handler, rewrite_regex_request_target_limit) {
+    StaticHandlerConfig config;
+    config.add_rewrite_rule("~^/item~", "/regex");
+    const std::string query(SW_HTTP_REWRITE_REGEX_URL_MAX - strlen("/item?"), 'x');
+    const std::string target = "/item?" + query;
+    StaticHandler at_limit(config, target.data(), target.size());
+    ASSERT_TRUE(config.apply_rewrite_rules(&at_limit));
+    EXPECT_EQ(at_limit.get_request_url(), "/regex?" + query);
+
+    const std::string longer = target + "y";
+    StaticHandler over_limit(config, longer.data(), longer.size());
+#ifdef SW_USE_PCRE2_STATIC_REWRITE
+    ASSERT_TRUE(config.apply_rewrite_rules(&over_limit));
+    EXPECT_EQ(over_limit.get_request_url(), "/regex?" + query + "y");
+#else
+    EXPECT_FALSE(config.apply_rewrite_rules(&over_limit));
+    EXPECT_EQ(over_limit.get_request_url(), longer);
+    config.add_rewrite_rule("/item", "/prefix");
+    ASSERT_TRUE(config.apply_rewrite_rules(&over_limit));
+    EXPECT_EQ(over_limit.get_request_url(), "/prefix?" + query + "y");
+#endif
+    EXPECT_EQ(over_limit.get_original_url(), longer);
+}
+
+TEST(static_handler, rewrite_regex_output_limit) {
+    StaticHandlerConfig config;
+    config.add_rewrite_rule("~^/large$~", std::string(SW_HTTP_HEADER_MAX_SIZE + 1, 'x'));
+    config.add_rewrite_rule("/large", "/fallback");
+    StaticHandler handler(config, SW_STRL("/large"));
+    EXPECT_TRUE(handler.select());
+    EXPECT_EQ(handler.status_code, SW_HTTP_SERVICE_UNAVAILABLE);
+    EXPECT_EQ(handler.get_request_url(), "/large");
+}
+
+TEST(static_handler, rewrite_regex_backreference) {
+    StaticHandlerConfig config;
+    config.add_rewrite_rule(R"(~^/([a-z]+)/\1$~)", "/$1");
+    StaticHandler handler(config, SW_STRL("/item/item"));
+    ASSERT_TRUE(config.apply_rewrite_rules(&handler));
+    EXPECT_EQ(handler.get_request_url(), "/item");
+}
+
 TEST(static_handler, rewrite_unchanged_regex_uses_next_rule) {
     StaticHandlerConfig config;
     config.add_rewrite_rule("~^/same$~", "/same");
