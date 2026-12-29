@@ -19,7 +19,7 @@ const READ_SIZE = 128 * 1024;
 
 // Stream 1's HEADERS wait for output buffer space. The client then reads until the server accepts new sends again
 // while stream 1's HEADERS still wait. Returns the client and the bytes it has read.
-function wait_with_headers_pending(ProcessManager $pm, Swoole\Atomic $pending): array
+function wait_with_headers_pending(ProcessManager $pm, Swoole\Atomic $pending, string $path = '/a'): array
 {
     // Keep the receive window smaller than the output queue, but large enough to drain without tiny-window delays.
     $socket = socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
@@ -28,7 +28,7 @@ function wait_with_headers_pending(ProcessManager $pm, Swoole\Atomic $pending): 
     $client = socket_export_stream($socket);
     stream_set_timeout($client, 5);
     $data = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" . http2_test_frame(SWOOLE_HTTP2_TYPE_SETTINGS, 0, 0)
-        . http2_test_request_headers(1, '/a');
+        . http2_test_request_headers(1, $path);
     Assert::same(fwrite($client, $data), strlen($data));
     Assert::true($pm->wait());
     // Free enough space for new sends while leaving most of the output queue blocked. Reading a whole queue could
@@ -39,8 +39,8 @@ function wait_with_headers_pending(ProcessManager $pm, Swoole\Atomic $pending): 
     return [$client, $read];
 }
 
-// Parses the output from the start. Returns the stream IDs of the HEADERS frames in arrival order, and whether both
-// streams ended before the connection closed.
+// Parses the output from the start. Returns the stream IDs of HEADERS frames (and "<id>:rst" for RST_STREAM) in
+// arrival order, and whether both streams finished before the connection closed.
 function read_header_order($client, string $buffer): array
 {
     $order = [];
@@ -51,6 +51,9 @@ function read_header_order($client, string $buffer): array
             $id = unpack('N', substr($buffer, 5, 4))[1] & 0x7FFFFFFF;
             if ($type === SWOOLE_HTTP2_TYPE_HEADERS) {
                 $order[] = $id;
+            } elseif ($type === SWOOLE_HTTP2_TYPE_RST_STREAM) {
+                $order[] = "{$id}:rst";
+                $ended[$id] = true;
             }
             if (in_array($type, [SWOOLE_HTTP2_TYPE_DATA, SWOOLE_HTTP2_TYPE_HEADERS], true) && (ord($buffer[4]) & 0x1)) {
                 $ended[$id] = true;
@@ -97,6 +100,15 @@ $pm->parentFunc = function () use ($pm, $pending) {
         Assert::true($pm->wait());
         Assert::same(read_header_order($client, $read), [[], false]);
         fclose($client);
+
+        // Resetting stream 1 while its HEADERS wait sends RST_STREAM after HEADERS and lets stream 3 finish
+        [$client, $read] = wait_with_headers_pending($pm, $pending, '/a-reset');
+        $request = http2_test_request_headers(3, '/reset');
+        Assert::same(fwrite($client, $request), strlen($request));
+        Assert::true($pm->wait());
+        Assert::same(read_header_order($client, $read), [[1, '1:rst', 3], true]);
+        fclose($client);
+        Assert::true($pm->wait());
     } finally {
         $pm->kill();
     }
@@ -113,11 +125,13 @@ $pm->childFunc = function () use ($pm, $pending) {
         'socket_buffer_size' => BUFFER_SIZE,
         'kernel_socket_send_buffer_size' => 4096,
     ]);
+    $first = null;
     $server->on('WorkerStart', fn () => $pm->wakeup());
     $server->on('Close', fn () => $pm->wakeup());
-    $server->on('Request', function ($request, $response) use ($pm, $server, $pending) {
+    $server->on('Request', function ($request, $response) use ($pm, $server, $pending, &$first) {
         switch ($request->server['request_uri']) {
             case '/a':
+            case '/a-reset':
                 http2_test_fill_send_buffer($server, $request->fd);
                 Event::defer(function () use ($pm, $server, $request, $pending) {
                     $pm->wakeup();
@@ -131,8 +145,13 @@ $pm->childFunc = function () use ($pm, $pending) {
                         }
                     });
                 });
-                $response->trailer('x-trailer', 'a');
-                $response->end('A');
+                if ($request->server['request_uri'] === '/a-reset') {
+                    $first = $response;
+                    Assert::false($response->write('A'));
+                } else {
+                    $response->trailer('x-trailer', 'a');
+                    $response->end('A');
+                }
                 break;
             case '/b':
                 Event::defer(fn () => $pm->wakeup());
@@ -143,6 +162,13 @@ $pm->childFunc = function () use ($pm, $pending) {
                 Event::defer(fn () => Coroutine::cancel($cid));
                 Assert::false($response->end('C'));
                 Assert::same(swoole_last_error(), SWOOLE_ERROR_CO_CANCELED);
+                break;
+            case '/reset':
+                Event::defer(fn () => $pm->wakeup());
+                $saved = $first;
+                $first = null;
+                Assert::true($saved->reset());
+                Assert::true($response->end('OK'));
                 break;
         }
     });

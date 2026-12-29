@@ -2157,6 +2157,9 @@
             <file role="test" name="tests/swoole_http2_server/request_trailer_sequences.phpt" />
             <file role="test" name="tests/swoole_http2_server/request_trailer_validation.phpt" />
             <file role="test" name="tests/swoole_http2_server/request_uri.phpt" />
+            <file role="test" name="tests/swoole_http2_server/response_reset.phpt" />
+            <file role="test" name="tests/swoole_http2_server/response_reset_send_failure.phpt" />
+            <file role="test" name="tests/swoole_http2_server/response_reset_waiting_writer.phpt" />
             <file role="test" name="tests/swoole_http2_server/sendfile.phpt" />
             <file role="test" name="tests/swoole_http2_server/sendfile_content_type.phpt" />
             <file role="test" name="tests/swoole_http2_server/sendfile_delete.phpt" />

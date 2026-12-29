@@ -298,6 +298,21 @@ streams still update the HPACK decoder and consume connection receive credit,
 so they cannot desynchronize existing requests. The connection closes after
 its existing responses finish, or when a send deadline expires.
 
+`Response::reset()` sends RST_STREAM for one response and leaves the connection
+open for other streams. The error code defaults to `SWOOLE_HTTP2_ERROR_INTERNAL_ERROR`.
+Values outside the unsigned 32-bit range (0 through 4294967295) raise `ValueError`.
+
+On the coroutine server and in asynchronous server coroutine callbacks with
+`send_yield` enabled, `reset()` removes the stream first and waits within the
+send deadline for output buffer space and any earlier header blocks. If sending
+RST_STREAM fails after removal, Swoole closes the connection. Canceling the wait
+forces an immediate close even when output is still queued.
+
+On the asynchronous server outside a coroutine or with `send_yield` disabled,
+`reset()` cannot wait. If the output buffer is full or an earlier header block
+is waiting, it returns false and the response stays writable. After `goaway()`,
+the connection closes once the last stream and any pending resets finish.
+
 A coroutine HTTP server applies its `write_timeout` setting to accepted sockets.
 One `write()`, `end()` or `sendfile()` operation shares a deadline across waiting
 for the write lock, window credit and socket capacity. The asynchronous server
