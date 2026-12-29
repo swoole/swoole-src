@@ -97,20 +97,16 @@ static void pgsql_stmt_finish(pdo_pgsql_stmt *S, int fin_mode)
 	}
 
 	if (S->stmt_name && S->is_prepared && (fin_mode & FIN_CLOSE)) {
-		PGresult *res;
 #ifndef HAVE_PQCLOSEPREPARED
 		// TODO (??) libpq does not support close statement protocol < postgres 17
 		// check if we can circumvent this.
 		char *q = NULL;
 		spprintf(&q, 0, "DEALLOCATE %s", S->stmt_name);
-		res = PQexec(H->server, q);
+		swoole_pgsql_cleanup_query(H->server, q);
 		efree(q);
 #else
-		res = PQclosePrepared(H->server, S->stmt_name);
+		swoole_pgsql_cleanup_prepared(H->server, S->stmt_name);
 #endif
-		if (res) {
-			PQclear(res);
-		}
 
 		S->is_prepared = false;
 		if (H->running_stmt == S) {
@@ -152,15 +148,13 @@ static int pgsql_stmt_dtor(pdo_stmt_t *stmt)
 	}
 
 	if (S->cursor_name) {
-		if (server_obj_usable) {
+		if (S->is_prepared && server_obj_usable) {
 			pdo_pgsql_db_handle *H = S->H;
 			char *q = NULL;
-			PGresult *res;
 
 			spprintf(&q, 0, "CLOSE %s", S->cursor_name);
-			res = PQexec(H->server, q);
+			swoole_pgsql_cleanup_query(H->server, q);
 			efree(q);
-			if (res) PQclear(res);
 		}
 		efree(S->cursor_name);
 		S->cursor_name = NULL;
@@ -184,6 +178,11 @@ static int pgsql_stmt_execute(pdo_stmt_t *stmt)
 
 	bool in_trans = stmt->dbh->methods->in_transaction(stmt->dbh);
 
+	if (S->is_unbuffered && swoole_pgsql_is_busy(H->server)) {
+		pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
+		return 0;
+	}
+
 	/* in unbuffered mode, finish any running statement: libpq explicitely prohibits this
 	 * and returns a PGRES_FATAL_ERROR when PQgetResult gets called for stmt 2 if DEALLOCATE
 	 * was called for stmt 1 inbetween
@@ -194,6 +193,11 @@ static int pgsql_stmt_execute(pdo_stmt_t *stmt)
 	}
 	/* ensure that we free any previous unfetched results */
 	pgsql_stmt_finish(S, 0);
+
+	if (S->is_unbuffered && !swoole_pgsql_flush_deferred_cleanups(H->server)) {
+		pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
+		return 0;
+	}
 
 	S->current_row = 0;
 

@@ -32,11 +32,12 @@
 #include "ext/standard/file.h"
 #include "php_pdo_pgsql_int.h"
 #include "zend_exceptions.h"
-// Declare COPY entry points before arginfo so its declarations inherit internal linkage.
+// Declare COPY and notify entry points before arginfo so their declarations inherit internal linkage.
 static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray);
 static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile);
 static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray);
 static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile);
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlGetNotify);
 
 #include "pgsql_driver_arginfo.h"
 
@@ -81,7 +82,7 @@ int _pdo_pgsql_error(pdo_dbh_t *dbh, pdo_stmt_t *stmt, int errcode, const char *
 	pdo_pgsql_db_handle *H = (pdo_pgsql_db_handle *)dbh->driver_data;
 	pdo_error_type *pdo_err = stmt ? &stmt->error_code : &dbh->error_code;
 	pdo_pgsql_error_info *einfo = &H->einfo;
-	if (php_swoole_pgsql_handle_io_error(dbh, &msg)) {
+	if (php_swoole_pgsql_handle_io_error(dbh, sqlstate, &msg)) {
 	    sqlstate = PHP_PDO_PGSQL_CONNECTION_FAILURE_SQLSTATE;
 	}
 	char *errmsg = PQerrorMessage(H->server);
@@ -1103,10 +1104,9 @@ PHP_METHOD(PDO_PGSql_Ext, pgsqlLOBUnlink)
 /* }}} */
 
 /* {{{ Get asynchronous notification */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlGetNotify)
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlGetNotify)
 {
 	pdo_dbh_t *dbh;
-	pdo_pgsql_db_handle *H;
 	zend_long result_type = PDO_FETCH_USE_DEFAULT;
 	zend_long ms_timeout = 0;
 	PGnotify *pgsql_notify;
@@ -1134,28 +1134,18 @@ PHP_METHOD(PDO_PGSql_Ext, pgsqlGetNotify)
 #ifdef ZEND_ENABLE_ZVAL_LONG64
 	} else if (ms_timeout > INT_MAX) {
 		php_error_docref(NULL, E_WARNING, "Timeout was shrunk to %d", INT_MAX);
+		if (UNEXPECTED(EG(exception))) {
+			RETURN_THROWS();
+		}
 		ms_timeout = INT_MAX;
 #endif
 	}
 
-	H = (pdo_pgsql_db_handle *)dbh->driver_data;
+	PDO_DBH_CLEAR_ERR();
 
-	if (!PQconsumeInput(H->server)) {
-		pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
+	if (!php_swoole_pgsql_wait_notify(dbh, (int)ms_timeout, &pgsql_notify)) {
 		PDO_HANDLE_DBH_ERR();
 		RETURN_FALSE;
-	}
-	pgsql_notify = PQnotifies(H->server);
-
-	if (ms_timeout && !pgsql_notify) {
-		php_pollfd_for_ms(PQsocket(H->server), PHP_POLLREADABLE, (int)ms_timeout);
-
-		if (!PQconsumeInput(H->server)) {
-			pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
-			PDO_HANDLE_DBH_ERR();
-			RETURN_FALSE;
-		}
-		pgsql_notify = PQnotifies(H->server);
 	}
 
 	if (!pgsql_notify) {
