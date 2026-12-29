@@ -96,3 +96,58 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage.info
           fail_ci_if_error: true
+
+  ubuntu-sigchld:
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[core]')"
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: install dependencies
+        run: |
+          jobs=$(nproc)
+          for setting in "SWOOLE_BUILD_JOBS=$jobs" "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" \
+            "PHP_COMPILER_JOBS=$jobs" "MAKEFLAGS=-j$jobs" "MFLAGS=-j$jobs"; do
+            echo "$setting" >> "$GITHUB_ENV"
+          done
+          sudo apt update -y && sudo apt install -y googletest libgtest-dev libnghttp2-dev libboost-stacktrace-dev libbrotli-dev lcov
+
+      - name: configure
+        run: phpize && ./configure --enable-sockets --enable-mysqlnd
+
+      - name: build
+        run: |
+          cmake . -D CODE_COVERAGE=ON -D enable_thread=1 -D verbose=1 -D async_io=1 || exit 1
+          cmake --build . --parallel "$SWOOLE_BUILD_JOBS" --target core-tests --verbose || exit 1
+
+      - name: run tests
+        shell: bash
+        run: |
+          set -o pipefail
+          ./bin/core-tests --gtest_color=no --gtest_filter="os_wait.*:coroutine_system.wait*" | tee core-tests-sigchld.log
+          grep -q '\[       OK \] coroutine_system.wait_preserves_specific_waitpid_owner_and_unowned_children' core-tests-sigchld.log
+
+      - name: run coverage
+        shell: bash
+        run: |
+          lcov_options=(--branch-coverage --demangle-cpp --ignore-errors mismatch,inconsistent)
+          lcov "${lcov_options[@]}" --directory CMakeFiles/lib-swoole.dir/src/os --capture --include '*/src/os/wait.cc' \
+            --rc geninfo_unexecuted_blocks=1 --output-file coverage-sigchld.info
+          lcov "${lcov_options[@]}" --summary coverage-sigchld.info
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage-sigchld.info
+          fail_ci_if_error: true
