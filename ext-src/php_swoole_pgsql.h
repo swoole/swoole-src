@@ -54,6 +54,7 @@ void swoole_pgsql_finish(PGconn *conn);
 bool php_swoole_pgsql_handle_io_error(pdo_dbh_t *dbh, const char **message);
 zend_result php_swoole_pgsql_check_liveness(pdo_dbh_t *dbh);
 bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh);
+void php_swoole_pgsql_copy_abort(pdo_dbh_t *dbh, bool copy_in);
 
 int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async);
 int swoole_pgsql_put_copy_data(PGconn *conn, const char *buffer, int length);

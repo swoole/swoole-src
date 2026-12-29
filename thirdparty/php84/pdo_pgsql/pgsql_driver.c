@@ -688,6 +688,7 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS) {
         ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(pg_rows), tmp) {
             size_t query_len;
             if (!try_convert_to_string(tmp)) {
+                php_swoole_pgsql_copy_abort(dbh, true);
                 efree(query);
                 RETURN_THROWS();
             }
@@ -705,6 +706,7 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS) {
             if (PQputCopyData(H->server, query, query_len) != 1) {
                 efree(query);
                 pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
+                php_swoole_pgsql_copy_abort(dbh, true);
                 PDO_HANDLE_DBH_ERR();
                 RETURN_FALSE;
             }
@@ -819,6 +821,7 @@ void pgsqlCopyFromFile_internal(INTERNAL_FUNCTION_PARAMETERS) {
             if (PQputCopyData(H->server, buf, line_len) != 1) {
                 efree(buf);
                 pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
+                php_swoole_pgsql_copy_abort(dbh, true);
                 php_stream_close(stream);
                 PDO_HANDLE_DBH_ERR();
                 RETURN_FALSE;
@@ -934,6 +937,7 @@ void pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAMETERS) {
             } else if (ret > 0) {
                 if (php_stream_write(stream, csv, ret) != (size_t) ret) {
                     pdo_pgsql_error_msg(dbh, PGRES_FATAL_ERROR, "Unable to write to file");
+                    php_swoole_pgsql_copy_abort(dbh, false);
                     PQfreemem(csv);
                     php_stream_close(stream);
                     PDO_HANDLE_DBH_ERR();
