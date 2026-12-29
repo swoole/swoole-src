@@ -33,13 +33,14 @@ $assertBusy = static function (callable $operation) use ($expectedBusy): void {
 };
 
 $pm = new ProcessManager;
-$pm->parentFunc = function () use ($pm, $methods, $disablePreparesAttr, $assertBusy) {
+$fixtureReady = new Swoole\Atomic(0);
+$pm->parentFunc = function () use ($pm, $fixtureReady, $methods, $disablePreparesAttr, $assertBusy) {
     $dsn = pgsql_test_dsn($pm->getFreePort());
     $options = [PDO::ATTR_EMULATE_PREPARES => true];
 
     // 1. Cooperative waits, timeout, cancellation, contention, and throwing callbacks in coroutine mode
     Swoole\Runtime::enableCoroutine(SWOOLE_HOOK_PDO_PGSQL);
-    Co\run(function () use ($pm, $dsn, $options, $methods, $disablePreparesAttr, $assertBusy) {
+    Co\run(function () use ($pm, $fixtureReady, $dsn, $options, $methods, $disablePreparesAttr, $assertBusy) {
         foreach ($methods as $method) {
             $pdo = $method === 'getNotify'
                 ? new Pdo\Pgsql($dsn, 'user', 'pass', $options)
@@ -129,6 +130,57 @@ $pm->parentFunc = function () use ($pm, $methods, $disablePreparesAttr, $assertB
             Assert::eq($pdo->query('SELECT 1')->fetchColumn(), 1);
             unset($prepared);
 
+            // Destroying native prepared statements (and a declared scroll cursor) during a wait defers cleanup until the next command
+            foreach (['notify', 'timeout', 'cancel'] as $outcome) {
+                $deferredStmt = $pdo->prepare('SELECT 1', [PDO::ATTR_EMULATE_PREPARES => false]);
+                Assert::true($deferredStmt->execute());
+                Assert::eq($deferredStmt->fetchColumn(), 1);
+
+                $deferredCursor = null;
+                if ($outcome === 'notify') {
+                    $deferredCursor = $pdo->prepare('SELECT 1', [
+                        PDO::ATTR_CURSOR => PDO::CURSOR_SCROLL,
+                        PDO::ATTR_EMULATE_PREPARES => true,
+                    ]);
+                    Assert::true($deferredCursor->execute());
+                    Assert::eq($deferredCursor->fetchColumn(), 1);
+                }
+
+                $waitResult = null;
+                $waitCanceled = false;
+                $waitTimeout = $outcome === 'timeout' ? 150 : ($outcome === 'cancel' ? 5000 : 1000);
+                $waitCid = go(function () use ($pdo, $method, $waitTimeout, &$waitResult, &$waitCanceled) {
+                    $waitResult = $pdo->$method(PDO::FETCH_ASSOC, $waitTimeout);
+                    $waitCanceled = Co::isCanceled();
+                });
+
+                unset($deferredStmt, $deferredCursor);
+                $pm->wakeup();
+
+                if ($outcome === 'cancel') {
+                    Assert::true($fixtureReady->wait(5));
+                    Assert::true(Co::cancel($waitCid));
+                    Assert::true($waitCanceled);
+                    Assert::false($waitResult);
+                } else {
+                    Co::join([$waitCid]);
+                    if ($outcome === 'notify') {
+                        Assert::same($waitResult, [
+                            'message' => 'chan_deferred',
+                            'pid' => 4326,
+                            'payload' => 'cleaned',
+                        ]);
+                    } else {
+                        Assert::false($waitResult);
+                        Assert::false($pdo->$method(PDO::FETCH_ASSOC, 0));
+                        $pm->wakeup();
+                        Assert::true($fixtureReady->wait(5));
+                    }
+                }
+
+                Assert::eq($pdo->query('SELECT 1')->fetchColumn(), 1);
+            }
+
             if ($method === 'getNotify') {
                 // Throwing notice callback followed by notification in the same write preserves the notification
                 $pdo->setNoticeCallback(static function (string $message): void {
@@ -191,25 +243,36 @@ $pm->parentFunc = function () use ($pm, $methods, $disablePreparesAttr, $assertB
         }
     });
 
-    // 2. Mixed-context contention: waiter started with go(), competing call from main context before Event::wait()
+    // 2. Mixed-context contention and persistent reuse: waiter started with go(), competing calls and persistent checkout from main context before Event::wait()
     Swoole\Runtime::enableCoroutine(SWOOLE_HOOK_PDO_PGSQL);
     foreach ($methods as $method) {
+        $persistentDsn = $dsn . ";application_name=notify_p1_{$method}";
+        $persistentOptions = [PDO::ATTR_PERSISTENT => true, PDO::ATTR_EMULATE_PREPARES => true];
         $pdo = $method === 'getNotify'
-            ? new Pdo\Pgsql($dsn, 'user', 'pass', $options)
-            : new PDO($dsn, 'user', 'pass', $options);
+            ? new Pdo\Pgsql($persistentDsn, 'user', 'pass', $persistentOptions)
+            : new PDO($persistentDsn, 'user', 'pass', $persistentOptions);
         $firstResult = null;
         go(function () use ($pdo, $method, &$firstResult) {
-            $firstResult = $pdo->$method(PDO::FETCH_ASSOC, 1000);
+            $firstResult = $pdo->$method(PDO::FETCH_ASSOC, 400);
         });
         $assertBusy(static fn () => $pdo->$method(PDO::FETCH_ASSOC, 200));
         $assertBusy(static fn () => $pdo->query('SELECT 1'));
         $pm->wakeup();
+        Assert::true($fixtureReady->wait(5));
+        $reused = $method === 'getNotify'
+            ? new Pdo\Pgsql($persistentDsn, 'user', 'pass', $persistentOptions)
+            : new PDO($persistentDsn, 'user', 'pass', $persistentOptions);
+        $assertBusy(static fn () => $reused->$method(PDO::FETCH_ASSOC, 200));
+        $assertBusy(static fn () => $reused->query('SELECT 1'));
         Swoole\Event::wait();
         Assert::same($firstResult, [
             'message' => 'chan_mixed_context',
             'pid' => 4325,
             'payload' => 'main',
         ]);
+        Assert::false($pdo->$method(PDO::FETCH_ASSOC, 0));
+        Assert::false($reused->$method(PDO::FETCH_ASSOC, 0));
+        unset($reused, $pdo);
     }
 
     // 3. Hook-disabled coroutine mode and outside-coroutine mode still work on idle connections
@@ -234,7 +297,7 @@ $pm->parentFunc = function () use ($pm, $methods, $disablePreparesAttr, $assertB
     $pm->kill();
     echo "DONE\n";
 };
-$pm->childFunc = function () use ($pm, $methods) {
+$pm->childFunc = function () use ($pm, $fixtureReady, $methods) {
     $server = stream_socket_server('tcp://127.0.0.1:' . $pm->getFreePort());
     $pm->wakeup();
     $ready = pgsql_test_packet('Z', 'I');
@@ -244,6 +307,9 @@ $pm->childFunc = function () use ($pm, $methods) {
     $afterThrow = pgsql_test_packet('A', pack('N', 4323) . "chan_after_throw\0preserved\0");
     $blockingNotify = pgsql_test_packet('A', pack('N', 4324) . "chan_blocking\0sync\0");
     $mixedNotify = pgsql_test_packet('A', pack('N', 4325) . "chan_mixed_context\0main\0");
+    $deferredNotify = pgsql_test_packet('A', pack('N', 4326) . "chan_deferred\0cleaned\0");
+    $emptyCursorResult = pgsql_test_packet('T', pack('n', 1) . "value\0" . pack('NnNnNn', 0, 0, 23, 4, 0xFFFFFFFF, 0))
+        . pgsql_test_packet('C', "FETCH 0\0");
 
     $clients = [];
     foreach ($methods as $method) {
@@ -289,6 +355,74 @@ $pm->childFunc = function () use ($pm, $methods) {
             fwrite($client, pgsql_test_packet('C', "DEALLOCATE\0") . $ready);
         }
 
+        // 5b. Deferred prepared statement (and declared scroll cursor) cleanup across notify, timeout, and cancel
+        foreach (['notify', 'timeout', 'cancel'] as $outcome) {
+            $parseMsg = pgsql_test_read_message($client);
+            Assert::same($parseMsg[0], 'P');
+            $stmtName = explode("\0", $parseMsg[1], 2)[0];
+            Assert::notEmpty($stmtName);
+            Assert::same(pgsql_test_read_message($client)[0], 'S');
+            fwrite($client, pgsql_test_packet('1', '') . $ready);
+            Assert::same(pgsql_test_read_message($client)[0], 'B');
+            Assert::same(pgsql_test_read_message($client)[0], 'D');
+            Assert::same(pgsql_test_read_message($client)[0], 'E');
+            Assert::same(pgsql_test_read_message($client)[0], 'S');
+            fwrite($client, pgsql_test_packet('2', '') . pgsql_test_result() . $ready);
+
+            $cursorName = null;
+            if ($outcome === 'notify') {
+                $declareMsg = pgsql_test_read_message($client);
+                Assert::same($declareMsg[0], 'Q');
+                Assert::true(preg_match('/^DECLARE (\S+) SCROLL CURSOR WITH HOLD FOR /', $declareMsg[1], $matches) === 1);
+                $cursorName = $matches[1];
+                fwrite($client, pgsql_test_packet('C', "DECLARE CURSOR\0") . $ready);
+                Assert::same(pgsql_test_read_message($client)[0], 'Q');
+                fwrite($client, $emptyCursorResult . $ready);
+                Assert::same(pgsql_test_read_message($client)[0], 'Q');
+                fwrite($client, pgsql_test_result() . $ready);
+            }
+
+            $pm->wait();
+            $read = [$client];
+            $write = $except = [];
+            Assert::same(stream_select($read, $write, $except, 0, 0), 0);
+
+            if ($outcome === 'notify') {
+                fwrite($client, $deferredNotify);
+            } elseif ($outcome === 'timeout') {
+                $pm->wait();
+                $read = [$client];
+                $write = $except = [];
+                Assert::same(stream_select($read, $write, $except, 0, 0), 0);
+                $fixtureReady->wakeup();
+            } else {
+                $fixtureReady->wakeup();
+            }
+
+            $deferredClose = pgsql_test_read_message($client);
+            if ($deferredClose[0] === 'C') {
+                Assert::same($deferredClose[1], "S{$stmtName}\0");
+                Assert::same(pgsql_test_read_message($client)[0], 'S');
+                fwrite($client, pgsql_test_packet('3', '') . $ready);
+            } else {
+                Assert::same($deferredClose[0], 'Q');
+                Assert::same($deferredClose[1], "DEALLOCATE {$stmtName}\0");
+                fwrite($client, pgsql_test_packet('C', "DEALLOCATE\0") . $ready);
+            }
+
+            if ($cursorName !== null) {
+                $cursorClose = pgsql_test_read_message($client);
+                Assert::same($cursorClose[0], 'Q');
+                Assert::same($cursorClose[1], "CLOSE {$cursorName}\0");
+                fwrite($client, pgsql_test_packet('C', "CLOSE CURSOR\0") . $ready);
+            }
+
+            $followUp = pgsql_test_read_message($client);
+            Assert::same($followUp[0], 'Q');
+            Assert::same($followUp[1], "SELECT 1\0");
+            fwrite($client, pgsql_test_result() . $ready);
+        }
+
         // 6. Throwing notice callback + notification in the same write
         if ($method === 'getNotify') {
             $pm->wait();
@@ -301,7 +435,7 @@ $pm->childFunc = function () use ($pm, $methods) {
         Assert::same(pgsql_test_read_message($poisonedClient)[0], 'Q');
     }
 
-    // 8. Mixed-context connections: verify zero competing bytes and deliver notify
+    // 8. Mixed-context connections: verify zero competing bytes and deliver notify before persistent reuse
     foreach ($methods as $method) {
         $client = pgsql_test_accept($server);
         $clients[] = $client;
@@ -309,7 +443,9 @@ $pm->childFunc = function () use ($pm, $methods) {
         $read = [$client];
         $write = $except = [];
         Assert::same(stream_select($read, $write, $except, 0, 0), 0);
-        fwrite($client, $mixedNotify);
+        Assert::same(fwrite($client, $mixedNotify), strlen($mixedNotify));
+        fflush($client);
+        $fixtureReady->wakeup();
     }
 
     // 9. Blocking / no-coroutine connections
