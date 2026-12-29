@@ -292,9 +292,7 @@ void php_swoole_runtime_minit(int module_number);
 // client
 void php_swoole_socket_coro_minit(int module_number);
 void php_swoole_client_minit(int module_number);
-#ifndef _WIN32
 void php_swoole_client_async_minit(int module_number);
-#endif
 void php_swoole_client_coro_minit(int module_number);
 void php_swoole_http_client_coro_minit(int module_number);
 void php_swoole_http2_client_coro_minit(int module_number);
@@ -559,7 +557,7 @@ static inline size_t sw_active_thread_count() {
 zend_refcounted *sw_get_refcount_ptr(zval *value);
 
 void sw_php_exit(int status);
-void sw_php_print_backtrace(zend_long cid = 0,
+void sw_php_print_backtrace(swoole::CoroutineId cid = 0,
                             zend_long options = 0,
                             zend_long limit = 0,
                             zval *return_value = nullptr);
@@ -952,6 +950,37 @@ static inline const char *php_swoole_get_last_error_message() {
 
 static inline const char *php_swoole_get_last_error_file() {
     return PG(last_error_file) ? PG(last_error_file)->val : "-";
+}
+
+// Set during MINIT and read-only while PHP requests and worker threads run.
+extern bool sw_has_ext_sockets;
+
+// Translate internal errno values to PHP sockets constants on Windows; preserve other error codes unchanged.
+static sw_inline int sw_socket_public_error(int code) {
+#ifdef _WIN32
+    // ext/sockets exposes Winsock error constants on Windows, while Swoole
+    // uses CRT errno values internally. Keep errCode comparable with the
+    // visible SOCKET_E* constants when both extensions are loaded.
+    if (sw_has_ext_sockets) {
+        switch (code) {
+        case EINVAL:
+            return WSAEINVAL;
+        case EBADF:
+            return WSAEBADF;
+        case ENOTCONN:
+            return WSAENOTCONN;
+        case ETIMEDOUT:
+            return WSAETIMEDOUT;
+        case ECONNREFUSED:
+            return WSAECONNREFUSED;
+        case ECONNRESET:
+            return WSAECONNRESET;
+        default:
+            break;
+        }
+    }
+#endif
+    return code;
 }
 
 END_EXTERN_C()

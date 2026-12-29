@@ -30,7 +30,7 @@ struct RingBufferImpl {
     uint32_t alloc_count;
     sw_atomic_t free_count;
 
-    void collect();
+    void collect(uint32_t pending);
     RingBufferItem *get_item(uint32_t offset) const;
 };
 
@@ -84,20 +84,22 @@ RingBufferItem *RingBufferImpl::get_item(uint32_t offset) const {
     return reinterpret_cast<RingBufferItem *>(static_cast<char *>(memory) + offset);
 }
 
-void RingBufferImpl::collect() {
-    for (uint32_t i = 0; i < free_count; i++) {
+void RingBufferImpl::collect(uint32_t pending) {
+    // Reclaim only the contiguous free prefix, preserving concurrent increments to free_count.
+    uint32_t collected = 0;
+    for (; collected < pending; collected++) {
         const auto *item = get_item(collect_offset);
-        if (item->lock == 0) {
-            const uint32_t n_size = item->length + sizeof(RingBufferItem);
-            collect_offset += n_size;
-            if (collect_offset + sizeof(RingBufferItem) > size || collect_offset >= size) {
-                collect_offset = 0;
-                status = 0;
-            }
-            sw_atomic_fetch_sub(&free_count, 1);
-        } else {
+        if (item->lock != 0) {
             break;
         }
+        collect_offset += item->length + sizeof(RingBufferItem);
+        if (collect_offset + sizeof(RingBufferItem) > size) {
+            collect_offset = 0;
+            status = 0;
+        }
+    }
+    if (collected) {
+        sw_atomic_fetch_sub(&free_count, collected);
     }
 }
 
@@ -116,8 +118,9 @@ void *RingBuffer::alloc(uint32_t size) {
     }
     uint32_t alloc_size = size + sizeof(RingBufferItem);
 
-    if (impl->free_count > 0) {
-        impl->collect();
+    const uint32_t pending = sw_atomic_load_acquire(&impl->free_count);
+    if (pending > 0) {
+        impl->collect(pending);
     }
 
     if (impl->status == 0) {

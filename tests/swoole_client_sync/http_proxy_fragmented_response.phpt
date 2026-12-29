@@ -35,6 +35,12 @@ $pm->parentFunc = function () use ($pm) {
     Assert::same($client->recv(), 'COMPLETE');
     $client->close();
 
+    // Each delay fits the read timeout, but the application read needs a fresh budget.
+    $client = $createClient(1.0);
+    Assert::true($client->connect('example.com', 22, 1.0));
+    Assert::same($client->recv(), 'AFTER HANDSHAKE');
+    $client->close();
+
     $client = $createClient();
     Assert::false(@$client->connect('example.com', 22));
     Assert::same($client->errCode, SWOOLE_ERROR_HTTP_PROXY_BAD_RESPONSE);
@@ -62,6 +68,7 @@ $pm->childFunc = function () use ($pm) {
         [["HTTP/1.1 200 ", "Connection established\r\nProxy-Agent: test\r\n\r\nFRAGMENTED"], 20000],
         [["HTTP/1.1 200 OK\r\n\r\nSHORT"], 20000],
         [["HTTP/1.1 200 Connection established\r\n", "\r\nCOMPLETE"], 20000],
+        [["HTTP/1.1 200 ", "OK\r\n\r\n", "AFTER HANDSHAKE"], 650000],
         [["HTTP/1.1 407 Proxy Authentication Required\r\n"], 20000],
         [["HTTP/1.1 200 Connection"], 20000],
         [["HTTP/1.1", " 200", " OK\r\n\r\n"], 150000],
@@ -73,9 +80,11 @@ $pm->childFunc = function () use ($pm) {
         while (!str_contains($request, "\r\n\r\n")) {
             $request .= fread($connection, 8192);
         }
-        foreach ($chunks as $chunk) {
+        foreach ($chunks as $i => $chunk) {
+            if ($i > 0) {
+                usleep($delay);
+            }
             @fwrite($connection, $chunk);
-            usleep($delay);
         }
         fclose($connection);
     }

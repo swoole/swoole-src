@@ -1,0 +1,40 @@
+name: Android tests
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  termux:
+    name: Termux (Android ${{ matrix.arch }}, PHP ZTS)
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: termux/termux-docker:aarch64@sha256:79a8f193dbe58ff951313341e5951588183b3a48debc082395939fdf415f2f32
+          - arch: x86_64
+            runner: ubuntu-24.04
+            image: termux/termux-docker:x86_64@sha256:828fff1205f91d55b54ff9c6dd9e4db144dda318ef27220ced85f7d6d7edb848
+    timeout-minutes: 35
+    if: "!contains(github.event.head_commit.message, '--workflows=') || contains(github.event.head_commit.message, '[android]')"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build ZTS PHP and test Swoole with thread support
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          uname -m
+          test "$(uname -m)" = "$ARCH"
+          git archive HEAD | docker run --rm --init -i "$IMAGE" \
+            bash -ec 'mkdir swoole && cd swoole && tar -xf - && bash scripts/ci-android.sh'

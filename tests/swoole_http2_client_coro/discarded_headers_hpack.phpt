@@ -16,6 +16,11 @@ Swoole\Coroutine\run(function () {
         . http2_test_frame(9, 0, 1, 'ol')
         . http2_test_frame(9, 4, 1, "d\x01b")
         . http2_test_frame(1, 5, 3, "\x88\xbe"));
+    $reset = $client->recv(2);
+    Assert::isInstanceOf($reset, Swoole\Http2\Response::class);
+    Assert::same($reset->streamId, 1);
+    Assert::same($reset->statusCode, SWOOLE_HTTP_CLIENT_ESTATUS_SERVER_RESET);
+    Assert::same($reset->errCode, SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR);
     $response = $client->recv(2);
     Assert::isInstanceOf($response, Swoole\Http2\Response::class);
     Assert::same($response->streamId, 3);
@@ -67,6 +72,13 @@ Swoole\Coroutine\run(function () {
             }
         }
         http2_peer_send($peer, $frames);
+        if ($case !== 'disabled-push') {
+            $reset = $client->recv(2);
+            Assert::isInstanceOf($reset, Swoole\Http2\Response::class);
+            Assert::same($reset->streamId, 1);
+            Assert::same($reset->statusCode, SWOOLE_HTTP_CLIENT_ESTATUS_SERVER_RESET);
+            Assert::same($reset->errCode, SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR);
+        }
         Assert::false($client->recv(2));
         Assert::same($client->errCode, $error);
         Assert::false($client->connected);

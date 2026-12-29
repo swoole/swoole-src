@@ -1,139 +1,52 @@
 --TEST--
-swoole_socket_coro: import 4
+swoole_socket_coro: imported sockets own independent descriptors and release their stream resources
 --SKIPIF--
-<?php require __DIR__ . '/../include/skipif.inc';
+<?php
+require __DIR__ . '/../include/skipif.inc';
 skip_if_extension_not_exist('sockets');
 ?>
 --FILE--
 <?php
-require __DIR__ . '/../include/bootstrap.php';
+require __DIR__ . '/../include/Assert.php';
 
-function test($stream, $sock)
-{
-    if ($stream !== null) {
-        echo "stream_set_blocking ";
-        try {
-            print_r(intval(stream_set_blocking($stream, 0)));
-        } catch (Error $e) {
-            echo get_class($e), ": ", $e->getMessage(), "\n";
-        }
-        echo "\n";
+use Swoole\Coroutine;
+use Swoole\Coroutine\Socket;
+use SwooleTest\Assert;
+
+Assert::setThrowException(true);
+Coroutine\run(function () {
+    $stream = stream_socket_server('tcp://127.0.0.1:0');
+    $first = Socket::import($stream);
+    $second = Socket::import($stream);
+    Assert::notSame($first->fd, $second->fd);
+    socket_close($first);
+    Assert::true($first->isClosed());
+    Assert::true(stream_set_blocking($stream, false));
+    Assert::true(fclose($stream));
+    Assert::true(socket_set_block($second));
+    Assert::same(socket_get_option($second, SOL_SOCKET, SO_TYPE), SOCK_STREAM);
+    Assert::true($second->close());
+
+    $stream = stream_socket_server('tcp://127.0.0.1:0');
+    $socket = Socket::import($stream);
+    unset($socket);
+    Assert::true(stream_set_blocking($stream, false));
+    $socket = Socket::import($stream);
+    unset($stream);
+    Assert::same($socket->getOption(SOL_SOCKET, SO_TYPE), SOCK_STREAM);
+    $socket->close();
+
+    $before = count(get_resources('Unknown'));
+    for ($i = 0; $i < 32; $i++) {
+        $stream = stream_socket_server('tcp://127.0.0.1:0');
+        $socket = Socket::import($stream);
+        Assert::true($socket->close());
+        Assert::true(fclose($stream));
+        unset($stream, $socket);
     }
-    if ($sock !== null) {
-        echo "socket_set_block ";
-        try {
-            print_r(intval(socket_set_block($sock)));
-        } catch (Error $e) {
-            echo get_class($e), ": ", $e->getMessage(), "\n";
-        }
-        echo "\n";
-        echo "socket_get_option ";
-        try {
-            print_r(intval(socket_get_option($sock, SOL_SOCKET, SO_TYPE)));
-        } catch (Error $e) {
-            echo get_class($e), ": ", $e->getMessage(), "\n";
-        }
-        echo "\n";
-    }
-    echo "\n";
-}
-
-Co\run(function () {
-    $scheme = IS_WIN ? 'tcp' : 'udp';
-    echo "normal\n";
-    $stream0 = stream_socket_server("{$scheme}://127.0.0.1:0", $errno, $errstr, STREAM_SERVER_BIND);
-    $sock0 = Swoole\Coroutine\Socket::import($stream0);
-    test($stream0, $sock0);
-
-    echo "\nunset stream\n";
-    $stream1 = stream_socket_server("{$scheme}://127.0.0.1:0", $errno, $errstr, STREAM_SERVER_BIND);
-    $sock1 = Swoole\Coroutine\Socket::import($stream1);
-    unset($stream1);
-    test(null, $sock1);
-
-    echo "\nunset socket\n";
-    $stream2 = stream_socket_server("{$scheme}://127.0.0.1:0", $errno, $errstr, STREAM_SERVER_BIND);
-    $sock2 = Swoole\Coroutine\Socket::import($stream2);
-    unset($sock2);
-    test($stream2, null);
-
-    echo "\nclose stream\n";
-    $stream3 = stream_socket_server("{$scheme}://127.0.0.1:0", $errno, $errstr, STREAM_SERVER_BIND);
-    $sock3 = Swoole\Coroutine\Socket::import($stream3);
-    fclose($stream3);
-    // The stream has closed its fd; SO_TYPE must fail as it does with native PHP sockets.
-    test($stream3, $sock3);
-
-    echo "\nclose socket\n";
-    $stream4 = stream_socket_server("{$scheme}://127.0.0.1:0", $errno, $errstr, STREAM_SERVER_BIND);
-    $sock4 = Swoole\Coroutine\Socket::import($stream4);
-    socket_close($sock4);
-    test($stream4, $sock4);
-
-    echo "Done.\n";
+    Assert::same(count(get_resources('Unknown')), $before);
 });
+echo "DONE\n";
 ?>
---EXPECTF--
-normal
-stream_set_blocking 1
-socket_set_block 1
-socket_get_option %d
-
-
-unset stream
-socket_set_block 1
-socket_get_option %d
-
-
-unset socket
-stream_set_blocking 1
-
-
-close stream
-stream_set_blocking TypeError: stream_set_blocking(): supplied resource is not a valid stream resource
-
-socket_set_block 1
-socket_get_option%w
-Warning: Swoole\Coroutine\Socket::getOption(): %s in %s on line %d
-0
-
-
-close socket
-stream_set_blocking TypeError: stream_set_blocking(): supplied resource is not a valid stream resource
-
-socket_set_block 0
-socket_get_option 0
-
-Done.
---EXPECTF_85--
-normal
-stream_set_blocking 1
-socket_set_block 1
-socket_get_option %d
-
-
-unset stream
-socket_set_block 1
-socket_get_option %d
-
-
-unset socket
-stream_set_blocking 1
-
-
-close stream
-stream_set_blocking TypeError: stream_set_blocking(): Argument #1 ($stream) must be an open stream resource
-
-socket_set_block 1
-socket_get_option%w
-Warning: Swoole\Coroutine\Socket::getOption(): %s in %s on line %d
-0
-
-
-close socket
-stream_set_blocking TypeError: stream_set_blocking(): Argument #1 ($stream) must be an open stream resource
-
-socket_set_block 0
-socket_get_option 0
-
-Done.
+--EXPECT--
+DONE

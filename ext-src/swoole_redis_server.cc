@@ -349,8 +349,7 @@ static bool redis_response_format(String *buf, zend_long type, zval *value) {
             buf->append("$0\r\n\r\n");
         } else {
             buf->append_format("$%zu\r\n", str_value.len());
-            buf->append(str_value.val(), str_value.len());
-            buf->append(SW_CRLF, SW_CRLF_LEN);
+            buf->append({{str_value.val(), str_value.len()}, SW_CRLF});
         }
     } else if (type == Redis::REPLY_SET) {
         if (!value) {

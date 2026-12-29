@@ -19,6 +19,7 @@
 
 #include "test_coroutine.h"
 
+#include "swoole_file.h"
 #include "swoole_socket.h"
 
 #include "swoole_util.h"
@@ -264,8 +265,10 @@ TEST(dns, ipv6_server_lookup) {
         };
 
         const std::vector<std::string> expected{"192.0.2.10"};
-        Coroutine::create(reply);
-        EXPECT_EQ(swoole::coroutine::dns_lookup_impl_with_socket("resolver.test", AF_INET, 1), expected);
+        for (const char *domain : {"resolver.test", "resolver.test."}) {
+            Coroutine::create(reply);
+            ASSERT_EQ(swoole::coroutine::dns_lookup_impl_with_socket(domain, AF_INET, 1), expected);
+        }
 #if defined(SW_USE_CARES) && ARES_VERSION >= 0x010b00
         Coroutine::create(reply);
         EXPECT_EQ(swoole::coroutine::dns_lookup_impl_with_cares("resolver.test", AF_INET, 1), expected);
@@ -274,6 +277,36 @@ TEST(dns, ipv6_server_lookup) {
 }
 
 #if defined(SW_USE_CARES) && ARES_VERSION >= 0x010b00
+TEST(dns, cares_cancel_releases_sockets_before_next_lookup) {
+    const auto original = SwooleG.dns_server;
+    ON_SCOPE_EXIT {
+        SwooleG.dns_server = original;
+    };
+
+    test::coroutine::run([](void *) {
+        // A bound but silent resolver keeps the query pending without relying on an external DNS server.
+        Socket server(SW_SOCK_UDP);
+        ASSERT_TRUE(server.bind("127.0.0.1", 0));
+        ASSERT_TRUE(server.getsockname());
+        swoole_set_dns_server("127.0.0.1:" + std::to_string(server.get_port()));
+        const auto before = sw_reactor()->get_event_num();
+        const auto cid = Coroutine::create([](void *) {
+            auto result = swoole::coroutine::dns_lookup_impl_with_cares("pending.test.", AF_INET, 1);
+            EXPECT_TRUE(result.empty());
+            EXPECT_EQ(swoole_get_last_error(), SW_ERROR_CO_CANCELED);
+        });
+        auto *lookup = Coroutine::get_by_cid(cid);
+        ASSERT_NE(lookup, nullptr);
+        EXPECT_GT(sw_reactor()->get_event_num(), before);
+        ASSERT_TRUE(lookup->cancel());
+        EXPECT_EQ(sw_reactor()->get_event_num(), before);
+
+        auto result = swoole::coroutine::dns_lookup_impl_with_cares("127.0.0.1", AF_INET, 1);
+        EXPECT_EQ(result, (std::vector<std::string>{"127.0.0.1"}));
+        EXPECT_EQ(sw_reactor()->get_event_num(), before);
+    });
+}
+
 TEST(dns, cares_delivers_success_after_retry) {
     const auto original_server = swoole_get_dns_server();
     const auto original_tries = SwooleG.dns_tries;
@@ -345,7 +378,7 @@ TEST(dns, getaddrinfo_result_limit) {
     ASSERT_EQ(req.results.size(), static_cast<size_t>(req.count));
 }
 
-TEST(dns, lookup_with_too_long_label) {
+TEST(dns, lookup_with_invalid_domain) {
     auto ori_dns_server = SwooleG.dns_server;
     ON_SCOPE_EXIT {
         SwooleG.dns_server = ori_dns_server;
@@ -354,9 +387,16 @@ TEST(dns, lookup_with_too_long_label) {
     SwooleG.dns_server.host = "127.0.0.1";
     SwooleG.dns_server.port = get_random_port();
 
-    auto result = swoole::coroutine::dns_lookup_impl_with_socket((std::string(64, 'a') + ".com").c_str(), AF_INET, 1);
-    ASSERT_TRUE(result.empty());
-    ASSERT_EQ(swoole_get_last_error(), SW_ERROR_DNSLOOKUP_RESOLVE_FAILED);
+    const std::string label(63, 'a');
+    const std::string too_long = label + "." + label + "." + label + "." + std::string(62, 'b');
+    const std::string invalid_domains[] = {
+        "", ".", ".test", "example..test", "example.test..", label + "a.com", too_long, too_long + "."};
+    for (const auto &domain : invalid_domains) {
+        SCOPED_TRACE(domain);
+        auto result = swoole::coroutine::dns_lookup_impl_with_socket(domain.c_str(), AF_INET, 1);
+        EXPECT_TRUE(result.empty());
+        EXPECT_EQ(swoole_get_last_error(), SW_ERROR_DNSLOOKUP_RESOLVE_FAILED);
+    }
 }
 
 TEST(dns, lookup_with_malformed_response) {
@@ -423,43 +463,35 @@ TEST(dns, lookup_with_malformed_response) {
 }
 
 TEST(dns, gethosts) {
-    char hosts_file[] = "/tmp/swoole_hosts";
-    std::ofstream file(hosts_file);
-    if (!file.is_open()) {
-        std::cout << std::string("file open failed: ") + std::string(strerror(errno)) << std::endl;
-        throw strerror(errno);
-    }
-
+    using swoole::coroutine::get_ip_by_hosts;
+    auto file = make_tmpfile();
+    ASSERT_TRUE(file.ready());
+    const auto original_path = SwooleG.dns_hosts_path;
     ON_SCOPE_EXIT {
-        unlink(hosts_file);
+        swoole_set_hosts_path(original_path);
+        File::remove(file.get_path());
     };
 
-    file << "\n";
-    file << "127.0.0.1\n";
-    file << "127.0.0.1 localhost\n";
-    file << "# 127.0.0.1 aaa.com\n";
-    file << "       127.0.0.1 bbb.com               ccc.com      #ddd.com\n";
-    file.close();
+    const std::string hosts = "\n"
+                              "127.0.0.1\n"
+                              "127.0.0.1 localhost\n"
+                              "  # 192.0.2.1 hidden\n"
+                              "  192.0.2.2 alpha\tbeta # ignored gamma\r\n"
+                              "2001:db8::1 gamma delta#note\n"
+                              "192.0.2.3 alpha\n";
+    ASSERT_EQ(file.write_all(hosts.data(), hosts.size()), hosts.size());
+    ASSERT_TRUE(file.close());
+    swoole_set_hosts_path(file.get_path());
 
-    swoole_set_hosts_path(hosts_file);
-
-    std::string ip = swoole::coroutine::get_ip_by_hosts("localhost");
-    ASSERT_EQ(ip, "127.0.0.1");
-
-    ip = swoole::coroutine::get_ip_by_hosts("aaa.com");
-    ASSERT_EQ(ip, "");
-
-    ip = swoole::coroutine::get_ip_by_hosts("bbb.com");
-    ASSERT_EQ(ip, "127.0.0.1");
-
-    ip = swoole::coroutine::get_ip_by_hosts("ccc.com");
-    ASSERT_EQ(ip, "127.0.0.1");
-
-    ip = swoole::coroutine::get_ip_by_hosts("ddd.com");
-    ASSERT_EQ(ip, "");
-
-    ip = swoole::coroutine::get_ip_by_hosts("non.exist.com");
-    ASSERT_EQ(ip, "");
+    EXPECT_EQ(get_ip_by_hosts("localhost"), "127.0.0.1");
+    EXPECT_EQ(get_ip_by_hosts("alpha"), "192.0.2.2");
+    EXPECT_EQ(get_ip_by_hosts("beta"), "192.0.2.2");
+    EXPECT_EQ(get_ip_by_hosts("gamma"), "2001:db8::1");
+    EXPECT_EQ(get_ip_by_hosts("delta"), "2001:db8::1");
+    EXPECT_TRUE(get_ip_by_hosts("hidden").empty());
+    EXPECT_TRUE(get_ip_by_hosts("ignored").empty());
+    EXPECT_TRUE(get_ip_by_hosts("note").empty());
+    EXPECT_TRUE(get_ip_by_hosts("non.exist.com").empty());
 }
 
 void name_resolver_test_fn_1() {

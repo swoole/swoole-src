@@ -19,9 +19,9 @@
 #pragma once
 
 #include "php_swoole_cxx.h"
+#include "swoole_hash_map_impl.h"
 #include "swoole_server.h"
 
-#include <unordered_map>
 #include <list>
 #include <vector>
 
@@ -63,7 +63,6 @@ enum php_swoole_server_port_callback_type {
 
 namespace swoole {
 struct ServerPortProperty;
-struct TaskCo;
 };  // namespace swoole
 
 zval *php_swoole_server_zval_ptr(swoole::Server *serv);
@@ -80,14 +79,37 @@ struct ServerPortProperty {
     zval *zsetting;
 };
 
+struct TaskCo {
+    struct Entry {
+        TaskCo *task;
+        TaskId id;
+    };
+
+    Coroutine *co;
+    Entry *list;
+    uint32_t count;
+    zval *result;
+};
+
 struct ServerProperty {
     std::vector<zval *> ports;
     std::vector<zval *> user_processes;
     zend::Callable *callbacks[PHP_SWOOLE_SERVER_CALLBACK_NUM];
-    std::unordered_map<TaskId, zend::Callable *> task_callbacks;
-    std::unordered_map<TaskId, TaskCo *> task_coroutine_map;
-    std::unordered_map<SessionId, std::list<Coroutine *> *> send_coroutine_map;
+    HashMapImpl<TaskId, zend::Callable *> task_callbacks;
+    HashMapImpl<TaskId, TaskCo::Entry *> task_coroutine_map;
+    HashMapImpl<SessionId, std::list<Coroutine *> *> send_coroutine_map;
     std::vector<zend::Callable *> command_callbacks;
+
+    // Detach before releasing the callable. A captured object's destructor can submit more tasks.
+    zend::Callable *take_task_callback(TaskId task_id) {
+        auto it = task_callbacks.find(task_id);
+        if (it == task_callbacks.end()) {
+            return nullptr;
+        }
+        auto *callback = it->second;
+        task_callbacks.erase(it);
+        return callback;
+    }
 };
 
 struct ServerObject {
@@ -134,12 +156,6 @@ struct ServerObject {
     void copy_setting(zval *zsetting) const;
 };
 
-struct TaskCo {
-    Coroutine *co;
-    TaskId *list;
-    uint32_t count;
-    zval *result;
-};
 void register_admin_server_commands(Server *serv);
 }  // namespace swoole
 

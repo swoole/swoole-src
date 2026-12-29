@@ -26,6 +26,12 @@ void new_slot_object(zval *zv) {
     ASSERT_EQ(object_init_ex(zv, slot_class()), SUCCESS);
 }
 
+// Mirror Zend's reference binding so object destruction can detach the typed property.
+void make_typed_property_ref(zend_object *obj, zval *slot) {
+    ZVAL_MAKE_REF(slot);
+    ZEND_REF_ADD_TYPE_SOURCE(Z_REF_P(slot), zend_get_property_info_for_slot(obj, slot));
+}
+
 }  // namespace
 
 TEST(ZendSlot, ReportsDeclarationAndRejectsStatic) {
@@ -185,7 +191,7 @@ TEST(ZendSlot, PropertyOffsetPreservesReferencesAndArrayCow) {
     zend::PropertyOffset property{ZEND_STRL("maybe")};
     property.init(slot_class());
     zval *slot = property.slot(Z_OBJ_P(obj.ptr()));
-    ZVAL_MAKE_REF(slot);
+    make_typed_property_ref(Z_OBJ_P(obj.ptr()), slot);
     ZvalGuard alias;
     ZVAL_COPY(alias.ptr(), slot);
     zval *array = zend::object_array(obj.ptr(), property);
@@ -220,7 +226,7 @@ TEST(ZendSlot, PropertyOffsetArraySeparatesImmutableAndReusesUniqueValues) {
     EXPECT_EQ(GC_REFCOUNT(Z_ARRVAL_P(array)), 1u);
     EXPECT_EQ(zend::object_array(obj.ptr(), property), array);
 
-    ZVAL_MAKE_REF(slot);
+    make_typed_property_ref(Z_OBJ_P(obj.ptr()), slot);
     EXPECT_EQ(zend::object_array(obj.ptr(), property), Z_REFVAL_P(slot));
     ZvalGuard copy;
     ZVAL_COPY(copy.ptr(), Z_REFVAL_P(slot));

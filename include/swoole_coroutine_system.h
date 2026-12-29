@@ -19,6 +19,7 @@
 
 #include "swoole_coroutine.h"
 
+#include <unordered_map>
 #include <vector>
 
 namespace swoole {

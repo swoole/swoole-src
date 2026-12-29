@@ -293,6 +293,157 @@ Coroutine\run(static function () {
 
     withCreditLimitedPeer($listener, static function (Socket|Client $endpoint) {
         if ($endpoint instanceof Socket) {
+            [$sibling] = readFrame($endpoint, 1);
+            [$upload] = readFrame($endpoint, 1);
+            check(readFrame($endpoint, 0) === [$upload, 0, 'a'], 'upload did not exhaust its window');
+            sendFrames($endpoint, http2_test_frame(1, 4, $sibling, "\x88")
+                . http2_test_frame(0, 0, $sibling, 'part1')
+                . grant($upload, 0));
+            check(readFrame($endpoint, 3) === [$upload, 0, pack('N', SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR)],
+                'zero WINDOW_UPDATE did not send PROTOCOL_ERROR reset');
+            sendFrames($endpoint, http2_test_frame(0, 1, $sibling, 'part2'));
+            check($endpoint->recv(1, 2) === '', 'client did not close');
+            return;
+        }
+        $siblingRequest = new Request();
+        $siblingRequest->usePipelineRead = true;
+        $sibling = $endpoint->send($siblingRequest);
+        check($sibling !== false, 'failed to start sibling stream');
+        $upload = $endpoint->stats('current_stream_id');
+        check($endpoint->send(uploadRequest()) === false && $endpoint->connected, 'upload survived zero WINDOW_UPDATE');
+        check($endpoint->errCode === SWOOLE_ERROR_HTTP2_STREAM_NOT_FOUND, 'wrong error for zero WINDOW_UPDATE upload');
+        check(!$endpoint->isStreamExist($upload), 'reset upload stream was retained');
+        $chunk = $endpoint->recv(2);
+        check($chunk instanceof Response && $chunk->streamId === $sibling && $chunk->statusCode === 200
+            && $chunk->data === 'part1' && $chunk->pipeline, 'sibling chunk was not delivered first');
+        $reset = $endpoint->recv(2);
+        check($reset instanceof Response && $reset->streamId === $upload
+            && $reset->statusCode === SWOOLE_HTTP_CLIENT_ESTATUS_SERVER_RESET
+            && $reset->errCode === SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR && !$reset->pipeline,
+            'zero WINDOW_UPDATE reset result was lost');
+        $done = $endpoint->recv(2);
+        check($done instanceof Response && $done->streamId === $sibling && $done->data === 'part2' && !$done->pipeline,
+            'sibling stream did not complete after zero WINDOW_UPDATE reset');
+        $endpoint->close();
+    });
+
+    withCreditLimitedPeer($listener, static function (Socket|Client $endpoint) {
+        if ($endpoint instanceof Socket) {
+            [$other] = readFrame($endpoint, 1);
+            [$overflow] = readFrame($endpoint, 1);
+            sendFrames($endpoint, grant($overflow, 0x7fffffff) . http2_test_frame(1, 5, $other, "\x88"));
+            check(readFrame($endpoint, 3) === [$overflow, 0, pack('N', SWOOLE_HTTP2_ERROR_FLOW_CONTROL_ERROR)],
+                'overflowing WINDOW_UPDATE did not send FLOW_CONTROL_ERROR reset');
+            check($endpoint->recv(1, 2) === '', 'client did not close');
+            return;
+        }
+        $other = $endpoint->send(new Request());
+        $overflow = $endpoint->send(new Request());
+        check($other !== false && $overflow !== false, 'failed to open streams for window overflow');
+        $reset = $endpoint->recv(2);
+        check($reset instanceof Response && $reset->streamId === $overflow
+            && $reset->statusCode === SWOOLE_HTTP_CLIENT_ESTATUS_SERVER_RESET
+            && $reset->errCode === SWOOLE_HTTP2_ERROR_FLOW_CONTROL_ERROR && !$reset->pipeline,
+            'overflowing WINDOW_UPDATE reset result was lost');
+        check(!$endpoint->isStreamExist($overflow), 'overflowed stream was retained');
+        $response = $endpoint->recv(2);
+        check($response instanceof Response && $response->streamId === $other && $response->statusCode === 200,
+            'window overflow affected the other stream');
+        $endpoint->close();
+    });
+
+    withCreditLimitedPeer($listener, static function (Socket|Client $endpoint) {
+        if ($endpoint instanceof Socket) {
+            [$upload] = readFrame($endpoint, 1);
+            check(readFrame($endpoint, 0) === [$upload, 0, 'a'], 'upload did not exhaust its window');
+            sendFrames($endpoint, http2_test_frame(1, 5, $upload, "\x08\x03" . '413') . grant($upload, 0));
+            check(readFrame($endpoint, 3) === [$upload, 0, pack('N', SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR)],
+                'zero WINDOW_UPDATE after early response did not send RST_STREAM');
+            [$next] = readFrame($endpoint, 1);
+            sendFrames($endpoint, http2_test_frame(1, 5, $next, "\x88"));
+            check($endpoint->recv(1, 2) === '', 'client did not close');
+            return;
+        }
+        $request = uploadRequest('');
+        $request->pipeline = true;
+        $upload = $endpoint->send($request);
+        check($upload !== false && !$endpoint->write($upload, 'abc', true), 'write survived zero WINDOW_UPDATE');
+        check($endpoint->connected && $endpoint->errCode === SWOOLE_ERROR_HTTP2_STREAM_NOT_FOUND,
+            'wrong error for zero WINDOW_UPDATE after early response');
+        $response = $endpoint->recv(2);
+        check($response instanceof Response && $response->streamId === $upload && $response->statusCode === 413,
+            'early response was lost before zero WINDOW_UPDATE');
+        check(!$endpoint->isStreamExist($upload), 'closed stream was retained after zero WINDOW_UPDATE');
+        $next = $endpoint->send(new Request());
+        check($next !== false && $endpoint->recv(2)->streamId === $next,
+            'zero WINDOW_UPDATE after early response emitted a duplicate reset');
+        $endpoint->close();
+    });
+
+    foreach ([false, true] as $localReset) {
+        withCreditLimitedPeer($listener, static function (Socket|Client $endpoint) use ($localReset) {
+            $expectedError = $localReset ? SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR : SWOOLE_HTTP2_ERROR_CANCEL;
+            $debug = $localReset ? "done\0upload" : '';
+            if ($endpoint instanceof Socket) {
+                [$upload] = readFrame($endpoint, 1);
+                check(readFrame($endpoint, 0) === [$upload, 0, 'a'], 'upload did not exhaust its window');
+                $resetFrame = $localReset
+                    ? grant($upload, 0)
+                    : http2_test_frame(3, 0, $upload, pack('N', SWOOLE_HTTP2_ERROR_CANCEL));
+                sendFrames($endpoint, http2_test_frame(7, 0, 0, pack('NN', $upload, SWOOLE_HTTP2_ERROR_NO_ERROR) . $debug)
+                    . $resetFrame);
+                if ($localReset) {
+                    check(readFrame($endpoint, 3) === [$upload, 0, pack('N', SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR)],
+                        'drained upload zero WINDOW_UPDATE did not send RST_STREAM');
+                }
+                check($endpoint->recv(1, 2) === '', 'drained upload did not close the client');
+                return;
+            }
+            $upload = $endpoint->stats('current_stream_id');
+            check($endpoint->send(uploadRequest()) === false && !$endpoint->connected,
+                'drained upload survived reset');
+            check($endpoint->errCode === SWOOLE_ERROR_HTTP2_STREAM_NOT_FOUND
+                && $endpoint->errMsg === 'HTTP/2 upload stream is closed',
+                'clean GOAWAY drain lost upload reset diagnostic');
+            $reset = $endpoint->recv(2);
+            check($reset instanceof Response && $reset->streamId === $upload
+                && $reset->statusCode === SWOOLE_HTTP_CLIENT_ESTATUS_SERVER_RESET
+                && $reset->errCode === $expectedError && !$reset->pipeline,
+                'clean GOAWAY drain lost queued upload reset');
+            check($endpoint->recv(2) === false, 'clean GOAWAY drain did not terminate after queued reset');
+            check($endpoint->errCode === SWOOLE_HTTP2_ERROR_NO_ERROR && $endpoint->errMsg === $debug,
+                'upload reset overwrote the final GOAWAY diagnostic');
+        });
+    }
+
+    $clientSocket = null;
+    withCreditLimitedPeer($listener, static function (Socket|Client $endpoint) use (&$clientSocket) {
+        if ($endpoint instanceof Socket) {
+            [$upload] = readFrame($endpoint, 1);
+            check(readFrame($endpoint, 0) === [$upload, 0, 'a'], 'upload did not exhaust its window');
+            check($clientSocket instanceof Socket && $clientSocket->shutdown(STREAM_SHUT_WR),
+                'failed to half-close client write side');
+            sendFrames($endpoint, grant($upload, 0));
+            check($endpoint->recv(1, 2) === '', 'failed RST_STREAM write did not close the client');
+            return;
+        }
+        $clientSocket = $endpoint->socket;
+        $upload = $endpoint->stats('current_stream_id');
+        check($endpoint->send(uploadRequest()) === false && !$endpoint->connected,
+            'failed RST_STREAM write survived');
+        check($endpoint->errCode === SOCKET_EPIPE,
+            'failed RST_STREAM write lost transport error on send()');
+        $reset = $endpoint->recv(2);
+        check($reset instanceof Response && $reset->streamId === $upload
+            && $reset->statusCode === SWOOLE_HTTP_CLIENT_ESTATUS_SERVER_RESET
+            && $reset->errCode === SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR && !$reset->pipeline,
+            'failed RST_STREAM write lost queued reset result');
+        check($endpoint->recv(2) === false && $endpoint->errCode === SOCKET_EPIPE,
+            'failed RST_STREAM write lost deferred transport error on recv()');
+    });
+
+    withCreditLimitedPeer($listener, static function (Socket|Client $endpoint) {
+        if ($endpoint instanceof Socket) {
             [$complete] = readFrame($endpoint, 1);
             [$partial] = readFrame($endpoint, 1);
             [$upload] = readFrame($endpoint, 1);
@@ -345,31 +496,44 @@ Coroutine\run(static function () {
         }
     }
 
-    withCreditLimitedPeer($listener, static function (Socket|Client $endpoint) {
-        if ($endpoint instanceof Socket) {
-            $responses = '';
-            for ($i = 0; $i < 129; ++$i) {
-                [$stream] = readFrame($endpoint, 1);
-                $responses .= http2_test_frame(1, 5, $stream, "\x88");
+    foreach ([false, true] as $resetAtLimit) {
+        withCreditLimitedPeer($listener, static function (Socket|Client $endpoint) use ($resetAtLimit) {
+            $count = $resetAtLimit ? 128 : 129;
+            if ($endpoint instanceof Socket) {
+                $responses = '';
+                for ($i = 0; $i < $count; ++$i) {
+                    [$stream] = readFrame($endpoint, 1);
+                    $responses .= http2_test_frame(1, 5, $stream, "\x88");
+                }
+                [$upload] = readFrame($endpoint, 1);
+                check(readFrame($endpoint, 0) === [$upload, 0, 'a'], 'upload did not exhaust its window');
+                if ($resetAtLimit) {
+                    $responses .= grant($upload, 0);
+                }
+                sendFrames($endpoint, $responses);
+                if ($resetAtLimit) {
+                    check(readFrame($endpoint, 3) === [$upload, 0, pack('N', SWOOLE_HTTP2_ERROR_PROTOCOL_ERROR)],
+                        'queue-limit zero WINDOW_UPDATE did not send RST_STREAM');
+                }
+                check($endpoint->recv(1, 2) === '', 'response queue limit did not close the client');
+                return;
             }
-            [$upload] = readFrame($endpoint, 1);
-            check(readFrame($endpoint, 0) === [$upload, 0, 'a'], 'upload did not exhaust its window');
-            sendFrames($endpoint, $responses);
-            check($endpoint->recv(1, 2) === '', 'response queue limit did not close the client');
-            return;
-        }
-        $streams = [];
-        for ($i = 0; $i < 129; ++$i) {
-            $stream = $endpoint->send(new Request());
-            check($stream !== false, 'could not start download');
-            $streams[] = $stream;
-        }
-        check($endpoint->send(uploadRequest()) === false && !$endpoint->connected, 'response queue limit was ignored');
-        foreach (array_slice($streams, 0, 128) as $stream) {
-            check($endpoint->recv(2)->streamId === $stream, 'wrong queued response');
-        }
-        check($endpoint->recv(2) === false && str_contains($endpoint->errMsg, 'buffering limit'), 'queue limit error was lost');
-    }, [], 256);
+            $streams = [];
+            for ($i = 0; $i < $count; ++$i) {
+                $stream = $endpoint->send(new Request());
+                check($stream !== false, 'could not start download');
+                $streams[] = $stream;
+            }
+            check($endpoint->send(uploadRequest()) === false && !$endpoint->connected, 'response queue limit was ignored');
+            check($endpoint->errCode === SOCKET_ENOBUFS && str_contains($endpoint->errMsg, 'buffering limit'),
+                'queue limit error was lost on send()');
+            foreach (array_slice($streams, 0, 128) as $stream) {
+                check($endpoint->recv(2)->streamId === $stream, 'wrong queued response');
+            }
+            check($endpoint->recv(2) === false && $endpoint->errCode === SOCKET_ENOBUFS
+                && str_contains($endpoint->errMsg, 'buffering limit'), 'queue limit error was lost');
+        }, [], 256);
+    }
 
     $listener->close();
 });

@@ -24,8 +24,13 @@ run(function () {
     Assert::same($socket->errCode, SOCKET_ENOTCONN);
 
     $socket = new Socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+    // Both operations report EINVAL, but only the vector limit has a custom message.
+    Assert::false($socket->readVector(array_fill(0, SWOOLE_IOV_MAX + 1, 1)));
+    Assert::same($socket->errCode, SOCKET_EINVAL);
+    Assert::same($socket->errMsg, 'The maximum of iov count is ' . SWOOLE_IOV_MAX);
     Assert::false($socket->listen());
     Assert::same($socket->errCode, SOCKET_EINVAL);
+    Assert::same($socket->errMsg, swoole_strerror(SOCKET_EINVAL));
 
     $socket = new Socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
     Assert::true($socket->bind('127.0.0.1', 0));

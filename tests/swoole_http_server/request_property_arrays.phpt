@@ -30,6 +30,8 @@ Assert::same($cookie, ['seed' => 'cookie']);
 Assert::same($post, ['seed' => 'post']);
 Assert::same($request->header['host'], 'localhost');
 Assert::same($request->server['request_method'], 'POST');
+Assert::true(is_float($request->server['request_time_float']));
+Assert::same($request->server['request_time'], (int) $request->server['request_time_float']);
 Assert::same($request->get['q'], 'value');
 Assert::same($request->cookie['token'], 'yes');
 Assert::same($request->post['a'], 'value');

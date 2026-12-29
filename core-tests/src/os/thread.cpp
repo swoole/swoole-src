@@ -4,6 +4,36 @@
 
 #include <stdexcept>
 
+#if defined(__linux__) && defined(HAVE_CPU_AFFINITY)
+TEST(thread, affinity_only_changes_calling_thread) {
+    cpu_set_t original;
+    ASSERT_EQ(swoole_thread_get_cpu_affinity(&original), 0);
+    ON_SCOPE_EXIT {
+        EXPECT_EQ(swoole_thread_set_cpu_affinity(&original), 0);
+    };
+
+    int cpu = 0;
+    while (cpu < CPU_SETSIZE && !CPU_ISSET(cpu, &original)) {
+        cpu++;
+    }
+    ASSERT_LT(cpu, CPU_SETSIZE);
+
+    std::thread worker([cpu]() {
+        cpu_set_t selected, actual;
+        CPU_ZERO(&selected);
+        CPU_SET(cpu, &selected);
+        ASSERT_EQ(swoole_thread_set_cpu_affinity(&selected), 0);
+        ASSERT_EQ(swoole_thread_get_cpu_affinity(&actual), 0);
+        EXPECT_TRUE(CPU_EQUAL(&selected, &actual));
+    });
+    worker.join();
+
+    cpu_set_t current;
+    ASSERT_EQ(swoole_thread_get_cpu_affinity(&current), 0);
+    EXPECT_TRUE(CPU_EQUAL(&original, &current));
+}
+#endif
+
 #ifndef _WIN32
 TEST(thread, start_with_signals_blocked) {
     for (bool already_blocked : {false, true}) {

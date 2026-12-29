@@ -78,18 +78,18 @@ void php_swoole_set_aio_option(const HashTable *vht) try {
 }
 
 PHP_FUNCTION(swoole_async_set) try {
-    SW_MUST_BE_MAIN_THREAD();
-    if (sw_reactor()) {
-        php_swoole_throw_setting_exception("eventLoop has already been created. unable to change settings");
-        RETURN_THROWS();
-    }
-
     zval *zset = nullptr;
     zval *ztmp;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_ARRAY(zset)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    SW_MUST_BE_MAIN_THREAD();
+    if (sw_reactor()) {
+        php_swoole_throw_setting_exception("eventLoop has already been created. unable to change settings");
+        RETURN_THROWS();
+    }
 
     HashTable *vht = Z_ARRVAL_P(zset);
 
@@ -133,31 +133,26 @@ PHP_FUNCTION(swoole_async_set) try {
 }
 
 PHP_FUNCTION(swoole_async_dns_lookup_coro) {
-    Coroutine::get_current_safe();
-
-    zval *domain;
+    zend_string *domain;
     zend_long type = AF_INET;
     double timeout = swoole::network::Socket::default_dns_timeout;
 
     ZEND_PARSE_PARAMETERS_START(1, 3)
-    Z_PARAM_ZVAL(domain)
+    Z_PARAM_STR(domain)
     Z_PARAM_OPTIONAL
     Z_PARAM_DOUBLE(timeout)
     Z_PARAM_LONG(type)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    if (Z_TYPE_P(domain) != IS_STRING) {
-        php_swoole_fatal_error(E_WARNING, "invalid domain name");
-        RETURN_FALSE;
-    }
+    Coroutine::get_current_safe();
 
-    if (Z_STRLEN_P(domain) == 0) {
+    if (ZSTR_LEN(domain) == 0) {
         php_swoole_fatal_error(E_WARNING, "domain name empty");
         RETURN_FALSE;
     }
 
     // find cache
-    std::string key = std::to_string(type) + ":" + std::string(Z_STRVAL_P(domain), Z_STRLEN_P(domain));
+    std::string key = std::to_string(type) + ":" + std::string(ZSTR_VAL(domain), ZSTR_LEN(domain));
     DNSCacheEntity *cache;
 
     if (request_cache_map.find(key) != request_cache_map.end()) {
@@ -169,7 +164,7 @@ PHP_FUNCTION(swoole_async_dns_lookup_coro) {
 
     php_swoole_check_reactor();
 
-    vector<string> result = swoole::coroutine::dns_lookup(Z_STRVAL_P(domain), type, timeout);
+    vector<string> result = swoole::coroutine::dns_lookup(ZSTR_VAL(domain), type, timeout);
     if (result.empty()) {
         swoole_set_last_error(SW_ERROR_DNSLOOKUP_RESOLVE_FAILED);
         RETURN_FALSE;

@@ -88,7 +88,7 @@ TEST_P(GlobalMemoryTest, allocations_are_zeroed_aligned_and_independent) {
     for (const uint32_t size : {1u, 7u, 8u, 9u, 31u, 63u}) {
         auto *memory = static_cast<char *>(pool.alloc(size));
         ASSERT_NE(memory, nullptr);
-        EXPECT_EQ(reinterpret_cast<uintptr_t>(memory) % SW_DEFAULT_ALIGNMENT, 0u);
+        EXPECT_EQ(reinterpret_cast<uintptr_t>(memory) % alignof(void *), 0u);
         EXPECT_EQ(std::string(memory, size), std::string(size, '\0'));
         memset(memory, static_cast<int>(size), size);
         allocations.emplace_back(memory, size);

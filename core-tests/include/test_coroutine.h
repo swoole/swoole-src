@@ -24,7 +24,7 @@ class coroutine {
     inline static void create(const CoroutineFunc &fn, void *arg, int *complete_num) {
         auto test = new coroutine(fn, arg, complete_num);
 
-        long cid = swoole::Coroutine::create(
+        CoroutineId cid = swoole::Coroutine::create(
             [](void *arg) {
                 ((coroutine *) arg)->start();
                 delete (coroutine *) arg;

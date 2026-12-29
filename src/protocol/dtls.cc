@@ -25,6 +25,9 @@ int BIO_write(BIO *b, const char *data, int dlen) {
     swoole_trace_log(SW_TRACE_SSL, "BIO_write(%d)", dlen);
 
     auto *session = (Session *) BIO_get_data(b);
+    if (session->peer) {
+        return session->socket->sendto(*session->peer, data, dlen);
+    }
     return session->socket->write(data, dlen);
 }
 
@@ -78,7 +81,7 @@ long BIO_ctrl(BIO *b, int cmd, long lval, void *ptrval) {
         break;
     case BIO_CTRL_DGRAM_GET_PEER:
         if (ptrval) {
-            memcpy(ptrval, &session->socket->info, sizeof(session->socket->info.addr));
+            memcpy(ptrval, session->peer ? session->peer : &session->socket->info, sizeof(session->socket->info.addr));
         }
         retval = 1;
         break;
@@ -180,54 +183,54 @@ void Session::append(const char *data, ssize_t len) {
     rxqueue.push_back(buffer);
 }
 
-bool Session::init() {
-    if (socket->ssl) {
-        return false;
-    }
-
-    if (socket->ssl_create(ctx.get(), SW_SSL_SERVER) < 0) {
+std::unique_ptr<Session> Session::listen(const ListenPort &port,
+                                         const network::Address &peer,
+                                         const char *data,
+                                         size_t length) {
+    auto session = std::make_unique<Session>(port.get_socket(), &peer);
+    ERR_clear_error();
+    session->pending_ssl.reset(SSL_new(port.get_ssl_context()->get_context()));
+    auto *ssl = session->pending_ssl.get();
+    if (!ssl || !SSL_set_ex_data(ssl, swoole_ssl_get_ex_port_index(), const_cast<ListenPort *>(&port))) {
         swoole_set_last_error(SW_ERROR_SSL_CREATE_SESSION_FAILED);
-        return false;
+        return nullptr;
     }
-
-    socket->set_buffer_size(Socket::default_buffer_size);
-    socket->dtls = 1;
-
-    BIO *bio = BIO_new(BIO_get_methods());
-    BIO_set_data(bio, (void *) this);
+    SSL_set_accept_state(ssl);
+#ifdef SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER
+    SSL_set_mode(ssl, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+#endif
+    auto *bio = BIO_new(BIO_get_methods());
+    if (!bio) {
+        return nullptr;
+    }
+    BIO_set_data(bio, session.get());
     BIO_set_init(bio, 1);
-    SSL_set_bio(socket->ssl, bio, bio);
-
-    return true;
+    SSL_set_bio(ssl, bio, bio);
+    session->append(data, length);
+#ifdef OPENSSL_IS_BORINGSSL
+    // BoringSSL consumes the initial flight in SSL_accept() instead of DTLSv1_listen().
+    SSL_set_enable_ech_grease(ssl, port.get_ssl_context()->grease);
+#else
+    if (DTLSv1_listen(ssl, nullptr) <= 0) {
+        ERR_clear_error();
+        return nullptr;
+    }
+#endif
+    // The BIO now belongs to the accepted session. Never retain a pointer into the listener's receive buffer.
+    session->peer = nullptr;
+    return session;
 }
 
-bool Session::listen() {
-#ifdef OPENSSL_IS_BORINGSSL
-    return SSL_is_dtls(socket->ssl);
-#else
-
-    if (listened) {
+bool Session::attach(Socket *client) {
+    if (!SSL_set_ex_data(pending_ssl.get(), swoole_ssl_get_ex_connection_index(), client)) {
         return false;
     }
-
-    ERR_clear_error();
-
-    int retval = DTLSv1_listen(socket->ssl, nullptr);
-    if (retval == 0) {
-        return true;
-    } else if (retval < 0) {
-        int reason = ERR_GET_REASON(ERR_peek_error());
-        swoole_warning("DTLSv1_listen() failed, client[%s:%d], reason=%d, error_string=%s",
-                       socket->get_addr(),
-                       socket->get_port(),
-                       reason,
-                       swoole_ssl_get_error());
-        return false;
-    } else {
-        listened = true;
-    }
+    socket = client;
+    socket->set_buffer_size(Socket::default_buffer_size);
+    socket->dtls = 1;
+    socket->ssl = pending_ssl.release();
+    socket->ssl_state = SW_SSL_STATE_HANDSHAKE;
     return true;
-#endif
 }
 
 //-------------------------------------------------------------------------------

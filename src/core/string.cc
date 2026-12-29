@@ -182,7 +182,7 @@ char *String::pop(size_t init_size) {
 
     auto new_val = static_cast<char *>(allocator->malloc(alloc_size));
     if (sw_unlikely(new_val == nullptr)) {
-        return nullptr;
+        throw std::bad_alloc();
     }
 
     str = new_val;
@@ -237,6 +237,36 @@ void String::append(const char *append_str, size_t _length) {
         memcpy(str + length, append_str, _length);
     }
     length = new_size;
+}
+
+void String::append(std::initializer_list<Part> parts) {
+    size_t new_length = length;
+    for (const auto &part : parts) {
+        new_length = checked_add(new_length, part.length);
+    }
+
+    auto copy_parts = [&](char *dest) {
+        size_t pos = length;
+        for (const auto &part : parts) {
+            if (part.length > 0) {
+                memcpy(dest + pos, part.data, part.length);
+                pos += part.length;
+            }
+        }
+    };
+    if (sw_unlikely(new_length > size)) {
+        // A part can point into our current storage. Keep it alive until the last copy.
+        String expanded(growth_capacity(size, new_length), allocator);
+        if (length > 0) {
+            memcpy(expanded.str, str, length);
+        }
+        copy_parts(expanded.str);
+        expanded.offset = offset;
+        *this = std::move(expanded);
+    } else {
+        copy_parts(str);
+    }
+    length = new_length;
 }
 
 bool String::append_random_bytes(size_t _length, bool base64) {

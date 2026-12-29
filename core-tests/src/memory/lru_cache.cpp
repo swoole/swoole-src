@@ -125,3 +125,54 @@ TEST(lru_cache, single_entry_cache_can_be_reused_after_delete_and_clear) {
     cache.set("third", value);
     EXPECT_EQ(cache.get("third"), value);
 }
+
+TEST(lru_cache, growth_and_churn_preserve_list_iterators) {
+    constexpr int capacity = 257;
+    LRUCache<int> cache(capacity);
+    auto key = [](int i) { return "IPv4.service-" + to_string(i) + ".example.internal"; };
+    auto hot = make_shared<int>(0);
+    cache.set(key(0), hot);
+    for (int i = 1; i < capacity * 16; ++i) {
+        ASSERT_EQ(cache.get(key(0)), hot);
+        cache.set(key(i), make_shared<int>(i));
+        if (i >= capacity) {
+            ASSERT_EQ(cache.get(key(i - capacity + 1)), nullptr);
+        }
+    }
+    EXPECT_EQ(cache.get(key(0)), hot);
+    for (int i = capacity * 15 + 1; i < capacity * 16; ++i) {
+        auto value = cache.get(key(i));
+        ASSERT_NE(value, nullptr);
+        EXPECT_EQ(*value, i);
+        cache.del(key(i));
+        EXPECT_EQ(cache.get(key(i)), nullptr);
+    }
+    cache.clear();
+    EXPECT_EQ(hot.use_count(), 1);
+}
+
+TEST(lru_cache, keys_belong_to_the_cache_after_copy_and_move) {
+    LRUCache<int> original(2);
+    auto value = make_shared<int>(42);
+    const string key(80, 'a');
+    string input = key;
+    original.set(input, value);
+    input.assign(80, 'b');
+    original.set("other", value);
+    ASSERT_EQ(original.get(key), value);
+    EXPECT_EQ(original.get(input), nullptr);
+
+    auto copy = original;
+    LRUCache<int> assigned(1);
+    assigned.set("old", value);
+    assigned = original;
+    original.clear();
+    auto moved = std::move(copy);
+    for (auto *cache : {&moved, &assigned}) {
+        cache->set("new", value);
+        EXPECT_EQ(cache->get("other"), nullptr);
+        EXPECT_EQ(cache->get(key), value);
+        cache->del(key);
+        EXPECT_EQ(cache->get(key), nullptr);
+    }
+}

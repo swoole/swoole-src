@@ -48,7 +48,7 @@ TEST(coroutine_async_file, async_file) {
         buf[length] = '\0';
         ASSERT_STREQ(data, buf);
 
-        struct stat statbuf {};
+        swoole::FileStatus statbuf{};
         ASSERT_EQ(file->stat(&statbuf), true);
         ASSERT_TRUE(statbuf.st_size > 0);
     });

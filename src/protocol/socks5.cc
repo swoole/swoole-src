@@ -20,6 +20,9 @@
 #include "swoole_socket.h"
 
 namespace swoole {
+
+static constexpr uchar SOCKS5_AUTH_VERSION = 0x01;
+
 const char *Socks5Proxy::strerror(int code) {
     switch (code) {
     case 0x01:
@@ -76,7 +79,7 @@ ssize_t Socks5Proxy::pack_negotiate_request() {
 ssize_t Socks5Proxy::pack_auth_request() {
     char *p = buf;
     // username
-    p[0] = 0x01;
+    p[0] = SOCKS5_AUTH_VERSION;
     p[1] = username.length();
     p += 2;
     if (!username.empty()) {
@@ -93,122 +96,97 @@ ssize_t Socks5Proxy::pack_auth_request() {
     return p - buf;
 }
 
-size_t Socks5Proxy::get_recv_length() const {
-    size_t expected_length;
-
-    if (state == SW_SOCKS5_STATE_HANDSHAKE || state == SW_SOCKS5_STATE_AUTH) {
-        expected_length = 2;
-    } else if (state == SW_SOCKS5_STATE_CONNECT) {
-        if (response.length() < 4) {
-            expected_length = 4;
-        } else {
-            switch (static_cast<uchar>(response[3])) {
-            case 0x01:
-                expected_length = 10;
-                break;
-            case 0x03:
-                if (response.length() < 5) {
-                    return 1;
-                }
-                expected_length = 7 + static_cast<uchar>(response[4]);
-                break;
-            case 0x04:
-                expected_length = 22;
-                break;
-            default:
-                return 0;
-            }
-        }
-    } else {
+// Read through ATYP first, then the domain length if needed. Zero denotes an unsupported address type.
+static size_t connect_reply_length(const std::string &response) {
+    if (response.size() < 4) {
+        return 4;
+    }
+    switch (static_cast<uchar>(response[3])) {
+    case 0x01:  // IPv4
+        return 10;
+    case 0x03:  // Domain name
+        return response.size() < 5 ? 5 : 7 + static_cast<uchar>(response[4]);
+    case 0x04:  // IPv6
+        return 22;
+    default:
         return 0;
     }
+}
 
-    return expected_length > response.length() ? expected_length - response.length() : 0;
+size_t Socks5Proxy::get_recv_length() const {
+    size_t expected;
+    switch (state) {
+    case SW_SOCKS5_STATE_HANDSHAKE:
+    case SW_SOCKS5_STATE_AUTH:
+        expected = 2;
+        break;
+    case SW_SOCKS5_STATE_CONNECT:
+        expected = connect_reply_length(response);
+        break;
+    default:
+        return 0;
+    }
+    return expected > response.size() ? expected - response.size() : 0;
 }
 
 bool Socks5Proxy::handshake(const char *rbuf,
                             size_t rlen,
                             const std::function<ssize_t(const char *buf, size_t len)> &send_fn) {
     response.append(rbuf, rlen);
-    auto send_connect_request = [this, &send_fn]() {
-        state = SW_SOCKS5_STATE_CONNECT;
-        const auto len = pack_connect_request();
-        return len >= 0 && send_fn(buf, len) == len;
-    };
+    if (response.size() < 2) {
+        return true;
+    }
+    if (state != SW_SOCKS5_STATE_HANDSHAKE && state != SW_SOCKS5_STATE_AUTH && state != SW_SOCKS5_STATE_CONNECT) {
+        return true;
+    }
 
-    if (state == SW_SOCKS5_STATE_HANDSHAKE) {
-        if (response.length() < 2) {
-            return true;
-        }
-        const uchar resp_version = static_cast<uchar>(response[0]);
-        const uchar resp_result = static_cast<uchar>(response[1]);
-        if (resp_version != SW_SOCKS5_VERSION_CODE) {
-            swoole_error_log(SW_LOG_NOTICE, SW_ERROR_SOCKS5_UNSUPPORT_VERSION, "SOCKS version is not supported");
-            return false;
-        }
-        if (method != resp_result) {
-            swoole_error_log(
-                SW_LOG_NOTICE, SW_ERROR_SOCKS5_UNSUPPORT_METHOD, "SOCKS authentication method is not supported");
-            return false;
-        }
-        response.clear();
-        // authenticate request
-        if (method == SW_SOCKS5_METHOD_AUTH) {
-            const auto len = pack_auth_request();
-            state = SW_SOCKS5_STATE_AUTH;
-            return send_fn(buf, len) == len;
-        }
-        return send_connect_request();
-    } else if (state == SW_SOCKS5_STATE_AUTH) {
-        if (response.length() < 2) {
-            return true;
-        }
-        const uchar resp_version = static_cast<uchar>(response[0]);
-        const uchar resp_result = static_cast<uchar>(response[1]);
-        if (resp_version != 0x01) {
-            swoole_error_log(SW_LOG_NOTICE, SW_ERROR_SOCKS5_UNSUPPORT_VERSION, "SOCKS version is not supported");
-            return false;
-        }
-        if (resp_result != 0) {
-            swoole_error_log(
-                SW_LOG_NOTICE, SW_ERROR_SOCKS5_AUTH_FAILED, "SOCKS username/password authentication failed");
-            return false;
-        }
-        response.clear();
-        return send_connect_request();
-    } else if (state == SW_SOCKS5_STATE_CONNECT) {
-        if (response.length() < 2) {
-            return true;
-        }
-        const uchar resp_version = static_cast<uchar>(response[0]);
-        const uchar resp_result = static_cast<uchar>(response[1]);
-        if (resp_version != SW_SOCKS5_VERSION_CODE) {
-            swoole_error_log(SW_LOG_NOTICE, SW_ERROR_SOCKS5_UNSUPPORT_VERSION, "SOCKS version is not supported");
-            return false;
-        }
-        if (resp_result != 0) {
+    const uchar expected_version = state == SW_SOCKS5_STATE_AUTH ? SOCKS5_AUTH_VERSION : SW_SOCKS5_VERSION_CODE;
+    if (static_cast<uchar>(response[0]) != expected_version) {
+        swoole_error_log(SW_LOG_NOTICE, SW_ERROR_SOCKS5_UNSUPPORT_VERSION, "SOCKS version is not supported");
+        return false;
+    }
+
+    const uchar result = static_cast<uchar>(response[1]);
+    if (state == SW_SOCKS5_STATE_CONNECT) {
+        if (result != 0) {
             swoole_error_log(SW_LOG_NOTICE,
                              SW_ERROR_SOCKS5_SERVER_ERROR,
                              "Socks5 server error, reason :%s",
-                             Socks5Proxy::strerror(resp_result));
+                             Socks5Proxy::strerror(result));
             return false;
         }
-        if (response.length() < 4) {
-            return true;
-        }
-        const uchar address_type = static_cast<uchar>(response[3]);
-        if (address_type != 0x01 && address_type != 0x03 && address_type != 0x04) {
+        const size_t expected = connect_reply_length(response);
+        if (expected == 0) {
             swoole_error_log(SW_LOG_NOTICE, SW_ERROR_SOCKS5_HANDSHAKE_FAILED, "SOCKS5 address type is not supported");
             return false;
         }
-        if (get_recv_length() > 0) {
+        if (response.size() < expected) {
             return true;
         }
         response.clear();
         state = SW_SOCKS5_STATE_READY;
         return true;
     }
-    return true;
+
+    if (state == SW_SOCKS5_STATE_HANDSHAKE && method != result) {
+        swoole_error_log(
+            SW_LOG_NOTICE, SW_ERROR_SOCKS5_UNSUPPORT_METHOD, "SOCKS authentication method is not supported");
+        return false;
+    }
+    if (state == SW_SOCKS5_STATE_AUTH && result != 0) {
+        swoole_error_log(SW_LOG_NOTICE, SW_ERROR_SOCKS5_AUTH_FAILED, "SOCKS username/password authentication failed");
+        return false;
+    }
+
+    response.clear();
+    if (state == SW_SOCKS5_STATE_HANDSHAKE && method == SW_SOCKS5_METHOD_AUTH) {
+        const auto len = pack_auth_request();
+        state = SW_SOCKS5_STATE_AUTH;
+        return send_fn(buf, len) == len;
+    }
+    state = SW_SOCKS5_STATE_CONNECT;
+    const auto len = pack_connect_request();
+    return len >= 0 && send_fn(buf, len) == len;
 }
 
 ssize_t Socks5Proxy::pack_connect_request() {

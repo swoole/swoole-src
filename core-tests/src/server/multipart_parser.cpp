@@ -338,3 +338,23 @@ TEST(multipart_parser, data) {
     ASSERT_TRUE(multipart_parser_is_complete(parser));
     multipart_parser_free(parser);
 }
+
+TEST(multipart_parser, long_boundary_length) {
+    ASSERT_EQ(multipart_parser_init("", 0, &_settings), nullptr);
+
+    // 254 and 255 bytes used to wrap the stored length to 0 and 1
+    for (size_t len : {70, 254, 255, 256, 300}) {
+        std::string b(len, 'A');
+        auto parser = multipart_parser_init(b.c_str(), b.length(), &_settings);
+        ASSERT_NE(parser, nullptr);
+        ASSERT_EQ(parser->boundary_length, len + 2);
+
+        MppResult result;
+        parser->data = &result;
+        std::string body = "--" + b + "\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\nx\r\n--" + b + "--\r\n";
+        ASSERT_EQ(multipart_parser_execute(parser, body.c_str(), body.length()), body.length());
+        ASSERT_TRUE(multipart_parser_is_complete(parser));
+        ASSERT_EQ(result.header_value, "form-data; name=\"t\"");
+        multipart_parser_free(parser);
+    }
+}

@@ -23,7 +23,7 @@
 #endif
 
 namespace swoole {
-static int SystemTimer_set(Timer *timer, long next_msec);
+static int SystemTimer_set(Timer *timer, int64_t next_msec);
 
 void Timer::init_with_system_timer() {
 #ifndef _WIN32
@@ -33,7 +33,7 @@ void Timer::init_with_system_timer() {
 #endif
 }
 
-static int SystemTimer_set(Timer *timer, long next_msec) {
+static int SystemTimer_set(Timer *timer, int64_t next_msec) {
 #ifndef _WIN32
     itimerval timer_set{};
     if (next_msec > 0) {

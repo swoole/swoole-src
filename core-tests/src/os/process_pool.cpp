@@ -360,6 +360,40 @@ TEST(process_pool, msgqueue) {
     test_func_task_protocol(pool);
 }
 
+TEST(process_pool, task_protocol_selects_message_type_on_every_receive) {
+    for (bool preemptive : {false, true}) {
+        SCOPED_TRACE(preemptive);
+        ProcessPool pool{};
+        ASSERT_EQ(pool.create(2, IPC_PRIVATE, SW_IPC_MSGQUEUE), SW_OK);
+        ON_SCOPE_EXIT {
+            pool.destroy();
+        };
+        pool.set_start_id(0);
+        pool.schedule_by_sysvmsg = preemptive;
+        pool.get_worker(0)->init();
+        pool.running = true;
+        std::string received;
+        pool.ptr = &received;
+        pool.onTask = [](ProcessPool *pool, Worker *, EventData *task) -> int {
+            auto &received = *static_cast<std::string *>(pool->ptr);
+            received += task->data[0];
+            pool->running = received.size() < 2;
+            return SW_OK;
+        };
+
+        // The third task lets a worker restricted to type 1 finish without blocking.
+        EventData task{};
+        task.info.len = 1;
+        for (int i = 0; i < 3; i++) {
+            task.data[0] = 'a' + i;
+            int target = i % 2;
+            ASSERT_EQ(pool.dispatch(&task, &target), SW_OK);
+        }
+        pool.main_loop(&pool, pool.get_worker(0));
+        EXPECT_EQ(received, preemptive ? "ab" : "ac");
+    }
+}
+
 TEST(process_pool, msgqueue_2) {
     auto key = 0x9501 + __LINE__;
     auto msg_id_ = msgget(key, IPC_CREAT);
@@ -953,6 +987,43 @@ TEST(process_pool, listen) {
     t1.join();
 }
 
+TEST(process_pool, listen_stream_response_is_scoped_to_one_client) {
+    ProcessPool pool{};
+    auto port = swoole::test::get_random_port();
+    ASSERT_EQ(pool.create(1, 0, SW_IPC_SOCKET), SW_OK);
+    ASSERT_EQ(pool.listen("127.0.0.1", port, 128), SW_OK);
+    pool.set_protocol(SW_PROTOCOL_STREAM);
+    pool.onMessage = [](ProcessPool *pool, RecvData *msg) {
+        if (msg->data[0] == 'a') {
+            EXPECT_EQ(pool->response(SW_STRL("one")), SW_OK);
+            EXPECT_EQ(pool->response(SW_STRL("two")), SW_OK);
+        } else {
+            pool->running = false;
+        }
+    };
+
+    network::SyncClient first(SW_SOCK_TCP);
+    network::SyncClient second(SW_SOCK_TCP);
+    ASSERT_TRUE(first.connect("127.0.0.1", port, 1));
+    ASSERT_TRUE(second.connect("127.0.0.1", port, 1));
+    ASSERT_EQ(first.send(SW_STRL("\0\0\0\1a")), 5);
+    ASSERT_EQ(second.send(SW_STRL("\0\0\0\1b")), 5);
+
+    auto *worker = pool.get_worker(0);
+    worker->init();
+    pool.running = true;
+    pool.main_loop(&pool, worker);
+
+    char frame[10];
+    ASSERT_EQ(first.recv(frame, sizeof(frame), MSG_WAITALL), sizeof(frame));
+    EXPECT_MEMEQ(frame, "\0\0\0\6onetwo", sizeof(frame));
+    EXPECT_EQ(first.recv(frame, 1), 0);
+    EXPECT_EQ(second.recv(frame, 1), 0);
+    EXPECT_EQ(pool.stream_info_->last_connection, nullptr);
+    EXPECT_EQ(pool.response(SW_STRL("late")), SW_ERR);
+    pool.destroy();
+}
+
 TEST(process_pool, listen_rejects_truncated_stream_packet) {
     ProcessPool pool{};
     auto port = swoole::test::get_random_port();
@@ -972,21 +1043,23 @@ TEST(process_pool, listen_rejects_truncated_stream_packet) {
         }
     };
 
-    network::SyncClient c1(SW_SOCK_TCP);
-    network::SyncClient c2(SW_SOCK_TCP);
-    network::SyncClient c3(SW_SOCK_TCP);
-    ASSERT_TRUE(c1.connect("127.0.0.1", port));
-    ASSERT_TRUE(c2.connect("127.0.0.1", port));
-    ASSERT_TRUE(c3.connect("127.0.0.1", port));
-
-    uint32_t packet_len = htonl(8);
-    ASSERT_EQ(c1.send((char *) &packet_len, sizeof(packet_len)), static_cast<ssize_t>(sizeof(packet_len)));
-    ASSERT_EQ(c1.send(SW_STRL("message1")), 8);
-    ASSERT_EQ(c2.send((char *) &packet_len, sizeof(packet_len)), static_cast<ssize_t>(sizeof(packet_len)));
-    ASSERT_EQ(c2.send(SW_STRL("xx")), 2);
-    ASSERT_EQ(c2.get_client()->shutdown(SHUT_WR), SW_OK);
-    ASSERT_EQ(c3.send((char *) &packet_len, sizeof(packet_len)), static_cast<ssize_t>(sizeof(packet_len)));
-    ASSERT_EQ(c3.send(SW_STRL("sentinel")), 8);
+    auto send_frame = [port](uint32_t length, const std::string &payload, size_t header_size = sizeof(uint32_t)) {
+        network::SyncClient client(SW_SOCK_TCP);
+        ASSERT_TRUE(client.connect("127.0.0.1", port));
+        const uint32_t header = htonl(length);
+        ASSERT_EQ(client.send(reinterpret_cast<const char *>(&header), header_size), static_cast<ssize_t>(header_size));
+        if (!payload.empty()) {
+            ASSERT_EQ(client.send(payload), static_cast<ssize_t>(payload.size()));
+        }
+        ASSERT_EQ(client.get_client()->shutdown(SHUT_WR), SW_OK);
+    };
+    ASSERT_NO_FATAL_FAILURE(send_frame(8, "message1"));
+    ASSERT_NO_FATAL_FAILURE(send_frame(8, "", 3));
+    ASSERT_NO_FATAL_FAILURE(send_frame(0, ""));
+    ASSERT_NO_FATAL_FAILURE(send_frame(65, ""));
+    ASSERT_NO_FATAL_FAILURE(send_frame(8, "xx"));
+    ASSERT_NO_FATAL_FAILURE(send_frame(64, std::string(64, 'a')));
+    ASSERT_NO_FATAL_FAILURE(send_frame(8, "sentinel"));
 
     auto *worker = pool.get_worker(0);
     worker->init();
@@ -994,9 +1067,10 @@ TEST(process_pool, listen_rejects_truncated_stream_packet) {
     pool.main_loop(&pool, worker);
     pool.destroy();
 
-    ASSERT_EQ(messages.size(), 2);
+    ASSERT_EQ(messages.size(), 3);
     EXPECT_EQ(messages[0], "message1");
-    EXPECT_EQ(messages[1], "sentinel");
+    EXPECT_EQ(messages[1], std::string(64, 'a'));
+    EXPECT_EQ(messages[2], "sentinel");
 }
 
 TEST(process_pool, listen_rejects_truncated_task_packet) {

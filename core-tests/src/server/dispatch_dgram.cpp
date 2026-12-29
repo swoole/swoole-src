@@ -97,6 +97,32 @@ TEST_F(DatagramDispatch, custom_dispatch_receives_no_connection_and_keeps_contro
     EXPECT_EQ(state.calls, 5);
 }
 
+TEST_F(DatagramDispatch, custom_fallback_is_local_to_each_event_on_a_mixed_server) {
+    size_t calls = 0;
+    server->private_data_3 = &calls;
+    server->dispatch_func = [](Server *serv, Connection *, SendData *) -> int {
+        ++*static_cast<size_t *>(serv->private_data_3);
+        return Server::DISPATCH_RESULT_USERFUNC_FALLBACK;
+    };
+    SendData stream{};
+    stream.info.type = SW_SERVER_EVENT_RECV_DATA;
+    server->dispatch_mode = Server::DISPATCH_UIDMOD;
+    EXPECT_EQ(server->schedule_worker(route_key, &data), 3);
+    EXPECT_EQ(server->schedule_worker(route_key, &stream), 1);
+
+    // SWOOLE_DISPATCH_USERFUNC falls back to an idle worker for streams.
+    constexpr uint8_t userfunc = 6;
+    for (uint32_t i = 0; i < server->worker_num; ++i) {
+        server->workers[i].set_status_to_busy();
+    }
+    server->workers[1].set_status_to_idle();
+    server->dispatch_mode = userfunc;
+    EXPECT_EQ(server->schedule_worker(route_key, &data), 3);
+    EXPECT_EQ(server->schedule_worker(route_key, &stream), 1);
+    EXPECT_EQ(server->dispatch_mode, userfunc);
+    EXPECT_EQ(calls, 4u);
+}
+
 TEST_F(DatagramDispatch, stream_and_routing_only_calls_keep_connection_policy) {
     SendData stream{};
     stream.info.type = SW_SERVER_EVENT_RECV_DATA;
@@ -116,6 +142,45 @@ TEST_F(DatagramDispatch, stream_and_routing_only_calls_keep_connection_policy) {
         return Server::DISPATCH_RESULT_CLOSE_CONNECTION;
     };
     EXPECT_EQ(server->schedule_worker(route_key, nullptr), 2);
+}
+
+TEST_F(DatagramDispatch, only_connection_balancing_caches_the_first_least_loaded_worker) {
+    const std::array<size_t, 4> coroutines{{5, 1, 1, 3}};
+    const std::array<uint32_t, 4> concurrency{{4, 5, 2, 2}};
+    for (size_t i = 0; i < coroutines.size(); ++i) {
+        server->workers[i].coroutine_num = coroutines[i];
+        server->workers[i].concurrency = concurrency[i];
+    }
+    collision->worker_id = -1;
+    server->dispatch_mode = Server::DISPATCH_CO_CONN_LB;
+    EXPECT_EQ(server->schedule_worker(route_key, nullptr), 1);
+    server->workers[3].coroutine_num = 0;
+    EXPECT_EQ(server->schedule_worker(route_key, nullptr), 1);
+
+    server->dispatch_mode = Server::DISPATCH_CO_REQ_LB;
+    EXPECT_EQ(server->schedule_worker(route_key, nullptr), 3);
+    server->dispatch_mode = Server::DISPATCH_CONCURRENT_LB;
+    EXPECT_EQ(server->schedule_worker(route_key, nullptr), 2);
+    EXPECT_EQ(server->schedule_worker(route_key, &data), 3);
+    EXPECT_EQ(collision->worker_id, 1);
+}
+
+TEST(server, schedule_ipmod_uses_32_bit_keys_before_modulo) {
+    Server server(Server::MODE_PROCESS);
+    server.dispatch_mode = Server::DISPATCH_IPMOD;
+    server.worker_num = 5;
+    DgramPacket packet{};
+    SendData data{};
+    data.info.type = SW_SERVER_EVENT_RECV_DGRAM;
+    data.data = reinterpret_cast<const char *>(&packet);
+
+    // With five workers the full 64-bit hashes would select workers 1 and 0.
+    ASSERT_TRUE(packet.socket_addr.assign(SW_SOCK_UDP6, "::1", 9501, false));
+    EXPECT_EQ(server.schedule_worker(-7, &data), 0);
+    ASSERT_TRUE(packet.socket_addr.assign(SW_SOCK_UNIX_DGRAM, "/tmp/sw-ipmod", 0, false));
+    EXPECT_EQ(server.schedule_worker(-7, &data), 2);
+    packet.socket_addr.len = offsetof(sockaddr_un, sun_path);
+    EXPECT_EQ(server.schedule_worker(-7, &data), static_cast<uint32_t>(-7) % server.worker_num);
 }
 
 TEST_F(DatagramDispatch, ipv6_ipmod_ignores_port_flowinfo_and_scope) {

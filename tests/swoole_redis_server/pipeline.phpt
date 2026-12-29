@@ -36,6 +36,14 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
             Assert::same($client->send($tail), strlen($tail));
             $read("$1\r\nc\r\n");
 
+            // Wait for PONG before completing the last argument and pipelining another command.
+            $prefix = $ping . "*4\r\n$4\r\nMGET\r\n$1\r\na\r\n$1\r\nb\r\n$2\r\nc";
+            Assert::same($client->send($prefix), strlen($prefix));
+            $read("+PONG\r\n");
+            $tail = "d\r\n" . $ping;
+            Assert::same($client->send($tail), strlen($tail));
+            $read("+a,b,cd\r\n+PONG\r\n");
+
             Assert::same($client->send($ping . $ping), strlen($ping) * 2);
             $read("+PONG\r\n+PONG\r\n");
         } finally {
@@ -49,6 +57,9 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
         $server->set(['worker_num' => 1, 'log_file' => '/dev/null']);
         $server->setHandler('GET', function ($fd, $data) use ($server) {
             $server->send($fd, Server::format(Server::STRING, $data[0]));
+        });
+        $server->setHandler('MGET', function ($fd, $data) use ($server) {
+            $server->send($fd, Server::format(Server::STATUS, implode(',', $data)));
         });
         $server->setHandler('PING', function ($fd) use ($server) {
             $server->send($fd, Server::format(Server::STATUS, 'PONG'));

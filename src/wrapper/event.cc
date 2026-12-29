@@ -55,6 +55,11 @@ int swoole_event_init(int flags) {
 }
 
 int swoole_event_add(Socket *socket, int events) {
+    if (socket->fd_type == SW_FD_CO_POLL || socket->fd_type == SW_FD_USER) {
+        if (auto *registered = SwooleTG.reactor->get_socket(socket->fd)) {
+            swoole::coroutine::Socket::release_idle_event(registered);
+        }
+    }
     return SwooleTG.reactor->add(socket, events);
 }
 

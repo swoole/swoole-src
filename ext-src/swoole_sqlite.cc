@@ -93,6 +93,15 @@ int swoole_sqlite3_step(sqlite3_stmt *stmt) {
     return result;
 }
 
+#if PHP_VERSION_ID >= 80400
+static ZEND_NAMED_FUNCTION(swoole_sqlite_unsupported_method) {
+    zend_throw_error(nullptr,
+                     "%s::%s() is not supported by the Swoole SQLite driver",
+                     ZSTR_VAL(execute_data->func->common.scope->name),
+                     ZSTR_VAL(execute_data->func->common.function_name));
+}
+#endif
+
 void php_swoole_sqlite_minit(int module_id) {
     if (zend_hash_str_find(&php_pdo_get_dbh_ce()->constants_table, ZEND_STRL("SQLITE_ATTR_OPEN_FLAGS")) == nullptr) {
 #ifdef SQLITE_DETERMINISTIC
@@ -130,6 +139,14 @@ void php_swoole_sqlite_minit(int module_id) {
         static_cast<zend_class_entry *>(zend_hash_str_find_ptr(CG(class_table), ZEND_STRL("pdo\\sqlite")));
     if (ce) {
         php_pdo_register_driver_specific_ce(&swoole_pdo_sqlite_driver, ce);
+        // These methods of ext/pdo_sqlite use fields that the driver data of this driver does not have, and their
+        // callbacks would run in the AIO thread.
+        for (const char *name : {"createaggregate", "createcollation", "createfunction", "setauthorizer"}) {
+            auto *fn = static_cast<zend_function *>(zend_hash_str_find_ptr(&ce->function_table, name, strlen(name)));
+            if (fn && fn->type == ZEND_INTERNAL_FUNCTION) {
+                fn->internal_function.handler = swoole_sqlite_unsupported_method;
+            }
+        }
     }
 #endif
 }

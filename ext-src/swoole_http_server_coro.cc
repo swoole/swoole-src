@@ -45,7 +45,8 @@ static zend_class_entry *swoole_http_server_coro_ce;
 static zend_object_handlers swoole_http_server_coro_handlers;
 
 static bool http_context_send_data(HttpContext *ctx, const char *data, size_t length);
-static bool http_context_sendfile(HttpContext *ctx, zend_string *file, off_t offset, size_t length, bool &delete_file);
+static bool http_context_sendfile(
+    HttpContext *ctx, zend_string *file, int64_t offset, size_t length, bool &delete_file);
 static bool http_context_disconnect(HttpContext *ctx);
 
 static void http2_server_onRequest(const std::shared_ptr<Http2Session> &session,
@@ -54,6 +55,21 @@ static bool http2_server_send_queued(Http2Session *session);
 
 namespace swoole {
 namespace coroutine {
+
+class CoroutineStaticResponseWriter final : public http_server::StaticResponseWriter {
+    SocketImpl &socket;
+
+  public:
+    explicit CoroutineStaticResponseWriter(SocketImpl &socket) : socket(socket) {}
+
+    bool write(const char *data, size_t length) override {
+        return socket.send_all(data, length) == static_cast<ssize_t>(length);
+    }
+
+    bool send_file(const std::shared_ptr<File> &file, int64_t offset, size_t length) override {
+        return socket.sendfile(*file, offset, length);
+    }
+};
 
 class HttpServer {
   public:
@@ -77,10 +93,12 @@ class HttpServer {
 
     char *upload_tmp_dir;
 #ifdef SW_HAVE_COMPRESSION
-    uint8_t compression_level;
+    int compression_level;
     uint32_t compression_min_length;
     std::shared_ptr<std::unordered_set<std::string>> compression_types = nullptr;
 #endif
+
+    http_server::StaticHandlerConfig static_handler;
 
     explicit HttpServer(SocketType type) {
         socket = new SocketImpl(type);
@@ -174,6 +192,35 @@ class HttpServer {
         zend::object_update(&ctx->response.zobject, known_strings.Socket, zconn);
 
         return ctx;
+    }
+
+    bool try_static_file(HttpContext *ctx, bool keep_alive) const {
+        const bool head = ctx->parser.method == HTTP_HEAD;
+        if (!static_handler.enabled || static_handler.get_document_root().empty() ||
+            (!head && ctx->parser.method != HTTP_GET) || ctx->parser.upgrade || ctx->recv_chunked ||
+            ctx->get_content_length() != 0 || !ctx->request.path) {
+            return false;
+        }
+
+        std::string target(ZSTR_VAL(ctx->request.path), ZSTR_LEN(ctx->request.path));
+        zval *zserver = zend::object_get(&ctx->request.zobject, swoole::http::request_properties.server);
+        zval *query = zend::array_get(zserver, known_strings.QueryString);
+        if (query && Z_TYPE_P(query) == IS_STRING) {
+            target.append(1, '?').append(Z_STRVAL_P(query), Z_STRLEN_P(query));
+        }
+        http_server::StaticHandler handler(static_handler, target.data(), target.size());
+        if (!handler.select()) {
+            return false;
+        }
+        handler.prepare_http1_response(Z_STRVAL(ctx->request.zdata), Z_STRLEN(ctx->request.zdata));
+
+        ctx->end_ = true;
+        auto *socket = ctx->get_co_socket();
+        CoroutineStaticResponseWriter writer(*socket);
+        if (!handler.send_http1(head, keep_alive, writer)) {
+            socket->close();
+        }
+        return true;
     }
 
     void recv_http2_frame(HttpContext *ctx) {
@@ -301,7 +348,7 @@ static bool http_context_send_data(HttpContext *ctx, const char *data, size_t le
     return ctx->get_co_socket()->send_all(data, length) == (ssize_t) length;
 }
 
-static bool http_context_sendfile(HttpContext *ctx, zend_string *file, off_t offset, size_t length, bool &) {
+static bool http_context_sendfile(HttpContext *ctx, zend_string *file, int64_t offset, size_t length, bool &) {
     return ctx->get_co_socket()->sendfile(file->val, offset, length);
 }
 
@@ -434,12 +481,12 @@ static PHP_METHOD(swoole_http_server_coro, handle) {
     size_t pattern_len;
     zval *zfn;
 
-    HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
-
     ZEND_PARSE_PARAMETERS_START(2, 2)
     Z_PARAM_STRING(pattern, pattern_len)
     Z_PARAM_ZVAL(zfn)
     ZEND_PARSE_PARAMETERS_END();
+
+    HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
 
     std::string key(pattern, pattern_len);
     RETURN_BOOL(hs->set_handler(key, zfn));
@@ -497,6 +544,15 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
     }
     HashTable *vht = Z_ARRVAL_P(zsettings);
     zval *ztmp;
+#if SWOOLE_VERSION_ID >= 60400
+    // Rebuild from the current settings on each start, including after shutdown.
+    swoole::http_server::StaticHandlerConfig static_handler;
+    if (!php_swoole_http_set_static_handler(static_handler, vht)) {
+        RETURN_FALSE;
+    }
+    hs->static_handler = std::move(static_handler);
+#endif
+
     // parse cookie header
     if (swoole::get_setting(vht, "http_parse_cookie", ztmp)) {
         hs->parse_cookie = zval_is_true(ztmp);
@@ -516,13 +572,7 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
     }
     if (swoole::get_setting(vht, "http_compression_level", ztmp) ||
         swoole::get_setting(vht, "compression_level", ztmp) || swoole::get_setting(vht, "http_gzip_level", ztmp)) {
-        zend_long level = zend::setting::get_long(ztmp);
-        if (level > UINT8_MAX) {
-            level = UINT8_MAX;
-        } else if (level < 0) {
-            level = 0;
-        }
-        hs->compression_level = level;
+        hs->compression_level = php_swoole_http_normalize_compression_level(zend::setting::get_long(ztmp));
     }
     if (swoole::get_setting(vht, "http_compression_min_length", ztmp) ||
         swoole::get_setting(vht, "compression_min_length", ztmp)) {
@@ -605,7 +655,7 @@ static PHP_METHOD(swoole_http_server_coro, start) try {
         if (conn) {
             zval zsocket;
             php_swoole_init_socket_object(&zsocket, conn);
-            long cid = PHPCoroutine::create(&fci_cache, 1, &zsocket, nullptr);
+            const auto cid = PHPCoroutine::create(&fci_cache, 1, &zsocket, nullptr);
             zval_dtor(&zsocket);
             if (cid < 0) {
                 goto _wait_1s;
@@ -688,13 +738,13 @@ static PHP_METHOD(swoole_http_server_coro, flushHttp2Queue) {
 }
 
 static PHP_METHOD(swoole_http_server_coro, onAccept) {
-    HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
     zval *zconn;
 
     ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 1)
     Z_PARAM_OBJECT(zconn)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_NULL());
 
+    HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
     Coroutine *co = Coroutine::get_current();
     SocketImpl *sock = php_swoole_get_socket(zconn);
     sock->set_buffer_allocator(sw_zend_string_allocator());
@@ -764,7 +814,8 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
                 ctx->response.status = SW_HTTP_REQUEST_ENTITY_TOO_LARGE;
                 break;
             }
-            total_length = header_length + ctx->get_content_length();
+            // A request that ends with its header block (CONNECT) has no body, whatever length it declares.
+            total_length = header_length + (ctx->completed ? 0 : ctx->get_content_length());
             if (total_length > buffer->size) {
                 buffer->extend(total_length);
             }
@@ -850,17 +901,19 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
 
         zend::assign_zend_string_by_val(&ctx->request.zdata, buffer->pop(SW_BUFFER_SIZE_BIG), total_length);
 
-        zend::Callable *cb = hs->get_handler(ctx);
         zval args[2] = {ctx->request.zobject, ctx->response.zobject};
-        bool keep_alive = !!llhttp_should_keep_alive(&ctx->parser) && !ctx->websocket;
+        const bool keep_alive = !!llhttp_should_keep_alive(&ctx->parser) && !ctx->websocket;
         sock->get_socket()->recv_wait = 0;
 
-        if (cb) {
-            if (UNEXPECTED(!zend::function::call(cb, 2, args, nullptr, 0))) {
-                php_swoole_error(E_WARNING, "handler error");
+        if (!hs->try_static_file(ctx, keep_alive)) {
+            zend::Callable *cb = hs->get_handler(ctx);
+            if (cb) {
+                if (UNEXPECTED(!zend::function::call(cb, 2, args, nullptr, 0))) {
+                    php_swoole_error(E_WARNING, "handler error");
+                }
+            } else {
+                ctx->response.status = SW_HTTP_NOT_FOUND;
             }
-        } else {
-            ctx->response.status = SW_HTTP_NOT_FOUND;
         }
 
         zval_dtor(&args[0]);
@@ -887,6 +940,9 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
 }
 
 static PHP_METHOD(swoole_http_server_coro, shutdown) {
+    // cancel() resumes other coroutines synchronously; start() may return and release the last
+    // reference to the server, so keep it alive until the client list has been processed.
+    zend::Variable self(ZEND_THIS);
     HttpServer *hs = http_server_coro_get_object(Z_OBJ_P(ZEND_THIS));
     hs->running = false;
     hs->socket->cancel(SW_EVENT_READ);
@@ -926,6 +982,11 @@ static void http2_server_onRequest(const std::shared_ptr<Http2Session> &session,
     http_server_add_server_array(Z_ARRVAL_P(zserver_http2), known_strings.ServerProtocol, known_strings.Http2);
 
     auto *hs = static_cast<HttpServer *>(session->private_data);
+    if (swoole_http2_server_try_static_file(hs->static_handler, session, stream)) {
+        zval_ptr_dtor(&ctx->request.zobject);
+        zval_ptr_dtor(&ctx->response.zobject);
+        return;
+    }
     zend::Callable *cb = hs->get_handler(ctx);
     zval args[2] = {ctx->request.zobject, ctx->response.zobject};
 

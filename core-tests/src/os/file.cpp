@@ -33,6 +33,20 @@ static_assert(!std::is_copy_assignable<File>::value, "File owns its descriptor")
 static_assert(std::is_nothrow_move_constructible<File>::value, "File ownership can be transferred without throwing");
 static_assert(std::is_nothrow_move_assignable<File>::value, "File ownership can be transferred without throwing");
 
+TEST(file, seek_preserves_64bit_offsets) {
+    File file = make_tmpfile();
+    ASSERT_TRUE(file.ready());
+    ON_SCOPE_EXIT {
+        file.close();
+        File::remove(file.get_path());
+    };
+    // Seeking past EOF does not allocate storage or extend the file.
+    constexpr int64_t offset = (INT64_C(1) << 32) + 1;
+    ASSERT_EQ(file.set_offset(offset), offset);
+    EXPECT_EQ(file.get_offset(), offset);
+    EXPECT_EQ(file.get_size(), 0);
+}
+
 TEST(file, move_transfers_descriptor_and_releases_destination) {
     File source = make_tmpfile();
     File destination = make_tmpfile();

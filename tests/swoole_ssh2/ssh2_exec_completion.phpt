@@ -17,7 +17,7 @@ Co\run(function (): void {
     }
 
     $startedAt = microtime(true);
-    $blocking = ssh2_exec($session, "printf blocking; exec 1>&- 2>&-; sleep 1; exit 7");
+    $blocking = ssh2_exec($session, "printf blocking; printf ignored >&2; exec 1>&- 2>&-; sleep 1; exit 7");
 
     if ($blocking === false) {
         throw new RuntimeException('Failed to open the blocking exec channel.');
@@ -25,6 +25,7 @@ Co\run(function (): void {
 
     var_dump(stream_get_contents($blocking));
     var_dump(microtime(true) - $startedAt >= 0.5);
+    var_dump(feof($blocking));
     var_dump(stream_get_meta_data($blocking)['exit_status']);
 
     $nonblocking = ssh2_exec(
@@ -75,6 +76,52 @@ Co\run(function (): void {
     var_dump($stderrContents);
     var_dump(stream_get_meta_data($nonblocking)['exit_status']);
 
+    foreach ([true, false] as $stdoutFirst) {
+        $channel = ssh2_exec($session, 'printf out; printf err >&2; exit 3');
+
+        if ($channel === false) {
+            throw new RuntimeException('Failed to open the sibling exec channel.');
+        }
+
+        $channelStderr = ssh2_fetch_stream($channel, SSH2_STREAM_STDERR);
+
+        if ($channelStderr === false) {
+            throw new RuntimeException('Failed to open the sibling stderr stream.');
+        }
+
+        [$first, $second] = $stdoutFirst ? [$channel, $channelStderr] : [$channelStderr, $channel];
+
+        if ($stdoutFirst) {
+            stream_set_blocking($first, false);
+        }
+
+        $firstContents = '';
+        $deadline = microtime(true) + 5;
+
+        while (!feof($first)) {
+            $chunk = fread($first, 8192);
+            if ($chunk === false) {
+                throw new RuntimeException('Failed to read the primary stream.');
+            }
+            $firstContents .= $chunk;
+            if (microtime(true) >= $deadline) {
+                throw new RuntimeException('Timed out draining the primary stream with unread sibling data.');
+            }
+            if ($stdoutFirst && $chunk === '') {
+                Co::sleep(0.001);
+            }
+        }
+
+        var_dump($firstContents);
+        var_dump(stream_get_meta_data($first)['exit_status']);
+        var_dump(feof($second));
+        var_dump(stream_get_contents($second));
+        var_dump(feof($second));
+
+        fclose($channelStderr);
+        fclose($channel);
+    }
+
     $pty = ssh2_exec($session, 'sleep 0.1; exit 7', 'xterm');
 
     if ($pty === false) {
@@ -106,11 +153,22 @@ Co\run(function (): void {
 --EXPECT--
 string(8) "blocking"
 bool(true)
+bool(true)
 int(7)
 int(0)
 string(6) "stdout"
 string(6) "stderr"
 int(7)
+string(3) "out"
+int(3)
+bool(false)
+string(3) "err"
+bool(true)
+string(3) "err"
+int(3)
+bool(false)
+string(3) "out"
+bool(true)
 int(7)
 int(0)
 NULL

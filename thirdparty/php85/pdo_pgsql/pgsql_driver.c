@@ -637,7 +637,8 @@ static bool pgsql_handle_rollback(pdo_dbh_t *dbh)
 	return ret;
 }
 
-static bool _pdo_pgsql_send_copy_data(pdo_pgsql_db_handle *H, zval *line) {
+static bool _pdo_pgsql_send_copy_data(pdo_dbh_t *dbh, zval *line) {
+	pdo_pgsql_db_handle *H = (pdo_pgsql_db_handle *)dbh->driver_data;
 	size_t query_len;
 	zend_string *query;
 
@@ -658,6 +659,8 @@ static bool _pdo_pgsql_send_copy_data(pdo_pgsql_db_handle *H, zval *line) {
 
 	if (PQputCopyData(H->server, ZSTR_VAL(query), ZSTR_LEN(query)) != 1) {
 		zend_string_release_ex(query, false);
+		/* Callers return early on a pending exception, such as a coroutine cancellation, so record the failure here */
+		pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
 		return false;
 	}
 
@@ -725,11 +728,10 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS)
 
 		if (Z_TYPE_P(pg_rows) == IS_ARRAY) {
 			ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(pg_rows), tmp) {
-				if (!_pdo_pgsql_send_copy_data(H, tmp)) {
+				if (!_pdo_pgsql_send_copy_data(dbh, tmp)) {
 					if (EG(exception)) {
 						RETURN_THROWS();
 					}
-					pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
 					PDO_HANDLE_DBH_ERR();
 					RETURN_FALSE;
 				}
@@ -749,12 +751,11 @@ void pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAMETERS)
 
 			for (; iter->funcs->valid(iter) == SUCCESS && EG(exception) == NULL; iter->funcs->move_forward(iter)) {
 				tmp = iter->funcs->get_current_data(iter);
-				if (!_pdo_pgsql_send_copy_data(H, tmp)) {
+				if (!_pdo_pgsql_send_copy_data(dbh, tmp)) {
 					zend_iterator_dtor(iter);
 					if (EG(exception)) {
 						RETURN_THROWS();
 					}
-					pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
 					PDO_HANDLE_DBH_ERR();
 					RETURN_FALSE;
 				}

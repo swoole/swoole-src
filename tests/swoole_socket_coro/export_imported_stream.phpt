@@ -24,8 +24,13 @@ foreach ([0, SWOOLE_HOOK_TCP] as $flags) {
             }
             if ($order === 'unset') {
                 unset($client, $imported);
+                // Socket destruction defers the fd close until the reactor regains control.
+                $cid = Swoole\Coroutine::getCid();
+                Swoole\Event::defer(fn () => Swoole\Coroutine::resume($cid));
+                Swoole\Coroutine::yield();
             } else {
                 $imported->close();
+                fclose($client);
             }
             if (fwrite($exported, 'hello') !== 5 || fread($peer, 5) !== 'hello') {
                 throw new RuntimeException('Closing the imported socket shut down the duplicate');

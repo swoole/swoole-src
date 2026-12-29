@@ -51,7 +51,6 @@ static void swoole_signalfd_clear();
 
 #ifdef HAVE_KQUEUE
 static SignalHandler swoole_signal_kqueue_set(int signo, SignalHandler handler);
-static void swoole_signal_kqueue_clear();
 #endif
 
 static void signal_handler_safety(int signo);
@@ -299,7 +298,12 @@ void swoole_signal_clear() {
 
 #ifdef HAVE_KQUEUE
     if (SwooleG.enable_kqueue && swoole_event_is_available()) {
-        swoole_signal_kqueue_clear();
+        // Let each backend restore the original action. SIGCHLD uses sigaction even with kqueue enabled.
+        SW_LOOP_N(SW_SIGNO_MAX) {
+            if (signals[i].activated) {
+                swoole_signal_set(i, nullptr);
+            }
+        }
         return;
     }
 #endif
@@ -609,16 +613,5 @@ static SignalHandler swoole_signal_kqueue_set(int signo, SignalHandler handler) 
     }
 
     return origin_handler;
-}
-
-static void swoole_signal_kqueue_clear() {
-    SW_LOOP_N(SW_SIGNO_MAX) {
-        if (signals[i].activated && swoole_event_is_available()) {
-            signals[i].activated = false;
-            signals[i].handler = nullptr;
-            swoole_signal_kqueue_set(signals[i].signo, nullptr);
-        }
-    }
-    sw_memset_zero(signals, sizeof(signals));
 }
 #endif

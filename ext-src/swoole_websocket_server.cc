@@ -14,6 +14,7 @@
   +----------------------------------------------------------------------+
 */
 
+#include "swoole_simd.h"
 #include "php_swoole_http_server.h"
 #include "php_swoole_websocket.h"
 
@@ -252,7 +253,7 @@ void swoole_websocket_onBeforeHandshakeResponse(Server *serv, int server_fd, Htt
 void swoole_websocket_onOpen(Server *serv, const HttpContext *ctx) {
     Connection *conn = serv->get_connection_by_session_id(ctx->fd);
     if (!conn) {
-        swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%ld] is closed", ctx->fd);
+        swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%" PRId64 "] is closed", ctx->fd);
         return;
     }
     auto cb = php_swoole_server_get_callback(serv, conn->server_fd, SW_SERVER_CB_onOpen);
@@ -337,7 +338,7 @@ bool swoole_websocket_handshake(HttpContext *ctx) {
         serv = ctx->get_async_server();
         conn = serv->get_connection_by_session_id(ctx->fd);
         if (!conn) {
-            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%ld] is closed", ctx->fd);
+            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%" PRId64 "] is closed", ctx->fd);
             return false;
         }
     }
@@ -520,10 +521,15 @@ int swoole_websocket_onMessage(Server *serv, RecvData *req) {
         return SW_ERR;
     }
 
+    WebSocket::parse_ext_flags(req->info.ext_flags, &opcode, &flags);
+    // A frame is never dispatched as a continuation: this is an HTTP request pipelined behind the handshake,
+    // which the reactor framed before the connection was upgraded.
+    if (opcode == WebSocket::OPCODE_CONTINUATION) {
+        return SW_OK;
+    }
+
     zval zdata;
     php_swoole_get_recv_data(serv, &zdata, req);
-
-    WebSocket::parse_ext_flags(req->info.ext_flags, &opcode, &flags);
 
     if ((opcode == WebSocket::OPCODE_CLOSE && !port->websocket_settings.open_close_frame) ||
         (opcode == WebSocket::OPCODE_PING && !port->websocket_settings.open_ping_frame) ||
@@ -551,6 +557,13 @@ int swoole_websocket_onMessage(Server *serv, RecvData *req) {
     }
 
     auto cb = php_swoole_server_get_callback(serv, req->info.server_fd, SW_SERVER_CB_onMessage);
+    // A port with onReceive but no onMessage passes the startup check, yet its handshake still succeeds.
+    if (sw_unlikely(!cb)) {
+        swoole_warning("no onMessage callback is set, session#%" PRId64 " is closed", fd);
+        zval_ptr_dtor(&zdata);
+        serv->close(fd, false);
+        return SW_OK;
+    }
     zval args[2];
 
     args[0] = *php_swoole_server_zval_ptr(serv);
@@ -773,12 +786,6 @@ static inline void swoole_websocket_server_pack(zval *zdata, zend_long opcode, z
 
 #ifndef _WIN32
 static PHP_METHOD(swoole_websocket_server, disconnect) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd = 0;
     zend_long code = WebSocket::CLOSE_NORMAL;
     char *data = nullptr;
@@ -790,6 +797,12 @@ static PHP_METHOD(swoole_websocket_server, disconnect) {
     Z_PARAM_LONG(code)
     Z_PARAM_STRING(data, length)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (sw_unlikely(length > SW_WEBSOCKET_CLOSE_REASON_MAX_LEN)) {
         php_swoole_fatal_error(E_WARNING, "the max length of close reason is %d", SW_WEBSOCKET_CLOSE_REASON_MAX_LEN);
@@ -804,12 +817,6 @@ static PHP_METHOD(swoole_websocket_server, disconnect) {
 }
 
 static PHP_METHOD(swoole_websocket_server, ping) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd = 0;
     zend_string *zpayload = zend_empty_string;
 
@@ -818,6 +825,12 @@ static PHP_METHOD(swoole_websocket_server, ping) {
     Z_PARAM_OPTIONAL
     Z_PARAM_STR(zpayload)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     zval zdata = {};
     ZVAL_STR(&zdata, zpayload);
@@ -833,12 +846,6 @@ static PHP_METHOD(swoole_websocket_server, ping) {
 }
 
 static PHP_METHOD(swoole_websocket_server, push) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long fd = 0;
     zval *zdata = nullptr;
     zend_long opcode = WebSocket::OPCODE_TEXT;
@@ -852,6 +859,12 @@ static PHP_METHOD(swoole_websocket_server, push) {
     Z_PARAM_LONG(opcode)
     Z_PARAM_ZVAL_EX(zflags, 1, 0)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     if (zflags != nullptr) {
         flags = zval_get_long(zflags);
@@ -935,7 +948,7 @@ static PHP_METHOD(swoole_websocket_server, unpack) {
             // The payload is masked after compression, and mask() modifies its buffer in place,
             // so unmask a copy rather than the caller's string.
             ZVAL_STRINGL(&zmasked_payload, frame.payload, frame.payload_length);
-            WebSocket::mask(Z_STRVAL(zmasked_payload), frame.payload_length, frame.mask_key);
+            swoole::simd::websocket_mask(Z_STRVAL(zmasked_payload), frame.payload_length, frame.mask_key);
             payload = Z_STRVAL(zmasked_payload);
         }
 
@@ -951,7 +964,7 @@ static PHP_METHOD(swoole_websocket_server, unpack) {
     } else {
         ZVAL_STRINGL(&zpayload, frame.payload, frame.payload_length);
         if (frame.header.MASK && frame.payload_length > 0) {
-            WebSocket::mask(Z_STRVAL(zpayload), frame.payload_length, frame.mask_key);
+            swoole::simd::websocket_mask(Z_STRVAL(zpayload), frame.payload_length, frame.mask_key);
         }
     }
 
@@ -961,17 +974,17 @@ static PHP_METHOD(swoole_websocket_server, unpack) {
 
 #ifndef _WIN32
 static PHP_METHOD(swoole_websocket_server, isEstablished) {
-    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
-    if (sw_unlikely(!serv->is_started())) {
-        php_swoole_fatal_error(E_WARNING, "server is not running");
-        RETURN_FALSE;
-    }
-
     zend_long session_id;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(session_id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Server *serv = php_swoole_server_get_and_check_server(ZEND_THIS);
+    if (sw_unlikely(!serv->is_started())) {
+        php_swoole_fatal_error(E_WARNING, "server is not running");
+        RETURN_FALSE;
+    }
 
     Connection *conn = serv->get_connection_verify(session_id);
     // not isEstablished

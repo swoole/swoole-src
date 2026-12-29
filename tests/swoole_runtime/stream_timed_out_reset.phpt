@@ -58,7 +58,11 @@ run(function () {
 
     stream_set_blocking($stream, true);
     stream_set_timeout($stream, 0, 0);
-    Assert::same(@fwrite($stream, 'x'), false);
+    // A TCP ACK can free space between the nonblocking write and the first blocking write.
+    do {
+        $written = @fwrite($stream, 'x');
+    } while ($written === 1 && microtime(true) < $deadline);
+    Assert::same($written, false);
 
     $meta = stream_get_meta_data($stream);
     Assert::true($meta['timed_out']);

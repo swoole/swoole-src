@@ -86,7 +86,6 @@ struct ContextImpl {
     std::string current_header_name;
     MultipartHeader part_header;
     std::vector<std::string> upload_tmpfile_paths;
-    bool upload_files_collected = false;
     bool disposition_seen = false;
     std::string current_form_data_name;
     bool current_part_is_file = false;
@@ -152,7 +151,7 @@ static int http_request_on_header_value(llhttp_t *parser, const char *at, size_t
     ctx->headers[impl->current_header_name] = std::string(at, length);
 
     if ((parser->method == HTTP_POST || parser->method == HTTP_PUT || parser->method == HTTP_DELETE ||
-         parser->method == HTTP_PATCH) &&
+         parser->method == HTTP_PATCH || parser->method == HTTP_QUERY) &&
         SW_STRCASEEQ(impl->current_header_name.c_str(), impl->current_header_name.length(), "content-type")) {
         ctx->post_form_urlencoded = false;
         impl->destroy_multipart_parser();
@@ -205,13 +204,6 @@ static int http_request_on_body(llhttp_t *parser, const char *at, size_t length)
                 length--;
             } while (length != 0);
             impl->is_beginning = false;
-        }
-        if (impl->upload_preprocessed && !impl->upload_files_collected) {
-            bool valid = collect_upload_tmpfiles(multipart_parser, at, length, &impl->upload_tmpfile_paths);
-            impl->upload_files_collected = true;
-            if (!valid) {
-                return SW_ERR;
-            }
         }
         ssize_t n = multipart_parser_execute(multipart_parser, at, length);
         if (sw_unlikely(n < 0)) {
@@ -401,24 +393,38 @@ static int http_request_message_complete(llhttp_t *p) {
 }
 
 bool Context::end(const char *data, size_t length) {
-    char buf[1024];
+    const bool head = impl && impl->parser.method == HTTP_HEAD;
+    const bool allow_length = response.code >= 200 && response.code != SW_HTTP_NO_CONTENT &&
+                              !(impl && impl->parser.method == HTTP_CONNECT && response.code < 300);
+    const bool has_content = allow_length && response.code != SW_HTTP_NOT_MODIFIED;
+    // An empty response still needs a boundary. HEAD and 304 may describe a different representation length.
+    bool add_length = has_content && (!head || length > 0);
+    const bool send_body = has_content && !head && length > 0;
+
     sw_tg_buffer()->clear();
     sw_tg_buffer()->append(SW_STRL("HTTP/1.1 "));
     sw_tg_buffer()->append(get_status_message(response.code));
     sw_tg_buffer()->append(SW_STRL("\r\n"));
-    if (length > 0) {
-        response.headers["Content-Length"] = std::to_string(length);
+    for (const auto &iter : response.headers) {
+        if (SW_STRCASEEQ(iter.first.data(), iter.first.size(), "Content-Length")) {
+            if (!allow_length || send_body) {
+                continue;
+            }
+            add_length = false;
+        } else if (SW_STRCASEEQ(iter.first.data(), iter.first.size(), "Transfer-Encoding")) {
+            add_length = false;
+        }
+        sw_tg_buffer()->append({iter.first, ": ", iter.second, "\r\n"});
     }
-    for (auto &iter : response.headers) {
-        size_t n = sw_snprintf(buf, sizeof(buf), "%s: %s\r\n", iter.first.c_str(), iter.second.c_str());
-        sw_tg_buffer()->append(buf, n);
+    if (add_length) {
+        sw_tg_buffer()->append_format("Content-Length: %zu\r\n", length);
     }
     sw_tg_buffer()->append(SW_STRL("\r\n"));
     if (!server_->send(session_id_, sw_tg_buffer()->str, sw_tg_buffer()->length)) {
         swoole_warning("failed to send HTTP header");
         return false;
     }
-    if (length > 0 && !server_->send(session_id_, data, length)) {
+    if (send_body && !server_->send(session_id_, data, length)) {
         swoole_warning("failed to send HTTP body");
         return false;
     }
@@ -440,8 +446,6 @@ Context::~Context() {
     }
 }
 
-static std::function<void(Context &ctx)> http_server_on_request;
-
 std::shared_ptr<Server> listen(const std::string &addr, const std::function<void(Context &ctx)> &cb, int mode) {
     auto server = std::make_shared<Server>(static_cast<Server::Mode>(mode));
     auto index = addr.find(':');
@@ -461,20 +465,22 @@ std::shared_ptr<Server> listen(const std::string &addr, const std::function<void
         return nullptr;
     }
 
-    http_server_on_request = cb;
-
-    server->onReceive = [](Server *server, RecvData *req) {
+    server->onReceive = [cb](Server *server, RecvData *req) {
         SessionId session_id = req->info.fd;
         Connection *conn = server->get_connection_verify_no_ssl(session_id);
         if (!conn) {
-            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%ld] is closed", session_id);
+            swoole_error_log(SW_LOG_TRACE, SW_ERROR_SESSION_NOT_EXIST, "session[%" PRId64 "] is closed", session_id);
+            remove_preprocessed_uploads(req->info, req->data, req->info.len);
             return SW_OK;
         }
         ContextImpl impl;
         impl.upload_preprocessed = (req->info.ext_flags & SW_HTTP_EXT_FLAG_UPLOAD_PREPROCESSED) != 0;
         Context ctx(server, session_id, &impl);
+        if (impl.upload_preprocessed) {
+            collect_upload_tmpfiles(req->data, req->info.len, &impl.upload_tmpfile_paths);
+        }
         if (impl.parse(ctx, req->data, req->info.len)) {
-            http_server_on_request(ctx);
+            cb(ctx);
         } else {
             impl.destroy_multipart_parser();
             server->send(session_id, SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));

@@ -55,19 +55,19 @@ struct multipart_parser {
     /* public error unexpected char index */
     size_t error_i;
     /* private boundary length + 2 ("--") */
-    unsigned char boundary_length;
+    size_t boundary_length;
     FILE *fp;
     void *data;
     /* private FSM state */
     unsigned char state;
     /* public error reason */
     unsigned char error_reason;
-    /* private boundary storage: "--" + boundary */
-    char boundary[(2 + BOUNDARY_MAX_LEN) * 2 + 9];
     /* public error expected char */
     char error_expected;
     /* public error unexpected char */
     char error_unexpected;
+    /* private boundary storage: "--" + boundary, allocated together with the parser */
+    char boundary[];
 };
 
 struct multipart_parser_settings {

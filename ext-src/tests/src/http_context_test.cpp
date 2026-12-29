@@ -35,6 +35,55 @@ zval cookie_array(const Cookie &cookie) {
 
 }  // namespace
 
+TEST(HttpRequestHeaders, CommonFieldsRemainScalars) {
+    ZvalGuard headers;
+    array_init(headers.ptr());
+    for (const char *name : {"Host",
+                             "User-Agent",
+                             "Accept",
+                             "Content-Type",
+                             "Content-Length",
+                             "Authorization",
+                             "Connection",
+                             "Accept-Encoding"}) {
+        swoole_http_request_add_header(headers.ptr(), name, strlen(name), ZEND_STRL("first"));
+        swoole_http_request_add_header(headers.ptr(), name, strlen(name), ZEND_STRL("last"));
+    }
+    EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(headers.ptr())), 8u);
+    for (const char *name : {"host",
+                             "user-agent",
+                             "accept",
+                             "content-type",
+                             "content-length",
+                             "authorization",
+                             "connection",
+                             "accept-encoding"}) {
+        zval *value = zend_hash_str_find(Z_ARRVAL_P(headers.ptr()), name, strlen(name));
+        ASSERT_NE(value, nullptr);
+        ASSERT_EQ(Z_TYPE_P(value), IS_STRING);
+        EXPECT_STREQ(Z_STRVAL_P(value), "last");
+    }
+}
+
+TEST(HttpRequestHeaders, MergedFieldsPreserveCaseInsensitiveOrderAndEmptyValues) {
+    ZvalGuard headers;
+    array_init(headers.ptr());
+    for (const char *name : {"X-Metadata", "Traceparent", "Cookie", "Upgrade"}) {
+        swoole_http_request_add_header(headers.ptr(), name, strlen(name), "", 0);
+    }
+    for (const char *name : {"x-metadata", "traceparent", "cookie", "upgrade"}) {
+        swoole_http_request_add_header(headers.ptr(), name, strlen(name), ZEND_STRL("second"));
+        swoole_http_request_add_header(headers.ptr(), name, strlen(name), ZEND_STRL("third"));
+        zval *value = zend_hash_str_find(Z_ARRVAL_P(headers.ptr()), name, strlen(name));
+        ASSERT_NE(value, nullptr);
+        ASSERT_EQ(Z_TYPE_P(value), IS_ARRAY);
+        EXPECT_EQ(zend_hash_num_elements(Z_ARRVAL_P(value)), 3u);
+        EXPECT_STREQ(Z_STRVAL_P(zend_hash_index_find(Z_ARRVAL_P(value), 0)), "");
+        EXPECT_STREQ(Z_STRVAL_P(zend_hash_index_find(Z_ARRVAL_P(value), 1)), "second");
+        EXPECT_STREQ(Z_STRVAL_P(zend_hash_index_find(Z_ARRVAL_P(value), 2)), "third");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Cookie scalar setters and field ownership
 // ---------------------------------------------------------------------------
@@ -228,6 +277,27 @@ int negotiate(ContextGuard &g, const char *accept) {
 }
 }  // namespace
 
+TEST(HttpContextCompression, RepeatedFieldsRetainEarlierWeightsAndExclusions) {
+    ContextGuard g;
+    EXPECT_EQ(negotiate(g, "gzip"), HTTP_COMPRESS_GZIP);
+    g.ctx->set_compression_method(ZEND_STRL("deflate;q=0.1"), true);
+    EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_GZIP);
+    EXPECT_EQ(negotiate(g, "gzip;q=0, br;q=0, zstd;q=0"), HTTP_COMPRESS_NONE);
+    g.ctx->set_compression_method(ZEND_STRL("*;q=1"), true);
+    EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_DEFLATE);
+    EXPECT_EQ(negotiate(g, "identity"), HTTP_COMPRESS_NONE);
+    g.ctx->set_compression_method(ZEND_STRL("deflate"), true);
+    EXPECT_EQ(g.ctx->compression_method, HTTP_COMPRESS_NONE);
+    EXPECT_EQ(negotiate(g, "deflate, gzip"), HTTP_COMPRESS_GZIP);
+}
+
+TEST(HttpContextCompression, ConfiguredLevelIsNotNarrowed) {
+    EXPECT_EQ(php_swoole_http_normalize_compression_level(ZEND_LONG_MIN), 0);
+    EXPECT_EQ(php_swoole_http_normalize_compression_level(0), 0);
+    EXPECT_EQ(php_swoole_http_normalize_compression_level(256), 256);
+    EXPECT_EQ(php_swoole_http_normalize_compression_level(ZEND_LONG_MAX), INT_MAX);
+}
+
 TEST(HttpContextCompression, PicksSupportedCoding) {
     ContextGuard g;
     EXPECT_EQ(negotiate(g, "gzip"), HTTP_COMPRESS_GZIP);
@@ -269,6 +339,125 @@ TEST(HttpContextCompression, ResultIsRecomputedEachTime) {
     EXPECT_EQ(negotiate(g, "unknown"), HTTP_COMPRESS_NONE);
     EXPECT_FALSE(g.ctx->accept_compression);
 }
+
+#ifdef SW_HAVE_ZLIB
+TEST(HttpContextCompression, ZlibEffectiveLevelDoesNotChangeConfiguredLevel) {
+    const std::string body(1024, 'x');
+    for (const char *encoding : {"gzip", "deflate"}) {
+        for (int level : {0, 1, 6, 9, 12, 127, 128, 256, INT_MAX}) {
+            SCOPED_TRACE(encoding);
+            SCOPED_TRACE(level);
+            ContextGuard g;
+            g.ctx->compression_level = level;
+            ASSERT_NE(negotiate(g, encoding), HTTP_COMPRESS_NONE);
+            const int expected = level == 0 ? Z_BEST_SPEED : (level > Z_BEST_COMPRESSION ? Z_BEST_COMPRESSION : level);
+            EXPECT_EQ(g.ctx->get_compression_level(), expected);
+            EXPECT_EQ(g.ctx->compression_level, level);
+            ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
+            EXPECT_EQ(g.ctx->compression_level, level);
+        }
+    }
+}
+#endif
+
+#ifdef SW_HAVE_BROTLI
+TEST(HttpContextCompression, BrotliEffectiveLevelDoesNotChangeConfiguredLevel) {
+    const std::string body(1024, 'x');
+    for (int level : {0, 1, 11, 12, 127, 128, 256, INT_MAX}) {
+        SCOPED_TRACE(level);
+        ContextGuard g;
+        g.ctx->compression_level = level;
+        ASSERT_EQ(negotiate(g, "br"), HTTP_COMPRESS_BR);
+        const int expected = level > BROTLI_MAX_QUALITY ? BROTLI_MAX_QUALITY : level;
+        EXPECT_EQ(g.ctx->get_compression_level(), expected);
+        EXPECT_EQ(g.ctx->compression_level, level);
+        ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
+        EXPECT_EQ(g.ctx->compression_level, level);
+    }
+}
+#endif
+
+#ifdef SW_HAVE_ZSTD
+TEST(HttpContextCompression, ZstdEffectiveLevelDoesNotChangeConfiguredLevel) {
+    const std::string body(1024, 'x');
+    for (int level : {0, 1, 12, 127, 128, 256, INT_MAX}) {
+        SCOPED_TRACE(level);
+        ContextGuard g;
+        g.ctx->compression_level = level;
+        ASSERT_EQ(negotiate(g, "zstd"), HTTP_COMPRESS_ZSTD);
+        const int expected = level > ZSTD_maxCLevel() ? ZSTD_maxCLevel() : level;
+        EXPECT_EQ(g.ctx->get_compression_level(), expected);
+        EXPECT_EQ(g.ctx->compression_level, level);
+        ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
+        EXPECT_EQ(g.ctx->compression_level, level);
+    }
+}
+#endif
+
+#if defined(SW_HAVE_ZLIB) && defined(SW_HAVE_ZSTD)
+TEST(HttpContextCompression, RepeatedNegotiationPreservesZstdLevelAfterGzip) {
+    const std::string body(1024, 'x');
+    for (bool compress_first : {false, true}) {
+        SCOPED_TRACE(compress_first);
+        ContextGuard g;
+        g.ctx->compression_level = 12;
+        ASSERT_EQ(negotiate(g, "gzip;q=0.5"), HTTP_COMPRESS_GZIP);
+        EXPECT_EQ(g.ctx->get_compression_level(), Z_BEST_COMPRESSION);
+        if (compress_first) {
+            ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
+        }
+        EXPECT_EQ(g.ctx->compression_level, 12);
+        ASSERT_EQ(negotiate(g, "zstd;q=1"), HTTP_COMPRESS_ZSTD);
+        EXPECT_EQ(g.ctx->get_compression_level(), 12);
+        ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
+        EXPECT_EQ(g.ctx->compression_level, 12);
+
+        std::string expected(ZSTD_compressBound(body.size()), '\0');
+        const size_t length = ZSTD_compress(&expected[0], expected.size(), body.data(), body.size(), 12);
+        ASSERT_FALSE(ZSTD_isError(length));
+        ASSERT_EQ(g.ctx->zlib_buffer->length, length);
+        EXPECT_EQ(memcmp(g.ctx->zlib_buffer->str, expected.data(), length), 0);
+    }
+}
+#endif
+
+#if defined(SW_HAVE_ZLIB) && defined(SW_HAVE_BROTLI)
+TEST(HttpContextCompression, RepeatedNegotiationPreservesBrotliLevelAfterGzip) {
+    const std::string body(1024, 'x');
+    for (int level : {0, 10, 12, 127, 128, 256, INT_MAX}) {
+        for (bool compress_first : {false, true}) {
+            SCOPED_TRACE(level);
+            SCOPED_TRACE(compress_first);
+            ContextGuard g;
+            g.ctx->compression_level = level;
+            ASSERT_EQ(negotiate(g, "gzip;q=0.5"), HTTP_COMPRESS_GZIP);
+            EXPECT_EQ(g.ctx->get_compression_level(), level == 0 ? Z_BEST_SPEED : Z_BEST_COMPRESSION);
+            if (compress_first) {
+                ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
+            }
+            EXPECT_EQ(g.ctx->compression_level, level);
+            ASSERT_EQ(negotiate(g, "br;q=1"), HTTP_COMPRESS_BR);
+            const int expected_level = level > BROTLI_MAX_QUALITY ? BROTLI_MAX_QUALITY : level;
+            EXPECT_EQ(g.ctx->get_compression_level(), expected_level);
+            ASSERT_TRUE(g.ctx->compress(body.data(), body.size()));
+            EXPECT_EQ(g.ctx->compression_level, level);
+
+            std::string expected(BrotliEncoderMaxCompressedSize(body.size()), '\0');
+            size_t length = expected.size();
+            ASSERT_EQ(BrotliEncoderCompress(expected_level,
+                                            BROTLI_DEFAULT_WINDOW,
+                                            BROTLI_DEFAULT_MODE,
+                                            body.size(),
+                                            reinterpret_cast<const uint8_t *>(body.data()),
+                                            &length,
+                                            reinterpret_cast<uint8_t *>(&expected[0])),
+                      BROTLI_TRUE);
+            ASSERT_EQ(g.ctx->zlib_buffer->length, length);
+            EXPECT_EQ(memcmp(g.ctx->zlib_buffer->str, expected.data(), length), 0);
+        }
+    }
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Context: buffers and accessors
@@ -349,6 +538,39 @@ TEST(HttpContextCopy, CopiesSettingsAndSharesSocket) {
     // Both contexts release their reference in free(); drop the original string afterwards.
     from.ctx->private_data = nullptr;
     to.ctx->private_data = nullptr;
+}
+
+TEST(HttpContextMultipart, RegistersPreprocessedUploadsBeforeParsing) {
+    ZvalGuard request;
+    ASSERT_EQ(zend_eval_string("new class { public $tmpfiles = null; }", request.ptr(), "http_upload_test"), SUCCESS);
+
+    const char path[] = "swoole-test-preprocessed-upload";
+    const std::string packet =
+        std::string(
+            "POST / HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=test\r\n\r\n"
+            "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.txt\"\r\n" SW_HTTP_UPLOAD_FILE
+            ": ") +
+        path + "\r\n\r\n\r\n--test--\r\n";
+
+    ContextGuard g;
+    ZVAL_COPY_VALUE(&g.ctx->request.zobject, request.ptr());
+    g.ctx->adopt_preprocessed_uploads(packet.data(), packet.size());
+    ZVAL_UNDEF(&g.ctx->request.zobject);
+
+    ASSERT_NE(SG(rfc1867_uploaded_files), nullptr);
+    zend::StringSetView uploads(SG(rfc1867_uploaded_files));
+    ZstrGuard upload_path(path);
+    EXPECT_TRUE(uploads.contains(upload_path.get()));
+    uploads.erase(upload_path.get());
+
+    EXPECT_TRUE(g.ctx->request.has_uploaded_files);
+    zval *tmpfiles = zend::object_get(request.ptr(), ZEND_STRL("tmpfiles"));
+    ASSERT_EQ(Z_TYPE_P(tmpfiles), IS_ARRAY);
+    ASSERT_EQ(zend_hash_num_elements(Z_ARRVAL_P(tmpfiles)), 1u);
+    zval *entry = zend_hash_index_find(Z_ARRVAL_P(tmpfiles), 0);
+    ASSERT_NE(entry, nullptr);
+    ASSERT_EQ(Z_TYPE_P(entry), IS_STRING);
+    EXPECT_STREQ(Z_STRVAL_P(entry), path);
 }
 
 // ---------------------------------------------------------------------------

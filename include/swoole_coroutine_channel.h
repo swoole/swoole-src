@@ -19,11 +19,9 @@
 
 #include "swoole_coroutine.h"
 
-#include <iostream>
-#include <string>
-#include <algorithm>
-#include <deque>
+#include <array>
 #include <memory>
+#include <type_traits>
 #include <utility>
 
 namespace swoole {
@@ -67,15 +65,42 @@ class ChannelBase {
 
     bool close();
 
-    bool wait_push(bool full, double timeout = -1);
-    bool wait_pop(bool empty, double timeout = -1);
+    bool wait_pop(bool empty, double timeout = -1) {
+        auto *co = Coroutine::get_current_safe();
+        if (sw_unlikely(closed && empty)) {
+            error_ = ERROR_CLOSED;
+            return false;
+        }
+        if (empty || consumer_queue.head) {
+            return wait(CONSUMER, co, timeout);
+        }
+        return true;
+    }
+
+    bool wait_push(bool full, double timeout = -1) {
+        auto *co = Coroutine::get_current_safe();
+        if (sw_unlikely(closed)) {
+            error_ = ERROR_CLOSED;
+            return false;
+        }
+        if (full || producer_queue.head) {
+            if (!wait(PRODUCER, co, timeout)) {
+                return false;
+            }
+            if (sw_unlikely(closed)) {
+                error_ = ERROR_CLOSED;
+                return false;
+            }
+        }
+        return true;
+    }
 
     size_t consumer_num() const {
-        return consumer_queue.size();
+        return consumer_queue.count;
     }
 
     size_t producer_num() const {
-        return producer_queue.size();
+        return producer_queue.count;
     }
 
     int get_error() const {
@@ -83,48 +108,44 @@ class ChannelBase {
     }
 
   protected:
-    void notify_consumer();
-    void notify_producer();
+    void notify_consumer() {
+        if (consumer_queue.head) {
+            notify(consumer_queue.head);
+        }
+    }
+
+    void notify_producer() {
+        if (producer_queue.head) {
+            notify(producer_queue.head);
+        }
+    }
 
     size_t capacity = 1;
     bool closed = false;
     int error_ = 0;
-    std::deque<Coroutine *> producer_queue;
-    std::deque<Coroutine *> consumer_queue;
 
+  private:
+    struct Waiter;
+    struct WaitQueue {
+        Waiter *head = nullptr;
+        Waiter *tail = nullptr;
+        size_t count = 0;
+    };
+
+    WaitQueue producer_queue;
+    WaitQueue consumer_queue;
+
+    bool wait(Opcode type, Coroutine *co, double timeout);
+    static void notify(Waiter *waiter);
     static void timer_callback(Timer *timer, TimerNode *tnode);
     static void log_discarded(const char *type, size_t count);
-
-    void yield(Opcode type);
-
-    void consumer_remove(Coroutine *co) {
-        consumer_queue.erase(std::remove(consumer_queue.begin(), consumer_queue.end(), co), consumer_queue.end());
-    }
-
-    void producer_remove(Coroutine *co) {
-        producer_queue.erase(std::remove(producer_queue.begin(), producer_queue.end(), co), producer_queue.end());
-    }
-
-    Coroutine *pop_coroutine(Opcode type) {
-        Coroutine *co;
-        if (type == PRODUCER) {
-            co = producer_queue.front();
-            producer_queue.pop_front();
-            swoole_trace_log(SW_TRACE_CHANNEL, "resume producer cid=%ld", co->get_cid());
-        } else  // if (type == CONSUMER)
-        {
-            co = consumer_queue.front();
-            consumer_queue.pop_front();
-            swoole_trace_log(SW_TRACE_CHANNEL, "resume consumer cid=%ld", co->get_cid());
-        }
-        return co;
-    }
 };
 
 template <typename T>
 class ChannelImpl : public ChannelBase {
   public:
-    explicit ChannelImpl(size_t _capacity = 1) : ChannelBase(_capacity), data_queue(new T[capacity]) {
+    explicit ChannelImpl(size_t _capacity = 1)
+        : ChannelBase(_capacity), data_queue(inline_slot && capacity == 1 ? nullptr : new T[capacity]) {
         if ((capacity & (capacity - 1)) == 0) {
             mask_ = capacity - 1;
         }
@@ -134,11 +155,10 @@ class ChannelImpl : public ChannelBase {
         if (sw_unlikely(!wait_pop(is_empty(), timeout))) {
             return false;
         }
-        if (sw_unlikely(closed && is_empty())) {
-            error_ = ERROR_CLOSED;
-            return false;
-        }
         if (sw_unlikely(!pop_data(data))) {
+            if (closed) {
+                error_ = ERROR_CLOSED;
+            }
             return false;
         }
         notify_producer();
@@ -157,11 +177,17 @@ class ChannelImpl : public ChannelBase {
     }
 
     bool push_data(T data) {
+        return push_data_with([&data](T &dest) { dest = std::move(data); });
+    }
+
+    // Initialize the reserved slot before publishing it. The writer must not yield or reenter the channel.
+    template <typename Writer>
+    bool push_data_with(Writer write) {
         if (sw_unlikely(is_full())) {
             error_ = ERROR_TIMEOUT;
             return false;
         }
-        data_queue[tail_] = std::move(data);
+        write(slot(tail_));
         tail_ = next(tail_);
         count_++;
         swoole_trace_log(SW_TRACE_CHANNEL, "push data to channel, count=%ld", length());
@@ -185,7 +211,7 @@ class ChannelImpl : public ChannelBase {
         if (sw_unlikely(count_ == 0)) {
             return false;
         }
-        *data = std::move(data_queue[head_]);
+        *data = std::move(slot(head_));
         head_ = next(head_);
         count_--;
         return true;
@@ -196,6 +222,14 @@ class ChannelImpl : public ChannelBase {
         return mask_ ? (offset + 1) & mask_ : (++offset == capacity ? 0 : offset);
     }
 
+    // Keep small trivial values (including pointers and PHP zvals) in the channel for capacity one.
+    static constexpr bool inline_slot = std::is_trivial<T>::value && sizeof(T) <= 16;
+
+    T &slot(size_t offset) {
+        return inline_slot && !data_queue ? single_[0] : data_queue[offset];
+    }
+
+    std::array<T, inline_slot ? 1 : 0> single_{};
     std::unique_ptr<T[]> data_queue;
     size_t head_ = 0;
     size_t tail_ = 0;

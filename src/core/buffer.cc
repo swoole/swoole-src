@@ -109,10 +109,28 @@ size_t Buffer::peek_iov(iovec *iov, size_t max_count, size_t max_bytes) const {
     return count;
 }
 
-void Buffer::append(const char *data, uint32_t size) {
-    uint32_t _length = size;
-    auto _pos = data;
+BufferChunk *Buffer::get_append_chunk(uint32_t remaining, bool stream) {
+    // Keep isolated writes exact and never extend the front, whose length is fixed during a TLS retry.
+    constexpr uint32_t max_reserve = SW_SEND_BUFFER_MAX_RESERVE;
+    if (stream && remaining <= max_reserve / 2 && queue_.size() > 1) {
+        auto *tail = queue_.back();
+        if (tail->type == BufferChunk::TYPE_DATA && !tail->destroy && !tail->offset && tail->size <= max_reserve &&
+            tail->length) {
+            if (tail->length < tail->size && remaining <= tail->size - tail->length) {
+                return tail;
+            }
+            // Grow with the preceding small chunk, independently of large writes earlier in the queue.
+            remaining = std::max(remaining, 2 * std::min(tail->length, max_reserve / 2));
+        }
+    }
+    return alloc(BufferChunk::TYPE_DATA, std::min(remaining, chunk_size));
+}
 
+void Buffer::append(const char *data, uint32_t size) {
+    append_data(data, size, false);
+}
+
+void Buffer::append_data(const char *data, uint32_t size, bool stream) {
     if (sw_unlikely(size == 0)) {
         throw std::invalid_argument("buffer append size must be positive");
     }
@@ -120,26 +138,26 @@ void Buffer::append(const char *data, uint32_t size) {
         throw std::length_error("buffer length exceeds UINT32_MAX");
     }
 
-    // buffer enQueue
-    while (_length > 0) {
-        uint32_t _n = _length >= chunk_size ? chunk_size : _length;
-
-        BufferChunk *chunk = alloc(BufferChunk::TYPE_DATA, _n);
-
-        total_length += _n;
-
-        memcpy(chunk->value.str, _pos, _n);
-        chunk->length = _n;
+    while (size > 0) {
+        auto *chunk = get_append_chunk(size, stream);
+        const auto bytes = std::min(size, chunk->size - chunk->length);
+        memcpy(chunk->value.str + chunk->length, data, bytes);
+        chunk->length += bytes;
+        total_length += bytes;
 
         swoole_trace_log(
-            SW_TRACE_BUFFER, "chunk_n=%lu|size=%u|chunk_len=%u|chunk=%p", count(), _n, chunk->length, chunk);
+            SW_TRACE_BUFFER, "chunk_n=%zu|size=%u|chunk_len=%u|chunk=%p", count(), bytes, chunk->length, chunk);
 
-        _pos += _n;
-        _length -= _n;
+        data += bytes;
+        size -= bytes;
     }
 }
 
 void Buffer::append(const iovec *iov, size_t iovcnt, off_t offset) {
+    append_iov(iov, iovcnt, offset, false);
+}
+
+void Buffer::append_iov(const iovec *iov, size_t iovcnt, off_t offset, bool stream) {
     if (sw_unlikely(iovcnt == 0)) {
         return;
     }
@@ -177,8 +195,7 @@ void Buffer::append(const iovec *iov, size_t iovcnt, off_t offset) {
 
         while (span > 0) {
             if (chunk == nullptr || chunk->length == chunk->size) {
-                const auto capacity = static_cast<uint32_t>(std::min<size_t>(remaining, chunk_size));
-                chunk = alloc(BufferChunk::TYPE_DATA, capacity);
+                chunk = get_append_chunk(static_cast<uint32_t>(remaining), stream);
             }
             const auto bytes = static_cast<uint32_t>(std::min<size_t>(span, chunk->size - chunk->length));
             memcpy(chunk->value.str + chunk->length, pos, bytes);

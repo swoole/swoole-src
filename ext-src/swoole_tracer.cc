@@ -29,6 +29,7 @@
 #include <array>
 
 using swoole::Coroutine;
+using swoole::CoroutineId;
 using swoole::PHPContext;
 using swoole::PHPCoroutine;
 
@@ -42,8 +43,8 @@ END_EXTERN_C()
 struct Prof {
     std::string fname;
     std::string file_pos;
-    long began_at;
-    long cid;
+    int64_t began_at;
+    CoroutineId cid;
 };
 
 struct ProfContext {
@@ -63,7 +64,7 @@ struct AllocStat {
 };
 
 struct BlockingDetectionSpan {
-    zend_long began_at;
+    int64_t began_at;
     size_t switch_count;
     PHPContext::SwapCallback swap_callback;
 };
@@ -76,7 +77,7 @@ static SW_THREAD_LOCAL struct {
     size_t loop;
     zend_long threshold;
     bool profiling;
-    std::unordered_map<long, ProfContext> co_prof;
+    std::unordered_map<CoroutineId, ProfContext> co_prof;
     ProfContext main_co_prof;
     std::string prof_root_path;
     zval prof_events;
@@ -113,7 +114,7 @@ static void *tracer_realloc(void *ptr, size_t size MM_LINE_DC MM_LINE_ORIG_DC);
 static void hook_emalloc();
 static void unhook_emalloc();
 
-static long tracer_get_time_us() {
+static int64_t tracer_get_time_us() {
     return swoole::time<std::chrono::microseconds>(true);
 }
 
@@ -205,11 +206,11 @@ static long tracer_get_pid() {
     return swoole_thread_get_native_id();
 }
 
-static long tracer_get_tid() {
+static CoroutineId tracer_get_tid() {
     return swoole_coroutine_get_id();
 }
 
-static ProfContext &tracer_get_ctx(long tid) {
+static ProfContext &tracer_get_ctx(CoroutineId tid) {
     if (tid == TracerG.pid) {
         return TracerG.main_co_prof;
     } else {
@@ -220,7 +221,7 @@ static ProfContext &tracer_get_ctx(long tid) {
     }
 }
 
-static zend_string *tracer_format_number(long num) {
+static zend_string *tracer_format_number(int64_t num) {
 #if PHP_VERSION_ID >= 80300
     return _php_math_number_format_long(num, 0, ".", 1, ",", 1);
 #else
@@ -491,7 +492,7 @@ static void profiling_end() {
     add_next_index_zval(&TracerG.prof_events, &event);
 
 #if DEBUG
-    printf("fn=%s, begun_at=%f, dr=%f, at=%s\n",
+    printf("fn=%s, begun_at=%" PRId64 ", dr=%" PRId64 ", at=%s\n",
            prof.fname.c_str(),
            prof.began_at,
            te - prof.began_at,
@@ -541,7 +542,8 @@ static void blocking_detection_end(zend_execute_data *execute_data) {
             scope = ZSTR_VAL(execute_data->func->common.scope->name);
         }
 
-        sw_printf(" >>> [Detected blocking I/O in Coroutine#%ld, internal function `%s%s%s()` blocked for %s us]\n%s",
+        sw_printf(" >>> [Detected blocking I/O in Coroutine#%" PRId64
+                  ", internal function `%s%s%s()` blocked for %s us]\n%s",
                   PHPCoroutine::get_cid(),
                   scope ? scope : "",
                   scope ? "::" : "",
@@ -605,15 +607,16 @@ static zend_observer_fcall_handlers tracer_observer(zend_execute_data *execute_d
 }
 
 PHP_FUNCTION(swoole_tracer_leak_detect) {
-    if (!SWOOLE_G(leak_detection)) {
-        return;
-    }
-
     zend_long threshold = 64;
+
     ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(threshold)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (!SWOOLE_G(leak_detection)) {
+        return;
+    }
 
     std::unordered_map<std::string, AllocStat> stats;
     unhook_emalloc();
@@ -655,19 +658,19 @@ PHP_FUNCTION(swoole_tracer_leak_detect) {
 }
 
 PHP_FUNCTION(swoole_tracer_prof_begin) {
+    zval *options = NULL; /* optional array arg: for future use */
+
+    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
+    Z_PARAM_OPTIONAL
+    Z_PARAM_ARRAY_OR_NULL(options)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     if (!SWOOLE_G(profile) || TracerG.profiling) {
         RETURN_FALSE;
     }
 
     array_init(&TracerG.prof_events);
     TracerG.profiling = true;
-
-    zval *options = NULL; /* optional array arg: for future use */
-
-    ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
-    Z_PARAM_OPTIONAL
-    Z_PARAM_ARRAY(options)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     if (options) {
         zval *pzval = zend_hash_str_find(Z_ARRVAL_P(options), ZEND_STRL("root_path"));
@@ -687,14 +690,15 @@ PHP_FUNCTION(swoole_tracer_prof_begin) {
 }
 
 PHP_FUNCTION(swoole_tracer_prof_end) {
-    if (!SWOOLE_G(profile) || !TracerG.profiling) {
-        RETURN_FALSE;
-    }
-
     zend_string *file;
+
     ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 1, 1)
     Z_PARAM_STR(file)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (!SWOOLE_G(profile) || !TracerG.profiling) {
+        RETURN_FALSE;
+    }
 
     zval json;
     array_init(&json);

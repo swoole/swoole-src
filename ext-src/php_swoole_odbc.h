@@ -36,6 +36,21 @@ BEGIN_EXTERN_C()
 
 extern const pdo_driver_t swoole_pdo_odbc_driver;
 
+/* A driver may report a bound-column length larger than the buffer we bound
+ * (e.g. a multibyte VARCHAR whose size is given in characters). Clamp to the
+ * buffer so ZVAL_STRINGL_FAST never reads past C->data. Shared by every
+ * per-version vendored odbc_stmt.c so this rule lives in one place. */
+static inline SQLLEN swoole_odbc_bound_column_len(const pdo_odbc_column *C) {
+    SQLLEN data_len = C->fetched_len;
+    if (!C->is_long) {
+        SQLLEN max_len = C->is_unicode ? (SQLLEN) C->datalen + 1 : (SQLLEN) C->datalen;
+        if (data_len > max_len) {
+            data_len = max_len;
+        }
+    }
+    return data_len;
+}
+
 #include "php_version.h"
 #define PHP_PDO_ODBC_VERSION PHP_VERSION
 

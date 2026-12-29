@@ -21,6 +21,8 @@
 
 #include "swoole_coroutine_channel.h"
 
+#include <new>
+
 BEGIN_EXTERN_C()
 #include "stubs/php_swoole_channel_coro_arginfo.h"
 END_EXTERN_C()
@@ -29,11 +31,18 @@ using PHPChannel = swoole::coroutine::ChannelImpl<zval>;
 
 static zend_class_entry *swoole_channel_coro_ce;
 static zend_object_handlers swoole_channel_coro_handlers;
+static zend_object_handlers channel_uninitialized_handlers;
 
 struct ChannelObject {
-    PHPChannel *chan;
+    alignas(PHPChannel) unsigned char storage[sizeof(PHPChannel)];
     zend_object std;
+
+    PHPChannel *channel() {
+        return reinterpret_cast<PHPChannel *>(storage);
+    }
 };
+
+static_assert(alignof(ChannelObject) <= ZEND_MM_ALIGNMENT, "Zend MM must satisfy ChannelObject alignment");
 
 SW_EXTERN_C_BEGIN
 static PHP_METHOD(swoole_channel_coro, __construct);
@@ -62,43 +71,47 @@ static const zend_function_entry swoole_channel_coro_methods[] =
 // clang-format on
 
 static ChannelObject *channel_coro_fetch_object(zend_object *obj) {
-    return reinterpret_cast<ChannelObject *>(reinterpret_cast<char *>(obj) - swoole_channel_coro_handlers.offset);
+    return reinterpret_cast<ChannelObject *>(reinterpret_cast<char *>(obj) - XtOffsetOf(ChannelObject, std));
 }
 
 static PHPChannel *channel_coro_get_ptr(const zval *zobject) {
-    PHPChannel *chan = channel_coro_fetch_object(Z_OBJ_P(zobject))->chan;
-    if (UNEXPECTED(!chan)) {
+    zend_object *object = Z_OBJ_P(zobject);
+    if (UNEXPECTED(object->handlers != &swoole_channel_coro_handlers)) {
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "must call constructor first");
     }
-    return chan;
+    return channel_coro_fetch_object(object)->channel();
+}
+
+static void channel_coro_destroy(zend_object *object) {
+    object->handlers = &channel_uninitialized_handlers;
+    channel_coro_fetch_object(object)->channel()->~PHPChannel();
 }
 
 static void channel_coro_dtor_object(zend_object *object) {
     zend_objects_destroy_object(object);
 
-    ChannelObject *chan_object = channel_coro_fetch_object(object);
-    PHPChannel *chan = chan_object->chan;
-    if (chan) {
+    if (object->handlers == &swoole_channel_coro_handlers) {
+        auto *chan = channel_coro_fetch_object(object)->channel();
         zval data;
         while (chan->pop_data(&data)) {
             zval_ptr_dtor(&data);
         }
-        delete chan;
-        chan_object->chan = nullptr;
+        channel_coro_destroy(object);
     }
 }
 
 static void channel_coro_free_object(zend_object *object) {
-    auto *chan_object = channel_coro_fetch_object(object);
-    delete chan_object->chan;
+    // Zend can skip dtor_obj during shutdown.
+    channel_coro_destroy(object);
     zend_object_std_dtor(object);
 }
 
 static zend_object *channel_coro_create_object(zend_class_entry *ce) {
-    auto *chan_object = static_cast<ChannelObject *>(zend_object_alloc(sizeof(ChannelObject), ce));
+    // Placement new initializes the entire channel. Avoid zeroing its storage in zend_object_alloc().
+    auto *chan_object = static_cast<ChannelObject *>(emalloc(sizeof(ChannelObject) + zend_object_properties_size(ce)));
     zend_object_std_init(&chan_object->std, ce);
     object_properties_init(&chan_object->std, ce);
-    chan_object->std.handlers = &swoole_channel_coro_handlers;
+    chan_object->std.handlers = &channel_uninitialized_handlers;
     return &chan_object->std;
 }
 
@@ -110,6 +123,10 @@ void php_swoole_channel_coro_minit(int module_number) {
     SW_SET_CLASS_CUSTOM_OBJECT(
         swoole_channel_coro, channel_coro_create_object, channel_coro_free_object, ChannelObject, std);
     SW_SET_CLASS_DTOR(swoole_channel_coro, channel_coro_dtor_object);
+    // The active handler table tracks the lifetime of the channel without a per-object flag.
+    channel_uninitialized_handlers = swoole_channel_coro_handlers;
+    channel_uninitialized_handlers.free_obj = zend_object_std_dtor;
+
     if (SWOOLE_G(use_shortname)) {
         SW_CLASS_ALIAS("Chan", swoole_channel_coro);
     }
@@ -135,17 +152,17 @@ static PHP_METHOD(swoole_channel_coro, __construct) {
         capacity = 1;
     }
 
-    ChannelObject *chan_t = channel_coro_fetch_object(Z_OBJ_P(ZEND_THIS));
-    if (UNEXPECTED(chan_t->chan)) {
+    zend_object *object = Z_OBJ_P(ZEND_THIS);
+    if (UNEXPECTED(object->handlers != &channel_uninitialized_handlers)) {
         swoole_fatal_error(SW_ERROR_WRONG_OPERATION, "channel has already been constructed");
         RETURN_FALSE;
     }
-    chan_t->chan = new PHPChannel(capacity);
+    new (channel_coro_fetch_object(object)->storage) PHPChannel(capacity);
+    object->handlers = &swoole_channel_coro_handlers;
     zend::object_set(ZEND_THIS, ZEND_STRL("capacity"), capacity);
 }
 
 static PHP_METHOD(swoole_channel_coro, push) {
-    PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
     zval *zdata;
     double timeout = -1;
 
@@ -155,20 +172,16 @@ static PHP_METHOD(swoole_channel_coro, push) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    if (EXPECTED(chan->wait_push(timeout))) {
-        zval data;
-        ZVAL_COPY(&data, zdata);
-        if (EXPECTED(chan->push_data(data))) {
-            RETURN_TRUE;
-        }
-        zval_ptr_dtor(&data);
+    PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
+    if (EXPECTED(chan->wait_push(timeout)) &&
+        EXPECTED(chan->push_data_with([zdata](zval &slot) { ZVAL_COPY(&slot, zdata); }))) {
+        RETURN_TRUE;
     }
     zend::object_set(ZEND_THIS, ZEND_STRL("errCode"), chan->get_error());
     RETURN_FALSE;
 }
 
 static PHP_METHOD(swoole_channel_coro, pop) {
-    PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
     double timeout = -1;
 
     ZEND_PARSE_PARAMETERS_START_EX(ZEND_PARSE_PARAMS_THROW, 0, 1)
@@ -176,6 +189,7 @@ static PHP_METHOD(swoole_channel_coro, pop) {
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    PHPChannel *chan = channel_coro_get_ptr(ZEND_THIS);
     zval zdata;
     if (EXPECTED(chan->pop(&zdata, timeout))) {
         RETURN_ZVAL(&zdata, 0, 0);

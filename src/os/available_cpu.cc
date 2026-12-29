@@ -74,15 +74,7 @@ static int get_affinity_cpu_num() {
 #endif
 
 #ifdef __linux__
-struct CgroupInfo {
-    int version = 0;
-    std::string path;
-};
-
-struct MountInfo {
-    std::string root;
-    std::string mount_point;
-};
+enum class CgroupVersion { V1, V2 };
 
 static std::vector<std::string> split(const std::string &input, char delimiter) {
     std::vector<std::string> parts;
@@ -205,62 +197,28 @@ static bool unescape_path(const std::string &input, std::string *output) {
     return true;
 }
 
-static bool get_cgroup_v2(CgroupInfo *info) {
+static std::string get_cgroup_path(CgroupVersion version) {
     std::ifstream file("/proc/self/cgroup");
     std::string line;
-
     while (std::getline(file, line)) {
-        auto first = line.find(':');
+        // Only the first two colons are separators. The path itself may contain colons.
+        const auto first = line.find(':');
         if (first == std::string::npos) {
             continue;
         }
-        auto second = line.find(':', first + 1);
+        const auto second = line.find(':', first + 1);
         if (second == std::string::npos) {
             continue;
         }
-        if (line.substr(first + 1, second - first - 1).empty()) {
-            info->version = 2;
-            info->path = line.substr(second + 1);
-            return !info->path.empty();
+        const auto controllers = line.substr(first + 1, second - first - 1);
+        if (version == CgroupVersion::V2 ? controllers.empty() : has_controller(controllers, "cpu")) {
+            return line.substr(second + 1);
         }
     }
-
-    return false;
+    return {};
 }
 
-static bool get_cgroup_v1(CgroupInfo *info) {
-    std::ifstream file("/proc/self/cgroup");
-    std::string line;
-
-    while (std::getline(file, line)) {
-        auto first = line.find(':');
-        if (first == std::string::npos) {
-            continue;
-        }
-        auto second = line.find(':', first + 1);
-        if (second == std::string::npos) {
-            continue;
-        }
-
-        auto controllers = line.substr(first + 1, second - first - 1);
-        if (has_controller(controllers, "cpu")) {
-            info->version = 1;
-            info->path = line.substr(second + 1);
-            return !info->path.empty();
-        }
-    }
-
-    return false;
-}
-
-static bool get_cgroup_info(CgroupInfo *info) {
-    if (get_cgroup_v2(info)) {
-        return true;
-    }
-    return get_cgroup_v1(info);
-}
-
-static bool get_mount_info(const CgroupInfo &cgroup, MountInfo *mount_info) {
+static std::string get_cgroup_dir(CgroupVersion version, const std::string &path) {
     std::ifstream file("/proc/self/mountinfo");
     std::string line;
 
@@ -288,7 +246,7 @@ static bool get_mount_info(const CgroupInfo &cgroup, MountInfo *mount_info) {
         if (root.empty() || root[0] != '/') {
             continue;
         }
-        if (cgroup.version == 2) {
+        if (version == CgroupVersion::V2) {
             if (fs_type != "cgroup2") {
                 continue;
             }
@@ -303,42 +261,21 @@ static bool get_mount_info(const CgroupInfo &cgroup, MountInfo *mount_info) {
         if (!unescape_path(root, &unescaped_root) || !unescape_path(mount_point, &unescaped_mount_point)) {
             continue;
         }
-        if (!has_path_prefix(cgroup.path, unescaped_root)) {
+        if (!has_path_prefix(path, unescaped_root)) {
             continue;
         }
 
-        auto relative = cgroup.path.substr(unescaped_root.length());
-        if (unescaped_root == "/" && cgroup.path != "/") {
-            relative = cgroup.path;
-        }
+        const auto relative = unescaped_root == "/" ? path : path.substr(unescaped_root.size());
         if (has_path_prefix(relative, "/..")) {
             continue;
         }
 
-        mount_info->root = std::move(unescaped_root);
-        mount_info->mount_point = std::move(unescaped_mount_point);
-        return true;
+        if (relative.empty() || relative == "/") {
+            return unescaped_mount_point;
+        }
+        return unescaped_mount_point + relative;
     }
-
-    return false;
-}
-
-static std::string get_cgroup_dir(const CgroupInfo &cgroup, const MountInfo &mount_info) {
-    if (!has_path_prefix(cgroup.path, mount_info.root)) {
-        return "";
-    }
-
-    auto relative = cgroup.path.substr(mount_info.root.length());
-    if (mount_info.root == "/" && cgroup.path != "/") {
-        relative = cgroup.path;
-    }
-    if (has_path_prefix(relative, "/..")) {
-        return "";
-    }
-    if (relative.empty() || relative == "/") {
-        return mount_info.mount_point;
-    }
-    return mount_info.mount_point + relative;
+    return {};
 }
 
 static bool parse_int64(const std::string &value, int64_t *result) {
@@ -406,25 +343,21 @@ static int get_cgroup_cpu_num_v2(const std::string &dir) {
 }
 
 static int get_cgroup_cpu_num() {
-    CgroupInfo cgroup;
-    MountInfo mount_info;
-
-    if (!get_cgroup_info(&cgroup) || !get_mount_info(cgroup, &mount_info)) {
+    auto version = CgroupVersion::V2;
+    auto path = get_cgroup_path(version);
+    if (path.empty()) {
+        version = CgroupVersion::V1;
+        path = get_cgroup_path(version);
+    }
+    if (path.empty()) {
         return 0;
     }
 
-    auto dir = get_cgroup_dir(cgroup, mount_info);
+    const auto dir = get_cgroup_dir(version, path);
     if (dir.empty()) {
         return 0;
     }
-
-    if (cgroup.version == 2) {
-        return get_cgroup_cpu_num_v2(dir);
-    }
-    if (cgroup.version == 1) {
-        return get_cgroup_cpu_num_v1(dir);
-    }
-    return 0;
+    return version == CgroupVersion::V2 ? get_cgroup_cpu_num_v2(dir) : get_cgroup_cpu_num_v1(dir);
 }
 #endif
 

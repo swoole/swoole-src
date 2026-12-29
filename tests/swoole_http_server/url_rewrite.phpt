@@ -30,7 +30,19 @@ $pm->parentFunc = function () use ($pm, $file1, $file2) {
         Swoole\Coroutine\run(function () use ($pm, $http2, $file1, $file2) {
             $options = ['http2' => $http2];
 
+            $response = httpRequest("http://127.0.0.1:{$pm->getFreePort()}/dynamic?" . str_repeat('x', 4096), $options);
+            Assert::same($response['statusCode'], 200);
+            Assert::same($response['body'], 'dynamic_response');
+
             $response = httpRequest("http://127.0.0.1:{$pm->getFreePort()}/view/post/3", $options);
+            Assert::same($response['statusCode'], 200);
+            Assert::same($response['body'], 'user_john_action_settings');
+
+            $response = httpRequest("http://127.0.0.1:{$pm->getFreePort()}/format/abcdefghi3", $options);
+            Assert::same($response['statusCode'], 200);
+            Assert::same($response['body'], 'user_john_action_settings');
+
+            $response = httpRequest("http://127.0.0.1:{$pm->getFreePort()}/empty", $options);
             Assert::same($response['statusCode'], 200);
             Assert::same($response['body'], 'user_john_action_settings');
 
@@ -54,6 +66,7 @@ $pm->parentFunc = function () use ($pm, $file1, $file2) {
 $pm->childFunc = function () use ($pm) {
     $http = new Server('127.0.0.1', $pm->getFreePort());
     $http->set([
+        'worker_num' => 1,
         'log_file' => '/dev/null',
         'document_root' => __DIR__,
         'enable_static_handler' => true,
@@ -63,6 +76,8 @@ $pm->childFunc = function () use ($pm) {
             '~[~' => '/invalid',
             '~^/view/post/[0-9]+$~' => '$&',
             '~^/view/post/(\d+)$~' => '/static/$1.html',
+            '~^/format/(a)(b)(c)(d)(e)(f)(g)(h)(i)(3)(x)?$~' => '/static/$10$11.html',
+            '~^(?=/empty$)~' => '/static/3.html?',
             '/article/' => '/static/article/'
         ]
     ]);

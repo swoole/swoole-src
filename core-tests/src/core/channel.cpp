@@ -144,6 +144,23 @@ TEST(channel, invalid_length) {
     c->destroy();
 }
 
+TEST(channel, print_after_tail_wrap) {
+    auto *c = Channel::make(sizeof(int) + 4, 4, 0);
+    ASSERT_NE(c, nullptr);
+    ON_SCOPE_EXIT {
+        c->destroy();
+    };
+    ASSERT_EQ(c->in("data", 4), SW_OK);
+    ASSERT_EQ(c->head_tag, 0);
+    ASSERT_EQ(c->tail_tag, 1);
+
+    testing::internal::CaptureStdout();
+    c->print();
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_NE(output.find("head_tag = 0;"), string::npos);
+    EXPECT_NE(output.find("tail_tag = 1;"), string::npos);
+}
+
 TEST(channel, notify) {
     auto *c = Channel::make(128 * 1024, 8192, SW_CHAN_LOCK | SW_CHAN_NOTIFY);
     thread t1([&]() {

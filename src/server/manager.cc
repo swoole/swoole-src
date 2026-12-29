@@ -28,8 +28,7 @@ namespace swoole {
  * Therefore, we add a new class, and the Manager class should reuse the ProcessPool code as much as possible.
  */
 struct Manager {
-    bool reload_all_worker;
-    bool reload_task_worker;
+    bool reload_tasks_only;
     bool force_kill;
     Server *server_;
 
@@ -37,6 +36,7 @@ struct Manager {
 
     void init(Server *_server);
     void wait(Server *_server);
+    void begin_reload();
     void terminate_all_worker();
     void reopen_logger() const;
 
@@ -147,6 +147,33 @@ void Manager::init(Server *_server) {
 #endif
 }
 
+void Manager::begin_reload() {
+    auto *pool = server_->get_event_worker_pool();
+    pool->reload_init = false;
+    if (reload_tasks_only && server_->task_worker_num == 0) {
+        pool->cancel_reload();
+        swoole_warning("cannot reload task workers, task workers is not started");
+        return;
+    }
+
+    swoole_info("Server is reloading %s workers now", reload_tasks_only ? "task" : "all");
+    if (server_->onBeforeReload) {
+        server_->onBeforeReload(server_);
+    }
+    if (!server_->running) {
+        return;
+    }
+
+    auto *task_pool = server_->get_task_worker_pool();
+    if (reload_tasks_only) {
+        pool->snapshot_reload_workers({task_pool});
+    } else if (server_->task_worker_num > 0) {
+        pool->snapshot_reload_workers({pool, task_pool});
+    } else {
+        pool->snapshot_reload_workers({pool});
+    }
+}
+
 void Manager::wait(Server *_server) {
     ProcessPool *pool = _server->get_event_worker_pool();
     ProcessPool *task_pool = _server->get_task_worker_pool();
@@ -204,9 +231,7 @@ void Manager::wait(Server *_server) {
                     _server->factory_->spawn_event_worker(worker);
                 }
                 _server->detached_processes.insert(worker_stop_msg.pid);
-                if (pool->reload_task) {
-                    pool->reload_task->remove(worker_stop_msg.pid);
-                }
+                pool->remove_reloading_worker(worker_stop_msg.pid);
             }
         }
 
@@ -228,83 +253,23 @@ void Manager::wait(Server *_server) {
             }
         }
 
-        if (_server->running) {
-            bool initializing_reload = false;
-            if (reload_all_worker) {  // reload task & event workers
-                pool->reload_init = reload_all_worker = false;
-                initializing_reload = true;
-                swoole_info("Server is reloading all workers now");
-                if (_server->onBeforeReload != nullptr) {
-                    _server->onBeforeReload(_server);
-                }
-                if (!_server->running) {
-                    break;
-                }
-                auto reload_task = pool->reload_task;
-                reload_task->add_workers(_server->workers, _server->worker_num);
-                if (_server->task_worker_num > 0) {
-                    reload_task->add_workers(_server->get_task_worker_pool()->workers, _server->task_worker_num);
-                }
-                // Advance after wait() reaps the current PID, or an asynchronous worker acknowledges
-                // that it stopped listening and its replacement has been spawned.
-            } else if (reload_task_worker) {  // only reload task workers
-                pool->reload_init = reload_task_worker = false;
-                initializing_reload = true;
-                if (_server->task_worker_num == 0) {
-                    delete pool->reload_task;
-                    pool->reload_task = nullptr;
-                    swoole_warning("cannot reload task workers, task workers is not started");
-                } else {
-                    swoole_info("Server is reloading task workers now");
-                    if (_server->onBeforeReload != nullptr) {
-                        _server->onBeforeReload(_server);
-                    }
-                    if (!_server->running) {
-                        break;
-                    }
-                    auto reload_task = pool->reload_task;
-                    reload_task->add_workers(_server->get_task_worker_pool()->workers, _server->task_worker_num);
-                }
-            }
-            if (initializing_reload && pool->reload_task && pool->max_wait_time) {
-                pool->reload_task->add_timeout_killer(pool->max_wait_time);
-            }
-            if (exit_status.get_pid() > 0) {
-                /**
-                 * Restart a worker process after it exits. This mechanism does not rely on signals; instead, the
-                 * process ID is returned by the `wait()` system call. Internally, the process table is consulted to
-                 * locate the corresponding worker process object, which is then recreated in place. For example, if
-                 * worker process No. 1 exits, a new one will be started in its stead.
-                 */
-                _server->restart_worker_process(exit_status);
-                /**
-                 * Remove this process from the reload task. This PID list is a snapshot taken when signal USR1 or USR2
-                 * is received. Once all listed PIDs have exited or detached, the reload task will be destroyed.
-                 */
-                if (pool->reload_task) {
-                    pool->reload_task->remove(exit_status.get_pid());
-                }
+        if (_server->running && pool->reload_init) {
+            begin_reload();
+            if (!_server->running) {
+                break;
             }
         }
-
-        // A signal or worker callback can request reload after initialization above.
-        // Its empty task must survive until the next iteration populates the PID snapshot.
-        if (pool->reload_task && !pool->reload_init) {
-            // reload finish
-            if (pool->reload_task->is_completed()) {
-                delete pool->reload_task;
-                pool->reload_task = nullptr;
-                if (_server->onAfterReload != nullptr) {
-                    _server->onAfterReload(_server);
-                }
-            } else {
-                pool->reload_task->kill_one(SIGTERM);
-            }
+        if (_server->running && exit_status.get_pid() > 0) {
+            // Restart before retiring the old PID from the reload snapshot.
+            _server->restart_worker_process(exit_status);
+            pool->remove_reloading_worker(exit_status.get_pid());
+        }
+        if (pool->advance_reload() && _server->onAfterReload) {
+            _server->onAfterReload(_server);
         }
     }
 
-    delete pool->reload_task;
-    pool->reload_task = nullptr;
+    pool->cancel_reload();
 
     if (swoole_timer_is_available()) {
         swoole_timer_free();
@@ -479,15 +444,7 @@ void Server::read_worker_message(ProcessPool *pool, EventData *msg) {
     Command::Handler handler = iter->second;
     const auto result = handler(serv, std::string(msg->data, msg->info.len));
 
-    SendData task{};
-    task.info.fd = msg->info.fd;
-    task.info.reactor_id = 0;
-    task.info.server_fd = -1;
-    task.info.type = SW_SERVER_EVENT_COMMAND_RESPONSE;
-    task.info.len = result.length();
-    task.data = result.c_str();
-
-    serv->message_bus.write(serv->get_command_reply_socket(), &task);
+    send_command_response(serv->message_bus, serv->get_command_reply_socket(), msg->info.fd, 0, result);
 }
 
 bool Server::reload(bool only_reload_taskworker) const {
@@ -508,11 +465,7 @@ bool Server::reload(bool only_reload_taskworker) const {
         return false;
     }
 
-    if (only_reload_taskworker) {
-        manager_->reload_task_worker = true;
-    } else {
-        manager_->reload_all_worker = true;
-    }
+    manager_->reload_tasks_only = only_reload_taskworker;
     return true;
 }
 

@@ -19,8 +19,7 @@ $pm->parentFunc = function ($pid) use ($pm) {
             $request->path = '/';
             $request->headers = [
                 'user-agent' => 'Chrome/49.0.2587.3',
-                'accept' => 'text/html,application/xhtml+xml,application/xml',
-                'connection' => 'keep-alive'
+                'accept' => 'text/html,application/xhtml+xml,application/xml'
             ];
             for ($i = 32; $i--;) {
                 $request->headers[md5(mt_rand(1, 65535))] = sha1(get_safe_random(32));

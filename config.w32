@@ -36,6 +36,7 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "ext-src\\swoole_async_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_channel_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_client.cc ";
+	swoole_source_files += "ext-src\\swoole_client_async.cc ";
 	swoole_source_files += "ext-src\\swoole_client_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_coroutine.cc ";
 	swoole_source_files += "ext-src\\swoole_coroutine_lock.cc ";
@@ -44,6 +45,7 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "ext-src\\swoole_curl.cc ";
 	swoole_source_files += "ext-src\\swoole_event.cc ";
 	swoole_source_files += "ext-src\\swoole_http_server.cc ";
+	swoole_source_files += "ext-src\\swoole_static_rewrite.cc ";
 	swoole_source_files += "ext-src\\swoole_websocket_server.cc ";
 	swoole_source_files += "ext-src\\swoole_http2_server.cc ";
 	swoole_source_files += "ext-src\\swoole_http2_client_coro.cc ";
@@ -71,7 +73,6 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "src\\core\\base64.cc ";
 	swoole_source_files += "src\\core\\buffer.cc ";
 	swoole_source_files += "src\\core\\channel.cc ";
-	swoole_source_files += "src\\core\\crc32.cc ";
 	swoole_source_files += "src\\core\\error.cc ";
 	swoole_source_files += "src\\core\\log.cc ";
 	swoole_source_files += "src\\core\\misc.cc ";
@@ -113,6 +114,7 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "src\\protocol\\base.cc ";
 	swoole_source_files += "src\\protocol\\dtls.cc ";
 	swoole_source_files += "src\\protocol\\http.cc ";
+	swoole_source_files += "src\\protocol\\static_handler.cc ";
 	swoole_source_files += "src\\protocol\\http2.cc ";
 	swoole_source_files += "src\\protocol\\mime_type.cc ";
 	swoole_source_files += "src\\protocol\\mqtt.cc ";
@@ -125,6 +127,11 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "src\\wrapper\\event.cc ";
 	swoole_source_files += "src\\wrapper\\timer.cc ";
 
+	swoole_source_files += "src\\simd\\http.cc ";
+	swoole_source_files += "src\\simd\\hash.cc ";
+	swoole_source_files += "src\\simd\\string.cc ";
+	swoole_source_files += "src\\simd\\websocket.cc ";
+
 	// Add thirdparty files (shared)
 	swoole_source_files += "thirdparty\\php\\sockets\\conversions.cc ";
 	swoole_source_files += "thirdparty\\php\\sockets\\sockaddr_conv.cc ";
@@ -134,6 +141,7 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "thirdparty\\llhttp\\api.c ";
 	swoole_source_files += "thirdparty\\llhttp\\http.c ";
 	swoole_source_files += "thirdparty\\llhttp\\llhttp.c ";
+	swoole_source_files += "thirdparty\\llhttp\\simd.c ";
 	swoole_source_files += "thirdparty\\multipart_parser.c ";
 
 	// Add cURL support (PHP >= 8.4 uses php84 directory)
@@ -149,6 +157,7 @@ if (PHP_SWOOLE != "no") {
 
 	// Add PostgreSQL support
 	if (PHP_SWOOLE_PGSQL == "yes") {
+		swoole_source_files += "ext-src\\swoole_pgsql.cc ";
 		swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_pgsql\\pgsql_driver.c ";
 		swoole_source_files += PHP_THIRDPARTY_DIR + "\\pdo_pgsql\\pgsql_statement.c ";
 		if (PHP_VERSION_ID >= 84) {
@@ -170,6 +179,7 @@ if (PHP_SWOOLE != "no") {
 
 	// Add SQLite support
 	if (PHP_SWOOLE_SQLITE == "yes") {
+		swoole_source_files += "ext-src\\swoole_sqlite.cc ";
 		swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_driver.c ";
 		swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_statement.c ";
 		if (PHP_VERSION_ID >= 84) {
@@ -246,13 +256,17 @@ if (PHP_SWOOLE != "no") {
 	// Check for PostgreSQL
 	if (PHP_SWOOLE_PGSQL == "yes") {
 		var pgsql_include_paths = PHP_PHP_BUILD + "\\include\\pgsql;" + PHP_PHP_BUILD + "\\include\\libpq";
-		var pgsql_include_dir;
-		if (CHECK_LIB("libpq.lib", "swoole", null) &&
-			(pgsql_include_dir = CHECK_HEADER_ADD_INCLUDE("libpq-fe.h", "CFLAGS_SWOOLE", pgsql_include_paths))) {
-			AC_DEFINE("SW_USE_PGSQL", 1, "Enable PostgreSQL support");
-			if (GREP_HEADER("libpq-fe.h", "PQresultMemorySize", typeof(pgsql_include_dir) == "string" ? pgsql_include_dir : WshShell.Environment("Process").Item("INCLUDE"))) {
-				AC_DEFINE("HAVE_PG_RESULT_MEMORY_SIZE", 1, "Define to 1 if libpq has the 'PQresultMemorySize' function (PostgreSQL 12 or later).");
-			}
+		var pgsql_include_dir = CHECK_HEADER_ADD_INCLUDE("libpq-fe.h", "CFLAGS_SWOOLE", pgsql_include_paths);
+		if (!pgsql_include_dir || !CHECK_LIB("libpq.lib", "swoole", null)) {
+			ERROR("Swoole PostgreSQL support requires libpq and its development headers");
+		}
+		AC_DEFINE("SW_USE_PGSQL", 1, "Enable PostgreSQL support");
+		// Headers found via INCLUDE return true instead of a directory.
+		if (pgsql_include_dir === true) {
+			pgsql_include_dir = WshShell.Environment("Process").Item("INCLUDE");
+		}
+		if (GREP_HEADER("libpq-fe.h", "PQresultMemorySize", pgsql_include_dir)) {
+			AC_DEFINE("HAVE_PG_RESULT_MEMORY_SIZE", 1, "Define to 1 if libpq has the 'PQresultMemorySize' function (PostgreSQL 12 or later).");
 		}
 	}
 
@@ -304,11 +318,12 @@ if (PHP_SWOOLE != "no") {
 
 	// Check for SQLite
 	if (PHP_SWOOLE_SQLITE == "yes") {
-		if (CHECK_LIB("sqlite3.lib", "swoole", null) &&
-			CHECK_HEADER_ADD_INCLUDE("sqlite3.h", "CFLAGS_SWOOLE", null)) {
-			AC_DEFINE("HAVE_SW_PDO_SQLITELIB", 1, "Define to 1 if you have the pdo_sqlite extension enabled");
-			AC_DEFINE("SW_USE_SQLITE", 1, "Enable SQLite support");
+		if (!CHECK_LIB("libsqlite3.lib;libsqlite3_a.lib;sqlite3.lib", "swoole", null) ||
+			!CHECK_HEADER_ADD_INCLUDE("sqlite3.h", "CFLAGS_SWOOLE", null)) {
+			ERROR("Swoole SQLite support requires SQLite and its development headers");
 		}
+		AC_DEFINE("HAVE_SW_PDO_SQLITELIB", 1, "Define to 1 if you have the pdo_sqlite extension enabled");
+		AC_DEFINE("SW_USE_SQLITE", 1, "Enable SQLite support");
 	}
 
 	// Check for ODBC
@@ -349,13 +364,16 @@ if (PHP_SWOOLE != "no") {
 
 	// Add zstd and brotli libraries AFTER all other libraries (especially libcurl)
 	// to ensure proper link order: consumers first, dependencies last
-	CHECK_LIB("libzstd.lib", "swoole", null);
+	if (!CHECK_LIB("libzstd_a.lib;libzstd.lib", "swoole", null)) {
+		ERROR("Swoole requires the zstd library");
+	}
 	CHECK_LIB("brotlienc.lib", "swoole", null);
 	CHECK_LIB("brotlidec.lib", "swoole", null);
 	CHECK_LIB("brotlicommon.lib", "swoole", null);
 
 	// Register the extension
-	EXTENSION("swoole", swoole_source_files, PHP_SWOOLE_SHARED, "/D ENABLE_PHP_SWOOLE /D SW_USE_ASM_CONTEXT /D SW_USE_IOCP_SOCKET /DHAVE_RWLOCK /EHsc");
+	// PHP for Windows bundles PCRE2 and exports its php_pcre2_* entry points.
+	EXTENSION("swoole", swoole_source_files, PHP_SWOOLE_SHARED, "/D ENABLE_PHP_SWOOLE /D SW_USE_PCRE2_STATIC_REWRITE /D SW_USE_ASM_CONTEXT /D SW_USE_IOCP_SOCKET /DHAVE_RWLOCK /EHsc");
 
 	ADD_EXTENSION_DEP("swoole", "spl");
 
@@ -428,6 +446,7 @@ if (PHP_SWOOLE != "no") {
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_NETWORK", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\network\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\network\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_OS", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\os\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\os\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_PROTOCOL", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\protocol\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\protocol\\ ");
+	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_SIMD", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\simd\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\simd\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_REACTOR", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\reactor\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\reactor\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_SRC_WRAPPER", "/Fp$(BUILD_DIR)\\ext\\swoole\\src\\wrapper\\ /Fd$(BUILD_DIR)\\ext\\swoole\\src\\wrapper\\ ");
 	DEFINE("CFLAGS_BD_EXT_SWOOLE_THIRDPARTY_PHP_SOCKETS", "/Fp$(BUILD_DIR)\\ext\\swoole\\thirdparty\\php\\sockets\\ /Fd$(BUILD_DIR)\\ext\\swoole\\thirdparty\\php\\sockets\\ ");

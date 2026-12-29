@@ -21,6 +21,7 @@
 #include "php_swoole_ssh2_hook.h"
 
 BEGIN_EXTERN_C()
+#include "ext/standard/php_filestat.h"
 #include "ext/standard/php_string.h"
 END_EXTERN_C()
 
@@ -36,6 +37,8 @@ void php_ssh2_sftp_dtor(zend_resource *rsrc) {
     }
 
     if (php_ssh2_session_is_open(data->session_rsrc)) {
+        // libssh2_sftp_shutdown() does not free the handles that are still open
+        ssh2_sftp_handles_release(data->session, data->sftp);
         ssh2_release_call(data->session, [&]() { return libssh2_sftp_shutdown(data->sftp); });
     }
 
@@ -134,6 +137,10 @@ static ssize_t php_ssh2_sftp_stream_write(php_stream *stream, const char *buf, s
         data->read_ahead = false;
     }
     bytes_written = libssh2_sftp_write(data->handle, buf, count);
+    if (bytes_written > 0) {
+        // PHP's stat cache may hold the file's old size and times
+        php_clear_stat_cache(0, NULL, 0);
+    }
 
     return bytes_written;
 }
@@ -310,6 +317,10 @@ static php_stream *php_ssh2_sftp_stream_opener(php_stream_wrapper *wrapper,
         zend_list_delete(sftp_rsrc);
         return NULL;
     }
+    if (flags & LIBSSH2_FXF_TRUNC) {
+        php_clear_stat_cache(0, NULL, 0);
+    }
+    ssh2_sftp_handle_track(session, handle, sftp);
 
     data = (php_ssh2_sftp_handle_data *) emalloc(sizeof(php_ssh2_sftp_handle_data));
     data->handle = handle;
@@ -433,6 +444,7 @@ static php_stream *php_ssh2_sftp_dirstream_opener(php_stream_wrapper *wrapper,
         zend_list_delete(sftp_rsrc);
         return NULL;
     }
+    ssh2_sftp_handle_track(session, handle, sftp);
 
     data = (php_ssh2_sftp_handle_data *) emalloc(sizeof(php_ssh2_sftp_handle_data));
     data->handle = handle;
@@ -511,6 +523,9 @@ static int php_ssh2_sftp_unlink(php_stream_wrapper *wrapper,
     result = libssh2_sftp_unlink(sftp, ZSTR_VAL(resource->path));
     php_url_free(resource);
     zend_list_delete(sftp_rsrc);
+    if (result == 0) {
+        php_clear_stat_cache(0, NULL, 0);
+    }
 
     /* libssh2 uses 0 for success and the streams API uses 0 for failure, so invert */
     return (result == 0) ? -1 : 0;
@@ -580,6 +595,9 @@ static int php_ssh2_sftp_rename(
     php_url_free(resource);
     php_url_free(resource_to);
     zend_list_delete(sftp_rsrc);
+    if (result == 0) {
+        php_clear_stat_cache(0, NULL, 0);
+    }
 
     /* libssh2 uses 0 for success and the streams API uses 0 for failure, so invert */
     return (result == 0) ? -1 : 0;
@@ -609,6 +627,11 @@ static int php_ssh2_sftp_mkdir(
         char *p = ZSTR_VAL(resource->path);
         while ((p = strchr(p + 1, '/'))) {
             libssh2_sftp_mkdir_ex(sftp, ZSTR_VAL(resource->path), p - ZSTR_VAL(resource->path), mode);
+            if (!php_ssh2_session_is_open(rsrc)) {
+                php_url_free(resource);
+                zend_list_delete(sftp_rsrc);
+                return 0;
+            }
         }
     }
 
@@ -641,6 +664,9 @@ static int php_ssh2_sftp_rmdir(php_stream_wrapper *wrapper, const char *url, int
     result = libssh2_sftp_rmdir(sftp, ZSTR_VAL(resource->path));
     php_url_free(resource);
     zend_list_delete(sftp_rsrc);
+    if (result == 0) {
+        php_clear_stat_cache(0, NULL, 0);
+    }
 
     /* libssh2 uses 0 for success and the streams API uses 0 for failure, so invert */
     return (result == 0) ? -1 : 0;
@@ -690,9 +716,13 @@ PHP_FUNCTION(ssh2_sftp) {
 
     sftp = libssh2_sftp_init(session);
     if (!sftp) {
-        char *sess_err;
-        libssh2_session_last_error(session, &sess_err, NULL, 0);
-        php_error_docref(NULL, E_WARNING, "Unable to startup SFTP subsystem: %s", sess_err);
+        if (php_ssh2_session_is_open(Z_RES_P(zsession))) {
+            char *sess_err;
+            libssh2_session_last_error(session, &sess_err, NULL, 0);
+            php_error_docref(NULL, E_WARNING, "Unable to startup SFTP subsystem: %s", sess_err);
+        } else {
+            php_error_docref(NULL, E_WARNING, "Unable to startup SFTP subsystem");
+        }
         RETURN_FALSE;
     }
 
@@ -730,13 +760,17 @@ PHP_FUNCTION(ssh2_sftp_rename) {
 
     auto session = data->session;
 
-    RETURN_BOOL(!libssh2_sftp_rename_ex(
-        data->sftp,
-        src->val,
-        src->len,
-        dst->val,
-        dst->len,
-        LIBSSH2_SFTP_RENAME_OVERWRITE | LIBSSH2_SFTP_RENAME_ATOMIC | LIBSSH2_SFTP_RENAME_NATIVE));
+    if (libssh2_sftp_rename_ex(
+            data->sftp,
+            src->val,
+            src->len,
+            dst->val,
+            dst->len,
+            LIBSSH2_SFTP_RENAME_OVERWRITE | LIBSSH2_SFTP_RENAME_ATOMIC | LIBSSH2_SFTP_RENAME_NATIVE)) {
+        RETURN_FALSE;
+    }
+    php_clear_stat_cache(0, NULL, 0);
+    RETURN_TRUE;
 }
 /* }}} */
 
@@ -761,7 +795,11 @@ PHP_FUNCTION(ssh2_sftp_unlink) {
     }
 
     auto session = data->session;
-    RETURN_BOOL(!libssh2_sftp_unlink_ex(data->sftp, filename->val, filename->len));
+    if (libssh2_sftp_unlink_ex(data->sftp, filename->val, filename->len)) {
+        RETURN_FALSE;
+    }
+    php_clear_stat_cache(0, NULL, 0);
+    RETURN_TRUE;
 }
 /* }}} */
 
@@ -802,6 +840,9 @@ PHP_FUNCTION(ssh2_sftp_mkdir) {
                 break;
             }
             libssh2_sftp_mkdir_ex(data->sftp, dirname->val, p - dirname->val, mode);
+            if (!php_ssh2_session_is_open(data->session_rsrc)) {
+                RETURN_FALSE;
+            }
         }
     }
 
@@ -830,7 +871,11 @@ PHP_FUNCTION(ssh2_sftp_rmdir) {
     }
 
     auto session = data->session;
-    RETURN_BOOL(!libssh2_sftp_rmdir_ex(data->sftp, dirname->val, dirname->len));
+    if (libssh2_sftp_rmdir_ex(data->sftp, dirname->val, dirname->len)) {
+        RETURN_FALSE;
+    }
+    php_clear_stat_cache(0, NULL, 0);
+    RETURN_TRUE;
 }
 /* }}} */
 
@@ -865,7 +910,11 @@ PHP_FUNCTION(ssh2_sftp_chmod) {
 
     auto session = data->session;
 
-    RETURN_BOOL(!libssh2_sftp_stat_ex(data->sftp, filename->val, filename->len, LIBSSH2_SFTP_SETSTAT, &attrs));
+    if (libssh2_sftp_stat_ex(data->sftp, filename->val, filename->len, LIBSSH2_SFTP_SETSTAT, &attrs)) {
+        RETURN_FALSE;
+    }
+    php_clear_stat_cache(0, NULL, 0);
+    RETURN_TRUE;
 }
 /* }}} */
 

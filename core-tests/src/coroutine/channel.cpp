@@ -34,6 +34,50 @@ TEST(coroutine_channel, failed_suspension_removes_waiter_timer_and_cancel_callba
     });
 }
 
+TEST(coroutine_channel, close_detaches_waiter_before_reentrant_cancel) {
+    coroutine::run([](void *) {
+        Channel chan;
+        std::vector<swoole::CoroutineId> ids;
+        std::vector<int> resumed;
+        for (int i = 0; i < 4; ++i) {
+            ids.push_back(Coroutine::create([&, i](void *) {
+                EXPECT_EQ(chan.pop(60), nullptr);
+                EXPECT_EQ(chan.get_error(), i == 2 ? Channel::ERROR_CANCELED : Channel::ERROR_CLOSED);
+                resumed.push_back(i);
+                EXPECT_EQ(chan.consumer_num(), 4 - resumed.size());
+                if (i == 0) {
+                    auto *other = Coroutine::get_by_cid(ids[2]);
+                    ASSERT_NE(other, nullptr);
+                    EXPECT_TRUE(other->cancel());
+                }
+            }));
+        }
+        ASSERT_EQ(chan.consumer_num(), 4u);
+        ASSERT_TRUE(chan.close());
+        EXPECT_EQ(resumed, (std::vector<int>{0, 2, 1, 3}));
+        EXPECT_EQ(chan.consumer_num(), 0u);
+    });
+}
+
+TEST(coroutine_channel, single_slot_moves_with_channel) {
+    ChannelImpl<int> source(1);
+    ASSERT_TRUE(source.push_data(42));
+    auto target = std::move(source);
+    int value = 0;
+    ASSERT_TRUE(target.pop_data(&value));
+    EXPECT_EQ(value, 42);
+    ASSERT_TRUE(target.push_data(43));
+    ASSERT_TRUE(target.pop_data(&value));
+    EXPECT_EQ(value, 43);
+
+    ChannelImpl<std::unique_ptr<int>> owning(1);
+    ASSERT_TRUE(owning.push_data(std::make_unique<int>(44)));
+    std::unique_ptr<int> result;
+    ASSERT_TRUE(owning.pop_data(&result));
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(*result, 44);
+}
+
 TEST(coroutine_channel, direct_push_pop_data_boundaries) {
     for (auto capacity : {1, 2, 3, 4, 8, 16, 17}) {
         ChannelImpl<int> chan(capacity);
@@ -66,6 +110,24 @@ TEST(coroutine_channel, direct_push_pop_data_boundaries) {
         ASSERT_FALSE(chan.pop_data(&value));
         ASSERT_EQ(value, -1);
     }
+}
+
+TEST(coroutine_channel, initialize_slot_only_when_space_is_available) {
+    ChannelImpl<int> chan(1);
+    int writes = 0;
+    auto write = [&](int &slot) { slot = ++writes; };
+
+    ASSERT_TRUE(chan.push_data_with(write));
+    EXPECT_FALSE(chan.push_data_with(write));
+    EXPECT_EQ(writes, 1);
+    EXPECT_EQ(chan.get_error(), ChannelImpl<int>::ERROR_TIMEOUT);
+
+    int value;
+    ASSERT_TRUE(chan.pop_data(&value));
+    EXPECT_EQ(value, 1);
+    ASSERT_TRUE(chan.push_data_with(write));
+    ASSERT_TRUE(chan.pop_data(&value));
+    EXPECT_EQ(value, 2);
 }
 
 TEST(coroutine_channel, direct_zero_capacity_uses_one_slot) {

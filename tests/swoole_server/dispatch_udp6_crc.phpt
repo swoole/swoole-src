@@ -16,7 +16,7 @@ use Swoole\Server;
 use function Swoole\Coroutine\run;
 
 Assert::setThrowException(true);
-$expectedKey = crc32(inet_pton('::1'));
+$expectedKey = (int) hexdec(hash('crc32c', inet_pton('::1')));
 $calls = new Atomic();
 $pm = new ProcessManager();
 $pm->parentFunc = function () use ($pm, $expectedKey, $calls) {

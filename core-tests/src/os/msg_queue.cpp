@@ -326,6 +326,18 @@ TEST_F(MsgQueueTest, oversized_receive_discards_only_selected_message) {
     EXPECT_EQ(swoole_get_last_error(), ENOMSG);
 }
 
+TEST_F(MsgQueueTest, oversized_receive_preserves_wildcard_selector) {
+    push(1, "large");
+    push(2, "full");
+    QueueNode out{};
+    ASSERT_EQ(queue->pop(&out, 4), -1);
+    EXPECT_EQ(swoole_get_last_error(), EINTR);
+    EXPECT_EQ(out.mtype, 0);
+    ASSERT_EQ(queue->pop(&out, 4), 4);
+    EXPECT_EQ(out.mtype, 2);
+    EXPECT_EQ(std::string(out.mdata, 4), "full");
+}
+
 TEST_F(MsgQueueTest, full_nonblocking_queue_can_be_drained_and_reused) {
     ASSERT_TRUE(queue->set_capacity(4));
     push(1, "full");

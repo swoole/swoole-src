@@ -23,10 +23,6 @@
 #error "require linux kernel version 2.6.32 or later"
 #endif
 
-#ifndef EPOLLONESHOT
-#error "require linux kernel version 2.6.32 or later"
-#endif
-
 namespace swoole {
 
 using network::Socket;
@@ -51,9 +47,6 @@ class ReactorEpoll final : public ReactorImpl {
         }
         if (Reactor::isset_write_event(fd_type)) {
             events |= EPOLLOUT;
-        }
-        if (fd_type & SW_EVENT_ONCE) {
-            events |= EPOLLONESHOT;
         }
         if (Reactor::isset_error_event(fd_type)) {
             events |= (EPOLLRDHUP | EPOLLHUP | EPOLLERR);
@@ -232,20 +225,14 @@ int ReactorEpoll::wait() {
                     swoole_sys_warning("EPOLLOUT handle failed [fd=%d, type=%d]", event.fd, event.type);
                 }
             }
-            // error
-            if ((events_[i].events & (EPOLLRDHUP | EPOLLERR | EPOLLHUP)) && !event.socket->removed) {
-                // ignore ERR and HUP, because event is already processed at IN and OUT handler.
-                if ((events_[i].events & EPOLLIN) || (events_[i].events & EPOLLOUT)) {
-                    continue;
-                }
+            // Read/write handlers already handle a simultaneous error or hangup.
+            if ((events_[i].events & (EPOLLRDHUP | EPOLLERR | EPOLLHUP)) &&
+                !(events_[i].events & (EPOLLIN | EPOLLOUT)) && !event.socket->removed) {
                 handler = reactor_->get_error_handler(event.type);
                 ret = handler(reactor_, &event);
                 if (ret < 0) {
                     swoole_sys_warning("EPOLLERR handle failed [fd=%d, type=%d]", event.fd, event.type);
                 }
-            }
-            if (!event.socket->removed && (event.socket->events & SW_EVENT_ONCE)) {
-                reactor_->_del(event.socket);
             }
         }
 

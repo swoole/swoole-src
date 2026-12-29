@@ -636,17 +636,17 @@ static PHP_METHOD(swoole_server_port, on) {
     size_t len;
     zval *cb;
 
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+    Z_PARAM_STRING(name, len)
+    Z_PARAM_ZVAL(cb)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
     ServerPortProperty *property = php_swoole_server_port_get_and_check_property(ZEND_THIS);
     Server *serv = property->serv;
     if (!serv->is_worker_thread() && serv->is_started()) {
         php_swoole_fatal_error(E_WARNING, "can't register event callback function after server started");
         RETURN_FALSE;
     }
-
-    ZEND_PARSE_PARAMETERS_START(2, 2)
-    Z_PARAM_STRING(name, len)
-    Z_PARAM_ZVAL(cb)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     bool found = false;
     for (auto &i : server_port_event_map) {

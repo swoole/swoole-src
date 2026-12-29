@@ -23,6 +23,7 @@ function test2()
     Co::yield();
 }
 
+ob_start();
 Co\run(function () {
     go(function () {
         test1();
@@ -32,6 +33,18 @@ Co\run(function () {
     });
     Co::sleep(0.1);
 });
+// Only the order of the coroutine blocks is unspecified. Keep each stack intact.
+$traces = explode("\n\n", str_replace("\r\n", "\n", ob_get_clean()));
+$header = array_shift($traces);
+$footer = array_pop($traces);
+sort($traces);
+echo $header, "\n\n", implode("\n\n", $traces), "\n\n", $footer;
+
+// Let both suspended callbacks return after checking the deadlock report.
+Co\run(function () {
+    Assert::true(Co::resume(2));
+    Assert::true(Co::resume(3));
+});
 echo "DONE\n";
 ?>
 --EXPECTF--
@@ -40,18 +53,18 @@ echo "DONE\n";
   [FATAL ERROR]: all coroutines (count: 2) are asleep - deadlock!
  =================================================================
 
-  [Coroutine-3]
- -----------------------------------------------------------------
-%A
-%A
-%A
-
   [Coroutine-2]
  -----------------------------------------------------------------
-%A
-%A
-%A
-%A
+#0 %sSwoole\Coroutine::yield()
+#1 %s
+#2 %stest1()
+#3 %s
+
+  [Coroutine-3]
+ -----------------------------------------------------------------
+#0 %sSwoole\Coroutine::yield()
+#1 %stest2()
+#2 %s
 
  =================================================================
 DONE

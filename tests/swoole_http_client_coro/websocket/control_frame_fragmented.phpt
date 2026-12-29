@@ -22,19 +22,24 @@ $pm->parentFunc = function (int $pid) use ($pm) {
         $ret = $client->upgrade('/');
         Assert::assert($ret);
 
-		$closeFrame = new CloseFrame();
+        $closeFrame = new CloseFrame();
         $closeFrame->opcode = SWOOLE_WEBSOCKET_OPCODE_CLOSE;
         $closeFrame->code = SWOOLE_WEBSOCKET_CLOSE_NORMAL;
         $closeFrame->reason = 'hahahahaha';
         $closeFrame->flags = 0;
-        $client->push($closeFrame, 0);
+        Assert::true($client->push($closeFrame, 0));
+        $reply = $client->recv(5);
+        Assert::isInstanceOf($reply, CloseFrame::class);
+        Assert::same($reply->code, SWOOLE_WEBSOCKET_CLOSE_NORMAL);
+        Assert::same($reply->reason, $closeFrame->reason);
     });
     $pm->kill();
 };
 
 $pm->childFunc = function () use ($pm) {
-    $server = new Server('127.0.0.1', $pm->getFreePort(), SERVER_MODE_RANDOM);
+    $server = new Server('127.0.0.1', $pm->getFreePort(), SWOOLE_BASE);
     $server->set([
+        'worker_num' => 1,
         'websocket_compression' => true,
         'open_websocket_close_frame' => true,
         'package_max_length' => 300 * 1024 * 1024,

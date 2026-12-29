@@ -266,7 +266,7 @@ class ProcessManager
         $this->randomFunc = $func;
     }
 
-    public function initRandomData(int $size, int $len = null)
+    public function initRandomData(int $size, ?int $len = null)
     {
         $this->initRandomDataEx(1, $size, $len);
     }

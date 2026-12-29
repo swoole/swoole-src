@@ -33,6 +33,21 @@ $pm->parentFunc = function ($pid) use ($pm) {
             Assert::same($response->statusCode, 200);
             Assert::same(md5_file(DOC_ROOT . '/README.md'), md5($response->data));
         }
+        foreach (['HEAD', 'head', 'HeAd', 'get', 'GeT'] as $method) {
+            $req->method = $method;
+            Assert::assert($cli->send($req));
+            $response = $cli->recv();
+            Assert::assert($response);
+            Assert::same($response->statusCode, 200);
+            if ($method === 'HEAD') {
+                Assert::same((string) $response->data, '');
+                Assert::same($response->headers['content-length'], (string) filesize(DOC_ROOT . '/README.md'));
+            } else {
+                // Custom methods must reach the PHP callback, not the static handler.
+                Assert::same($response->data, 'hello world');
+            }
+        }
+        $cli->close();
     });
     $pm->kill();
     echo "DONE\n";

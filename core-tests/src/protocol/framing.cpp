@@ -125,6 +125,30 @@ TEST(protocol, find_eof_end_and_growth) {
     EXPECT_EQ(protocol.next_eof_buffer_size(80), 100u);
 }
 
+TEST(protocol, incremental_eof_search_retains_only_possible_prefixes) {
+    Protocol protocol{};
+    const std::string delimiters[] = {std::string(1, '\0'), "\r\n", "abab", "aaaaaaaB"};
+    for (const auto &delimiter : delimiters) {
+        ASSERT_TRUE(protocol.set_package_eof(delimiter.data(), delimiter.size()));
+        const std::string packet = std::string(257, 'a') + delimiter;
+        const std::string input = packet + "next" + delimiter;
+        for (size_t chunk : {1, 2, 3, 7, 63, 64, 65, 128}) {
+            String buffer(16);
+            size_t scan_offset = 0;
+            for (size_t pos = 0; pos < input.size(); pos += chunk) {
+                buffer.append(input.data() + pos, std::min(chunk, input.size() - pos));
+                const auto end = detail::find_eof_incremental(protocol, buffer, scan_offset);
+                if (buffer.length >= packet.size()) {
+                    EXPECT_EQ(end, static_cast<ssize_t>(packet.size()));
+                    break;
+                }
+                ASSERT_EQ(end, -1);
+                EXPECT_EQ(buffer.length - scan_offset, std::min(buffer.length, delimiter.size() - 1));
+            }
+        }
+    }
+}
+
 #ifndef _WIN32
 namespace {
 class ProtocolFramingTest : public testing::Test {

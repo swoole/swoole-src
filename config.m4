@@ -451,7 +451,10 @@ if test "$PHP_SWOOLE" != "no"; then
     AC_CHECK_LIB(c, inotify_init1, AC_DEFINE(HAVE_INOTIFY_INIT1, 1, [have inotify_init1]))
     AC_CHECK_LIB(c, gethostbyname2_r, AC_DEFINE(HAVE_GETHOSTBYNAME2_R, 1, [have gethostbyname2_r]))
     AC_CHECK_LIB(c, ptrace, AC_DEFINE(HAVE_PTRACE, 1, [have ptrace]))
-    AC_CHECK_LIB(c, getrandom, AC_DEFINE(HAVE_GETRANDOM, 1, [have getrandom]))
+    dnl Bionic may export getrandom even when the target Android API level hides its declaration.
+    AC_CHECK_DECL([getrandom], [
+        AC_CHECK_LIB(c, getrandom, AC_DEFINE(HAVE_GETRANDOM, 1, [have getrandom]))
+    ], [], [[#include <sys/random.h>]])
     AC_CHECK_LIB(c, arc4random, AC_DEFINE(HAVE_ARC4RANDOM, 1, [have arc4random]))
     AC_CHECK_LIB(c, CCRandomGenerateBytes, AC_DEFINE(HAVE_CCRANDOMGENERATEBYTES, 1, [have_ccrandomgeneratebytes]))
     AC_CHECK_LIB(pthread, pthread_rwlock_init, AC_DEFINE(HAVE_RWLOCK, 1, [have pthread_rwlock_init]))
@@ -1254,7 +1257,9 @@ EOF
 
     dnl Check should we link to librt
 
-    if test "$SW_OS" = "LINUX"; then
+    AS_CASE([$host_os],
+      [linux-android*|darwin*|openbsd*], [OS_SHOULD_HAVE_LIBRT=0],
+      [linux*], [
         GLIBC_VERSION=$(getconf GNU_LIBC_VERSION | awk '{print $2}')
         AC_MSG_NOTICE([glibc version: $GLIBC_VERSION])
 
@@ -1267,14 +1272,9 @@ EOF
             AC_MSG_NOTICE([link with -lrt (only for glibc version before 2.17)])
             OS_SHOULD_HAVE_LIBRT=0
         fi
-    elif test "$SW_OS" = "MAC"; then
-        OS_SHOULD_HAVE_LIBRT=0
-    else
-        AS_CASE([$host_os],
-          [openbsd*], [OS_SHOULD_HAVE_LIBRT=0]
-          [OS_SHOULD_HAVE_LIBRT=1]
-        )
-    fi
+      ],
+      [OS_SHOULD_HAVE_LIBRT=1]
+    )
 
     if test "x$OS_SHOULD_HAVE_LIBRT" = "x1"; then
         AC_MSG_NOTICE([Librt is required on $host_os.])
@@ -1330,6 +1330,46 @@ EOF
     fi
     AC_MSG_RESULT([$swoole_source_dir])
 
+    dnl Keep the extension's ISA baseline unchanged. Only individual target
+    dnl functions may use optional instructions after a runtime CPU check.
+    AC_LANG_PUSH([C])
+    AC_CACHE_CHECK([for x86 SIMD target functions in C], [swoole_cv_x86_simd_c], [
+        AC_LINK_IFELSE([AC_LANG_SOURCE([[
+            #include "$swoole_source_dir/cmake/check_x86_simd.c"
+        ]])], [swoole_cv_x86_simd_c=yes], [swoole_cv_x86_simd_c=no])
+    ])
+    AC_LANG_POP([C])
+    AC_LANG_PUSH([C++])
+    AC_CACHE_CHECK([for x86 SIMD target functions in C++], [swoole_cv_x86_simd_cxx], [
+        AC_LINK_IFELSE([AC_LANG_SOURCE([[
+            #include "$swoole_source_dir/cmake/check_x86_simd.c"
+        ]])], [swoole_cv_x86_simd_cxx=yes], [swoole_cv_x86_simd_cxx=no])
+    ])
+    AC_LANG_POP([C++])
+    if test "$swoole_cv_x86_simd_c" = yes && test "$swoole_cv_x86_simd_cxx" = yes; then
+        AC_DEFINE([SW_HAVE_X86_TARGET_INTRINSICS], [1], [Compiler supports runtime-dispatched x86 SIMD target functions])
+    fi
+
+    AC_LANG_PUSH([C++])
+    AC_CACHE_CHECK([for runtime-dispatched CRC32C intrinsics], [swoole_cv_crc32c_intrinsics], [
+        AC_LINK_IFELSE([AC_LANG_SOURCE([[
+            #include "$swoole_source_dir/cmake/check_crc32c_intrinsics.cc"
+        ]])], [swoole_cv_crc32c_intrinsics=yes], [swoole_cv_crc32c_intrinsics=no])
+    ])
+    AC_LANG_POP([C++])
+    if test "$swoole_cv_crc32c_intrinsics" = yes; then
+        AC_DEFINE([SW_HAVE_CRC32C_INTRINSICS], [1], [Compiler supports runtime-dispatched CRC32C intrinsics])
+    fi
+
+    dnl PHP's libtool links shared C++ modules with -nostdlib on Android.
+    dnl Restore compiler builtins for x86 CPU detection and AArch64 outlined atomics.
+    AS_CASE([$host_os], [linux-android*], [
+        swoole_builtins=$($CXX -print-libgcc-file-name)
+        AS_IF([test -f "$swoole_builtins"], [
+            SWOOLE_SHARED_LIBADD="$SWOOLE_SHARED_LIBADD -Wl,$swoole_builtins"
+        ])
+    ])
+
     ext_src_files=$(cd $swoole_source_dir && find ext-src/ -name *.cc)
     lib_src_files=$(cd $swoole_source_dir && find src/ -name *.cc)
     if test -z "$ext_src_files" && test -z "$lib_src_files"; then
@@ -1350,6 +1390,7 @@ EOF
         thirdparty/llhttp/api.c \
         thirdparty/llhttp/http.c \
         thirdparty/llhttp/llhttp.c \
+        thirdparty/llhttp/simd.c \
         thirdparty/multipart_parser.c"
 
     if test "$PHP_NGHTTP2_DIR" = "no"; then
@@ -1553,6 +1594,52 @@ EOF
         AC_DEFINE(SW_USE_ASM_CONTEXT, 1, [use boost asm context])
     fi
 
+    dnl Select the rewrite engine for the extension only. Bundled PCRE2 symbols
+    dnl are already provided by PHP and must not pull in a system library.
+    AC_MSG_CHECKING([whether PHP bundles PCRE2])
+    swoole_rewrite_engine=std::regex
+    swoole_php_external_pcre=no
+    if test -f "$abs_srcdir/ext/pcre/config0.m4"; then
+        if test "$PHP_EXTERNAL_PCRE" = "no"; then
+            swoole_rewrite_engine="PHP bundled PCRE2"
+        else
+            swoole_php_external_pcre=yes
+        fi
+    else
+        swoole_rewrite_cppflags=$CPPFLAGS
+        CPPFLAGS="$CPPFLAGS $INCLUDES"
+        AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+            #include <php.h>
+            #ifndef HAVE_BUNDLED_PCRE
+            #error PHP uses an external PCRE2 library
+            #endif
+            #include <ext/pcre/php_pcre.h>
+        ]], [[
+            (void) sizeof(&pcre2_set_heap_limit);
+        ]])], [swoole_rewrite_engine="PHP bundled PCRE2"], [])
+        if test "$swoole_rewrite_engine" = "std::regex"; then
+            AC_PREPROC_IFELSE([AC_LANG_SOURCE([[
+                #include <php.h>
+                #ifdef HAVE_BUNDLED_PCRE
+                #error PHP bundles PCRE2
+                #endif
+            ]])], [swoole_php_external_pcre=yes], [])
+        fi
+        CPPFLAGS=$swoole_rewrite_cppflags
+    fi
+    AC_MSG_RESULT([$swoole_rewrite_engine])
+    if test "$swoole_php_external_pcre" = "yes"; then
+        PKG_CHECK_MODULES([SWOOLE_PCRE2], [libpcre2-8 >= 10.30], [
+            swoole_rewrite_engine="system PCRE2"
+            PHP_EVAL_INCLINE([$SWOOLE_PCRE2_CFLAGS])
+            PHP_EVAL_LIBLINE([$SWOOLE_PCRE2_LIBS], [SWOOLE_SHARED_LIBADD])
+        ], [swoole_rewrite_engine=std::regex])
+    fi
+    if test "$swoole_rewrite_engine" != "std::regex"; then
+        EXTRA_CFLAGS="$EXTRA_CFLAGS -DSW_USE_PCRE2_STATIC_REWRITE"
+    fi
+    AC_MSG_NOTICE([static rewrite engine: $swoole_rewrite_engine])
+
     EXTRA_CFLAGS="$EXTRA_CFLAGS -DENABLE_PHP_SWOOLE"
 
     PHP_NEW_EXTENSION(swoole, $swoole_source_file, $ext_shared,, "$EXTRA_CFLAGS", cxx)
@@ -1601,6 +1688,7 @@ EOF
     PHP_ADD_BUILD_DIR($ext_builddir/src/network)
     PHP_ADD_BUILD_DIR($ext_builddir/src/server)
     PHP_ADD_BUILD_DIR($ext_builddir/src/protocol)
+    PHP_ADD_BUILD_DIR($ext_builddir/src/simd)
     PHP_ADD_BUILD_DIR($ext_builddir/src/coroutine)
     PHP_ADD_BUILD_DIR($ext_builddir/src/wrapper)
     PHP_ADD_BUILD_DIR($ext_builddir/thirdparty/boost)

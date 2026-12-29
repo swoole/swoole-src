@@ -16,9 +16,8 @@
  +----------------------------------------------------------------------+
  */
 
+#include "swoole.h"
 #include "swoole_mime_type.h"
-
-#include <algorithm>
 
 namespace swoole {
 namespace mime_type {
@@ -390,10 +389,15 @@ static std::unordered_map<std::string, std::string> map_(
 
 static const std::string octet_stream("application/octet-stream");
 
-static std::string get_suffix(const std::string &filename) {
-    std::string suffix = std::string(filename).substr(filename.find_last_of('.') + 1);
-    std::transform(suffix.begin(), suffix.end(), suffix.begin(), ::tolower);
+static std::string normalize_suffix(std::string suffix) {
+    for (char &c : suffix) {
+        c = swoole_tolower(c);
+    }
     return suffix;
+}
+
+static std::string get_suffix(const std::string &filename) {
+    return normalize_suffix(filename.substr(filename.find_last_of('.') + 1));
 }
 
 const std::unordered_map<std::string, std::string> &list() {
@@ -401,8 +405,7 @@ const std::unordered_map<std::string, std::string> &list() {
 }
 
 const std::string &get(const std::string &filename) {
-    std::string suffix = get_suffix(filename);
-    auto i = map_.find(suffix);
+    auto i = map_.find(get_suffix(filename));
     if (i != map_.end()) {
         return i->second;
     }
@@ -410,30 +413,19 @@ const std::string &get(const std::string &filename) {
 }
 
 bool add(const std::string &suffix, const std::string &mime_type) {
-    if (map_.find(suffix) == map_.end()) {
-        map_[suffix] = mime_type;
-        return true;
-    } else {
-        return false;
-    }
+    return map_.emplace(normalize_suffix(suffix), mime_type).second;
 }
 
 void set(const std::string &suffix, const std::string &mime_type) {
-    map_[suffix] = mime_type;
+    map_[normalize_suffix(suffix)] = mime_type;
 }
 
 bool del(const std::string &suffix) {
-    if (map_.find(suffix) == map_.end()) {
-        return false;
-    } else {
-        map_.erase(suffix);
-        return true;
-    }
+    return map_.erase(normalize_suffix(suffix)) != 0;
 }
 
 bool exists(const std::string &filename) {
-    std::string suffix = get_suffix(filename);
-    return map_.find(suffix) != map_.end();
+    return map_.find(get_suffix(filename)) != map_.end();
 }
 
 }  // namespace mime_type

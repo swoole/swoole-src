@@ -143,10 +143,10 @@ static void test_base_server(function<void(Server *)> fn) {
 
     test::counter_init();
 
-    serv.enable_static_handler = true;
-    ASSERT_TRUE(serv.set_document_root(test::get_root_path()));
+    serv.static_handler.enabled = true;
+    ASSERT_TRUE(serv.static_handler.set_document_root(test::get_root_path()));
 
-    serv.add_static_handler_location("/examples");
+    serv.static_handler.add_location("/examples");
     serv.add_http_compression_type("text/html");
 
     sw_logger()->set_level(SW_LOG_WARNING);
@@ -287,9 +287,9 @@ static Server *test_http_server(Server::DispatchMode dispatch_mode = Server::DIS
     port->tcp_fastopen = true;
     port->tcp_defer_accept = true;
 
-    server->enable_static_handler = true;
-    server->set_document_root(test::get_root_path());
-    server->add_static_handler_location("/examples");
+    server->static_handler.enabled = true;
+    server->static_handler.set_document_root(test::get_root_path());
+    server->static_handler.add_location("/examples");
 
     server->create();
 
@@ -369,9 +369,9 @@ static Server *test_proxy_server() {
         exit(2);
     }
 
-    server->enable_static_handler = true;
-    server->set_document_root(test::get_root_path());
-    server->add_static_handler_location("/examples");
+    server->static_handler.enabled = true;
+    server->static_handler.set_document_root(test::get_root_path());
+    server->static_handler.add_location("/examples");
 
     server->get_primary_port()->set_package_max_length(64 * 1024);
     port->open_http_protocol = 1;
@@ -535,8 +535,8 @@ TEST(http_server, static_files) {
     const auto expected_index = index_content->to_std_string();
 
     test_base_server([expected_index](Server *serv) {
-        serv->http_autoindex = true;
-        serv->add_static_handler_location("");
+        serv->static_handler.autoindex = true;
+        serv->static_handler.add_location("");
 
         swoole_signal_block_all();
         auto port = serv->get_primary_port();
@@ -563,7 +563,7 @@ TEST(http_server, static_files) {
         EXPECT_EQ(resp->status, 404);
 
         // try again
-        serv->add_static_handler_index_files("README.md");
+        serv->static_handler.add_index_file("README.md");
         resp = cli.Get("/");
         EXPECT_EQ(resp->status, 200);
         EXPECT_EQ(resp->body, expected_index);
@@ -585,9 +585,9 @@ TEST(http_server, static_files_autoindex_escape) {
         ASSERT_GT(fputs("ok", fp), 0);
         ASSERT_EQ(fclose(fp), 0);
 
-        serv->http_autoindex = true;
-        serv->add_static_handler_location("");
-        ASSERT_TRUE(serv->set_document_root(document_root));
+        serv->static_handler.autoindex = true;
+        serv->static_handler.add_location("");
+        ASSERT_TRUE(serv->static_handler.set_document_root(document_root));
 
         swoole_signal_block_all();
         auto port = serv->get_primary_port();
@@ -634,14 +634,14 @@ TEST(http_server, not_modify) {
         ON_SCOPE_EXIT {
             kill(getpid(), SIGTERM);
         };
-        serv->http_autoindex = true;
-        serv->add_static_handler_location("");
+        serv->static_handler.autoindex = true;
+        serv->static_handler.add_location("");
 
         swoole_signal_block_all();
         auto port = serv->get_primary_port();
         httplib::Client cli(TEST_HOST, port->port);
 
-        serv->add_static_handler_index_files("README.md");
+        serv->static_handler.add_index_file("README.md");
         auto resp = cli.Get("/");
         ASSERT_NE(resp, nullptr);
         EXPECT_EQ(resp->status, SW_HTTP_OK);
@@ -859,6 +859,115 @@ TEST(http_server, node_websocket_client_2) {
     unlink(TEST_LOG_FILE);
 }
 
+TEST(http_server, wrapper_request_callback_belongs_to_each_server) {
+    std::string path;
+    auto first = http_server::listen("127.0.0.1:0", [&path](Context &ctx) { path = ctx.request_path; });
+    ASSERT_NE(first, nullptr);
+    ON_SCOPE_EXIT {
+        first->destroy();
+    };
+
+    auto second_path = std::make_shared<std::string>();
+    std::weak_ptr<std::string> captured = second_path;
+    auto second = http_server::listen("127.0.0.1:0", [second_path](Context &ctx) { *second_path = ctx.request_path; });
+    ASSERT_NE(second, nullptr);
+    second_path.reset();
+    EXPECT_FALSE(captured.expired());
+    second->destroy();
+    second.reset();
+    EXPECT_TRUE(captured.expired());
+
+    // Drive the first listener's parser without starting two server loops in the same process.
+    auto *session = first->get_session(1);
+    session->id = 1;
+    session->fd = first->get_primary_port()->get_fd();
+    auto *conn = first->get_connection(session->fd);
+    conn->active = 1;
+    conn->session_id = session->id;
+    RecvData request{};
+    request.info.fd = session->id;
+    request.data = "GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    request.info.len = strlen(request.data);
+    ASSERT_EQ(first->onReceive(first.get(), &request), SW_OK);
+    EXPECT_EQ(path, "/first");
+}
+
+TEST(http_server, wrapper_empty_response_keep_alive) {
+    std::thread client_thread;
+    auto server = http_server::listen("127.0.0.1:0", [](Context &ctx) {
+        if (ctx.request_path == "/body") {
+            ctx.end("OK");
+            return;
+        }
+        if (ctx.request_path == "/header") {
+            ctx.setHeader("X-Test", ctx.query_string);
+        } else if (ctx.request_path == "/explicit") {
+            ctx.setHeader("content-length", "0");
+        } else if (ctx.request_path == "/204") {
+            ctx.setStatusCode(SW_HTTP_NO_CONTENT);
+        } else if (ctx.request_path == "/304") {
+            ctx.setStatusCode(SW_HTTP_NOT_MODIFIED);
+        } else if (ctx.request_path == "/chunked") {
+            ctx.setHeader("transfer-encoding", "chunked");
+            ctx.end("0\r\n\r\n");
+            return;
+        }
+        ctx.end("");
+    });
+    ASSERT_NE(server, nullptr);
+    server->worker_num = 1;
+    server->onWorkerStart = [&client_thread](Server *server, Worker *) {
+        client_thread = std::thread([server]() {
+            swoole_signal_block_all();
+            ON_SCOPE_EXIT {
+                kill(server->get_master_pid(), SIGTERM);
+            };
+            SyncClient client(SW_SOCK_TCP);
+            ASSERT_TRUE(client.connect(TEST_HOST, server->get_primary_port()->port, 2));
+            auto request = [&](const std::string &line, size_t body_size = 0) {
+                const auto wire = line + " HTTP/1.1\r\nHost: localhost\r\n\r\n";
+                EXPECT_EQ(client.send(wire), wire.size());
+                std::string response;
+                char buf[256];
+                while (true) {
+                    auto n = client.recv(buf, sizeof(buf));
+                    if (n <= 0) {
+                        break;
+                    }
+                    response.append(buf, n);
+                    auto end = response.find("\r\n\r\n");
+                    if (end != std::string::npos && response.size() >= end + 4 + body_size) {
+                        break;
+                    }
+                }
+                return response;
+            };
+            ASSERT_EQ(request("GET /empty"), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            for (size_t line_size : {1023, 1024, 4096}) {
+                const std::string value(line_size - (sizeof("X-Test: \r\n") - 1), 'x');
+                EXPECT_EQ(request("GET /header?" + value),
+                          "HTTP/1.1 200 OK\r\nX-Test: " + value + "\r\nContent-Length: 0\r\n\r\n");
+            }
+            EXPECT_EQ(request("GET /body", 2), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
+            EXPECT_EQ(request("GET /explicit"), "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+            EXPECT_EQ(request("HEAD /empty"), "HTTP/1.1 200 OK\r\n\r\n");
+            EXPECT_EQ(request("HEAD /body"), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n");
+            EXPECT_EQ(request("GET /204"), "HTTP/1.1 204 No Content\r\n\r\n");
+            EXPECT_EQ(request("GET /304"), "HTTP/1.1 304 Not Modified\r\n\r\n");
+            EXPECT_EQ(request("GET /chunked", 5), "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n");
+            const std::string close_request = "GET /empty HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            ASSERT_EQ(client.send(close_request), close_request.size());
+            char buf[128];
+            const auto n = client.recv(buf, sizeof(buf), MSG_WAITALL);
+            ASSERT_GT(n, 0);
+            EXPECT_EQ(std::string(buf, n), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            EXPECT_EQ(client.recv(buf, sizeof(buf)), 0);
+        });
+    };
+    server->start();
+    client_thread.join();
+}
+
 TEST(http_server, parser1) {
     std::thread t;
     string file = test::get_root_path() + "/core-tests/fuzz/cases/req1.bin";
@@ -979,19 +1088,16 @@ static void check_single_upload(Context &ctx, const std::string &probe_file, con
 }
 
 TEST(http_server, collect_upload_paths_without_metadata) {
-    multipart_parser_settings settings = {};
-    auto *parser = multipart_parser_init("review", 6, &settings);
-    ASSERT_NE(parser, nullptr);
-    std::string body = "--review\r\nContent-Disposition: form-data; filename=\"missing-name.txt\"\r\n"
+    // the request line is invalid on purpose: collection must not depend on the headers being parseable
+    std::string request = "POST/ HTTP/1.1\r\nX Y: z\r\n\r\n--review\r\nContent-Disposition: form-data; filename=\"missing-name.txt\"\r\n"
                        "Swoole-Upload-File: /tmp/generated-first\r\n\r\nignored\r\n"
                        "--review\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n"
                        "Swoole-Upload-File: /tmp/client-value\r\n"
                        "--review\r\nContent-Disposition: form-data; name=\"last\"; filename=\"last.txt\"\r\n"
                        "Swoole-Upload-File: /tmp/generated-last\r\n\r\nignored\r\n--review--\r\n";
     std::vector<std::string> paths;
-    EXPECT_TRUE(http_server::collect_upload_tmpfiles(parser, body.c_str(), body.length(), &paths));
+    EXPECT_TRUE(http_server::collect_upload_tmpfiles(request.c_str(), request.length(), &paths));
     EXPECT_EQ(paths, (std::vector<std::string>{"/tmp/generated-first", "/tmp/generated-last"}));
-    multipart_parser_free(parser);
 }
 
 TEST(http_server, upload_flush_failure) {
@@ -1822,8 +1928,8 @@ static bool request_with_if_range_header(const char *date_format, std::string po
 
 TEST(http_server, http_range) {
     Server *server = test_http_server();
-    server->http_autoindex = true;
-    server->add_static_handler_location("/docs");
+    server->static_handler.autoindex = true;
+    server->static_handler.add_location("/docs");
 
     pid_t pid = fork();
 
@@ -1873,8 +1979,8 @@ static bool request_with_diff_range(std::string port, std::string range) {
 
 TEST(http_server, http_range2) {
     Server *server = test_http_server();
-    server->add_static_handler_location("/docs");
-    server->add_static_handler_index_files("swoole-logo.svg");
+    server->static_handler.add_location("/docs");
+    server->static_handler.add_index_file("swoole-logo.svg");
 
     pid_t pid = test::spawn_exec([&]() { server->start(); });
 
@@ -1975,7 +2081,13 @@ TEST(http_server, EncodeDecodeWithSpecialChars) {
 
 TEST(http_server, get_method) {
     ASSERT_EQ(swoole::http_server::get_method(SW_STRL("POST")), SW_HTTP_POST);
-    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("post")), SW_HTTP_POST);
+    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("GET")), SW_HTTP_GET);
+    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("HEAD")), SW_HTTP_HEAD);
+    // Non-uppercase spellings are not the corresponding standard methods.
+    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("post")), -1);
+    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("get")), -1);
+    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("head")), -1);
+    ASSERT_EQ(swoole::http_server::get_method(SW_STRL("HeAd")), -1);
     ASSERT_EQ(swoole::http_server::get_method(SW_STRL("OPTIONS")), SW_HTTP_OPTIONS);
 }
 
@@ -2011,6 +2123,40 @@ TEST(http_server, has_expect_header) {
                         "Content-Length: 1000000\r\n"
                         "Expect:\t100-continue\r\n\r\n");
     ASSERT_TRUE(req.has_expect_header());
+}
+
+TEST(http_server, header_scan_rejects_an_offset_beyond_the_buffer) {
+    String buffer("GET / HTTP/1.1\r\n\r\n");
+    swoole::http_server::Request request;
+    request.buffer_ = &buffer;
+    buffer.offset = buffer.length + 1;
+    EXPECT_EQ(request.get_header_length(), SW_ERR);
+    EXPECT_EQ(buffer.offset, buffer.length + 1);
+    request.buffer_ = nullptr;
+}
+
+TEST(http_server, fragmented_header_terminator_preserves_scan_offset) {
+    for (const size_t prefix : {size_t(0), size_t(31), size_t(64), size_t(255)}) {
+        const std::string header = "GET / HTTP/1.1\r\nX-Test: " + std::string(prefix, 'x') + "\r\n\r\n";
+        const std::string packet = header + "body\r\n\r\n";
+        for (size_t split = 0; split <= packet.size(); split++) {
+            String buffer(packet.substr(0, split));
+            swoole::http_server::Request request;
+            request.buffer_ = &buffer;
+            const int result = request.get_header_length();
+            if (split < header.size()) {
+                ASSERT_EQ(result, SW_ERR);
+                ASSERT_EQ(buffer.offset, split >= 4 ? split - 3 : 0);
+                buffer.append(packet.data() + split, packet.size() - split);
+                ASSERT_EQ(request.get_header_length(), SW_OK);
+            } else {
+                ASSERT_EQ(result, SW_OK);
+            }
+            EXPECT_EQ(request.header_length_, header.size());
+            EXPECT_EQ(buffer.offset, header.size());
+            request.buffer_ = nullptr;
+        }
+    }
 }
 
 TEST(http_server, duplicate_content_type) {
@@ -2102,6 +2248,70 @@ static void SetRequestContent(String *str) {
     delete req.buffer_;
     req.buffer_ = str;
 };
+
+TEST(http_server, request_line_scan_preserves_fragmented_targets_and_versions) {
+    for (const size_t length : {size_t(1), size_t(15), size_t(16), size_t(31), size_t(64), size_t(1024)}) {
+        const std::string target = "/" + std::string(length, 'a') + "?x=%20";
+        const std::string wire = "POST   " + target + "  HTTP/1.0\r\n";
+        for (size_t split = 0; split <= wire.size(); split++) {
+            String buffer(wire.substr(0, split));
+            swoole::http_server::Request request;
+            request.buffer_ = &buffer;
+            const int result = request.get_protocol();
+            if (split < wire.find("HTTP/1.0") + 8) {
+                EXPECT_EQ(result, SW_ERR);
+                EXPECT_FALSE(request.excepted);
+                EXPECT_EQ(request.method, 0);
+                buffer.append(wire.data() + split, wire.size() - split);
+                EXPECT_EQ(request.get_protocol(), SW_OK);
+            } else {
+                EXPECT_EQ(result, SW_OK);
+            }
+            EXPECT_EQ(request.method, SW_HTTP_POST);
+            EXPECT_EQ(request.version, SW_HTTP_VERSION_10);
+            EXPECT_EQ(std::string(buffer.str + request.url_offset_, request.url_length_), target);
+            request.buffer_ = nullptr;
+        }
+        for (char invalid : {'\r', '\n'}) {
+            String buffer("GET " + target + invalid + "bad HTTP/1.1\r\n");
+            swoole::http_server::Request request;
+            request.buffer_ = &buffer;
+            EXPECT_EQ(request.get_protocol(), SW_ERR);
+            EXPECT_TRUE(request.excepted);
+            request.buffer_ = nullptr;
+        }
+    }
+}
+
+TEST(http_server, header_preparse_skips_ignored_lines_without_changing_framing) {
+    const std::string ignored = "X-Long: " + std::string(2048, 'a') + " Content-Length: 999\r\n";
+    for (const std::string &headers :
+         {"Connection: keep-alive\r\nContent-Length: 7\r\n" + ignored,
+          ignored + "cOnNeCtIoN: keep-alive\r\ncontent-length: 7\r\n",
+          ignored + "Connection: keep-alive\r\nContent-Length: 7\r\nContent-Length: 7\r\n"}) {
+        String buffer("POST / HTTP/1.1\r\n" + headers + "\r\n");
+        swoole::http_server::Request request;
+        request.buffer_ = &buffer;
+        ASSERT_EQ(request.get_protocol(), SW_OK);
+        ASSERT_EQ(request.get_header_length(), SW_OK);
+        request.parse_header_info();
+        EXPECT_FALSE(request.excepted);
+        EXPECT_TRUE(request.known_length);
+        EXPECT_EQ(request.content_length_, 7);
+        EXPECT_TRUE(request.keep_alive);
+        request.buffer_ = nullptr;
+    }
+    // A bare LF must not turn text inside an ignored value into a header.
+    String buffer("POST / HTTP/1.1\r\nX-Test: ignored\nContent-Length: 99\r\nContent-Length: 7\r\n\r\n");
+    swoole::http_server::Request request;
+    request.buffer_ = &buffer;
+    ASSERT_EQ(request.get_protocol(), SW_OK);
+    ASSERT_EQ(request.get_header_length(), SW_OK);
+    request.parse_header_info();
+    EXPECT_FALSE(request.excepted);
+    EXPECT_EQ(request.content_length_, 7);
+    request.buffer_ = nullptr;
+}
 
 TEST(http_server, get_protocol) {
     static auto request = &req;
@@ -2298,6 +2508,12 @@ TEST(http_server, parse_multipart_boundary) {
 
         ASSERT_TRUE(parse_multipart_boundary(input, length, offset, &boundary_str, &boundary_len));
         EXPECT_EQ(std::string(boundary_str, boundary_len), "----WebKitFormBoundaryX");
+    }
+
+    // RFC 2046: at most 70 characters
+    for (size_t len : {70, 71, 254, 255}) {
+        std::string input = "Content-Type: multipart/form-data; boundary=" + std::string(len, 'A');
+        ASSERT_EQ(parse_multipart_boundary(input.c_str(), input.length(), 30, &boundary_str, &boundary_len), len <= 70);
     }
 
     // 测试空 boundary
@@ -2506,10 +2722,10 @@ TEST(http_server, fail) {
 
     std::string bad_path;
     bad_path.resize(PATH_MAX + 4);
-    ASSERT_FALSE(serv.set_document_root(bad_path));
+    ASSERT_FALSE(serv.static_handler.set_document_root(bad_path));
     ASSERT_ERREQ(SW_ERROR_NAME_TOO_LONG);
 
     std::string not_exists_path("/tmp/swoole-core-tests-not-exists");
-    ASSERT_FALSE(serv.set_document_root(not_exists_path));
+    ASSERT_FALSE(serv.static_handler.set_document_root(not_exists_path));
     ASSERT_ERREQ(SW_ERROR_DIR_NOT_EXIST);
 }

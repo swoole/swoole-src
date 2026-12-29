@@ -29,7 +29,8 @@ $pm->parentFunc = function () use ($pm) {
             continue;
         }
         if ($ret === false) {
-            Assert::same($cli->errCode, IS_MAC_OS ? SOCKET_EPIPE : SOCKET_ECONNRESET);
+            // The read reports the peer's reset, independently of the preceding write error.
+            Assert::same($cli->errCode, SOCKET_ECONNRESET);
         }
     });
 };

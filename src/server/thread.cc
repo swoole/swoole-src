@@ -477,22 +477,9 @@ WorkerId ThreadFactory::get_master_thread_id() const {
 int Server::start_worker_threads() {
     auto *_factory = dynamic_cast<ThreadFactory *>(factory_);
 
-    // Master thread: prepare the acceptor first. start_master_thread() creates only the manager;
-    // all event/task/user thread creation belongs to that manager.
-    if (swoole_event_init(0) < 0) {
+    auto *reactor = init_master_reactor();
+    if (!reactor) {
         return SW_ERR;
-    }
-
-    Reactor *reactor = sw_reactor();
-    for (const auto port : ports) {
-        if (port->is_dgram()) {
-            continue;
-        }
-        if (port->listen() < 0) {
-            swoole_event_free();
-            return SW_ERR;
-        }
-        reactor->add(port->socket, SW_EVENT_READ);
     }
 
     SwooleTG.id = reactor->id = _factory->get_master_thread_id();

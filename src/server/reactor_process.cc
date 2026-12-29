@@ -19,8 +19,6 @@
 namespace swoole {
 using network::Socket;
 
-static int ReactorProcess_onPipeRead(Reactor *reactor, Event *event);
-static int ReactorProcess_onClose(Reactor *reactor, Event *event);
 static void ReactorProcess_onTimeout(Timer *timer, TimerNode *tnode);
 
 int Server::start_reactor_processes() {
@@ -93,8 +91,7 @@ int Server::start_reactor_processes() {
     return retval;
 }
 
-static int ReactorProcess_onPipeRead(Reactor *reactor, Event *event) {
-    SendData _send;
+int Server::on_reactor_process_pipe_read(Reactor *reactor, Event *event) {
     auto *serv = static_cast<Server *>(reactor->ptr);
     auto *factory = serv->factory_;
     auto *pipe_buffer = serv->message_bus.get_buffer();
@@ -119,14 +116,11 @@ static int ReactorProcess_onPipeRead(Reactor *reactor, Event *event) {
         break;
     }
     case SW_SERVER_EVENT_SEND_FILE: {
-        _send.info = pipe_buffer->info;
-        auto packet = serv->message_bus.get_packet();
-        _send.data = packet.data;
-        _send.info.len = packet.length;
-        if (!factory->finish(&_send)) {
-            Server::discard_sendfile(&_send.info, _send.data);
+        auto response = get_pipe_response(serv->message_bus);
+        if (!factory->finish(&response)) {
+            Server::discard_sendfile(&response.info, response.data);
             // The forwarding worker has already reported the file as sent, so the client would wait for its body.
-            factory->end(_send.info.fd, Server::CLOSE_ACTIVELY);
+            factory->end(response.info.fd, Server::CLOSE_ACTIVELY);
         }
         break;
     }
@@ -135,12 +129,9 @@ static int ReactorProcess_onPipeRead(Reactor *reactor, Event *event) {
             swoole_warning("invalid worker_id=%d", pipe_buffer->info.reactor_id);
             break;
         }
-        auto packet = serv->message_bus.get_packet();
-        memcpy(&_send.info, &pipe_buffer->info, sizeof(_send.info));
-        _send.info.type = SW_SERVER_EVENT_RECV_DATA;
-        _send.data = packet.data;
-        _send.info.len = packet.length;
-        factory->finish(&_send);
+        auto response = get_pipe_response(serv->message_bus);
+        response.info.type = SW_SERVER_EVENT_RECV_DATA;
+        factory->finish(&response);
         break;
     }
     case SW_SERVER_EVENT_CLOSE:
@@ -153,9 +144,7 @@ static int ReactorProcess_onPipeRead(Reactor *reactor, Event *event) {
         break;
     }
     case SW_SERVER_EVENT_COMMAND_RESPONSE: {
-        int64_t request_id = pipe_buffer->info.fd;
-        auto packet = serv->message_bus.get_packet();
-        serv->call_command_callback(request_id, std::string(packet.data, packet.length));
+        serv->dispatch_command_response(serv->message_bus);
         break;
     }
     default:
@@ -220,9 +209,9 @@ int Server::reactor_process_main_loop(ProcessPool *pool, Worker *worker) {
     // connect
     reactor->set_handler(SW_FD_STREAM_SERVER, SW_EVENT_READ, accept_connection);
     // close
-    reactor->default_error_handler = ReactorProcess_onClose;
+    reactor->default_error_handler = Server::on_connection_close;
     // pipe
-    reactor->set_handler(SW_FD_PIPE, SW_EVENT_READ, ReactorProcess_onPipeRead);
+    reactor->set_handler(SW_FD_PIPE, SW_EVENT_READ, Server::on_reactor_process_pipe_read);
 
     serv->store_listen_socket();
 
@@ -316,18 +305,6 @@ int Server::reactor_process_main_loop(ProcessPool *pool, Worker *worker) {
     serv->worker_stop_callback(worker);
 
     return retval;
-}
-
-static int ReactorProcess_onClose(Reactor *reactor, Event *event) {
-    auto *serv = static_cast<Server *>(reactor->ptr);
-    Connection *conn = serv->get_connection(event->fd);
-    if (!conn || !conn->active || conn->socket != event->socket) {
-        return SW_OK;
-    }
-    const auto reason = event->socket->recv_eof ? ConnectionCloseReason::PEER_EOF
-                        : conn->close_errno     ? ConnectionCloseReason::IO_ERROR
-                                                : ConnectionCloseReason::SOCKET_EVENT;
-    return serv->request_close(reactor, conn, reason);
 }
 
 static void ReactorProcess_onTimeout(Timer *timer, TimerNode *tnode) {

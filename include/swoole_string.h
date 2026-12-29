@@ -19,6 +19,7 @@
 
 #include "swoole.h"
 
+#include <initializer_list>
 #include <string>
 
 #define SW_STRINGL(s) s->str, s->length
@@ -183,6 +184,18 @@ class String {
 
     void append(int value);
     void append(const String &append_str);
+
+    struct Part {
+        const char *data;
+        size_t length;
+
+        Part(const char *data, size_t length) : data(data), length(length) {}
+        Part(const char *s) : Part(s, strlen(s)) {}
+        Part(const std::string &s) : Part(s.data(), s.size()) {}
+    };
+
+    // Parts borrow their bytes for this call and may refer to the current string.
+    void append(std::initializer_list<Part> parts);
     bool append_random_bytes(size_t length, bool base64 = false);
 
     void write(off_t _offset, const String &write_str);

@@ -133,6 +133,34 @@ TEST_F(Socks5ProtocolTest, rejects_invalid_replies_without_sending) {
     }
 }
 
+TEST_F(Socks5ProtocolTest, validates_version_only_after_the_status_byte_arrives) {
+    for (const auto state : {SW_SOCKS5_STATE_HANDSHAKE, SW_SOCKS5_STATE_AUTH, SW_SOCKS5_STATE_CONNECT}) {
+        SCOPED_TRACE(state);
+        reset_proxy();
+        proxy.state = state;
+        ASSERT_TRUE(reply("\x04"));
+        EXPECT_ERREQ(0);
+        EXPECT_FALSE(reply("\xff"));
+        EXPECT_ERREQ(SW_ERROR_SOCKS5_UNSUPPORT_VERSION);
+        EXPECT_EQ(proxy.state, state);
+        EXPECT_TRUE(sent.empty());
+    }
+}
+
+TEST_F(Socks5ProtocolTest, completes_an_empty_domain_only_after_the_port) {
+    proxy.state = SW_SOCKS5_STATE_CONNECT;
+    ASSERT_TRUE(reply(std::string("\x05\x00\x00\x03", 4)));
+    EXPECT_EQ(proxy.get_recv_length(), 1u);
+    ASSERT_TRUE(reply(std::string("\x00", 1)));
+    EXPECT_EQ(proxy.get_recv_length(), 2u);
+    ASSERT_TRUE(reply("\x01"));
+    EXPECT_EQ(proxy.get_recv_length(), 1u);
+    ASSERT_TRUE(reply("\xbb"));
+    EXPECT_EQ(proxy.state, SW_SOCKS5_STATE_READY);
+    EXPECT_EQ(proxy.get_recv_length(), 0u);
+    EXPECT_TRUE(sent.empty());
+}
+
 TEST_F(Socks5ProtocolTest, rejects_failed_or_partial_writes) {
     for (const auto state : {SW_SOCKS5_STATE_HANDSHAKE, SW_SOCKS5_STATE_AUTH}) {
         for (const bool partial : {false, true}) {

@@ -86,7 +86,7 @@ if (str_starts_with($scenario, 'close-')) {
     Swoole\Runtime::enableCoroutine(SWOOLE_HOOK_STDIO);
 
     Co\run(static function () use ($stream, $socket, $direction, $owner): void {
-        go(static function () use ($stream, $direction): void {
+        $pending = go(static function () use ($stream, $direction): void {
             $result = $direction === 'read' ? @fread($stream, 1) : @fwrite($stream, str_repeat('A', 1024 * 1024));
             // Cancelled blocking writes fail even when some bytes have already reached the peer.
             $cancelled = $direction === 'read'
@@ -94,13 +94,19 @@ if (str_starts_with($scenario, 'close-')) {
                 : $result === false;
             write_all(STDERR, $cancelled ? "cancelled\n" : "not cancelled\n");
         });
-        go(static function () use ($stream, $socket, $owner): void {
+        go(static function () use ($stream, $socket, $owner, $pending): void {
             write_all(STDERR, "pending\n");
-            match ($owner) {
-                'native' => socket_close($socket),
-                'coroutine' => $socket->close(),
-                default => fclose($stream),
-            };
+            if ($owner === 'native') {
+                socket_close($socket);
+            } else {
+                if ($owner === 'coroutine') {
+                    $socket->close();
+                    if (!is_resource($stream) || !Swoole\Coroutine::exists($pending)) {
+                        throw new RuntimeException('Closing the duplicate interrupted stream I/O');
+                    }
+                }
+                fclose($stream);
+            }
             write_all(STDERR, "closed\n");
         });
     });

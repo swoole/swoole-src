@@ -30,18 +30,21 @@ $pm = new ProcessManager;
 $pm->parentFunc = function () use ($pm) {
     Swoole\Coroutine\run(function () use ($pm) {
         $next = "GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n";
-        $request =
+        $chunked =
             "POST /chunk HTTP/1.1\r\n" .
             "Host: localhost\r\n" .
             "Transfer-Encoding: chunked\r\n\r\n" .
             "5\r\nhello\r\n0\r\n\r\n" . $next;
-        sendPipelineRequest($pm, $request, ['chunk:hello', 'next']);
+        sendPipelineRequest($pm, $chunked, ['chunk:hello', 'next']);
 
-        $request =
+        $fixed =
             "POST /length HTTP/1.1\r\n" .
             "Host: localhost\r\n" .
             "Content-Length: 5\r\n\r\nhello" . $next;
-        sendPipelineRequest($pm, $request, ['length:hello', 'next']);
+        sendPipelineRequest($pm, $fixed, ['length:hello', 'next']);
+
+        // Switch framing twice while reusing the same connection and receive buffer.
+        sendPipelineRequest($pm, $next . $fixed . $chunked, ['next', 'length:hello', 'next', 'chunk:hello', 'next']);
     });
     $pm->kill();
     echo "SUCCESS\n";

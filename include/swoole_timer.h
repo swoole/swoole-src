@@ -17,16 +17,18 @@
 
 #pragma once
 
+#include "swoole_hash_map_impl.h"
+#include "swoole_memory.h"
 #include "swoole_reactor.h"
 #include "swoole_util.h"
 
-#include <unordered_map>
+#include <cmath>
 #include <vector>
 
 #define SW_TIMER_MIN_MS 1
 #define SW_TIMER_MIN_SEC 0.001
-#define SW_TIMER_MAX_MS LONG_MAX
-#define SW_TIMER_MAX_SEC ((double) LONG_MAX / 1000)
+#define SW_TIMER_MAX_MS INT64_MAX
+#define SW_TIMER_MAX_SEC ((double) SW_TIMER_MAX_MS / 1000)
 
 namespace swoole {
 typedef void (*TimerDestructor)(TimerNode *);
@@ -36,7 +38,7 @@ struct TimerNode {
         TYPE_KERNEL,
         TYPE_USER,
     };
-    long id;
+    TimerId id;
     Type type;
     bool removed;
     int64_t exec_msec;
@@ -57,11 +59,12 @@ class Timer {
     };
     /*--------------signal timer--------------*/
     Reactor *reactor_ = nullptr;
+    ObjectPool<TimerNode> node_pool_;
     // Updating a deadline changes only heap order, not the set of registered timers.
     mutable std::vector<HeapEntry> heap_;
-    std::unordered_map<long, TimerNode *> map;
-    long _next_id;
-    long _current_id;
+    HashMapImpl<TimerId, TimerNode *> map;
+    TimerId _next_id;
+    TimerId _current_id;
     /*---------------event timer--------------*/
     int64_t base_time;
     /**
@@ -71,7 +74,7 @@ class Timer {
      */
     int64_t next_msec_;
     /*----------------------------------------*/
-    std::function<int(Timer *timer, long exec_msec)> set;
+    std::function<int(Timer *timer, int64_t exec_msec)> set;
     std::function<void(Timer *timer)> close;
 
     void init(bool manually_trigger);
@@ -109,7 +112,7 @@ class Timer {
         return reactor_;
     }
 
-    TimerNode *add(long _msec, bool persistent, void *data, const TimerCallback &callback);
+    TimerNode *add(int64_t _msec, bool persistent, void *data, const TimerCallback &callback);
     bool remove(TimerNode *tnode);
     void update(const TimerNode *tnode) const {
         auto &entry = heap_[tnode->heap_index];
@@ -126,15 +129,11 @@ class Timer {
             heap_sift_down(tnode->heap_index);
         }
     }
-    void delay(TimerNode *tnode, long delay_ms) const {
-        long now_ms = get_relative_msec();
-        tnode->exec_msec = (now_ms < 0 ? tnode->exec_msec : now_ms) + delay_ms;
-        update(tnode);
-    }
+    void delay(TimerNode *tnode, int64_t delay_ms) const;
     void reinit(bool manually_trigger = false);
     void select();
 
-    TimerNode *get(long id) {
+    TimerNode *get(TimerId id) {
         const auto it = map.find(id);
         if (it == map.end()) {
             return nullptr;
@@ -142,7 +141,7 @@ class Timer {
         return it->second;
     }
 
-    TimerNode *get(long id, const TimerNode::Type type) {
+    TimerNode *get(TimerId id, const TimerNode::Type type) {
         TimerNode *tnode = get(id);
         return (tnode && tnode->type == type) ? tnode : nullptr;
     }
@@ -155,28 +154,39 @@ class Timer {
         return reactor_ ? reactor_->get_round() : 0;
     }
 
-    bool remove(long id) {
+    bool remove(TimerId id) {
         return remove(get(id));
     }
 
-    const std::unordered_map<long, TimerNode *> &get_map() {
+    const auto &get_map() const {
         return map;
     }
 };
 
-static inline long sec2msec(const long sec) {
-    return sec * 1000;
+template <typename T, std::enable_if_t<std::is_integral<T>::value, int> = 0>
+static inline int64_t sec2msec(T sec) {
+    if (sw_unlikely(sec > INT64_MAX / 1000)) {
+        return INT64_MAX;
+    }
+    const auto seconds = static_cast<int64_t>(sec);
+    return sw_unlikely(seconds < INT64_MIN / 1000) ? INT64_MIN : seconds * 1000;
 }
 
-static inline long sec2msec(const int sec) {
-    return sec * 1000;
+static inline int64_t sec2msec(double sec) {
+    if (sw_unlikely(std::isnan(sec))) {
+        return 0;
+    }
+    const double ms = sec * 1000;
+    if (sw_unlikely(ms >= static_cast<double>(INT64_MAX))) {
+        return INT64_MAX;
+    }
+    if (sw_unlikely(ms <= static_cast<double>(INT64_MIN))) {
+        return INT64_MIN;
+    }
+    return static_cast<int64_t>(ms);
 }
 
-static inline long sec2msec(const double sec) {
-    return static_cast<long>(sec * 1000);
-}
-
-static inline double msec2sec(const int msec) {
+static inline double msec2sec(int64_t msec) {
     return static_cast<double>(msec) / 1000.0;
 }
 }  // namespace swoole

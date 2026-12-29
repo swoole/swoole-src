@@ -737,7 +737,7 @@ in_data:
         return 1;
     } else if (C->fetched_len >= 0) {
         /* it was stored perfectly */
-        ZVAL_STRINGL_FAST(result, C->data, C->fetched_len);
+        ZVAL_STRINGL_FAST(result, C->data, swoole_odbc_bound_column_len(C));
         if (C->is_unicode) {
             goto unicode_conv;
         }

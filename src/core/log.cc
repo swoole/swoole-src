@@ -256,57 +256,69 @@ bool Logger::is_opened() const {
     return opened;
 }
 
-void Logger::put(int level, const char *content, size_t length) {
-    const char *level_str;
-    char date_str[SW_LOG_DATE_STRLEN];
-    char log_str[SW_LOG_BUFFER_SIZE];
+static const char *log_level_name(int level) {
+    switch (level) {
+    case SW_LOG_DEBUG:
+        return "DEBUG";
+    case SW_LOG_TRACE:
+        return "TRACE";
+    case SW_LOG_NOTICE:
+        return "NOTICE";
+    case SW_LOG_WARNING:
+        return "WARNING";
+    case SW_LOG_ERROR:
+        return "ERROR";
+    case SW_LOG_INFO:
+    default:
+        return "INFO";
+    }
+}
 
+void Logger::rotate_if_needed() {
+    if (!log_rotation || gen_real_file(log_file) == log_real_file) {
+        return;
+    }
+
+    // A busy writer can leave rotation to a later message.
+    std::unique_lock<std::mutex> guard(lock, std::try_to_lock);
+    if (guard.owns_lock()) {
+        reopen_without_lock();
+    }
+}
+
+void Logger::write_line(const char *line, size_t length) {
+    std::lock_guard<std::mutex> guard(lock);
+#ifndef _WIN32
+    if (opened) {
+        flockfile(log_fp);
+    }
+#endif
+    fwrite(line, length, 1, log_fp);
+    fflush(log_fp);
+#ifndef _WIN32
+    if (opened) {
+        funlockfile(log_fp);
+    }
+#endif
+}
+
+void Logger::put(int level, const char *content, size_t length) {
     if (level < log_level) {
         return;
     }
 
-    switch (level) {
-    case SW_LOG_DEBUG:
-        level_str = "DEBUG";
-        break;
-    case SW_LOG_TRACE:
-        level_str = "TRACE";
-        break;
-    case SW_LOG_NOTICE:
-        level_str = "NOTICE";
-        break;
-    case SW_LOG_WARNING:
-        level_str = "WARNING";
-        break;
-    case SW_LOG_ERROR:
-        level_str = "ERROR";
-        break;
-    case SW_LOG_INFO:
-    default:
-        level_str = "INFO";
-        break;
-    }
+    char date_str[SW_LOG_DATE_STRLEN + sizeof("<.000000>") - 1];
+    const auto now = std::chrono::system_clock::now();
+    const auto now_sec = std::chrono::time_point_cast<std::chrono::seconds>(now);
+    const auto now_tm = swoole::get_local_tm(std::chrono::system_clock::to_time_t(now_sec));
+    size_t date_length = std::strftime(date_str, SW_LOG_DATE_STRLEN, date_format.c_str(), &now_tm);
 
-    auto now = std::chrono::system_clock::now();
-    auto now_sec = std::chrono::system_clock::to_time_t(now);
-    std::tm now_tm = swoole::get_local_tm(now_sec);
-    size_t l_data_str = std::strftime(date_str, sizeof(date_str), date_format.c_str(), &now_tm);
-
-    if (log_rotation) {
-        std::string tmp = gen_real_file(log_file);
-        /**
-         * If the current thread fails to acquire the lock, it will forgo executing the log rotation.
-         */
-        if (tmp != log_real_file && lock.try_lock()) {
-            reopen_without_lock();
-            lock.unlock();
-        }
-    }
+    rotate_if_needed();
 
     if (date_with_microseconds) {
-        auto now_us = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
-        l_data_str += sw_snprintf(
-            date_str + l_data_str, SW_LOG_DATE_STRLEN - l_data_str, "<.%lld>", (long long) now_us - now_sec * 1000000);
+        const auto usec = std::chrono::duration_cast<std::chrono::microseconds>(now - now_sec).count();
+        date_length +=
+            sw_snprintf(date_str + date_length, sizeof(date_str) - date_length, "<.%06d>", static_cast<int>(usec));
     }
 
 #ifdef _WIN32
@@ -322,33 +334,20 @@ void Logger::put(int level, const char *content, size_t length) {
     char worker_symbol = swoole_get_worker_symbol();
 #endif
 
-    size_t n = sw_snprintf(log_str,
-                           SW_LOG_BUFFER_SIZE,
-                           "[%.*s %c%d.%d]\t%s\t%.*s\n",
-                           static_cast<int>(l_data_str),
-                           date_str,
-                           worker_symbol,
-                           worker_pid,
-                           worker_id,
-                           level_str,
-                           static_cast<int>(length),
-                           content);
+    char line[SW_LOG_BUFFER_SIZE];
+    const size_t n = sw_snprintf(line,
+                                 sizeof(line),
+                                 "[%.*s %c%d.%d]\t%s\t%.*s\n",
+                                 static_cast<int>(date_length),
+                                 date_str,
+                                 worker_symbol,
+                                 worker_pid,
+                                 worker_id,
+                                 log_level_name(level),
+                                 static_cast<int>(length),
+                                 content);
 
-    lock.lock();
-    if (opened) {
-#ifndef _WIN32
-        flockfile(log_fp);
-#endif
-    }
-    fwrite(log_str, n, 1, log_fp);
-    fflush(log_fp);
-    if (opened) {
-#ifndef _WIN32
-        funlockfile(log_fp);
-#endif
-    }
-    lock.unlock();
-
+    write_line(line, n);
     if (display_backtrace_) {
         swoole_print_backtrace();
     }

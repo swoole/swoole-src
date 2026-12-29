@@ -1,0 +1,129 @@
+name: Setup Swoole
+description: Build and verify Swoole for the active PHP CLI and optionally its Embed SDK
+inputs:
+  version:
+    description: Swoole source tag, branch or commit
+    default: master
+  configure-options:
+    description: Space-separated configure flags, without shell quoting
+    default: ''
+  jobs:
+    description: Number of build jobs (defaults to the runner CPU count)
+    default: ''
+  cache:
+    description: Cache the extension for this exact source and PHP build
+    default: 'true'
+  enable:
+    description: Append the generated ini directory to PHP_INI_SCAN_DIR for subsequent steps
+    default: 'true'
+  require-embed:
+    description: Require the active PHP development package to include Embed
+    default: 'false'
+outputs:
+  sha:
+    description: Resolved Swoole source commit
+    value: ${{ steps.source.outputs.commit }}
+  extension:
+    description: Absolute path to the extension
+    value: ${{ steps.config.outputs.extension }}
+  ini-dir:
+    description: Directory containing only the Swoole ini
+    value: ${{ steps.verify.outputs.ini-dir }}
+  cache-hit:
+    description: Whether the exact build was restored
+    value: ${{ steps.restore.outputs.cache-hit == 'true' }}
+  manifest:
+    description: Build fingerprint and extension checksum
+    value: ${{ steps.config.outputs.manifest }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve Swoole source
+      uses: actions/checkout@v4
+      id: source
+      with:
+        repository: swoole/swoole-src
+        ref: ${{ inputs.version }}
+        path: .setup-swoole/source
+        persist-credentials: false
+
+    - name: Configure MSVC
+      if: runner.os == 'Windows' && !env.VCToolsInstallDir
+      uses: ilammy/msvc-dev-cmd@v1
+      with:
+        arch: x64
+
+    - name: Resolve Windows SDK packages
+      if: runner.os == 'Windows'
+      id: deps
+      shell: pwsh
+      run: '& "$env:GITHUB_ACTION_PATH/build-windows.ps1" -ResolveOnly'
+
+    - name: Identify the PHP build
+      id: config
+      shell: bash
+      env:
+        SDK_PACKAGES: ${{ steps.deps.outputs.downloadeddeps }}
+        SOURCE_SHA: ${{ steps.source.outputs.commit }}
+        CONFIGURE_OPTIONS: ${{ inputs.configure-options }}
+        REQUIRE_EMBED: ${{ inputs.require-embed }}
+        BUILD_COUNT: ${{ inputs.jobs }}
+      run: php "$GITHUB_ACTION_PATH/setup.php" configure
+
+    - name: Restore Swoole
+      if: inputs.cache == 'true'
+      id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.config.outputs.directory }}
+        key: ${{ steps.config.outputs.key }}
+
+    - name: Build Unix extension
+      if: runner.os != 'Windows' && steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: .setup-swoole/source
+      env:
+        PHP_BIN: ${{ steps.config.outputs.php-bin }}
+        JOBS: ${{ steps.config.outputs.jobs }}
+        DESTINATION: ${{ steps.config.outputs.extension }}
+        CONFIGURE_OPTIONS: ${{ inputs.configure-options }}
+      run: |
+        set -eo pipefail
+        read -ra options <<< "$CONFIGURE_OPTIONS"
+        "$PHP_BIN/phpize"
+        ./configure --with-php-config="$PHP_BIN/php-config" --enable-swoole "${options[@]}"
+        make -j"$JOBS"
+        cp modules/swoole.so "$DESTINATION"
+
+    - name: Fetch PHP SDK build tools
+      if: runner.os == 'Windows' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/checkout@v4
+      with:
+        repository: php/php-sdk-binary-tools
+        ref: 73f9b80a55bf82cb4d3218c1e985a426ce289367
+        path: .setup-swoole/tools
+        persist-credentials: false
+
+    - name: Build Windows extension
+      if: runner.os == 'Windows' && steps.restore.outputs.cache-hit != 'true'
+      shell: pwsh
+      env:
+        JOBS: ${{ steps.config.outputs.jobs }}
+        DESTINATION: ${{ steps.config.outputs.extension }}
+        CONFIGURE_OPTIONS: ${{ inputs.configure-options }}
+      run: '& "$env:GITHUB_ACTION_PATH/build-windows.ps1"'
+
+    - name: Verify Swoole in a fresh PHP process
+      id: verify
+      shell: bash
+      env:
+        ENABLE: ${{ inputs.enable }}
+        RESTORED: ${{ steps.restore.outputs.cache-hit }}
+      run: php "$GITHUB_ACTION_PATH/setup.php" verify
+
+    - name: Save verified extension
+      if: inputs.cache == 'true' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.config.outputs.directory }}
+        key: ${{ steps.config.outputs.key }}

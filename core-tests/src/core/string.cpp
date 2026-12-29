@@ -59,6 +59,58 @@ TEST(string, empty_growth_and_self_append) {
     EXPECT_EQ(str.to_std_string(), "selfself");
 }
 
+TEST(string, append_parts) {
+    String str;
+    str.append({});
+    str.append({{nullptr, 0}, ""});
+    EXPECT_EQ(str.str, nullptr);
+    EXPECT_EQ(str.length, 0);
+
+    str.reserve(64);
+    const auto storage = str.str;
+    str.append("key", 3);
+    const std::string value("a\0b", 3);
+    str.append({": ", value, {nullptr, 0}, {"x\0y", 3}, SW_CRLF});
+    EXPECT_EQ(str.str, storage);
+    EXPECT_EQ(str.to_std_string(), std::string("key: a\0bx\0y\r\n", 13));
+}
+
+TEST(string, append_parts_grows_once_and_preserves_source) {
+    auto allocator = *sw_std_allocator();
+    static size_t allocations;
+    allocations = 0;
+    allocator.malloc = [](size_t size) {
+        ++allocations;
+        return sw_std_allocator()->malloc(size);
+    };
+    allocator.realloc = [](void *ptr, size_t size) {
+        ++allocations;
+        return sw_std_allocator()->realloc(ptr, size);
+    };
+    String str(8, &allocator);
+    str.append("abc", 3);
+    str.offset = 1;
+    const std::string padding(str.capacity(), 'x');
+    allocations = 0;
+    str.append({padding, {str.str + 1, 2}, padding});
+    EXPECT_EQ(allocations, 1);
+    EXPECT_EQ(str.offset, 1);
+    EXPECT_EQ(str.to_std_string(), "abc" + padding + "bc" + padding);
+}
+
+TEST(string, append_parts_failure_preserves_content) {
+    auto allocator = *sw_std_allocator();
+    String str(16, &allocator);
+    str.append("kept", 4);
+    const auto storage = str.str;
+    EXPECT_THROW(str.append({{"x", SIZE_MAX - 4}, "!"}), std::length_error);
+    allocator.malloc = [](size_t) -> void * { return nullptr; };
+    allocator.realloc = [](void *, size_t) -> void * { return nullptr; };
+    EXPECT_THROW(str.append({"!", std::string(str.capacity(), 'x')}), std::bad_alloc);
+    EXPECT_EQ(str.str, storage);
+    EXPECT_EQ(str.to_std_string(), "kept");
+}
+
 TEST(string, ltrim) {
     char buf[1024];
     char *ptr_buf;
@@ -438,7 +490,7 @@ TEST(string, allocation_failure_throws_without_touching_existing_data) {
     str.allocator = &allocator;
     const auto original = str.str;
     const auto capacity = str.capacity();
-    EXPECT_EQ(str.pop(16), nullptr);
+    EXPECT_THROW(str.pop(16), std::bad_alloc);
     EXPECT_EQ(str.str, original);
     EXPECT_EQ(str.to_std_string(), "kept");
     EXPECT_EQ(str.offset, 2);

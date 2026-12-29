@@ -465,13 +465,7 @@ static PHP_METHOD(swoole_client_coro, recv) {
     if (cli->open_length_check || cli->open_eof_check) {
         retval = cli->recv_packet(timeout);
         if (retval > 0) {
-            auto strval = cli->pop_packet();
-            if (strval == nullptr) {
-                retval = -1;
-                cli->set_err(ENOMEM);
-            } else {
-                result = zend::fetch_zend_string_by_val(strval);
-            }
+            result = zend::fetch_zend_string_by_val(cli->pop_packet());
         }
     } else {
         result = zend_string_alloc(SW_PHP_CLIENT_BUFFER_SIZE - sizeof(zend_string), false);
@@ -625,14 +619,17 @@ static PHP_METHOD(swoole_client_coro, getPeerCert) {
 }
 
 static PHP_METHOD(swoole_client_coro, verifyPeerCert) {
+    zend_bool allow_self_signed = false;
+
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "|b", &allow_self_signed) == FAILURE) {
+        RETURN_FALSE;
+    }
+
     CLIENT_CORO_GET_SOCKET_SAFE(cli);
     if (!cli->get_ssl()) {
         php_swoole_socket_set_error_properties(ZEND_THIS, ENOTCONN);
         RETURN_FALSE;
     }
-    zend_bool allow_self_signed = false;
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "|b", &allow_self_signed) == FAILURE) {
-        RETURN_FALSE;
-    }
+
     RETURN_BOOL(cli->ssl_verify(allow_self_signed));
 }

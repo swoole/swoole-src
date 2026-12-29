@@ -60,8 +60,8 @@ $pm->childFunc = function () use ($pm) {
         'http_compression' => false,
         'send_yield' => true,
         'buffer_output_size' => 1024 * 1024,
-        // Leave no partially drained application-buffer headroom for a small HEADERS write.
-        'socket_buffer_size' => 1,
+        // Allow the initial SETTINGS frame through the reactor, but keep the limit well below one DATA frame.
+        'socket_buffer_size' => 64,
         'kernel_socket_send_buffer_size' => 65536,
     ]);
     $server->on('WorkerStart', fn () => $pm->wakeup());

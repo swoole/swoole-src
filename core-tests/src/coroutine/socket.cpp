@@ -1578,11 +1578,10 @@ static void test_concurrent_close_barrier(bool destructor_callback) {
                 EXPECT_TRUE(socket->close(release));
             }
             EXPECT_TRUE(socket->is_closed());
-            EXPECT_EQ(socket->errCode, 0);
             winner_returned = true;
         });
         Coroutine::get_current()->yield();
-        long loser_cid = 0;
+        swoole::CoroutineId loser_cid = 0;
         for (int i = 0; i < 2; ++i) {
             const auto cid = Coroutine::create([&](void *) {
                 EXPECT_FALSE(socket->close());
@@ -1706,7 +1705,7 @@ static void test_non_coroutine_close_preserves_hook_wait(bool destructor_callbac
     bool release_allowed = false;
     bool owner_returned = false;
     int releases = 0;
-    long owner_cid = -1;
+    swoole::CoroutineId owner_cid = -1;
     coroutine::run([&](void *) {
         owner_cid = Coroutine::create([&](void *) {
             auto release = [&](Socket *) {
@@ -1846,6 +1845,43 @@ TEST(coroutine_socket, deferred_close_waiter_can_outlive_its_receiver) {
     });
 }
 
+TEST(coroutine_socket, cancel_read_preserves_write_binding) {
+    coroutine::run([](void *) {
+        auto pair = create_socket_pair();
+        auto &socket = *pair.first;
+        // Both polls suspend before the reactor runs. Cancel each direction independently.
+        auto wait = [&](swoole::EventType event) {
+            return Coroutine::create([&, event](void *) {
+                EXPECT_FALSE(socket.poll(event, 1));
+                EXPECT_EQ(socket.errCode, ECANCELED);
+                EXPECT_FALSE(socket.has_bound(event));
+            });
+        };
+        const auto reader = wait(SW_EVENT_READ);
+        const auto writer = wait(SW_EVENT_WRITE);
+        EXPECT_EQ(socket.get_bound_cid(SW_EVENT_READ), reader);
+        EXPECT_EQ(socket.get_bound_cid(SW_EVENT_WRITE), writer);
+        EXPECT_TRUE(socket.cancel(SW_EVENT_READ));
+        EXPECT_FALSE(socket.has_bound(SW_EVENT_READ));
+        EXPECT_EQ(socket.get_bound_cid(SW_EVENT_WRITE), writer);
+        EXPECT_TRUE(socket.cancel(SW_EVENT_WRITE));
+        EXPECT_FALSE(socket.has_bound());
+    });
+}
+
+TEST(coroutine_socket, close_preserves_last_error) {
+    coroutine::run([](void *) {
+        Socket socket(SW_SOCK_TCP);
+        ASSERT_GE(socket.get_fd(), 0);
+        errno = EAGAIN;
+        swoole_set_last_error(ECANCELED);
+
+        ASSERT_TRUE(socket.close());
+        EXPECT_EQ(errno, EAGAIN);
+        EXPECT_EQ(swoole_get_last_error(), ECANCELED);
+    });
+}
+
 TEST(coroutine_socket, cancel) {
     coroutine::run([&](void *arg) {
         auto pair = create_socket_pair();
@@ -1883,7 +1919,7 @@ static void check_socket_dns_cancellation(swoole::EventType event,
         std::promise<void> release;
         std::promise<void> resolved;
         std::shared_future<void> resume = release.get_future().share();
-        long cid = -1;
+        swoole::CoroutineId cid = -1;
         int returned = 0;
         int finished = 0;
         bool canceled = false;

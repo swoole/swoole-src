@@ -198,6 +198,51 @@ TEST(table, create) {
     ASSERT_TRUE(table.set("golang", {"golang " TEST_JPG_MD5SUM TEST_JPG_MD5SUM, 3, 4.888}));
 }
 
+TEST(table, column_index_uses_stable_names_and_exact_lengths) {
+    auto *table = Table::make(64, 0.2);
+    ASSERT_NE(table, nullptr);
+    ON_SCOPE_EXIT {
+        table->destroy();
+    };
+    const std::string prefix(48, 'x');
+    for (int i = 0; i < 128; ++i) {
+        ASSERT_TRUE(table->add_column(prefix + std::to_string(i), TableColumn::TYPE_INT, 0));
+    }
+    ASSERT_TRUE(table->add_column("id", TableColumn::TYPE_INT, 0));
+    ASSERT_TRUE(table->create());
+    for (int i = 0; i < 128; ++i) {
+        const auto key = prefix + std::to_string(i);
+        const auto buffer = key + "-suffix";
+        auto *column = table->get_column(buffer.data(), key.size());
+        ASSERT_NE(column, nullptr);
+        EXPECT_EQ(column->name, key);
+        EXPECT_EQ(column, table->get_column(key));
+        EXPECT_EQ(table->get_column(buffer), nullptr);
+    }
+    EXPECT_EQ(table->get_column("id2", 2), table->get_column("id"));
+}
+
+TEST(table, column_index_preserves_registered_key_after_name_assignment) {
+    auto *table = Table::make(64, 0.2);
+    ASSERT_NE(table, nullptr);
+    ON_SCOPE_EXIT {
+        table->destroy();
+    };
+    const std::string key(64, 'a');
+    ASSERT_TRUE(table->add_column(key, TableColumn::TYPE_INT, 0));
+    auto *column = table->get_column(key);
+    ASSERT_NE(column, nullptr);
+    column->name.assign(1024, 'b');
+    for (int i = 0; i < 128; ++i) {
+        ASSERT_TRUE(table->add_column(std::to_string(i), TableColumn::TYPE_INT, 0));
+    }
+    EXPECT_EQ(table->get_column(key), column);
+    EXPECT_EQ(table->get_column(column->name), nullptr);
+    *column = TableColumn("id", TableColumn::TYPE_INT, 0);
+    EXPECT_EQ(table->get_column(key), column);
+    EXPECT_EQ(table->get_column("id"), nullptr);
+}
+
 TEST(table, conditional_writes) {
     table_t table(128);
     auto ptr = table.ptr();
@@ -297,6 +342,8 @@ TEST(table, values_set_exhaustion) {
 
     const auto insert_count = ptr->insert_count;
     const auto update_count = ptr->update_count;
+    const auto conflict_count = ptr->conflict_count;
+    const auto conflict_max_level = ptr->conflict_max_level;
     TableRow *root = nullptr;
     ASSERT_NE(ptr->get("k0", 2, &root), nullptr);
     root->unlock();
@@ -308,6 +355,8 @@ TEST(table, values_set_exhaustion) {
     ASSERT_EQ(table.count(), capacity);
     ASSERT_EQ(ptr->insert_count, insert_count);
     ASSERT_EQ(ptr->update_count, update_count);
+    ASSERT_EQ(ptr->conflict_count, conflict_count);
+    ASSERT_EQ(ptr->conflict_max_level, conflict_max_level);
 
     ASSERT_TRUE(ptr->update("k0", 2, {table_int(ptr, "id", 100)}));
     ASSERT_EQ(table.get("k0").id, 100);
@@ -375,6 +424,32 @@ TEST(table, conditional_deletes_and_snapshots) {
     ASSERT_TRUE(ptr->cmpdel("delete", 6, {table_int(ptr, "id", 7)}));
     ASSERT_FALSE(table.exists("delete"));
     ASSERT_EQ(ptr->delete_count, 3);
+}
+
+TEST(table, failed_mutations_preserve_rows_and_counters) {
+    table_t table(128);
+    auto ptr = table.ptr();
+    ptr->set_hash_func([](const char *, size_t) -> uint64_t { return 1; });
+    ASSERT_TRUE(ptr->add("a", 1, {}));
+    ASSERT_TRUE(ptr->add("b", 1, {table_int(ptr, "id", 2)}));
+
+    const TableValues mismatch = {table_int(ptr, "id", 3)};
+    EXPECT_FALSE(ptr->cmpset("b", 1, mismatch, mismatch));
+    EXPECT_FALSE(ptr->cmpdel("b", 1, mismatch));
+    EXPECT_FALSE(ptr->del("c", 1));
+    std::string data = "untouched";
+    EXPECT_FALSE(ptr->getdel("", 0, nullptr, &data));
+    EXPECT_EQ(data, "untouched");
+    EXPECT_FALSE(ptr->getdel("c", 1, nullptr, &data));
+    EXPECT_TRUE(data.empty());
+    EXPECT_EQ(ptr->update_count, 0);
+    EXPECT_EQ(ptr->delete_count, 0);
+    EXPECT_EQ(table.count(), 2);
+
+    ASSERT_TRUE(ptr->del("a", 1));
+    ASSERT_TRUE(ptr->getdel("b", 1, nullptr, &data));
+    EXPECT_EQ(table_snapshot(ptr, data).id, 2);
+    EXPECT_EQ(ptr->delete_count, 2);
 }
 
 TEST(table, conditional_collision_chain) {

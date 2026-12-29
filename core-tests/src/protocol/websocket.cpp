@@ -17,10 +17,13 @@
   +----------------------------------------------------------------------+
 */
 
+#include "swoole_simd.h"
 #include "test_core.h"
+#include "swoole_server.h"
 #include "swoole_websocket.h"
 
 #include <limits>
+#include <memory>
 
 using namespace swoole;
 
@@ -54,6 +57,73 @@ std::string websocket_header(uint64_t length, bool masked) {
     return header;
 }
 }  // namespace
+
+#ifndef _WIN32
+TEST(websocket, dispatch_checks_negotiation_before_buffering_fragments) {
+    Protocol protocol{};
+    Connection conn{};
+    network::Socket socket{};
+    socket.object = &conn;
+    auto dispatch = [&](uint8_t first) {
+        auto wire = websocket_header(1, true);
+        wire[0] = static_cast<char>(first);
+        wire.push_back(static_cast<char>(0xf2 ^ SW_WEBSOCKET_MASK_DATA[0]));
+        RecvData packet{};
+        packet.data = wire.data();
+        packet.info.len = static_cast<uint32_t>(wire.size());
+        return websocket::dispatch_frame(&protocol, &socket, &packet);
+    };
+
+    // The same compressed first fragment is valid only after negotiation.
+    ASSERT_EQ(dispatch(0x41), SW_ERR);
+    ASSERT_EQ(conn.websocket_buffer, nullptr);
+    conn.websocket_compression = true;
+    ASSERT_EQ(dispatch(0x41), SW_OK);
+    std::unique_ptr<String> partial(conn.websocket_buffer);
+    ASSERT_NE(partial, nullptr);
+
+    // Reserved bits/opcodes, RSV1 on a continuation and a new data frame must leave the fragment intact.
+    const auto flags = partial->offset;
+    for (const auto first : {0x21, 0x11, 0x03, 0x8b, 0x40, 0x82}) {
+        EXPECT_EQ(dispatch(first), SW_ERR) << first;
+        ASSERT_EQ(conn.websocket_buffer, partial.get());
+        EXPECT_EQ(partial->offset, flags);
+        EXPECT_EQ(partial->length, 1u);
+        EXPECT_EQ(static_cast<uint8_t>(partial->str[0]), 0xf2);
+    }
+}
+#endif
+
+TEST(websocket, control_frame_rejects_extended_length) {
+    // RFC 6455 5.2 and 5.5: a control frame carries at most 125 bytes in the minimal length encoding.
+    const std::string payload(10, 'p');
+    for (const uint8_t opcode : {websocket::OPCODE_PING, websocket::OPCODE_PONG, websocket::OPCODE_CLOSE}) {
+        for (const int length_bytes : {0, 2, 8}) {
+            std::string wire(1, static_cast<char>(0x80 | opcode));
+            if (length_bytes == 0) {
+                wire.push_back(static_cast<char>(payload.size()));
+            } else {
+                wire.push_back(static_cast<char>(length_bytes == 2 ? 126 : 127));
+                wire.append(length_bytes - 1, '\0');
+                wire.push_back(static_cast<char>(payload.size()));
+            }
+            wire += payload;
+            websocket::Frame frame{};
+            EXPECT_EQ(websocket::parse_frame(&frame, wire.data(), wire.size()), length_bytes == 0)
+                << "opcode=" << static_cast<int>(opcode) << ", length_bytes=" << length_bytes;
+        }
+    }
+
+    // A 126-byte text frame uses the 16-bit extended length.
+    const std::string text_payload(126, 't');
+    auto text = websocket_header(text_payload.size(), false);
+    text[0] = static_cast<char>(0x80 | websocket::OPCODE_TEXT);
+    text += text_payload;
+    websocket::Frame frame{};
+    ASSERT_TRUE(websocket::parse_frame(&frame, text.data(), text.size()));
+    EXPECT_EQ(frame.payload_length, text_payload.size());
+    EXPECT_EQ(frame.payload, text.data() + SW_WEBSOCKET_HEADER_LEN + sizeof(uint16_t));
+}
 
 TEST(websocket, length_requires_every_header_byte) {
     for (const uint64_t length : {0u, 125u, 126u, 65535u, 65536u}) {
@@ -118,7 +188,7 @@ TEST(websocket, decode_rejects_incomplete_extended_header_mask_and_payload) {
 }
 
 TEST(websocket, encode_matches_wire_at_payload_length_boundaries) {
-    for (const size_t length : {0u, 125u, 126u, 65535u, 65536u}) {
+    for (const size_t length : {0u, 125u, 126u, 127u, 128u, 129u, 255u, 256u, 257u, 65535u, 65536u}) {
         for (const bool masked : {false, true}) {
             std::string payload(length, '\0');
             for (size_t i = 0; i < length; ++i) {
@@ -141,17 +211,17 @@ TEST(websocket, encode_matches_wire_at_payload_length_boundaries) {
 
 TEST(websocket, mask_handles_unaligned_blocks_and_tails) {
     const char key[] = {0x12, 0x34, 0x56, 0x78};
-    for (size_t offset = 0; offset < 8; ++offset) {
-        for (size_t length = 0; length <= 33; ++length) {
+    for (size_t offset = 0; offset < 32; ++offset) {
+        for (size_t length = 0; length <= 513; ++length) {
             std::string data(offset + length + 8, 'g');
             const auto original = data;
             auto expected = data;
             for (size_t i = 0; i < length; ++i) {
                 expected[offset + i] ^= key[i % 4];
             }
-            websocket::mask(&data[0] + offset, length, key);
+            swoole::simd::websocket_mask(&data[0] + offset, length, key);
             EXPECT_EQ(data, expected);
-            websocket::mask(&data[0] + offset, length, key);
+            swoole::simd::websocket_mask(&data[0] + offset, length, key);
             EXPECT_EQ(data, original);
         }
     }

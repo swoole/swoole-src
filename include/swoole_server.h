@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "swoole_hash_map_impl.h"
 #include "swoole_string.h"
 #include "swoole_socket.h"
 #include "swoole_timer.h"
@@ -27,6 +28,7 @@
 #include "swoole_pipe.h"
 #include "swoole_channel.h"
 #include "swoole_message_bus.h"
+#include "swoole_static_handler.h"
 
 #ifdef SW_SUPPORT_DTLS
 #include "swoole_dtls.h"
@@ -50,8 +52,6 @@ namespace swoole {
 
 namespace http_server {
 struct Request;
-struct RewriteRule;
-class StaticHandler;
 }  // namespace http_server
 
 class Server;
@@ -151,6 +151,9 @@ struct Connection {
     uint16_t waiting_time;
     uint16_t local_port;
     uint16_t local_addr_index;
+    // Uses alignment padding before recv_queued_bytes. Published under the slot
+    // lock; the owning reactor unlinks the session-keyed file at retirement.
+    bool has_ssl_client_cert;
     // PROCESS has concurrent producer/consumer writes: reactor adds dispatched payload and worker
     // subtracts consumption, so even an approximate flow-control count needs atomic RMW there.
     // BASE/THREAD account synchronously on the owner reactor through the compile-time policy.
@@ -180,11 +183,6 @@ struct Connection {
     // Owner WebSocket fragment assembly. Physical close frees it; dispatching a frame never
     // transfers ownership of this native buffer to application callbacks or another process.
     String *websocket_buffer;
-
-    // Certificate objects are worker-private. Pair pointer access with ssl_client_cert_pid and
-    // the slot lock; another process must not dereference the pointer even if it is non-null.
-    String *ssl_client_cert;
-    pid_t ssl_client_cert_pid;
     // Worker publishes the process that claimed CLOSE while holding the slot lock. The owner
     // reads this scalar atomically, without locking every entry in the waiting-close map.
     // Unlike Worker::pid, this identity does not change during asynchronous worker replacement.
@@ -584,7 +582,7 @@ struct ListenPort {
     using DTLSSessionMap = std::unordered_map<int, std::unique_ptr<dtls::Session>>;
     std::unique_ptr<DTLSSessionMap> dtls_sessions;
     mutable std::mutex dtls_sessions_mutex;
-    dtls::Session *create_dtls_session(network::Socket *sock) const;
+    dtls::Session *register_dtls_session(network::Socket *sock, std::unique_ptr<dtls::Session> session) const;
     dtls::Session *get_dtls_session(int fd) const;
     void remove_dtls_session(int fd) const;
 #endif
@@ -1033,7 +1031,7 @@ class Server {
 
     struct MultiTask {
         uint16_t count;
-        std::unordered_map<TaskId, uint16_t> map;
+        HashMapImpl<TaskId, uint16_t> map;
 
         std::function<TaskId(uint16_t index, EventData *buf)> pack;
         std::function<void(uint16_t index, EventData *result)> unpack;
@@ -1220,11 +1218,7 @@ class Server {
     /**
      * handle static files
      */
-    bool enable_static_handler = false;
-    /**
-     * show file list in the current directory
-     */
-    bool http_autoindex = false;
+    http_server::StaticHandlerConfig static_handler;
     /**
      * enable onConnect/onClose event when use dispatch_mode=1/3
      */
@@ -1488,8 +1482,6 @@ class Server {
     ServerGS *gs = nullptr;
 
   public:
-    std::shared_ptr<std::unordered_set<std::string>> locations = nullptr;
-    std::shared_ptr<std::vector<std::string>> http_index_files = nullptr;
     std::shared_ptr<std::unordered_set<std::string>> http_compression_types = nullptr;
 
     Barrier reactor_thread_barrier = {};
@@ -1505,7 +1497,7 @@ class Server {
     /**
      * http compression level for gzip/br
      */
-    uint8_t http_compression_level = 0;
+    int http_compression_level = 0;
     uint32_t compression_min_length;
     /**
      * master process pid
@@ -1576,13 +1568,7 @@ class Server {
     explicit Server(Mode _mode = MODE_BASE);
     ~Server();
 
-    bool set_document_root(const std::string &path);
-    void add_static_handler_location(const std::string &);
-    void add_static_handler_index_files(const std::string &);
-    bool select_static_handler(const http_server::Request *request, const Connection *conn);
-    bool apply_rewrite_rules(http_server::StaticHandler *handler);
     void add_http_compression_type(const std::string &type);
-    void add_rewrite_rule(const std::string &pattern, const std::string &replacement);
 
     int create();
     bool create_worker_pipes();
@@ -1761,10 +1747,6 @@ class Server {
 
     pid_t get_worker_pid(WorkerId worker_id) const {
         return get_worker(worker_id)->pid;
-    }
-
-    const std::string &get_document_root() {
-        return document_root;
     }
 
     String *get_recv_buffer(network::Socket *_socket) const {
@@ -1976,6 +1958,8 @@ class Server {
     bool is_healthy_connection(double now, const Connection *conn) const;
     std::vector<SessionId> heartbeat(bool close_connection) const;
     bool get_client_info(SessionId session_id, ClientInfoSnapshot &snapshot) const;
+    bool store_ssl_client_cert(Connection *conn, const String &certificate) const;
+    std::string get_ssl_client_cert_file(const Connection *conn) const;
     bool get_client_list(SessionId start_session_id, int find_count, std::vector<SessionId> &sessions) const;
 
     static bool is_dgram_event(uint8_t type) {
@@ -2085,10 +2069,9 @@ class Server {
     void close_idle_connection(Reactor *reactor, SessionId session_id) const;
     static int accept_connection(Reactor *reactor, Event *event);
 #ifdef SW_SUPPORT_DTLS
-    network::Socket *accept_dtls_socket(const ListenPort *ls,
-                                        const network::Address *sa,
-                                        const char *packet,
-                                        size_t length);
+    dtls::Session *accept_dtls_socket(const ListenPort *port,
+                                      const network::Address *peer,
+                                      std::unique_ptr<dtls::Session> session);
 #endif
     static int accept_command_result(Reactor *reactor, Event *event);
     static int close_connection(Reactor *reactor, network::Socket *_socket);
@@ -2121,9 +2104,13 @@ class Server {
      * This function is used for sending files in the HTTP server.
      * It will read the file from disk and send it to the client.
      */
-    bool sendfile(SessionId session_id, const char *file, uint32_t l_file, off_t offset, size_t length) const;
-    bool sendfile(
-        SessionId session_id, const char *file, uint32_t l_file, off_t offset, size_t length, bool &delete_file) const;
+    bool sendfile(SessionId session_id, const char *file, uint32_t l_file, int64_t offset, size_t length) const;
+    bool sendfile(SessionId session_id,
+                  const char *file,
+                  uint32_t l_file,
+                  int64_t offset,
+                  size_t length,
+                  bool &delete_file) const;
     bool sendwait(SessionId session_id, const void *data, uint32_t length) const;
     bool close(SessionId session_id, bool reset = false) const;
 
@@ -2283,9 +2270,15 @@ class Server {
 
   private:
     struct TaskResultChannel;
+    class TaskResultSlot;
     size_t pending_task_count_ = 0;
     std::shared_ptr<TaskResultChannel> task_result_channel_;
     std::string task_result_directory_;
+    std::string ssl_client_cert_file_prefix_;
+    pid_t ssl_client_cert_file_creator_ = 0;
+    uid_t ssl_client_cert_uid_ = 0;
+    gid_t ssl_client_cert_gid_ = 0;
+    static std::string get_task_socket_dir();
     std::string get_task_result_socket_path(pid_t pid) const;
     TaskResultChannel &get_task_result_channel();
     bool prepare_task_result_channel();
@@ -2299,12 +2292,6 @@ class Server {
     mutable int max_fd_ = 0;
     Session *session_list = nullptr;
     ServerPortGS *port_gs_list = nullptr;
-    /**
-     * http static file directory
-     */
-    std::string document_root;
-
-    std::shared_ptr<std::vector<http_server::RewriteRule>> rewrite_rules;
     // Coordinates active/bounds publication between reactors in this process. This mutex is not
     // process-shared; worker generation access uses Connection::lock. Lock order: bounds, then slot.
     mutable std::mutex lock_;
@@ -2331,6 +2318,74 @@ class Server {
     std::unordered_map<uint16_t, network::Address> local_addr_v4_map;
     std::unordered_map<uint16_t, network::Address> local_addr_v6_map;
 
+    bool dispatch_command_request(WorkerId process_id,
+                                  Command::ProcessType process_type,
+                                  int command_id,
+                                  int64_t request_id,
+                                  const std::string &msg);
+    static bool send_command_response(
+        MessageBus &bus, network::Socket *socket, int64_t request_id, WorkerId worker_id, const std::string &result);
+    void dispatch_command_response(const MessageBus &bus);
+    ssize_t send_async_task_result(const Worker *worker, const EventData &result, const char *data, size_t length);
+    int handle_task_command(const Worker *worker, EventData *request);
+    static int on_task_worker_message(ProcessPool *pool, Worker *worker, EventData *task);
+
+    class ConnectionLock {
+        Connection *conn_;
+
+      public:
+        explicit ConnectionLock(Connection *conn) : conn_(conn) {
+            sw_spinlock(&conn_->lock);
+        }
+        ~ConnectionLock() {
+            sw_spinlock_release(&conn_->lock);
+        }
+        ConnectionLock(const ConnectionLock &) = delete;
+        ConnectionLock &operator=(const ConnectionLock &) = delete;
+    };
+
+    bool reserve_session(int fd, ReactorId reactor_id, SessionId &session_id) const;
+    void publish_connection(Connection *conn) const;
+    std::string retire_connection(Connection *conn) const;
+
+    struct ConnectionBounds {
+        int min_fd;
+        int max_fd;
+    };
+    ConnectionBounds get_connection_bounds() const;
+    int prepare_feedback(DataHead &info) const;
+    static Buffer *ensure_output_buffer(network::Socket *socket);
+    static bool take_sendfile_delete_flag(DataHead &info);
+    static int queue_sendfile(network::Socket *socket, SendData &event, const std::shared_ptr<File> *file);
+    static bool try_direct_send(Connection *conn, const char *&data, uint32_t &length);
+    int handle_close_command(Reactor *reactor, Connection *conn, uint16_t flags) const;
+    bool update_buffer_watermark(Connection *conn, ServerEventType event) const;
+    static int on_connection_read(Reactor *reactor, Event *event);
+    static int on_connection_write(Reactor *reactor, Event *event);
+    static int64_t get_datagram_dispatch_key(const network::Address &peer);
+    static ReturnCode advance_ssl_handshake(Reactor *reactor, ListenPort *port, network::Socket *socket);
+    static int on_packet_received(Reactor *reactor, Event *event);
+    static uint32_t get_ipmod_key(const network::Address &peer, uint32_t fallback);
+    int call_dispatch_func(Connection *conn, SendData *data);
+    uint8_t get_datagram_dispatch_mode() const;
+
+    bool claim_connect_callback(SessionId session_id) const;
+    struct CloseClaim;
+    CloseClaim claim_close_worker(Connection *conn, SessionId session_id, int flags) const;
+    static int on_connection_close(Reactor *reactor, Event *event);
+
+    static SendData get_pipe_response(const MessageBus &bus) {
+        const auto packet = bus.get_packet();
+        SendData response{bus.get_buffer()->info, packet.data};
+        // The header can describe a PacketPtr. Use the payload length and borrow its data until pop().
+        response.info.len = packet.length;
+        return response;
+    }
+
+    static int on_reactor_process_pipe_read(Reactor *reactor, Event *event);
+    static int on_reactor_thread_pipe_read(Reactor *reactor, Event *event);
+    friend int ReactorThread::init(Server *serv, Reactor *reactor, uint16_t reactor_id);
+
     void create_pipe_buffers();
     void release_pipe_buffers();
     bool create_worker(Worker *worker);
@@ -2349,6 +2404,7 @@ class Server {
     int start_reactor_threads();
     int start_reactor_processes();
     int start_worker_threads();
+    Reactor *init_master_reactor();
     int start_master_thread(Reactor *reactor);
     void start_heartbeat_thread();
     bool reload_worker_threads(bool only_reload_taskworker) const;
@@ -2359,28 +2415,18 @@ class Server {
     bool init_network_interface_addr_map();
     uint16_t get_local_addr_index(network::Address *addr);
 
-    int get_lowest_load_worker_id() const {
-        uint32_t lowest_load_worker_id = 0;
-        size_t min_coroutine = workers[0].coroutine_num;
+    template <typename Counter>
+    int get_least_loaded_worker_id(Counter Worker::*counter) const {
+        uint32_t selected = 0;
+        auto minimum = workers[0].*counter;
         for (uint32_t i = 1; i < worker_num; i++) {
-            if (workers[i].coroutine_num < min_coroutine) {
-                min_coroutine = workers[i].coroutine_num;
-                lowest_load_worker_id = i;
+            const auto load = workers[i].*counter;
+            if (load < minimum) {
+                minimum = load;
+                selected = i;
             }
         }
-        return lowest_load_worker_id;
-    }
-
-    int get_lowest_concurrent_worker_id() const {
-        uint32_t lowest_concurrent_worker_id = 0;
-        size_t min_concurrency = workers[0].concurrency;
-        for (uint32_t i = 1; i < worker_num; i++) {
-            if (workers[i].concurrency < min_concurrency) {
-                min_concurrency = workers[i].concurrency;
-                lowest_concurrent_worker_id = i;
-            }
-        }
-        return lowest_concurrent_worker_id;
+        return selected;
     }
 
     int get_idle_worker_id() {

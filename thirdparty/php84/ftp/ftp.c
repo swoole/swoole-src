@@ -1861,7 +1861,7 @@ data_accept(databuf_t *data, ftpbuf_t *ftp)
 	data->listener = -1;
 
 	if (data->fd == -1) {
-		efree(data);
+		/* ftp->data still owns the buffer, the caller's data_close() releases it */
 		return NULL;
 	}
 

@@ -46,6 +46,16 @@ foreach ([SWOOLE_BASE => 'Asia/Shanghai', SWOOLE_PROCESS => 'America/New_York'] 
                         'http2' => $http2, 'headers' => $headers, 'method' => $method, 'redirect' => 0,
                     ]);
                 };
+                // A long query must still reach the file through either the regex or the prefix rule.
+                $response = $fetch('/alias?' . str_repeat('x', $http2 ? 4096 : 60000));
+                Assert::same($response['statusCode'], 200);
+                Assert::same($response['body'], '0123456789');
+                $response = $fetch('/too-large');
+                Assert::same($response['statusCode'], 503);
+                Assert::isEmpty($response['body']);
+                Assert::false(isset($response['headers']['etag']));
+                Assert::false(isset($response['headers']['last-modified']));
+
                 $response = $fetch('/asset.txt');
                 Assert::same($response['statusCode'], 200);
                 Assert::same($response['body'], '0123456789');
@@ -127,9 +137,19 @@ foreach ([SWOOLE_BASE => 'Asia/Shanghai', SWOOLE_PROCESS => 'America/New_York'] 
                     Assert::same($fetch('/asset.txt', [], $method)['body'], 'DYNAMIC');
                 }
             }
-            // Read the raw transport to prove completion, not just a Connection header.
-            foreach ([['HEAD', '/missing.txt', ''], ['HEAD', '/listing/', ''],
-                      ['GET', '/asset.txt', 'If-None-Match: *' . "\r\n"]] as [$method, $path, $headers]) {
+            // Preserve empty fields and their order on the wire, then read until EOF.
+            foreach ([
+                ['HEAD', '/missing.txt', '', 404, ''],
+                ['HEAD', '/listing/', '', 200, ''],
+                ['GET', '/asset.txt', "If-None-Match: *\r\n", 304, ''],
+                ['GET', '/asset.txt', "If-Match:\r\nX-Test: value\r\n", 200, '0123456789'],
+                ['GET', '/asset.txt', "If-None-Match:\r\nIf-Modified-Since: {$date}\r\n", 304, ''],
+                ['GET', '/asset.txt', "If-Range: \t\r\nRange: bytes=0-1\r\n", 206, '01'],
+                ['GET', '/asset.txt', "If-None-Match: \t\r\nIf-None-Match: *\r\nRange: bytes=2-3\r\n", 206, '23'],
+                ['GET', '/asset.txt', "rAnGe:\tbytes=0-1 \t\r\nRange: bytes=2-3\r\nIf-Range: {$etag}\r\n", 206, '01'],
+                ['HEAD', '/asset.txt', "Range: bytes=0-1\r\niF-NoNe-MaTcH: {$etag}\r\n", 304, ''],
+                ['GET', '/asset.txt', 'Cookie: id=' . str_repeat('x', 4096) . "\r\nIf-Match: *\r\nRange: bytes=-2\r\n", 206, '89'],
+            ] as [$method, $path, $headers, $status, $expectedBody]) {
                 $socket = new Swoole\Coroutine\Client(SWOOLE_SOCK_TCP);
                 Assert::true($socket->connect('127.0.0.1', $pm->getFreePort(), 3));
                 $socket->send("{$method} {$path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{$headers}\r\n");
@@ -141,7 +161,9 @@ foreach ([SWOOLE_BASE => 'Asia/Shanghai', SWOOLE_PROCESS => 'America/New_York'] 
                     }
                     $raw .= $chunk;
                 }
-                Assert::same(explode("\r\n\r\n", $raw, 2)[1], '');
+                [$head, $body] = explode("\r\n\r\n", $raw, 2);
+                Assert::true(str_starts_with($head, "HTTP/1.1 {$status} "));
+                Assert::same($body, $expectedBody);
                 $socket->close();
             }
         });
@@ -155,6 +177,11 @@ foreach ([SWOOLE_BASE => 'Asia/Shanghai', SWOOLE_PROCESS => 'America/New_York'] 
             'enable_static_handler' => true, 'document_root' => $directory,
             'static_handler_locations' => ['/'], 'http_index_files' => ['missing.html', 'index.html'],
             'http_autoindex' => true, 'open_http2_protocol' => true, 'http_compression' => false,
+            'url_rewrite_rules' => [
+                '~^/alias\?.*$~' => '/asset.txt',
+                '/alias?' => '/asset.txt?',
+                '~^/too-large$~' => str_repeat('x', 65537),
+            ],
         ]);
         $server->on('WorkerStart', static function () use ($pm) { $pm->wakeup(); });
         $server->on('Request', static function ($request, $response) { $response->end('DYNAMIC'); });

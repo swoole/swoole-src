@@ -66,7 +66,7 @@ ssize_t file_get_size(const std::string &filename) {
 
 ssize_t file_get_size(int fd) {
     FileStatus file_stat;
-    if (fstat(fd, &file_stat) < 0) {
+    if (sw_fstat(fd, &file_stat) < 0) {
         swoole_set_last_error(errno);
         return -1;
     }
@@ -184,7 +184,7 @@ bool File::close() {
 }
 
 bool File::stat(FileStatus *_stat) const {
-    if (::fstat(fd_, _stat) < 0) {
+    if (::sw_fstat(fd_, _stat) < 0) {
         swoole_sys_warning("fstat() failed");
         return false;
     }

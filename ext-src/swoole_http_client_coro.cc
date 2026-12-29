@@ -177,6 +177,7 @@ class Client {
   public:
     /* request info */
     std::string host;
+    std::string authority;
     uint16_t port;
     uint8_t ssl;
     double connect_timeout = 0;
@@ -249,6 +250,18 @@ class Client {
         return true;
     }
 
+    // These fields are written verbatim into the request line or a header, including multipart headers.
+    static bool field_is_safe(const char *what, const char *value, size_t length) {
+        if (sw_unlikely(memchr(value, '\r', length) || memchr(value, '\n', length) || memchr(value, '\0', length))) {
+            zend_throw_exception_ex(swoole_http_client_coro_exception_ce,
+                                    SW_ERROR_INVALID_PARAMS,
+                                    "HTTP %s must not contain CR, LF or NUL bytes",
+                                    what);
+            return false;
+        }
+        return true;
+    }
+
     bool header_too_large(String *buffer) {
         if (sw_unlikely(buffer->length > SW_HTTP_HEADER_MAX_SIZE)) {
             zend_throw_exception_ex(
@@ -285,13 +298,11 @@ class Client {
     bool send_stream_body(StreamBody &body);
     bool send_request(StreamBody &stream_body, MultipartBody &multipart_body);
     void reset_download();
+    void release_response_decoder();
     void reset();
 
     static void add_headers(String *buf, const char *key, size_t key_len, const char *data, size_t data_len) {
-        buf->append(key, key_len);
-        buf->append(ZEND_STRL(": "));
-        buf->append(data, data_len);
-        buf->append(ZEND_STRL("\r\n"));
+        buf->append({{key, key_len}, ": ", {data, data_len}, SW_CRLF});
     }
 
     void add_content_length(String *buf, size_t length) const {
@@ -529,6 +540,14 @@ static sw_inline bool is_retryable_status(unsigned status) {
     return status == SW_HTTP_BAD_GATEWAY || status == SW_HTTP_SERVICE_UNAVAILABLE;
 }
 
+static bool authority_has_port(const char *host, size_t len) {
+    if (len > 0 && host[0] == '[') {
+        const auto *closing = static_cast<const char *>(memchr(host, ']', len));
+        return closing != nullptr && static_cast<size_t>(closing - host) + 1 < len && closing[1] == ':';
+    }
+    return memchr(host, ':', len) != nullptr;
+}
+
 static int http_parser_on_header_field(llhttp_t *parser, const char *at, size_t length) {
     auto *http = static_cast<Client *>(parser->data);
     http->tmp_header_field_name = at;
@@ -558,16 +577,7 @@ static int http_parser_on_header_value(llhttp_t *parser, const char *at, size_t 
             http->websocket = true;
         }
         /* TODO: protocol error? */
-    }
-#ifdef SW_HAVE_ZLIB
-    else if (http->websocket && http->websocket_settings.compression &&
-             SW_STREQ(header_name, header_len, "sec-websocket-extensions")) {
-        if (swoole_strncasestr(at, length, SW_STRL("permessage-deflate"))) {
-            http->accept_websocket_compression = true;
-        }
-    }
-#endif
-    else if (SW_STREQ(header_name, header_len, "set-cookie")) {
+    } else if (SW_STREQ(header_name, header_len, "set-cookie")) {
         zval *zcookies = zend::object_array(zobject, known_strings.Cookies);
         zval *zset_cookie_headers = zend::object_array(zobject, ZEND_STRL("set_cookie_headers"));
         SEPARATE_ARRAY(zcookies);
@@ -764,6 +774,7 @@ Client::Client(const zval *zobject, SocketType socket_type, std::string &&host, 
     }
     this->port = port;
     this->ssl = ssl;
+    authority = format_http_authority(this->host, this->port, ssl);
     _zobject = *zobject;
     ZVAL_NULL(&zsocket);
 }
@@ -1467,65 +1478,43 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
             str_method = zmethod;
             _method = str_method.val();
             method_len = str_method.len();
+            if (!field_is_safe("request method", _method, method_len)) {
+                return false;
+            }
         } else {
             _method = zbody ? "POST" : "GET";
             method_len = strlen(_method);
         }
         this->method = http_server::get_method(_method, method_len);
-        buffer->append(_method, method_len);
-        buffer->append(ZEND_STRL(" "));
+        buffer->append({{_method, method_len}, " "});
     }
 
     // ============ path & proxy ============
+    // The proxy URI and the Host header must use the same validated value.
+    const char *request_host = str_host.get() ? str_host.val() : authority.c_str();
+    const size_t request_host_len = str_host.get() ? str_host.len() : authority.length();
+    if (!field_is_safe("request path", path.c_str(), path.length()) ||
+        !field_is_safe("Host header", request_host, request_host_len)) {
+        return false;
+    }
     bool require_proxy_authentication = false;
     if (socket->http_proxy && !socket->ssl_is_enable()) {
-        const static char *pre = "http://";
-        char *_host = (char *) host.c_str();
-        size_t _host_len = host.length();
-        if (str_host.get()) {
-            _host = str_host.val();
-            _host_len = str_host.len();
+        buffer->append({"http://", {request_host, request_host_len}});
+        // An explicit Host overrides the name but may omit the proxy destination port.
+        if (str_host.get() && port != 80 && !authority_has_port(request_host, request_host_len)) {
+            buffer->append(':');
+            buffer->append(port);
         }
-        size_t proxy_uri_len = path.length() + _host_len + strlen(pre) + 10;
-        char *proxy_uri = (char *) emalloc(proxy_uri_len);
-        if (nullptr == memchr(_host, ':', _host_len)) {
-            proxy_uri_len = sw_snprintf(proxy_uri, proxy_uri_len, "%s%s:%u%s", pre, _host, port, path.c_str());
-        } else {
-            proxy_uri_len = sw_snprintf(proxy_uri, proxy_uri_len, "%s%s%s", pre, _host, path.c_str());
-        }
-        buffer->append(proxy_uri, proxy_uri_len);
-        if (!socket->http_proxy->password.empty()) {
-            require_proxy_authentication = true;
-        }
-        efree(proxy_uri);
-    } else {
-        buffer->append(path.c_str(), path.length());
+        require_proxy_authentication = !socket->http_proxy->password.empty();
     }
-
-    // ============ protocol ============
-    buffer->append(ZEND_STRL(" HTTP/1.1\r\n"));
+    buffer->append({path, " HTTP/1.1\r\n"});
 
     // ============ headers ============
     char *key;
     uint32_t keylen;
     int keytype;
 
-    // As much as possible to ensure that Host is the first header.
-    // See: http://tools.ietf.org/html/rfc7230#section-5.4
-    if (str_host.get()) {
-        add_headers(buffer, ZEND_STRL("Host"), str_host.val(), str_host.len());
-    } else {
-        // See: https://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.23
-        const std::string *_host;
-        std::string real_host;
-        if (!ssl ? port != 80 : port != 443) {
-            real_host = std_string::format("%s:%u", host.c_str(), port);
-            _host = &real_host;
-        } else {
-            _host = &host;
-        }
-        add_headers(buffer, ZEND_STRL("Host"), _host->c_str(), _host->length());
-    }
+    add_headers(buffer, ZEND_STRL("Host"), request_host, request_host_len);
 
     if (ZVAL_IS_ARRAY(zheaders)) {
         SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zheaders), key, keylen, keytype, zvalue) {
@@ -1555,6 +1544,10 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
             }
 
             zend::String str_value(zvalue);
+            if (!field_is_safe("header name", key, keylen) ||
+                !field_is_safe("header value", str_value.val(), str_value.len())) {
+                return false;
+            }
             add_headers(buffer, key, keylen, str_value.val(), str_value.len());
 
             if (SW_STRCASEEQ(key, keylen, "Connection")) {
@@ -1591,12 +1584,9 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
 
     // ============ cookies ============
     if (ZVAL_IS_ARRAY(zcookies)) {
-        buffer->append(ZEND_STRL("Cookie: "));
-        int n_cookie = zend::array_count(zcookies);
-        int i = 0;
+        bool has_cookie = false;
 
         SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zcookies), key, keylen, keytype, zvalue) {
-            i++;
             if (HASH_KEY_IS_STRING != keytype) {
                 continue;
             }
@@ -1609,21 +1599,22 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
                     swoole_http_client_coro_exception_ce, SW_ERROR_INVALID_PARAMS, "HTTP cookie header is too large");
                 return false;
             }
-            buffer->append(key, keylen);
-            buffer->append("=", 1);
-
+            if (!field_is_safe("cookie name", key, keylen)) {
+                return false;
+            }
             size_t encoded_value_len;
             zend::MemoryPtr<char> encoded_value(
                 php_swoole_url_encode(str_value.val(), str_value.len(), &encoded_value_len));
-            if (encoded_value) {
-                buffer->append(encoded_value.get(), encoded_value_len);
-            }
-            if (i < n_cookie) {
-                buffer->append("; ", 2);
-            }
+            buffer->append({has_cookie ? "; " : "Cookie: ",
+                            {key, keylen},
+                            "=",
+                            {encoded_value.get(), encoded_value ? encoded_value_len : 0}});
+            has_cookie = true;
         }
         SW_HASHTABLE_FOREACH_END();
-        buffer->append(ZEND_STRL("\r\n"));
+        if (has_cookie) {
+            buffer->append(ZEND_STRL("\r\n"));
+        }
     }
 
     // ============ multipart/form-data ============
@@ -1642,11 +1633,14 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
         // ============ content-length ============
         size_t content_length = 0;
 
-        // calculate length before encode array
+        // Validate every part while computing Content-Length, before sending any request bytes.
         if (zbody && ZVAL_IS_ARRAY(zbody)) {
             SW_HASHTABLE_FOREACH_START2(Z_ARRVAL_P(zbody), key, keylen, keytype, zvalue)
             if (UNEXPECTED(HASH_KEY_IS_STRING != keytype || ZVAL_IS_NULL(zvalue))) {
                 continue;
+            }
+            if (!field_is_safe("multipart field name", key, keylen)) {
+                return false;
             }
             zend::String str_value(zvalue);
             // strlen("%.*s")*2 = 8
@@ -1684,6 +1678,11 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
                 if (!((ztype = zend::array_get(zvalue, known_strings.Type)))) {
                     continue;
                 }
+                if (!field_is_safe("multipart field name", Z_STRVAL_P(zname), Z_STRLEN_P(zname)) ||
+                    !field_is_safe("multipart filename", Z_STRVAL_P(zfilename), Z_STRLEN_P(zfilename)) ||
+                    !field_is_safe("multipart content type", Z_STRVAL_P(ztype), Z_STRLEN_P(ztype))) {
+                    return false;
+                }
                 // strlen("%.*s")*4 = 16
                 // header + body + CRLF(2)
                 content_length += (sizeof(SW_HTTP_FORM_FILE_DATA_FMT) - SW_HTTP_FORM_FILE_DATA_FMT_LEN - 1) +
@@ -1705,11 +1704,9 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
                     continue;
                 }
                 zend::String str_value(zvalue);
-                n = header_buf.format(
+                const size_t header_length = header_buf.format(
                     SW_HTTP_FORM_RAW_DATA_FMT, (int) (sizeof(boundary_str) - 1), boundary_str, keylen, key);
-                buffer->append(header_buf.str, n);
-                buffer->append(str_value.val(), str_value.len());
-                buffer->append(ZEND_STRL("\r\n"));
+                buffer->append({{header_buf.str, header_length}, {str_value.val(), str_value.len()}, SW_CRLF});
             }
             SW_HASHTABLE_FOREACH_END();
         }
@@ -1859,7 +1856,7 @@ bool Client::send_request(StreamBody &stream_body, MultipartBody &multipart_body
     }
 
     swoole_trace_log(SW_TRACE_HTTP_CLIENT,
-                     "to [%s:%u%s] by fd#%d in cid#%ld with [%zu] bytes: <<EOF\n%.*s\nEOF",
+                     "to [%s:%u%s] by fd#%d in cid#%" PRId64 " with [%zu] bytes: <<EOF\n%.*s\nEOF",
                      host.c_str(),
                      port,
                      path.c_str(),
@@ -2143,6 +2140,16 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
             close();
             return false;
         }
+#ifdef SW_HAVE_ZLIB
+        // Sec-WebSocket-Extensions can precede Upgrade in the 101 response.
+        if (websocket_settings.compression) {
+            const auto *headers = zend::object_get(zobject, known_strings.Headers);
+            const auto *extensions = zend::array_get(headers, known_strings.SecWebSocketExtensions);
+            accept_websocket_compression =
+                extensions && ZVAL_IS_STRING(extensions) &&
+                WebSocket::has_permessage_deflate(Z_STRVAL_P(extensions), Z_STRLEN_P(extensions));
+        }
+#endif
         socket->open_length_check = true;
         socket->protocol.package_length_size = SW_WEBSOCKET_HEADER_LEN;
         socket->protocol.package_length_offset = 0;
@@ -2160,7 +2167,8 @@ bool Client::recv_response(double timeout, bool can_retry_download) {
 }
 
 void Client::recv_websocket_frame(zval *return_value, double timeout) {
-    WebSocket::recv_frame(websocket_settings, continue_frame_buffer, socket, return_value, timeout);
+    WebSocket::recv_frame(
+        websocket_settings, accept_websocket_compression, continue_frame_buffer, socket, return_value, timeout);
     if (ZVAL_IS_EMPTY_STRING(return_value)) {
         close();
         return;
@@ -2174,6 +2182,12 @@ void Client::recv_websocket_frame(zval *return_value, double timeout) {
         return;
     }
     if (sw_unlikely(ZVAL_IS_NULL(return_value))) {
+        // Protocol error: fail the connection so no later frame is processed.
+        // Closing can yield or fail and replace the protocol error.
+        const int error = swoole_get_last_error();
+        continue_frame_buffer.reset();
+        close();
+        swoole_set_last_error(error);
         ZVAL_FALSE(return_value);
     }
 }
@@ -2254,20 +2268,12 @@ void Client::reset_download() {
     zend::object_set(zobject, known_strings.DownloadOffset, (zend_long) 0);
 }
 
-void Client::reset() {
-    wait_response = false;
-    completed = false;
-#ifdef SW_HAVE_COMPRESSION
-    compress_method = HTTP_COMPRESS_NONE;
-    compression_error = false;
-    compression_finished = false;
-#endif
+void Client::release_response_decoder() {
 #ifdef SW_HAVE_ZLIB
     if (gzip_stream_active) {
         inflateEnd(&gzip_stream);
         gzip_stream_active = false;
     }
-    deflate_header.clear();
 #endif
 #ifdef SW_HAVE_BROTLI
     if (brotli_decoder_state) {
@@ -2280,6 +2286,20 @@ void Client::reset() {
         ZSTD_freeDStream(zstd_stream);
         zstd_stream = nullptr;
     }
+#endif
+}
+
+void Client::reset() {
+    wait_response = false;
+    completed = false;
+#ifdef SW_HAVE_COMPRESSION
+    compress_method = HTTP_COMPRESS_NONE;
+    compression_error = false;
+    compression_finished = false;
+#endif
+    release_response_decoder();
+#ifdef SW_HAVE_ZLIB
+    deflate_header.clear();
 #endif
     if (has_upload_files) {
         zend::object_set(zobject, known_strings.UploadFiles, nullptr);
@@ -2333,7 +2353,9 @@ bool Client::close(const bool should_be_reset) {
 }
 
 Client::~Client() {
-    close();
+    close(false);
+    // Direct socket closure bypasses reset(); decoder ownership still ends with this Client.
+    release_response_decoder();
     delete body;
     delete tmp_write_buffer;
     delete write_func;
@@ -2428,7 +2450,6 @@ void php_swoole_http_client_coro_minit(int module_number) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, __construct) {
-    HttpClientObject *hcc = http_client_coro_fetch_object(Z_OBJ_P(ZEND_THIS));
     char *host;
     size_t host_len;
     zend_long port = 0;
@@ -2441,6 +2462,7 @@ static PHP_METHOD(swoole_http_client_coro, __construct) {
     Z_PARAM_BOOL(ssl)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    HttpClientObject *hcc = http_client_coro_fetch_object(Z_OBJ_P(ZEND_THIS));
     if (hcc->client) {
         zend_throw_error(nullptr, "Constructor of %s can only be called once", SW_Z_OBJCE_NAME_VAL_P(ZEND_THIS));
         RETURN_FALSE;
@@ -2467,13 +2489,13 @@ static PHP_METHOD(swoole_http_client_coro, __construct) {
 static PHP_METHOD(swoole_http_client_coro, __destruct) {}
 
 static PHP_METHOD(swoole_http_client_coro, set) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
     zval *zset;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_ARRAY(zset)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
     if (!phc->apply_setting(zset) || EG(exception)) {
         php_swoole_throw_setting_exception("failed to apply HTTP client settings");
         RETURN_THROWS();
@@ -2490,7 +2512,6 @@ static PHP_METHOD(swoole_http_client_coro, getDefer) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, setDefer) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
     zend_bool defer = true;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -2498,6 +2519,7 @@ static PHP_METHOD(swoole_http_client_coro, setDefer) {
     Z_PARAM_BOOL(defer)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
     phc->defer = defer;
 
     RETURN_TRUE;
@@ -2530,7 +2552,6 @@ static PHP_METHOD(swoole_http_client_coro, setHeaders) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, setBasicAuth) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
     char *username, *password;
     size_t username_len, password_len;
 
@@ -2539,6 +2560,7 @@ static PHP_METHOD(swoole_http_client_coro, setBasicAuth) {
     Z_PARAM_STRING(password, password_len)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
     phc->set_basic_auth(std::string(username, username_len), std::string(password, password_len));
 }
 
@@ -2555,7 +2577,6 @@ static PHP_METHOD(swoole_http_client_coro, setCookies) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, setData) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
     zval *zdata;
     zend_long length = 0;
     bool length_is_null = true;
@@ -2566,6 +2587,7 @@ static PHP_METHOD(swoole_http_client_coro, setData) {
     Z_PARAM_LONG_OR_NULL(length, length_is_null)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
     ZVAL_DEREF(zdata);
     if (Z_TYPE_P(zdata) != IS_ARRAY && Z_TYPE_P(zdata) != IS_STRING && Z_TYPE_P(zdata) != IS_RESOURCE) {
         zend_argument_type_error(1, "must be of type array|string|resource, %s given", zend_zval_type_name(zdata));
@@ -2579,7 +2601,6 @@ static PHP_METHOD(swoole_http_client_coro, setData) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, addFile) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
     char *path;
     size_t l_path;
     char *name;
@@ -2592,7 +2613,7 @@ static PHP_METHOD(swoole_http_client_coro, addFile) {
     zend_long length = 0;
 
     ZEND_PARSE_PARAMETERS_START(2, 6)
-    Z_PARAM_STRING(path, l_path)
+    Z_PARAM_PATH(path, l_path)
     Z_PARAM_STRING(name, l_name)
     Z_PARAM_OPTIONAL
     Z_PARAM_STRING(type, l_type)
@@ -2601,6 +2622,7 @@ static PHP_METHOD(swoole_http_client_coro, addFile) {
     Z_PARAM_LONG(length)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
     if (!phc->check_upload_body()) {
         RETURN_THROWS();
     }
@@ -2612,8 +2634,8 @@ static PHP_METHOD(swoole_http_client_coro, addFile) {
         php_swoole_error(E_WARNING, "parameter $length[" ZEND_LONG_FMT "] must be greater than or equal to 0", length);
         RETURN_FALSE;
     }
-    struct stat file_stat;
-    if (stat(path, &file_stat) < 0) {
+    swoole::FileStatus file_stat;
+    if (sw_stat(path, &file_stat) < 0) {
         php_swoole_sys_error(E_WARNING, "stat(%s) failed", path);
         RETURN_FALSE;
     }
@@ -2662,7 +2684,6 @@ static PHP_METHOD(swoole_http_client_coro, addFile) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, addData) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
     zend_string *data;
     char *name;
     size_t l_name;
@@ -2679,6 +2700,7 @@ static PHP_METHOD(swoole_http_client_coro, addData) {
     Z_PARAM_STRING(filename, l_filename)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
     if (!phc->check_upload_body()) {
         RETURN_THROWS();
     }
@@ -2705,7 +2727,6 @@ static PHP_METHOD(swoole_http_client_coro, addData) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, execute) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
     char *path = nullptr;
     size_t path_len = 0;
 
@@ -2713,6 +2734,7 @@ static PHP_METHOD(swoole_http_client_coro, execute) {
     Z_PARAM_STRING(path, path_len)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
     if (sw_unlikely(!phc->can_start_request())) {
         RETURN_FALSE;
     }
@@ -2720,7 +2742,6 @@ static PHP_METHOD(swoole_http_client_coro, execute) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, get) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
     char *path = nullptr;
     size_t path_len = 0;
 
@@ -2728,6 +2749,7 @@ static PHP_METHOD(swoole_http_client_coro, get) {
     Z_PARAM_STRING(path, path_len)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
     if (sw_unlikely(!phc->can_start_request())) {
         RETURN_FALSE;
     }
@@ -2737,7 +2759,6 @@ static PHP_METHOD(swoole_http_client_coro, get) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, post) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
     char *path = nullptr;
     size_t path_len = 0;
     zval *post_data;
@@ -2747,6 +2768,7 @@ static PHP_METHOD(swoole_http_client_coro, post) {
     Z_PARAM_ZVAL(post_data)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
     if (sw_unlikely(!phc->can_start_request())) {
         RETURN_FALSE;
     }
@@ -2759,19 +2781,19 @@ static PHP_METHOD(swoole_http_client_coro, post) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, download) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
     char *path;
     size_t path_len;
-    zval *download_file;
+    zend_string *download_file;
     zend_long offset = 0;
 
     ZEND_PARSE_PARAMETERS_START(2, 3)
     Z_PARAM_STRING(path, path_len)
-    Z_PARAM_ZVAL(download_file)
+    Z_PARAM_PATH_STR(download_file)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(offset)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
     if (offset < 0) {
         php_swoole_error(E_WARNING, "parameter $offset[" ZEND_LONG_FMT "] must be greater than or equal to 0", offset);
         RETURN_FALSE;
@@ -2787,7 +2809,6 @@ static PHP_METHOD(swoole_http_client_coro, download) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, upgrade) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
     char *path = nullptr;
     size_t path_len = 0;
 
@@ -2795,6 +2816,7 @@ static PHP_METHOD(swoole_http_client_coro, upgrade) {
     Z_PARAM_STRING(path, path_len)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
     if (sw_unlikely(!phc->can_start_request())) {
         RETURN_FALSE;
     }
@@ -2802,11 +2824,6 @@ static PHP_METHOD(swoole_http_client_coro, upgrade) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, push) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
-    if (!phc->is_available()) {
-        RETURN_FALSE;
-    }
-
     zval *zdata;
     zend_long opcode = WebSocket::OPCODE_TEXT;
     zval *zflags = nullptr;
@@ -2819,6 +2836,11 @@ static PHP_METHOD(swoole_http_client_coro, push) {
     Z_PARAM_ZVAL_EX(zflags, 1, 0)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
+    if (!phc->is_available()) {
+        RETURN_FALSE;
+    }
+
     if (zflags != nullptr) {
         flags = zval_get_long(zflags);
     }
@@ -2827,17 +2849,17 @@ static PHP_METHOD(swoole_http_client_coro, push) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, recv) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
-    if (!phc->is_available()) {
-        RETURN_FALSE;
-    }
-
     double timeout = 0;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
+    if (!phc->is_available()) {
+        RETURN_FALSE;
+    }
 
     SW_CLIENT_PRESERVE_SOCKET(&phc->zsocket);
 
@@ -2898,11 +2920,6 @@ static PHP_METHOD(swoole_http_client_coro, getPeerCert) {
 }
 
 static PHP_METHOD(swoole_http_client_coro, ping) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
-    if (!phc->is_available() || !phc->websocket) {
-        RETURN_FALSE;
-    }
-
     zend_string *zdata = zend_empty_string;
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
@@ -2910,17 +2927,17 @@ static PHP_METHOD(swoole_http_client_coro, ping) {
     Z_PARAM_STR(zdata)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
+    if (!phc->is_available() || !phc->websocket) {
+        RETURN_FALSE;
+    }
+
     zval zpayload = {};
     ZVAL_STR(&zpayload, zdata);
     RETURN_BOOL(phc->push(&zpayload, WebSocket::OPCODE_PING, WebSocket::FLAG_FIN));
 }
 
 static PHP_METHOD(swoole_http_client_coro, disconnect) {
-    Client *phc = http_client_coro_get_client(ZEND_THIS);
-    if (!phc->is_available() || !phc->websocket) {
-        RETURN_FALSE;
-    }
-
     zend_long code = WebSocket::CLOSE_NORMAL;
     zend_string *reason = zend_empty_string;
 
@@ -2929,6 +2946,11 @@ static PHP_METHOD(swoole_http_client_coro, disconnect) {
     Z_PARAM_LONG(code)
     Z_PARAM_STR(reason)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    Client *phc = http_client_coro_get_client(ZEND_THIS);
+    if (!phc->is_available() || !phc->websocket) {
+        RETURN_FALSE;
+    }
 
     zval zpayload = {};
     ZVAL_STR(&zpayload, reason);
