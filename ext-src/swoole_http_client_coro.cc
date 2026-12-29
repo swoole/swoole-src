@@ -2616,8 +2616,8 @@ static PHP_METHOD(swoole_http_client_coro, addFile) {
     Z_PARAM_PATH(path, l_path)
     Z_PARAM_STRING(name, l_name)
     Z_PARAM_OPTIONAL
-    Z_PARAM_STRING(type, l_type)
-    Z_PARAM_STRING(filename, l_filename)
+    Z_PARAM_STRING_OR_NULL(type, l_type)
+    Z_PARAM_STRING_OR_NULL(filename, l_filename)
     Z_PARAM_LONG(offset)
     Z_PARAM_LONG(length)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
@@ -2640,7 +2640,7 @@ static PHP_METHOD(swoole_http_client_coro, addFile) {
         RETURN_FALSE;
     }
     if (file_stat.st_size == 0) {
-        php_swoole_sys_error(E_WARNING, "cannot send empty file[%s]", filename);
+        php_swoole_sys_error(E_WARNING, "cannot send empty file[%s]", path);
         RETURN_FALSE;
     }
     if (file_stat.st_size <= offset) {
@@ -2696,8 +2696,8 @@ static PHP_METHOD(swoole_http_client_coro, addData) {
     Z_PARAM_STR(data)
     Z_PARAM_STRING(name, l_name)
     Z_PARAM_OPTIONAL
-    Z_PARAM_STRING(type, l_type)
-    Z_PARAM_STRING(filename, l_filename)
+    Z_PARAM_STRING_OR_NULL(type, l_type)
+    Z_PARAM_STRING_OR_NULL(filename, l_filename)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     Client *phc = http_client_coro_get_client(ZEND_THIS);

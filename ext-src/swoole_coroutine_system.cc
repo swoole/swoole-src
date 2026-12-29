@@ -194,7 +194,7 @@ PHP_METHOD(swoole_coroutine_system, getaddrinfo) {
     Z_PARAM_LONG(family)
     Z_PARAM_LONG(socktype)
     Z_PARAM_LONG(protocol)
-    Z_PARAM_STRING(service, l_service)
+    Z_PARAM_STRING_OR_NULL(service, l_service)
     Z_PARAM_DOUBLE(timeout)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
