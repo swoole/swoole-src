@@ -359,6 +359,8 @@ static zend_long pgsql_handle_doer(pdo_dbh_t *dbh, const zend_string *sql)
 
 	bool in_trans = pgsql_handle_in_transaction(dbh);
 
+	swoole_pdo_pgsql_drain_unbuffered(H->running_stmt);
+
 	if (!(res = PQexec(H->server, ZSTR_VAL(sql)))) {
 		/* fatal error */
 		pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
@@ -433,6 +435,8 @@ static zend_string *pdo_pgsql_last_insert_id(pdo_dbh_t *dbh, const zend_string *
 	zend_string *id = NULL;
 	PGresult *res;
 	ExecStatusType status;
+
+	swoole_pdo_pgsql_drain_unbuffered(H->running_stmt);
 
 	if (name == NULL) {
 		res = PQexec(H->server, "SELECT LASTVAL()");
@@ -596,6 +600,8 @@ static bool pdo_pgsql_transaction_cmd(const char *cmd, pdo_dbh_t *dbh)
 	pdo_pgsql_db_handle *H = (pdo_pgsql_db_handle *)dbh->driver_data;
 	PGresult *res;
 	bool ret = true;
+
+	swoole_pdo_pgsql_drain_unbuffered(H->running_stmt);
 
 	res = PQexec(H->server, cmd);
 
