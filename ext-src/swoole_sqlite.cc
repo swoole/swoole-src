@@ -93,6 +93,47 @@ int swoole_sqlite3_step(sqlite3_stmt *stmt) {
     return result;
 }
 
+int swoole_sqlite3_blob_open(sqlite3 *db,
+                             const char *zDb,
+                             const char *zTable,
+                             const char *zColumn,
+                             sqlite3_int64 iRow,
+                             int flags,
+                             sqlite3_blob **ppBlob) {
+    swoole_trace_log(SW_TRACE_CO_SQLITE, "sqlite3_blob_open");
+    int result = SQLITE_ERROR;
+    php_swoole_async(swoole_sqlite_blocking,
+                     [&]() { result = sqlite3_blob_open(db, zDb, zTable, zColumn, iRow, flags, ppBlob); });
+
+    return result;
+}
+
+int swoole_sqlite3_blob_read(sqlite3_blob *blob, void *Z, int N, int iOffset) {
+    swoole_trace_log(SW_TRACE_CO_SQLITE, "sqlite3_blob_read");
+    int result = SQLITE_ERROR;
+    php_swoole_async(swoole_sqlite_blocking, [&]() { result = sqlite3_blob_read(blob, Z, N, iOffset); });
+
+    return result;
+}
+
+int swoole_sqlite3_blob_write(sqlite3_blob *blob, const void *z, int n, int iOffset) {
+    swoole_trace_log(SW_TRACE_CO_SQLITE, "sqlite3_blob_write");
+    int result = SQLITE_ERROR;
+    php_swoole_async(swoole_sqlite_blocking, [&]() { result = sqlite3_blob_write(blob, z, n, iOffset); });
+
+    return result;
+}
+
+int swoole_sqlite3_blob_close(sqlite3_blob *blob) {
+    swoole_trace_log(SW_TRACE_CO_SQLITE, "sqlite3_blob_close");
+    int result = SQLITE_ERROR;
+    if (!php_swoole_async(swoole_sqlite_blocking, [&]() { result = sqlite3_blob_close(blob); })) {
+        result = sqlite3_blob_close(blob);
+    }
+
+    return result;
+}
+
 #if PHP_VERSION_ID >= 80400
 BEGIN_EXTERN_C()
 static ZEND_NAMED_FUNCTION(swoole_sqlite_unsupported_method) {
@@ -175,6 +216,11 @@ void php_swoole_sqlite_minit(int module_id) {
             if (fn && fn->type == ZEND_INTERNAL_FUNCTION) {
                 fn->internal_function.handler = swoole_sqlite_unsupported_method;
             }
+        }
+        auto *open_blob =
+            static_cast<zend_function *>(zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("openblob")));
+        if (open_blob && open_blob->type == ZEND_INTERNAL_FUNCTION) {
+            open_blob->internal_function.handler = ZEND_MN(Pdo_Sqlite_openBlob);
         }
     } else {
         // Zend inherits PDO's create_object handler; avoid referencing pdo_dbh_new directly.

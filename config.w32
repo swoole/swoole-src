@@ -275,10 +275,15 @@ if (PHP_SWOOLE != "no") {
 
 	// Check for SQLite
 	if (PHP_SWOOLE_SQLITE == "yes") {
-		if (CHECK_LIB("sqlite3.lib", "swoole", null) &&
+		var sqlite_lib = CHECK_LIB("sqlite3.lib", "swoole", null);
+		if (sqlite_lib &&
 			CHECK_HEADER_ADD_INCLUDE("sqlite3.h", "CFLAGS_SWOOLE", null)) {
 			AC_DEFINE("HAVE_SW_PDO_SQLITELIB", 1, "Define to 1 if you have the pdo_sqlite extension enabled");
 			AC_DEFINE("SW_USE_SQLITE", 1, "Enable SQLite support");
+			var sqlite_symbols = execute('dumpbin /nologo /linkermember:1 "' + sqlite_lib + '"');
+			if (!sqlite_symbols.match(/^\s*[0-9A-Fa-f]+\s+_?sqlite3_load_extension\s*$/m)) {
+				AC_DEFINE("PDO_SQLITE_OMIT_LOAD_EXTENSION", 1, "sqlite3_load_extension is not available");
+			}
 		}
 	}
 

@@ -14,6 +14,7 @@
   +----------------------------------------------------------------------+
 */
 
+#define SW_USE_SQLITE_HOOK
 #include "php_swoole_sqlite.h"
 
 #include "php.h"
@@ -139,12 +140,14 @@ static ssize_t php_pdosqlite3_stream_read(php_stream *stream, char *buf, size_t 
 static int php_pdosqlite3_stream_close(php_stream *stream, int close_handle)
 {
 	php_stream_pdosqlite3_data *sqlite3_stream = (php_stream_pdosqlite3_data *) stream->abstract;
-
-	if (sqlite3_blob_close(sqlite3_stream->blob) != SQLITE_OK) {
-		/* Error occurred, but it still closed */
-	}
+	int rc = sqlite3_blob_close(sqlite3_stream->blob);
 
 	efree(sqlite3_stream);
+
+	if (rc != SQLITE_OK) {
+		php_error_docref(NULL, E_WARNING, "Unable to close blob: SQLite error %d", rc);
+		return EOF;
+	}
 
 	return 0;
 }

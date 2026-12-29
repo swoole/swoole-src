@@ -27,6 +27,10 @@ BEGIN_EXTERN_C()
 
 #include "thirdparty/pdo_sqlite/php_pdo_sqlite_int.h"
 
+#if !defined(PDO_SQLITE_OMIT_LOAD_EXTENSION) && !defined(SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION)
+#define PDO_SQLITE_OMIT_LOAD_EXTENSION 1
+#endif
+
 #if PHP_VERSION_ID >= 80400
 /* Avoid colliding with native pdo_sqlite's exported Pdo\Sqlite method symbols. */
 #define zim_Pdo_Sqlite_loadExtension swoole_pdo_sqlite_load_extension
@@ -43,6 +47,16 @@ int swoole_sqlite3_exec(
 int swoole_sqlite3_close(sqlite3 *db);
 int swoole_sqlite3_close_v2(sqlite3 *db);
 int swoole_sqlite3_step(sqlite3_stmt *stmt);
+int swoole_sqlite3_blob_open(sqlite3 *db,
+                             const char *zDb,
+                             const char *zTable,
+                             const char *zColumn,
+                             sqlite3_int64 iRow,
+                             int flags,
+                             sqlite3_blob **ppBlob);
+int swoole_sqlite3_blob_read(sqlite3_blob *blob, void *Z, int N, int iOffset);
+int swoole_sqlite3_blob_write(sqlite3_blob *blob, const void *z, int n, int iOffset);
+int swoole_sqlite3_blob_close(sqlite3_blob *blob);
 
 #ifdef SW_USE_SQLITE_HOOK
 #define sqlite3_open_v2 swoole_sqlite3_open_v2
@@ -51,6 +65,10 @@ int swoole_sqlite3_step(sqlite3_stmt *stmt);
 #define sqlite3_close swoole_sqlite3_close
 #define sqlite3_close_v2 swoole_sqlite3_close_v2
 #define sqlite3_step swoole_sqlite3_step
+#define sqlite3_blob_open swoole_sqlite3_blob_open
+#define sqlite3_blob_read swoole_sqlite3_blob_read
+#define sqlite3_blob_write swoole_sqlite3_blob_write
+#define sqlite3_blob_close swoole_sqlite3_blob_close
 #endif
 
 END_EXTERN_C()
