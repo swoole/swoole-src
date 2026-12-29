@@ -724,7 +724,9 @@ _parse:
                              "Bad Request: request header size is too large" CLIENT_INFO_FMT,
                              CLIENT_INFO_ARGS);
             // A request over package_max_length keeps its 413.
-            if (request->header_length_ + request->content_length_ > request->max_length_) {
+            // Compared without adding the declared length, which can span the entire uint64_t range.
+            if (request->header_length_ > request->max_length_ ||
+                request->content_length_ > request->max_length_ - request->header_length_) {
                 return reject(SW_STRL(SW_HTTP_REQUEST_ENTITY_TOO_LARGE_PACKET));
             }
             return reject(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));

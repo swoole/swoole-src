@@ -9,13 +9,13 @@ require __DIR__ . '/../include/bootstrap.php';
 const BODY_LENGTH = 1900000;
 
 // Status codes of the responses to a large POST followed, in the same write, by a GET with $header_bytes of headers.
-function pipelined_statuses(int $port, int $header_bytes): array
+function pipelined_statuses(int $port, int $header_bytes, string $extra_header = ''): array
 {
     $client = stream_socket_client('tcp://127.0.0.1:' . $port, $errno, $errstr, 5);
     Assert::notEmpty($client);
     stream_set_timeout($client, 5);
     $request = "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: " . BODY_LENGTH . "\r\n\r\n" . str_repeat('b', BODY_LENGTH)
-        . "GET / HTTP/1.1\r\nHost: localhost\r\nX-Fill: " . str_repeat('h', $header_bytes) . "\r\n\r\n";
+        . "GET / HTTP/1.1\r\nHost: localhost\r\n{$extra_header}X-Fill: " . str_repeat('h', $header_bytes) . "\r\n\r\n";
     // the server may close before everything is written
     @fwrite($client, $request);
     $response = '';
@@ -39,6 +39,10 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS] as $mode) {
         $statuses = pipelined_statuses($pm->getFreePort(), 100000);
         Assert::lessThanEq(count(array_keys($statuses, 200)), 1);
         Assert::isEmpty(array_diff($statuses, [200, 400]));
+        // the same with a declared length at the top of the 64-bit range
+        $statuses = pipelined_statuses($pm->getFreePort(), 100000, "Content-Length: 18446744073709551615\r\n");
+        Assert::lessThanEq(count(array_keys($statuses, 200)), 1);
+        Assert::isEmpty(array_diff($statuses, [200, 400, 413]));
         // one inside the limit is still served after a large body
         Assert::same(pipelined_statuses($pm->getFreePort(), 60000), [200, 200]);
         $pm->kill();
