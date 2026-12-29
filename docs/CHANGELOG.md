@@ -5,6 +5,7 @@
 ### PHP compatibility
 
 - Add support for PHP 8.6 and raise the minimum PHP version to 8.3. Applications on PHP 8.2 can continue to use Swoole 6.3.
+- On PHP 8.6, `SWOOLE_HOOK_STREAM_FUNCTION` makes `Io\Poll\Context::wait()` suspend only the current coroutine when the context uses the epoll or kqueue backend, including when `Backend::Auto` selects one of them. Hooked streams can now be added to a context. A context created with `Backend::Poll` can still block the worker.
 
 ### Coroutine context
 

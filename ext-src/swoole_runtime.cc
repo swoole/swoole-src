@@ -36,6 +36,11 @@ BEGIN_EXTERN_C()
 #include "ext/standard/file.h"
 #include "stubs/php_swoole_runtime_arginfo.h"
 
+#if PHP_VERSION_ID >= 80600 && (defined(HAVE_EPOLL) || defined(HAVE_KQUEUE))
+#define SW_USE_IO_POLL 1
+#include "main/php_poll.h"
+#endif
+
 #ifdef SW_USE_PGSQL
 extern void swoole_pgsql_set_blocking(bool blocking);
 #endif
@@ -478,6 +483,203 @@ static void shutdown() {
 }
 }  // namespace remote_pdo
 
+#ifdef SW_USE_IO_POLL
+// PHP declares php_poll_ctx in php_poll.h but defines it in main/poll/php_poll_internal.h, which is not installed.
+struct php_poll_ctx {
+    const php_poll_backend_ops *backend_ops;
+    php_poll_backend_type backend_type;
+    php_poll_error last_error;
+    int max_events_hint;
+    uint32_t initialized : 1;
+    uint32_t persistent : 1;
+    uint32_t raw_events : 1;
+    void *backend_data;
+};
+
+// PHP keeps the watchers, buffered reads and results. While it has no events ready, the coroutine waits for the
+// context's own epoll or kqueue descriptor to become readable.
+namespace io_poll {
+static zend_function *wait_method;
+static zend_function native_wait;
+static zend_class_entry *duration_ce;
+static zend_class_entry *exception_ce;
+static zend::PropertyOffset duration_seconds{ZEND_STRL("seconds")};
+static zend::PropertyOffset duration_nanoseconds{ZEND_STRL("nanoseconds")};
+static zend::PropertyOffset duration_negative{ZEND_STRL("negative")};
+static SW_THREAD_LOCAL zval zero_duration{};
+
+static int resume_waiter(swoole::Reactor *, swoole::Event *event) {
+    auto *co = static_cast<Coroutine *>(event->socket->object);
+    if (co) {
+        event->socket->object = nullptr;
+        co->resume();
+    }
+    return SW_OK;
+}
+
+static void throw_wait_failure(php_poll_error error) {
+    if (!EG(exception)) {
+        zend_throw_exception(exception_ce, "Poll wait failed", error);
+    }
+}
+
+// Zero only checks for ready events, and PHP rejects a negative duration.
+static bool returns_immediately(const zval *timeout) {
+    if (Z_TYPE_P(timeout) != IS_OBJECT || !duration_seconds.matches(Z_OBJ_P(timeout))) {
+        return false;
+    }
+    return Z_TYPE_P(zend::object_get(timeout, duration_negative)) == IS_TRUE ||
+           (Z_LVAL_P(zend::object_get(timeout, duration_seconds)) == 0 &&
+            Z_LVAL_P(zend::object_get(timeout, duration_nanoseconds)) == 0);
+}
+
+static ZEND_NAMED_FUNCTION(context_wait) {
+    auto *co = Coroutine::get_current();
+    // A first-class callable keeps this handler after the hook is disabled.
+    if (!co || !(runtime_hook_flags & PHPCoroutine::HOOK_STREAM_FUNCTION) ||
+        (ZEND_NUM_ARGS() > 0 && returns_immediately(ZEND_CALL_ARG(execute_data, 1)))) {
+        native_wait.internal_function.handler(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+        return;
+    }
+    auto *object = Z_OBJ_P(ZEND_THIS);
+    // The first member of php_io_poll_context_object in ext/standard/io_poll.c
+    auto **ctx = reinterpret_cast<php_poll_ctx **>(reinterpret_cast<char *>(object) - object->handlers->offset);
+    const auto backend = php_poll_get_backend_type(*ctx);
+    if (backend != PHP_POLL_BACKEND_EPOLL && backend != PHP_POLL_BACKEND_KQUEUE) {
+        native_wait.internal_function.handler(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+        return;
+    }
+
+    zend_object *duration = nullptr;
+    zend_long max_events = 0;
+    bool max_events_is_null = true;
+
+    ZEND_PARSE_PARAMETERS_START(0, 2)
+    Z_PARAM_OPTIONAL
+    Z_PARAM_OBJ_OF_CLASS_OR_NULL(duration, duration_ce)
+    Z_PARAM_LONG_OR_NULL(max_events, max_events_is_null)
+    ZEND_PARSE_PARAMETERS_END();
+
+    if (Z_ISUNDEF(zero_duration)) {
+        zval seconds;
+        ZVAL_LONG(&seconds, 0);
+        zend_call_method_with_1_params(nullptr, duration_ce, nullptr, "fromseconds", &zero_duration, &seconds);
+    }
+    zval args[2];
+    ZVAL_COPY_VALUE(&args[0], &zero_duration);
+    if (max_events_is_null) {
+        ZVAL_NULL(&args[1]);
+    } else {
+        ZVAL_LONG(&args[1], max_events);
+    }
+    auto probe = [&]() {
+        zend_call_known_instance_method(&native_wait, object, return_value, 2, args);
+        if (EG(exception) || zend_hash_num_elements(Z_ARRVAL_P(return_value)) > 0) {
+            return true;
+        }
+        zval_ptr_dtor(return_value);
+        ZVAL_NULL(return_value);
+        return false;
+    };
+    if (probe()) {
+        return;
+    }
+
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point started;
+    double timeout = -1;
+    if (duration) {
+        started = Clock::now();
+        timeout = (double) Z_LVAL_P(duration_seconds.slot(duration)) +
+                  (double) Z_LVAL_P(duration_nanoseconds.slot(duration)) / 1000000000;
+    }
+
+    if (php_swoole_check_reactor() < 0 || !swoole_event_is_available() || sw_reactor()->terminated) {
+        throw_wait_failure(PHP_POLL_ERR_SYSTEM);
+        return;
+    }
+    // Load the context again because PHP owns it and may replace it during the probe.
+    // Both backends store their descriptor first: epoll_backend_data_t and kqueue_backend_data_t.
+    const int fd = *static_cast<int *>((*ctx)->backend_data);
+    // Adding the descriptor again would replace the first registration with kqueue.
+    if (swoole_event_get_socket(fd)) {
+        throw_wait_failure(PHP_POLL_ERR_EXISTS);
+        return;
+    }
+    if (!swoole_event_isset_handler(SW_FD_CO_IO_POLL, SW_EVENT_READ)) {
+        swoole_event_set_handler(SW_FD_CO_IO_POLL, SW_EVENT_READ, resume_waiter);
+        swoole_event_set_handler(SW_FD_CO_IO_POLL, SW_EVENT_ERROR, resume_waiter);
+    }
+
+    auto *socket = swoole::make_socket(fd, SW_FD_CO_IO_POLL);
+    ON_SCOPE_EXIT {
+        socket->object = nullptr;
+        if (!socket->removed && swoole_event_is_available()) {
+            swoole_event_del(socket);
+        }
+        socket->move_fd();
+        socket->free();
+    };
+    if (swoole_event_add(socket, SW_EVENT_READ) < 0) {
+        throw_wait_failure(PHP_POLL_ERR_SYSTEM);
+        return;
+    }
+
+    double remaining = timeout;
+    do {
+        socket->object = co;
+        const bool resumed = co->yield_ex(remaining);
+        if (co->is_timedout()) {
+            RETURN_EMPTY_ARRAY();
+        }
+        // The pointer is still set if something other than the descriptor resumed the coroutine.
+        if (!resumed || socket->object) {
+            throw_wait_failure(PHP_POLL_ERR_INTERRUPTED);
+            return;
+        }
+        // Another coroutine may have consumed the data, so keep the original deadline.
+        if (probe()) {
+            return;
+        }
+        if (duration) {
+            remaining = timeout - std::chrono::duration<double>(Clock::now() - started).count();
+            if (remaining <= 0) {
+                RETURN_EMPTY_ARRAY();
+            }
+        }
+    } while (true);
+}
+
+static void hook() {
+    if (!wait_method) {
+        auto find_class = [](const char *name, size_t length) {
+            return static_cast<zend_class_entry *>(zend_hash_str_find_ptr(EG(class_table), name, length));
+        };
+        duration_ce = find_class(ZEND_STRL("time\\duration"));
+        duration_seconds.init(duration_ce);
+        duration_nanoseconds.init(duration_ce);
+        duration_negative.init(duration_ce);
+        exception_ce = find_class(ZEND_STRL("io\\poll\\failedpollwaitexception"));
+        auto *context_ce = find_class(ZEND_STRL("io\\poll\\context"));
+        wait_method =
+            static_cast<zend_function *>(zend_hash_str_find_ptr(&context_ce->function_table, ZEND_STRL("wait")));
+        // PHP allocates internal methods as zend_internal_function, which is smaller than zend_function.
+        native_wait.internal_function = wait_method->internal_function;
+    }
+    wait_method->internal_function.handler = context_wait;
+}
+
+static void unhook() {
+    wait_method->internal_function.handler = native_wait.internal_function.handler;
+}
+
+static void rshutdown() {
+    zval_ptr_dtor(&zero_duration);
+    ZVAL_UNDEF(&zero_duration);
+}
+}  // namespace io_poll
+#endif
+
 static zend_array *hook_function_table = nullptr;
 static std::unordered_map<std::string, zend_class_entry *> child_class_entries;
 static zend::ConcurrencyHashMap<std::string, zif_handler> ori_func_handlers(nullptr);
@@ -733,6 +935,11 @@ void php_swoole_runtime_rinit() {
 }
 
 void php_swoole_runtime_rshutdown() {
+#ifdef SW_USE_IO_POLL
+    // Each thread owns its zero duration, so release it before the main thread check.
+    io_poll::rshutdown();
+#endif
+
     // Runtime hooks are process-wide PHP handler mutations. A child request
     // must never restore them, and the main request must defer restoration
     // while another PHP thread is still completing its request shutdown.
@@ -1002,6 +1209,9 @@ static int socket_cast(php_stream *stream, int castas, void **ret) {
         }
         return SUCCESS;
     case PHP_STREAM_AS_FD_FOR_SELECT:
+#ifdef SW_USE_IO_POLL
+    case PHP_STREAM_AS_FD_FOR_POLL:
+#endif
     case PHP_STREAM_AS_FD:
     case PHP_STREAM_AS_SOCKETD:
         if (ret) *reinterpret_cast<php_socket_t *>(ret) = sock->get_fd();
@@ -2091,11 +2301,17 @@ static void hook_all_func(uint32_t flags) {
         if (!(runtime_hook_flags & PHPCoroutine::HOOK_STREAM_FUNCTION)) {
             SW_HOOK_FUNC(stream_select);
             SW_HOOK_FUNC(stream_socket_pair);
+#ifdef SW_USE_IO_POLL
+            io_poll::hook();
+#endif
         }
     } else {
         if (runtime_hook_flags & PHPCoroutine::HOOK_STREAM_FUNCTION) {
             SW_UNHOOK_FUNC(stream_select);
             SW_UNHOOK_FUNC(stream_socket_pair);
+#ifdef SW_USE_IO_POLL
+            io_poll::unhook();
+#endif
         }
     }
     // sleep

@@ -485,6 +485,10 @@ enum swFdType {
     SW_FD_IOURING,
     SW_FD_TASK_RESULT,
     /**
+     * Io\Poll\Context descriptor
+     */
+    SW_FD_CO_IO_POLL,
+    /**
      * SW_FD_USER or SW_FD_USER+n: for custom event
      */
     SW_FD_USER = 16,
