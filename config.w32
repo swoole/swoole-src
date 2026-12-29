@@ -165,10 +165,12 @@ if (PHP_SWOOLE != "no") {
 
 	// Add SQLite support
 	if (PHP_SWOOLE_SQLITE == "yes") {
+		swoole_source_files += "ext-src\\swoole_sqlite.cc ";
 		swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_driver.c ";
 		swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_statement.c ";
 		if (PHP_VERSION_ID >= 84) {
 			swoole_source_files += "thirdparty\\pdo_sqlite\\sqlite_sql_parser.c ";
+			swoole_source_files += "thirdparty\\pdo_sqlite\\pdo_sqlite.c ";
 		}
 	}
 
@@ -274,10 +276,23 @@ if (PHP_SWOOLE != "no") {
 
 	// Check for SQLite
 	if (PHP_SWOOLE_SQLITE == "yes") {
-		if (CHECK_LIB("sqlite3.lib", "swoole", null) &&
+		var sqlite_lib = CHECK_LIB("libsqlite3.lib;sqlite3.lib;libsqlite3_a.lib", "swoole", null);
+		if (sqlite_lib &&
 			CHECK_HEADER_ADD_INCLUDE("sqlite3.h", "CFLAGS_SWOOLE", null)) {
 			AC_DEFINE("HAVE_SW_PDO_SQLITELIB", 1, "Define to 1 if you have the pdo_sqlite extension enabled");
 			AC_DEFINE("SW_USE_SQLITE", 1, "Enable SQLite support");
+			var sqlite_symbols = execute('dumpbin /nologo /linkermember:1 "' + sqlite_lib + '"');
+			if (sqlite_symbols.match(/^\s*[0-9A-Fa-f]+\s+_?sqlite3_close_v2\s*$/m)) {
+				AC_DEFINE("HAVE_SQLITE3_CLOSE_V2", 1, "Have sqlite3_close_v2");
+			}
+			if (sqlite_symbols.match(/^\s*[0-9A-Fa-f]+\s+_?sqlite3_column_table_name\s*$/m)) {
+				AC_DEFINE("HAVE_SQLITE3_COLUMN_TABLE_NAME", 1, "Have sqlite3_column_table_name");
+			}
+			if (!sqlite_symbols.match(/^\s*[0-9A-Fa-f]+\s+_?sqlite3_load_extension\s*$/m)) {
+				AC_DEFINE("PDO_SQLITE_OMIT_LOAD_EXTENSION", 1, "sqlite3_load_extension is not available");
+			}
+		} else {
+			ERROR("--enable-swoole-sqlite requires the SQLite library and sqlite3.h");
 		}
 	}
 

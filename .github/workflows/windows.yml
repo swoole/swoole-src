@@ -64,9 +64,9 @@ jobs:
         with:
           ext-path: .
           tools-path: C:\tools\phpdev
-          conf-args: --enable-swoole-curl --enable-swoole-thread --enable-php-sockets
+          conf-args: --enable-swoole-curl --enable-swoole-thread --enable-php-sockets --enable-swoole-sqlite
           staging-deps: '1'
-          deps: openssl,libcurl,libssh2,zlib,nghttp2,libzstd,brotli
+          deps: openssl,libcurl,libssh2,zlib,nghttp2,libzstd,brotli,sqlite3
 
       - name: Show Swoole extension info
         shell: powershell
@@ -131,6 +131,10 @@ jobs:
             'tests\swoole_http_server_coro\websocket_compression.phpt',
             'tests\swoole_runtime\sockets\recvmsg.phpt',
             'tests\swoole_runtime\stream_select\duplicate_entries.phpt',
+            'tests\swoole_pdo_sqlite\bug_42589.phpt',
+            'tests\swoole_pdo_sqlite\pdo_connect.phpt',
+            'tests\swoole_pdo_sqlite\pdo_sqlite_blob_close_rollback.phpt',
+            'tests\swoole_pdo_sqlite\pdo_sqlite_blob_coroutine.phpt',
             'tests\swoole_process\process_manager_readiness.phpt',
             'tests\swoole_process\process_manager_timeout.phpt',
             'tests\swoole_socket_coro\sendfile_range.phpt',
