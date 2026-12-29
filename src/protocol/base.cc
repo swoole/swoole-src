@@ -197,6 +197,13 @@ _do_recv:
             return SW_ERR;
         }
         recv_size = buffer->offset - buffer->length;
+        // The buffer grows with the bytes that arrive. A declared length alone must not reserve the whole packet.
+        if (buffer->length == buffer->size) {
+            buffer->extend(SW_MIN(buffer->size * 2, (size_t) buffer->offset));
+        }
+        if (recv_size > buffer->size - buffer->length) {
+            recv_size = buffer->size - buffer->length;
+        }
     } else {
         recv_size = package_length_offset + _package_length_size;
         if (sw_unlikely(buffer->size < recv_size)) {
@@ -255,6 +262,9 @@ _do_recv:
                 } else {
                     buffer->clear();
                 }
+            } else if ((size_t) recv_n == recv_size) {
+                // The buffer is full and more of the packet may already be waiting in the socket.
+                goto _do_recv;
             }
             if (socket->ssl) {
                 goto _do_recv;
@@ -297,9 +307,6 @@ _do_recv:
                 }
             }
             // get length success
-            if (buffer->size < (size_t) package_length) {
-                buffer->extend(package_length);
-            }
             socket->recv_wait = 1;
             buffer->offset = package_length;
 
