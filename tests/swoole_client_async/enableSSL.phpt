@@ -35,10 +35,10 @@ Coroutine::create(function () use ($listener) {
 
 $cli = new Swoole\Async\Client(SWOOLE_SOCK_TCP);
 Assert::true($cli->set(['open_eof_check' => true, 'package_eof' => "\r\n"]));
-$cli->on('connect', function ($cli) {
+$cli->on(event: 'connect', callback: function ($cli) {
     Assert::true($cli->isConnected());
     echo "connected\n";
-    Assert::true($cli->enableSSL(function ($cli) {
+    Assert::true($cli->enableSSL(onSslReady: function ($cli) {
         echo "SSL READY\n";
         Assert::same($cli->send('ping'), 4);
     }));
