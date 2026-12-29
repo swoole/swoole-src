@@ -1561,13 +1561,14 @@ PHP_FUNCTION(swoole_client_select) {
     int retval;
     uint32_t index = 0;
     double timeout = SW_CLIENT_CONNECT_TIMEOUT;
+    bool timeout_is_null = false;
 
     ZEND_PARSE_PARAMETERS_START(3, 4)
     Z_PARAM_ARRAY_EX2(r_array, 1, 1, 0)
     Z_PARAM_ARRAY_EX2(w_array, 1, 1, 0)
     Z_PARAM_ARRAY_EX2(e_array, 1, 1, 0)
     Z_PARAM_OPTIONAL
-    Z_PARAM_DOUBLE(timeout)
+    Z_PARAM_DOUBLE_OR_NULL(timeout, timeout_is_null)
     ZEND_PARSE_PARAMETERS_END();
 
     // The three arrays are merged into one pollfd list, so the upper bound is the sum of their lengths.
@@ -1594,8 +1595,10 @@ PHP_FUNCTION(swoole_client_select) {
         RETURN_FALSE;
     }
 
+    // Preserve the non-blocking behavior of an explicit null timeout.
+    const int timeout_ms = timeout_is_null ? 0 : static_cast<int>(timeout * 1000);
     do {
-        retval = poll(fds.get(), index, (int) (timeout * 1000));
+        retval = poll(fds.get(), index, timeout_ms);
     } while (retval < 0 && errno == EINTR);
 
     if (retval == -1) {

@@ -1,5 +1,5 @@
 --TEST--
-Swoole: client SSL parameters and required HTTP response and server arguments
+Swoole: client SSL parameters and HTTP response and server arguments
 --SKIPIF--
 <?php require __DIR__ . '/../include/skipif.inc'; ?>
 --FILE--
@@ -16,6 +16,10 @@ if (class_exists(Swoole\Server::class)) {
     $constructor = new ReflectionMethod(Swoole\Server::class, '__construct');
     if ($constructor->getNumberOfRequiredParameters() !== 1) {
         throw new RuntimeException('Only the server host should be required');
+    }
+    $heartbeat = new ReflectionMethod(Swoole\Server::class, 'heartbeat');
+    if ($heartbeat->getParameters()[0]->getDefaultValue() !== false) {
+        throw new RuntimeException('heartbeat() only closes idle connections when explicitly requested');
     }
 }
 ?>
