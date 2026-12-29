@@ -431,8 +431,8 @@ static PHP_METHOD(swoole_thread, setAffinity) {
 static PHP_METHOD(swoole_thread, getAffinity) {
     cpu_set_t cpu_set;
     if (swoole_thread_get_cpu_affinity(&cpu_set) < 0) {
-        php_swoole_sys_error(E_WARNING, "get thread affinity failed");
-        RETURN_FALSE;
+        zend_throw_exception(swoole_exception_ce, "get thread affinity failed", errno);
+        RETURN_THROWS();
     }
     php_swoole_cpu_set_to_array(return_value, &cpu_set);
 }
@@ -487,11 +487,15 @@ static PHP_METHOD(swoole_thread, getPriority) {
     HANDLE currentThread = GetCurrentThread();
 
     DWORD processClass = GetPriorityClass(currentProcess);
+    if (processClass == 0) {
+        zend_throw_exception(swoole_exception_ce, "GetPriorityClass() failed", GetLastError());
+        RETURN_THROWS();
+    }
     int threadPriority = GetThreadPriority(currentThread);
 
     if (threadPriority == THREAD_PRIORITY_ERROR_RETURN) {
-        php_swoole_error(E_WARNING, "GetThreadPriority() failed");
-        RETURN_FALSE;
+        zend_throw_exception(swoole_exception_ce, "GetThreadPriority() failed", GetLastError());
+        RETURN_THROWS();
     }
 
     array_init(return_value);
@@ -550,9 +554,10 @@ static PHP_METHOD(swoole_thread, getPriority) {
 #else
     struct sched_param param;
     int policy;
-    if (pthread_getschedparam(pthread_self(), &policy, &param) != 0) {
-        php_swoole_error(E_WARNING, "pthread_getschedparam() failed");
-        RETURN_FALSE;
+    int error = pthread_getschedparam(pthread_self(), &policy, &param);
+    if (error != 0) {
+        zend_throw_exception(swoole_exception_ce, "pthread_getschedparam() failed", error);
+        RETURN_THROWS();
     }
 
     array_init(return_value);

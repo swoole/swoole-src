@@ -1770,22 +1770,47 @@ PHP_FUNCTION(swoole_set_process_name) {
     cli_set_process_title->internal_function.handler(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
 
+#ifdef _WIN32
+static IP_ADAPTER_ADDRESSES *php_swoole_get_adapters_addresses(ULONG family) {
+    ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG size = 0;
+    ULONG error = GetAdaptersAddresses(family, flags, nullptr, nullptr, &size);
+    if (error != ERROR_BUFFER_OVERFLOW && error != ERROR_SUCCESS) {
+        zend_throw_exception(swoole_exception_ce, "GetAdaptersAddresses() failed to get size", error);
+        return nullptr;
+    }
+
+    auto *addresses = static_cast<IP_ADAPTER_ADDRESSES *>(HeapAlloc(GetProcessHeap(), 0, size));
+    if (!addresses) {
+        zend_throw_exception(swoole_exception_ce, "HeapAlloc() failed", ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+
+    error = GetAdaptersAddresses(family, flags, nullptr, addresses, &size);
+    if (error != ERROR_SUCCESS) {
+        HeapFree(GetProcessHeap(), 0, addresses);
+        zend_throw_exception(swoole_exception_ce, "GetAdaptersAddresses() failed", error);
+        return nullptr;
+    }
+    return addresses;
+}
+#endif
+
 static PHP_FUNCTION(swoole_get_local_ip) {
     zend_long family = AF_INET;
     ZEND_PARSE_PARAMETERS_START(0, 1)
     Z_PARAM_OPTIONAL
     Z_PARAM_LONG(family)
-    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
-
-    array_init(return_value);
+    ZEND_PARSE_PARAMETERS_END();
 
 #ifndef _WIN32
     struct ifaddrs *ipaddrs;
     if (getifaddrs(&ipaddrs) != 0) {
-        php_swoole_sys_error(E_WARNING, "getifaddrs() failed");
-        RETURN_FALSE;
+        zend_throw_exception(swoole_exception_ce, "getifaddrs() failed", errno);
+        RETURN_THROWS();
     }
 
+    array_init(return_value);
     for (struct ifaddrs *ifa = ipaddrs; ifa != nullptr; ifa = ifa->ifa_next) {
         if (ifa->ifa_addr == nullptr || !(ifa->ifa_flags & IFF_UP)) {
             continue;
@@ -1815,33 +1840,14 @@ static PHP_FUNCTION(swoole_get_local_ip) {
     }
     freeifaddrs(ipaddrs);
 #else
-    ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     ULONG familyWanted = (family == AF_INET) ? AF_INET : (family == AF_INET6 ? AF_INET6 : AF_UNSPEC);
-    ULONG outBufLen = 0;
-    DWORD dwRetVal = 0;
-    PIP_ADAPTER_ADDRESSES pAddresses = NULL;
-    PIP_ADAPTER_ADDRESSES pCurr = NULL;
-
-    dwRetVal = GetAdaptersAddresses(familyWanted, flags, NULL, NULL, &outBufLen);
-    if (dwRetVal != ERROR_BUFFER_OVERFLOW && dwRetVal != ERROR_SUCCESS) {
-        php_swoole_sys_error(E_WARNING, "GetAdaptersAddresses() failed to get size");
-        RETURN_FALSE;
+    auto *pAddresses = php_swoole_get_adapters_addresses(familyWanted);
+    if (!pAddresses) {
+        RETURN_THROWS();
     }
 
-    pAddresses = (PIP_ADAPTER_ADDRESSES) HeapAlloc(GetProcessHeap(), 0, outBufLen);
-    if (pAddresses == NULL) {
-        php_swoole_sys_error(E_WARNING, "HeapAlloc() failed");
-        RETURN_FALSE;
-    }
-
-    dwRetVal = GetAdaptersAddresses(familyWanted, flags, NULL, pAddresses, &outBufLen);
-    if (dwRetVal != ERROR_SUCCESS) {
-        php_swoole_sys_error(E_WARNING, "GetAdaptersAddresses() failed with error: %ld", dwRetVal);
-        HeapFree(GetProcessHeap(), 0, pAddresses);
-        RETURN_FALSE;
-    }
-
-    for (pCurr = pAddresses; pCurr != NULL; pCurr = pCurr->Next) {
+    array_init(return_value);
+    for (auto *pCurr = pAddresses; pCurr != NULL; pCurr = pCurr->Next) {
         if (pCurr->OperStatus != IfOperStatusUp) {
             continue;
         }
@@ -1892,34 +1898,13 @@ static PHP_FUNCTION(swoole_get_local_mac) {
         add_assoc_string(zv, name, buf);
     };
 #ifdef _WIN32
-    ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-    ULONG outBufLen = 0;
-    DWORD dwRetVal = 0;
-    PIP_ADAPTER_ADDRESSES pAddresses = NULL;
-    PIP_ADAPTER_ADDRESSES pCurr = NULL;
-
-    dwRetVal = GetAdaptersAddresses(AF_UNSPEC, flags, NULL, NULL, &outBufLen);
-    if (dwRetVal != ERROR_BUFFER_OVERFLOW && dwRetVal != ERROR_SUCCESS) {
-        php_swoole_sys_error(E_WARNING, "GetAdaptersAddresses() failed to get size");
-        RETURN_FALSE;
-    }
-
-    pAddresses = (PIP_ADAPTER_ADDRESSES) HeapAlloc(GetProcessHeap(), 0, outBufLen);
-    if (pAddresses == NULL) {
-        php_swoole_sys_error(E_WARNING, "HeapAlloc() failed");
-        RETURN_FALSE;
-    }
-
-    dwRetVal = GetAdaptersAddresses(AF_UNSPEC, flags, NULL, pAddresses, &outBufLen);
-    if (dwRetVal != ERROR_SUCCESS) {
-        php_swoole_sys_error(E_WARNING, "GetAdaptersAddresses() failed with error: %ld", dwRetVal);
-        HeapFree(GetProcessHeap(), 0, pAddresses);
-        RETURN_FALSE;
+    auto *pAddresses = php_swoole_get_adapters_addresses(AF_UNSPEC);
+    if (!pAddresses) {
+        RETURN_THROWS();
     }
 
     array_init(return_value);
-
-    for (pCurr = pAddresses; pCurr != NULL; pCurr = pCurr->Next) {
+    for (auto *pCurr = pAddresses; pCurr != NULL; pCurr = pCurr->Next) {
         if (pCurr->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
             continue;
         }
@@ -1939,17 +1924,18 @@ static PHP_FUNCTION(swoole_get_local_mac) {
     int num_interfaces;
 
     if ((sock = socket(AF_INET, SOCK_DGRAM, 0)) < 0) {
-        php_swoole_sys_error(E_WARNING, "socket creation failed");
-        RETURN_FALSE;
+        zend_throw_exception(swoole_exception_ce, "socket() failed", errno);
+        RETURN_THROWS();
     }
 
     ifc.ifc_len = sizeof(buffer);
     ifc.ifc_buf = buffer;
 
     if (ioctl(sock, SIOCGIFCONF, &ifc) < 0) {
-        php_swoole_sys_error(E_WARNING, "ioctl SIOCGIFCONF failed");
+        int error = errno;
         close(sock);
-        RETURN_FALSE;
+        zend_throw_exception(swoole_exception_ce, "ioctl(SIOCGIFCONF) failed", error);
+        RETURN_THROWS();
     }
 
     array_init(return_value);
@@ -1979,8 +1965,8 @@ static PHP_FUNCTION(swoole_get_local_mac) {
     ifaddrs *ifas, *ifa;
 
     if (getifaddrs(&ifas) != 0) {
-        php_swoole_sys_error(E_WARNING, "getifaddrs failed");
-        RETURN_FALSE;
+        zend_throw_exception(swoole_exception_ce, "getifaddrs() failed", errno);
+        RETURN_THROWS();
     }
 
     array_init(return_value);
@@ -1996,8 +1982,9 @@ static PHP_FUNCTION(swoole_get_local_mac) {
 
     freeifaddrs(ifas);
 #else
-    php_error_docref(nullptr, E_WARNING, "swoole_get_local_mac is not supported on this platform");
-    RETURN_FALSE;
+    zend_throw_exception(
+        swoole_exception_ce, "swoole_get_local_mac is not supported on this platform", SW_ERROR_OPERATION_NOT_SUPPORT);
+    RETURN_THROWS();
 #endif
 }
 

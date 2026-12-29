@@ -1056,8 +1056,8 @@ static PHP_METHOD(swoole_process, setAffinity) {
 static PHP_METHOD(swoole_process, getAffinity) {
     cpu_set_t cpu_set;
     if (swoole_get_cpu_affinity(&cpu_set) < 0) {
-        php_swoole_sys_error(E_WARNING, "sched_getaffinity() failed");
-        RETURN_FALSE;
+        zend_throw_exception(swoole_exception_ce, "sched_getaffinity() failed", errno);
+        RETURN_THROWS();
     }
     php_swoole_cpu_set_to_array(return_value, &cpu_set);
 }
