@@ -10,6 +10,7 @@ skip_if_extension_not_exist('sockets');
 require __DIR__ . '/../include/bootstrap.php';
 require __DIR__ . '/../include/api/http2_flow_control.php';
 
+use Swoole\Coroutine;
 use Swoole\Event;
 
 foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
@@ -31,6 +32,12 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
             if ($mode !== SWOOLE_BASE) {
                 return;
             }
+
+            // Keep the output queue blocked until the server has closed the socket.
+            $peer = new Http2FlowPeer($pm->getFreePort(), 65535, false, 4096);
+            $peer->request(1, '/cancel-reset');
+            Assert::true($pm->wait());
+            $peer->close();
 
             // A reset that waits twice for output buffer space is sent once the client reads
             $peer = new Http2FlowPeer($pm->getFreePort(), 0, false, 4096);
@@ -76,6 +83,16 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
                 case '/window':
                     Event::defer(fn () => go(fn () => Assert::true($response->reset())));
                     Assert::false($response->write('NEVER'));
+                    $pm->wakeup();
+                    break;
+                case '/cancel-reset':
+                    http2_test_fill_send_buffer($server, $request->fd);
+                    $closed = $server->stats()['close_count'];
+                    $cid = go(fn () => Assert::false($response->reset()));
+                    Assert::false($response->isWritable());
+                    Assert::true(Coroutine::cancel($cid));
+                    // BASE closes synchronously. A graceful close would still be queued behind the filler.
+                    Assert::same($server->stats()['close_count'], $closed + 1);
                     $pm->wakeup();
                     break;
                 case '/full-buffer':

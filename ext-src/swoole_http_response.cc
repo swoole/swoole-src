@@ -1560,6 +1560,11 @@ static PHP_METHOD(swoole_http_response, reset) {
     Z_PARAM_LONG(error_code)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    if (UNEXPECTED(error_code < 0 || error_code > UINT32_MAX)) {
+        zend_argument_value_error(1, "must be between 0 and %u", UINT32_MAX);
+        RETURN_THROWS();
+    }
+
     HttpContext *ctx = http_response_get_and_check_context(ZEND_THIS);
     if (UNEXPECTED(!ctx)) {
         RETURN_FALSE;
@@ -1569,7 +1574,7 @@ static PHP_METHOD(swoole_http_response, reset) {
         RETURN_FALSE;
     }
 
-    RETURN_BOOL(swoole_http2_server_reset(ctx, error_code));
+    RETURN_BOOL(swoole_http2_server_reset(ctx, static_cast<uint32_t>(error_code)));
 }
 
 static PHP_METHOD(swoole_http_response, upgrade) {

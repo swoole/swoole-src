@@ -1134,7 +1134,7 @@ bool swoole_http2_server_goaway(HttpContext *ctx, zend_long error_code, zend_str
     return rv;
 }
 
-bool swoole_http2_server_reset(HttpContext *ctx, zend_long error_code) {
+bool swoole_http2_server_reset(HttpContext *ctx, uint32_t error_code) {
     auto iter = http2_sessions.find(ctx->fd);
     if (iter == http2_sessions.end() || iter->second->terminating) {
         return false;
@@ -1164,10 +1164,17 @@ bool swoole_http2_server_reset(HttpContext *ctx, zend_long error_code) {
         const bool sent = stream->reset(error_code, session, operation, &turn);
         --session->pending_resets;
         if (!sent) {
-            // The stream has already been removed, so the client would wait for it indefinitely
+            // The stream is gone. A graceful close could wait behind the same blocked output indefinitely.
             if (!session->terminating) {
                 session->terminating = true;
-                ctx->close(ctx);
+                if (ctx->is_co_socket()) {
+                    ctx->close(ctx);
+                }
+#ifndef _WIN32
+                else {
+                    ctx->get_async_server()->close(ctx->fd, true);
+                }
+#endif
             }
             return false;
         }

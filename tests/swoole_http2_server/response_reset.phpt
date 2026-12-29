@@ -31,6 +31,9 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
             $read(3, SWOOLE_HTTP2_TYPE_RST_STREAM);
             $peer->request(5, '/ok');
             $read(5, SWOOLE_HTTP2_TYPE_DATA);
+            $peer->request(7, '/max-code');
+            $read(7, SWOOLE_HTTP2_TYPE_RST_STREAM);
+            Assert::same($frames[7], [[SWOOLE_HTTP2_TYPE_RST_STREAM, 0, pack('N', min(PHP_INT_MAX, 0xffffffff))]]);
             $peer->send(SWOOLE_HTTP2_TYPE_PING, 0, 0, 'barrier!');
             $read(0, SWOOLE_HTTP2_TYPE_PING);
 
@@ -50,6 +53,7 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
                 $frame = $peer->read();
                 $types[] = $frame['type'];
             } while ($frame['type'] !== SWOOLE_HTTP2_TYPE_RST_STREAM);
+            Assert::same($frame['payload'], pack('N', 0));
             Assert::same(array_values(array_diff($types, [SWOOLE_HTTP2_TYPE_SETTINGS, SWOOLE_HTTP2_TYPE_WINDOW_UPDATE])), [
                 SWOOLE_HTTP2_TYPE_GOAWAY,
                 SWOOLE_HTTP2_TYPE_HEADERS,
@@ -71,6 +75,8 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
             switch ($request->server['request_uri']) {
                 case '/partial':
                     Assert::true($response->write('partial'));
+                    Assert::throws(fn () => $response->reset(-1), ValueError::class);
+                    Assert::true($response->isWritable());
                     Assert::true($response->reset());
                     Assert::false($response->isWritable());
                     Assert::false($response->write('more'));
@@ -83,10 +89,13 @@ foreach ([SWOOLE_BASE, SWOOLE_PROCESS, 'coroutine'] as $mode) {
                     Assert::true($response->reset(SWOOLE_HTTP2_ERROR_CANCEL));
                     $channel->push(true);
                     break;
+                case '/max-code':
+                    Assert::true($response->reset(min(PHP_INT_MAX, 0xffffffff)));
+                    break;
                 case '/goaway':
                     Assert::true($response->goaway());
                     Assert::true($response->write('partial'));
-                    Assert::true($response->reset());
+                    Assert::true($response->reset(0));
                     break;
                 case '/http1':
                     Assert::false(@$response->reset());
