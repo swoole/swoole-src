@@ -23,6 +23,7 @@ ZEND_FUNCTION(ssh2_tunnel);
 ZEND_FUNCTION(ssh2_scp_recv);
 ZEND_FUNCTION(ssh2_scp_send);
 ZEND_FUNCTION(ssh2_fetch_stream);
+ZEND_FUNCTION(ssh2_read_output);
 #ifdef PHP_SSH2_CHANNEL_SIGNAL
 ZEND_FUNCTION(ssh2_send_signal);
 #endif
