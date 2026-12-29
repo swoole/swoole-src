@@ -37,7 +37,8 @@ function checkHandshake(string $upgrade, string $connection, bool $expected): vo
             readRequest($peer);
             $peer->sendAll("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n", 2);
             Assert::same($peer->recvAll(4, 2), 'grow');
-            Assert::same($peer->sendAll('head', 2), 4);
+            // one byte short of the 128 KiB packet: the client's buffer grows with the bytes that arrive
+            Assert::same($peer->sendAll(str_repeat('h', 128 * 1024 - 1), 2), 128 * 1024 - 1);
             $request = readRequest($peer);
             Assert::same(preg_match('/Sec-WebSocket-Key: ([^\r\n]+)/i', $request, $matches), 1);
             $accept = base64_encode(sha1($matches[1] . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true));
@@ -58,7 +59,7 @@ function checkHandshake(string $upgrade, string $connection, bool $expected): vo
         $socket = $client->socket;
         $calls = 0;
         // A default HTTP response buffer would reject these headers before token parsing.
-        // A partial length-framed read grows it to 128 KiB. The next failed length
+        // An incomplete length-framed packet grows it to 128 KiB. The next failed length
         // lookup clears the partial bytes while retaining the enlarged allocation.
         Assert::true($socket->setProtocol([
             'open_length_check' => true,
@@ -68,7 +69,7 @@ function checkHandshake(string $upgrade, string $connection, bool $expected): vo
             },
         ]));
         Assert::same($socket->sendAll('grow', 2), 4);
-        Assert::false($socket->recvPacket(0.01));
+        Assert::false($socket->recvPacket(0.5));
         Assert::same($socket->errCode, SOCKET_ETIMEDOUT);
         Assert::same($socket->recvPacket(2), '');
         Assert::same($calls, 2);

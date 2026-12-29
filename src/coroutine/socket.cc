@@ -1687,22 +1687,24 @@ _get_length:
         return packet_len;
     }
 
-    if ((size_t) packet_len > read_buffer->size) {
-        read_buffer->extend(packet_len);
-    }
-
-    retval = recv_all(read_buffer->str + read_buffer->length, packet_len - read_buffer->length);
-    if (retval > 0) {
-        read_buffer->length += retval;
-        if (read_buffer->length != (size_t) packet_len) {
-            retval = is_timedout() ? -1 : 0;
-        } else {
-            read_buffer->offset = packet_len;
-            return packet_len;
+    // The buffer grows with the bytes that arrive. A declared length alone must not reserve the whole packet.
+    do {
+        if (read_buffer->length == read_buffer->size) {
+            read_buffer->extend(SW_MIN(read_buffer->size * 2, (size_t) packet_len));
         }
-    }
+        const size_t recv_size = SW_MIN(read_buffer->size, (size_t) packet_len) - read_buffer->length;
+        retval = recv_all(read_buffer->str + read_buffer->length, recv_size);
+        if (retval <= 0) {
+            return retval;
+        }
+        read_buffer->length += retval;
+        if ((size_t) retval != recv_size) {
+            return is_timedout() ? -1 : 0;
+        }
+    } while (read_buffer->length < (size_t) packet_len);
 
-    return retval;
+    read_buffer->offset = packet_len;
+    return packet_len;
 }
 
 ssize_t Socket::recv_packet_with_eof_protocol() {

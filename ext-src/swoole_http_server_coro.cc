@@ -816,9 +816,6 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
             }
             // A request that ends with its header block (CONNECT) has no body, whatever length it declares.
             total_length = header_length + (ctx->completed ? 0 : ctx->get_content_length());
-            if (total_length > buffer->size) {
-                buffer->extend(total_length);
-            }
             // This block runs once per request, so the interim response is not repeated while the body arrives.
             if (!ctx->completed && ctx->request.version == 101) {
                 zval *zheader = zend::object_get(&ctx->request.zobject, request_properties.header);
@@ -832,6 +829,10 @@ static PHP_METHOD(swoole_http_server_coro, onAccept) {
 
         if (!ctx->completed) {
             if (!ctx->recv_chunked && buffer->length < total_length) {
+                // The buffer grows with the body that arrives. A declared length alone must not reserve the request.
+                if (buffer->length == buffer->size) {
+                    buffer->extend(SW_MIN(buffer->size * 2, total_length));
+                }
                 goto _recv_request;
             }
 
