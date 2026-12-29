@@ -9,9 +9,9 @@ namespace Swoole {
 		public function send(string $data, int $flag = 0): false|int {}
 		public function sendfile(string $filename, int $offset = 0, int $length = 0): bool {}
 		public function sendto(string $ip, int $port, string $data): bool {}
-		public function enableSSL(?callable $onSslReady = null): bool {}
+		public function enableSSL(): bool {}
 		public function getPeerCert(): string|bool {}
-		public function verifyPeerCert(): bool {}
+		public function verifyPeerCert(bool $allow_self_signed = false): bool {}
 		public function isConnected(): bool {}
 		public function getsockname(): array|false {}
 		public function getpeername(): array|false {}
