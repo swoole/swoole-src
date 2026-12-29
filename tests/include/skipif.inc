@@ -374,6 +374,16 @@ function skip_if_no_iouring() {
     skip('no io-uring supports', !defined('SWOOLE_IOURING_DEFAULT'));
 }
 
+function skip_if_no_io_poll_hook()
+{
+    skip_if_php_version_lower_than('8.6');
+    $backend = (new Io\Poll\Context())->getBackend();
+    skip(
+        "Io\\Poll uses the {$backend->name} backend, which is not hooked",
+        $backend !== Io\Poll\Backend::Epoll && $backend !== Io\Poll\Backend::Kqueue
+    );
+}
+
 function skip_if_not_defined(string $name)
 {
     skip("`$name` is not defined", !defined($name));

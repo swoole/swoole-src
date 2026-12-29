@@ -3,8 +3,7 @@ swoole_runtime/io_poll: follow SWOOLE_HOOK_STREAM_FUNCTION and keep other backen
 --SKIPIF--
 <?php
 require __DIR__ . '/../../include/skipif.inc';
-skip_if_win();
-skip_if_php_version_lower_than('8.6');
+skip_if_no_io_poll_hook();
 ?>
 --FILE--
 <?php
