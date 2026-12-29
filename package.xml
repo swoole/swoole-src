@@ -3643,6 +3643,9 @@
             <file role="test" name="tests/swoole_ssh2/ssh2_listener_release.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_native_release.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_publickey_init_refused.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_read_output.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_read_output_closed.phpt" />
+            <file role="test" name="tests/swoole_ssh2/ssh2_read_output_errors.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_release_test.inc" />
             <file role="test" name="tests/swoole_ssh2/ssh2_request_shutdown_coroutine_release.phpt" />
             <file role="test" name="tests/swoole_ssh2/ssh2_request_shutdown_release.phpt" />

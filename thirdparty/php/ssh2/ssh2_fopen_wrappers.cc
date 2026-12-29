@@ -1870,6 +1870,7 @@ PHP_FUNCTION(ssh2_fetch_stream) {
     stream_data->streamid = streamid;
     stream_data->timeout_event = false;
     stream_data->close_write_skipped = false;
+    stream_data->read_failed_at_eof = false;
     stream_data->poll = {};
 
     stream = php_stream_alloc(&php_ssh2_channel_stream_ops, stream_data, 0, "r+");
@@ -1943,17 +1944,25 @@ PHP_FUNCTION(ssh2_read_output) {
         RETURN_FALSE;
     }
 
-    stdout_data->timeout_event = false;
-    stderr_data->timeout_event = false;
-
     LIBSSH2_CHANNEL *channel = stdout_data->channel;
     auto *session = ssh2_get_session(stdout_data);
     auto *socket = ssh2_get_socket(session);
-    socket->check_bound_co(SW_EVENT_READ);
-    socket->check_bound_co(SW_EVENT_WRITE);
+    if (socket->has_bound()) {
+        php_error_docref(NULL, E_WARNING, "Another coroutine is waiting on the SSH2 session socket");
+        RETURN_FALSE;
+    }
+
+    stdout_data->timeout_event = false;
+    stderr_data->timeout_event = false;
 
     auto read_stream = [&](php_stream *stream, php_ssh2_channel_data *data, zend::String &result, bool &failed) {
         if (stream->eof && stream->writepos <= stream->readpos) {
+            // A failed read filter sets EOF too. The other stream may have produced output on that call.
+#if PHP_VERSION_ID >= 80411 || (PHP_VERSION_ID >= 80324 && PHP_VERSION_ID < 80400)
+            failed = failed || stream->fatal_error;
+#else
+            failed = failed || data->read_failed_at_eof;
+#endif
             return;
         }
         StreamNoFcloseGuard stdout_guard(stdout_stream);
@@ -1963,6 +1972,7 @@ PHP_FUNCTION(ssh2_read_output) {
         zend_string *chunk = php_stream_read_to_str(stream, static_cast<size_t>(length));
         data->is_blocking = was_blocking;
         if (!chunk) {
+            data->read_failed_at_eof = stream->eof;
             failed = true;
             return;
         }

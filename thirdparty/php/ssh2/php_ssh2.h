@@ -114,6 +114,7 @@ typedef struct _php_ssh2_channel_data {
     bool timeout_event;
     bool wait_for_remote_close;
     bool close_write_skipped;
+    bool read_failed_at_eof;
     php_ssh2_poll_state poll;
 
     /* Resource */
@@ -134,6 +135,7 @@ static inline php_ssh2_channel_data *php_ssh2_channel_data_create(LIBSSH2_CHANNE
     data->timeout_event = false;
     data->wait_for_remote_close = wait_for_remote_close;
     data->close_write_skipped = false;
+    data->read_failed_at_eof = false;
     data->poll = {};
     data->session_rsrc = session_rsrc;
     data->state = NULL;

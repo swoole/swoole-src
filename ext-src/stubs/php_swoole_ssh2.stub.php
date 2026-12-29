@@ -210,6 +210,8 @@ function ssh2_fetch_stream($channel, int $streamid) {}
 
 /**
  * Read available output from a command channel's stdout and stderr streams
+ * Only one coroutine can wait on a session socket. A concurrent call warns and returns false.
+ * Output takes priority over a read error. A failed filter still reports false once output is drained.
  * @param resource $stdout The channel stdout stream
  * @param resource $stderr The channel stderr stream
  * @param int $length [optional] Maximum bytes to read from each stream

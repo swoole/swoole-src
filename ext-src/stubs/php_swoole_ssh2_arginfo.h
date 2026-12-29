@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: f156ce076315d9cbe8b33228676dcdf068b44a6e */
+ * Stub hash: 5182f7c27f2f7684e00e14aaeed62e4b1dd355e8 */
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_ssh2_connect, 0, 0, 1)
 	ZEND_ARG_TYPE_INFO(0, host, IS_STRING, 0)
