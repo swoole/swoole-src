@@ -22,6 +22,8 @@
 #include "swoole_coroutine_socket.h"
 
 #include <algorithm>
+#include <deque>
+#include <string>
 #include <unordered_map>
 
 #ifdef SW_USE_PGSQL
@@ -40,6 +42,13 @@ struct PgsqlIoError {
 };
 // Only interrupted I/O is recorded. PDO owns connection disposal and persistent-pool eviction.
 static SW_THREAD_LOCAL std::unordered_map<PGconn *, PgsqlIoError> pgsql_io_errors;
+struct PgsqlDeferredCleanup {
+    std::string target;
+#ifdef HAVE_PQCLOSEPREPARED
+    bool close_prepared;
+#endif
+};
+static SW_THREAD_LOCAL std::unordered_map<PGconn *, std::deque<PgsqlDeferredCleanup>> pgsql_deferred_cleanups;
 /**
  * In macOS, under special circumstances, the poll function will not return a readable or writable signal. It is
  * necessary to set a relatively short poll timeout value to allow it to fail quickly. Then, re-execute PQconnectPoll,
@@ -242,9 +251,109 @@ bool swoole_pgsql_is_busy(PGconn *conn) {
     return registered && !swoole::coroutine::Socket::release_idle_event(registered);
 }
 
+bool swoole_pgsql_flush_deferred_cleanups(PGconn *conn) {
+    if (sw_likely(pgsql_deferred_cleanups.empty())) {
+        return true;
+    }
+
+    while (true) {
+        auto it = pgsql_deferred_cleanups.find(conn);
+        if (it == pgsql_deferred_cleanups.end()) {
+            return true;
+        }
+        if (pgsql_io_errors.count(conn)) {
+            pgsql_deferred_cleanups.erase(it);
+            return false;
+        }
+        if (PQstatus(conn) == CONNECTION_BAD) {
+            pgsql_deferred_cleanups.erase(it);
+            return true;
+        }
+        if (swoole_pgsql_is_busy(conn)) {
+            return false;
+        }
+
+        const auto &front = it->second.front();
+        int send_ret;
+#ifdef HAVE_PQCLOSEPREPARED
+        if (front.close_prepared) {
+            send_ret = PQsendClosePrepared(conn, front.target.c_str());
+        } else
+#endif
+        {
+            send_ret = PQsendQuery(conn, front.target.c_str());
+        }
+        if (send_ret == 0) {
+            if (PQstatus(conn) == CONNECTION_BAD) {
+                pgsql_deferred_cleanups.erase(it);
+            }
+            return false;
+        }
+
+        it->second.pop_front();
+        if (it->second.empty()) {
+            pgsql_deferred_cleanups.erase(it);
+        }
+
+        if (PGresult *res = swoole_pgsql_get_result_after_send(conn, send_ret)) {
+            PQclear(res);
+        }
+        if (pgsql_io_errors.count(conn)) {
+            pgsql_deferred_cleanups.erase(conn);
+            return false;
+        }
+#if PHP_VERSION_ID >= 80400
+        if (UNEXPECTED(EG(exception))) {
+            return false;
+        }
+#endif
+    }
+}
+
+static bool swoole_pgsql_begin_command(PGconn *conn) {
+    return !swoole_pgsql_is_busy(conn) && swoole_pgsql_flush_deferred_cleanups(conn);
+}
+
+static bool swoole_pgsql_should_defer_cleanup(PGconn *conn) {
+    return swoole_pgsql_is_busy(conn) || (!pgsql_deferred_cleanups.empty() && pgsql_deferred_cleanups.count(conn) != 0);
+}
+
+void swoole_pgsql_cleanup_query(PGconn *conn, const char *query) {
+    if (pgsql_io_errors.count(conn)) {
+        return;
+    }
+    if (swoole_pgsql_should_defer_cleanup(conn)) {
+#ifdef HAVE_PQCLOSEPREPARED
+        pgsql_deferred_cleanups[conn].push_back({query, false});
+#else
+        pgsql_deferred_cleanups[conn].push_back({query});
+#endif
+        return;
+    }
+    swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQuery(conn=%p, query='%s')", conn, query);
+    if (PGresult *res = swoole_pgsql_get_result_after_send(conn, PQsendQuery(conn, query))) {
+        PQclear(res);
+    }
+}
+
+#ifdef HAVE_PQCLOSEPREPARED
+void swoole_pgsql_cleanup_prepared(PGconn *conn, const char *stmt_name) {
+    if (pgsql_io_errors.count(conn)) {
+        return;
+    }
+    if (swoole_pgsql_should_defer_cleanup(conn)) {
+        pgsql_deferred_cleanups[conn].push_back({stmt_name, true});
+        return;
+    }
+    if (PGresult *res = swoole_pgsql_get_result_after_send(conn, PQsendClosePrepared(conn, stmt_name))) {
+        PQclear(res);
+    }
+}
+#endif
+
 PGresult *swoole_pgsql_prepare(
     PGconn *conn, const char *stmt_name, const char *query, int n_params, const Oid *param_types) {
-    if (swoole_pgsql_is_busy(conn)) {
+    if (!swoole_pgsql_begin_command(conn)) {
         return nullptr;
     }
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendPrepare(conn=%p, stmt_name='%s')", conn, stmt_name);
@@ -258,7 +367,7 @@ PGresult *swoole_pgsql_exec_prepared(PGconn *conn,
                                      const int *param_lengths,
                                      const int *param_formats,
                                      int result_format) {
-    if (swoole_pgsql_is_busy(conn)) {
+    if (!swoole_pgsql_begin_command(conn)) {
         return nullptr;
     }
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQueryPrepared(conn=%p, stmt_name='%s')", conn, stmt_name);
@@ -268,7 +377,7 @@ PGresult *swoole_pgsql_exec_prepared(PGconn *conn,
 }
 
 PGresult *swoole_pgsql_exec(PGconn *conn, const char *query) {
-    if (swoole_pgsql_is_busy(conn)) {
+    if (!swoole_pgsql_begin_command(conn)) {
         return nullptr;
     }
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQuery(conn=%p, query='%s')", conn, query);
@@ -283,7 +392,7 @@ PGresult *swoole_pgsql_exec_params(PGconn *conn,
                                    const int *param_lengths,
                                    const int *param_formats,
                                    int result_format) {
-    if (swoole_pgsql_is_busy(conn)) {
+    if (!swoole_pgsql_begin_command(conn)) {
         return nullptr;
     }
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQueryParams(conn=%p, command='%s')", conn, command);
@@ -445,7 +554,7 @@ bool php_swoole_pgsql_wait_notify(pdo_dbh_t *dbh, int ms_timeout, PGnotify **not
 
 #ifdef HAVE_PQCLOSEPREPARED
 PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName) {
-    if (swoole_pgsql_is_busy(conn)) {
+    if (!swoole_pgsql_begin_command(conn)) {
         return nullptr;
     }
     return swoole_pgsql_get_result_after_send(conn, PQsendClosePrepared(conn, stmtName));
@@ -458,6 +567,7 @@ void swoole_pgsql_set_blocking(bool blocking) {
 
 void swoole_pgsql_finish(PGconn *conn) {
     pgsql_io_errors.erase(conn);
+    pgsql_deferred_cleanups.erase(conn);
     PQfinish(conn);
 }
 
@@ -476,6 +586,7 @@ bool php_swoole_pgsql_handle_io_error(pdo_dbh_t *dbh, const char *sqlstate, cons
     // that still reference it; their normal destructors release it through PQfinish().
     if (!error->second.handled) {
         error->second.handled = true;
+        pgsql_deferred_cleanups.erase(handle->server);
         int fd = PQsocket(handle->server);
         if (fd >= 0) {
             shutdown(fd, SHUT_RDWR);
@@ -502,7 +613,11 @@ zend_result php_swoole_pgsql_check_liveness(pdo_dbh_t *dbh) {
     if (pgsql_io_errors.count(handle->server)) {
         return FAILURE;
     }
+    if (swoole_pgsql_is_busy(handle->server)) {
+        return PQstatus(handle->server) == CONNECTION_OK ? SUCCESS : FAILURE;
+    }
     if (!PQconsumeInput(handle->server) || PQstatus(handle->server) == CONNECTION_BAD) {
+        pgsql_deferred_cleanups.erase(handle->server);
         if (!swoole_pgsql_blocking) {
             if (!PQresetStart(handle->server) || PQsocket(handle->server) < 0) {
                 return FAILURE;

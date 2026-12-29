@@ -71,14 +71,10 @@ static int pgsql_stmt_dtor(pdo_stmt_t *stmt)
 		if (S->is_prepared && server_obj_usable) {
 			pdo_pgsql_db_handle *H = S->H;
 			char *q = NULL;
-			PGresult *res;
 
 			spprintf(&q, 0, "DEALLOCATE %s", S->stmt_name);
-			res = PQexec(H->server, q);
+			swoole_pgsql_cleanup_query(H->server, q);
 			efree(q);
-			if (res) {
-				PQclear(res);
-			}
 		}
 		efree(S->stmt_name);
 		S->stmt_name = NULL;
@@ -105,15 +101,13 @@ static int pgsql_stmt_dtor(pdo_stmt_t *stmt)
 	}
 
 	if (S->cursor_name) {
-		if (server_obj_usable) {
+		if (S->is_prepared && server_obj_usable) {
 			pdo_pgsql_db_handle *H = S->H;
 			char *q = NULL;
-			PGresult *res;
 
 			spprintf(&q, 0, "CLOSE %s", S->cursor_name);
-			res = PQexec(H->server, q);
+			swoole_pgsql_cleanup_query(H->server, q);
 			efree(q);
-			if (res) PQclear(res);
 		}
 		efree(S->cursor_name);
 		S->cursor_name = NULL;

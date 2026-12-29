@@ -53,6 +53,11 @@ extern const pdo_driver_t swoole_pdo_pgsql_driver;
 void swoole_pgsql_set_blocking(bool blocking);
 void swoole_pgsql_finish(PGconn *conn);
 bool swoole_pgsql_is_busy(PGconn *conn);
+bool swoole_pgsql_flush_deferred_cleanups(PGconn *conn);
+void swoole_pgsql_cleanup_query(PGconn *conn, const char *query);
+#ifdef HAVE_PQCLOSEPREPARED
+void swoole_pgsql_cleanup_prepared(PGconn *conn, const char *stmt_name);
+#endif
 bool php_swoole_pgsql_handle_io_error(pdo_dbh_t *dbh, const char *sqlstate, const char **message);
 zend_result php_swoole_pgsql_check_liveness(pdo_dbh_t *dbh);
 bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh);
