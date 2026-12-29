@@ -5,7 +5,8 @@ namespace Swoole {
         public function __destruct() {}
         public function set(array $settings): bool {}
         public function on(string $event_name, callable $callback): bool {}
-        public function getCallback(string $event_name): \Closure|string|null|array {}
+        /** @return callable|null */
+        public function getCallback(string $event_name): object|array|string|null {}
         public function listen(string $host, int $port, int $sock_type): false|Server\Port {}
         public function sendMessage(mixed $message, int $dst_worker_id): bool {}
         public function addProcess(\Swoole\Process $process): int|false {}
