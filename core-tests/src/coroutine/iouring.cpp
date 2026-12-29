@@ -46,6 +46,45 @@ TEST(iouring, create) {
     });
 }
 
+TEST(iouring, queue_entries) {
+    constexpr struct {
+        uint32_t requested;
+        uint32_t expected;
+    } cases[] = {
+        {0, SW_IOURING_QUEUE_SIZE},
+        {4, 64},
+        {64, 64},
+        {65, 128},
+        {32768, 32768},
+        {32769, 32768},
+        {UINT32_MAX, 32768},
+    };
+
+    for (const auto &item : cases) {
+        SCOPED_TRACE(item.requested);
+        // Isolate ring initialization failures and bound the old shift loop at UINT32_MAX.
+        const int status = swoole::test::spawn_exec_and_wait([item] {
+            alarm(5);
+            SwooleG.iouring_entries = item.requested;
+            SwooleG.iouring_workers = 0;
+            SwooleG.iouring_flag = SW_IOURING_DEFAULT;
+            uint32_t capacity = 0;
+            coroutine::run([&capacity](void *) {
+                // Trigger lazy ring creation without opening a real descriptor.
+                ASSERT_EQ(Iouring::close(-1), -1);
+                ASSERT_EQ(errno, EBADF);
+                ASSERT_NE(SwooleTG.iouring, nullptr);
+                capacity = SwooleTG.iouring->get_sq_capacity();
+            });
+            EXPECT_EQ(capacity, item.expected);
+            _exit(::testing::Test::HasFailure() ? 1 : 0);
+        });
+        ASSERT_NE(status, -1);
+        ASSERT_TRUE(WIFEXITED(status)) << "child status=" << status;
+        ASSERT_EQ(WEXITSTATUS(status), 0);
+    }
+}
+
 TEST(iouring, submit_completion_backpressure) {
     const auto previous_entries = SwooleG.iouring_entries;
     SwooleG.iouring_entries = 64;
