@@ -214,6 +214,12 @@ static void proc_co_rsrc_dtor(zend_resource *rsrc) {
         wait_pid = _co_waitpid_cached(proc, &wstatus, 0);
     } while (wait_pid == -1 && errno == EINTR);
 
+#if !defined(SW_THREAD) && !defined(SW_USE_IOURING)
+    if (wait_pid == -1 && errno == ECANCELED && proc->running) {
+        System::reap_pid(proc->child);
+    }
+#endif
+
     if (proc->wstatus) {
         if (wait_pid <= 0) {
             *proc->wstatus = -1;
@@ -272,6 +278,11 @@ PHP_FUNCTION(swoole_proc_terminate) {
 PHP_FUNCTION(swoole_proc_close) {
     if (!is_swoole_proc_call(execute_data)) {
         php_swoole_call_original_handler(ZEND_STRL("proc_close"), INTERNAL_FUNCTION_PARAM_PASSTHRU);
+#ifndef SW_USE_IOURING
+        if (!EG(exception)) {
+            System::refresh_waitpid();
+        }
+#endif
         return;
     }
 
@@ -296,6 +307,15 @@ PHP_FUNCTION(swoole_proc_close) {
 PHP_FUNCTION(swoole_proc_get_status) {
     if (!is_swoole_proc_call(execute_data)) {
         php_swoole_call_original_handler(ZEND_STRL("proc_get_status"), INTERNAL_FUNCTION_PARAM_PASSTHRU);
+#ifndef SW_USE_IOURING
+        if (!EG(exception) && Z_TYPE_P(return_value) == IS_ARRAY) {
+            zval *zrunning = zend_hash_str_find(Z_ARRVAL_P(return_value), ZEND_STRL("running"));
+            zval *zpid = zend_hash_str_find(Z_ARRVAL_P(return_value), ZEND_STRL("pid"));
+            if (zrunning && Z_TYPE_P(zrunning) == IS_FALSE && zpid && Z_TYPE_P(zpid) == IS_LONG && Z_LVAL_P(zpid) > 0) {
+                System::refresh_waitpid((pid_t) Z_LVAL_P(zpid));
+            }
+        }
+#endif
         return;
     }
 
