@@ -1352,7 +1352,18 @@ safe_to_copy:
         return FAILURE;
     }
 
-    ret = php_stream_copy_to_stream_ex(srcstream, deststream, PHP_STREAM_COPY_ALL, NULL);
+    size_t copied = 0;
+    ret = php_stream_copy_to_stream_ex(srcstream, deststream, PHP_STREAM_COPY_ALL, &copied);
+    if (ret == SUCCESS) {
+        /* A short write under RLIMIT_FSIZE can still report the full byte count with io_uring.
+         * Check the open destination before allowing rename() to remove the source. */
+        if (php_stream_stat(deststream, &dest_s) != 0) {
+            ret = FAILURE;
+        } else if (S_ISREG(dest_s.sb.st_mode) && dest_s.sb.st_size < (zend_off_t) copied) {
+            errno = EIO;
+            ret = FAILURE;
+        }
+    }
     int err = ret == FAILURE ? errno : 0;
     php_stream_close(srcstream);
     if (php_stream_close(deststream)) {
