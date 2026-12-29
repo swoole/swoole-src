@@ -804,14 +804,8 @@ bool Client::connect() {
     last_promised_stream_id = 0;
     settings_acknowledged = false;
     discard_header_block = false;
-    // [init]: we must set default value, server is not always send all the settings
-    Http2::init_settings(&remote_settings);
-    // Local configuration does not change the peer's protocol-defined initial HPACK capacity.
-    remote_settings.header_table_size = SW_HTTP2_DEFAULT_HEADER_TABLE_SIZE;
-    // The peer's initial limit is unlimited until it advertises MAX_CONCURRENT_STREAMS.
-    remote_settings.max_concurrent_streams = UINT32_MAX;
-    remote_settings.init_window_size = SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE;
-    remote_settings.max_frame_size = SW_HTTP2_DEFAULT_MAX_FRAME_SIZE;
+    // The server does not always send all the settings, and local configuration says nothing about the peer.
+    Http2::init_remote_settings(&remote_settings);
     remote_window_size = SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE;
     local_window_size = SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE;
 
