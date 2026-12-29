@@ -77,6 +77,7 @@ int swoole_sqlite3_close(sqlite3 *db) {
     return result;
 }
 
+#ifdef HAVE_SQLITE3_CLOSE_V2
 int swoole_sqlite3_close_v2(sqlite3 *db) {
     swoole_trace_log(SW_TRACE_CO_SQLITE, "sqlite3_close_v2");
     int result = 0;
@@ -84,6 +85,7 @@ int swoole_sqlite3_close_v2(sqlite3 *db) {
 
     return result;
 }
+#endif
 
 int swoole_sqlite3_step(sqlite3_stmt *stmt) {
     swoole_trace_log(SW_TRACE_CO_SQLITE, "sqlite3_step");
