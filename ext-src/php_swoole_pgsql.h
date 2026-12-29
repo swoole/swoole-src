@@ -52,7 +52,8 @@ extern const pdo_driver_t swoole_pdo_pgsql_driver;
 
 void swoole_pgsql_set_blocking(bool blocking);
 void swoole_pgsql_finish(PGconn *conn);
-bool php_swoole_pgsql_handle_io_error(pdo_dbh_t *dbh, const char **message);
+bool swoole_pgsql_is_busy(PGconn *conn);
+bool php_swoole_pgsql_handle_io_error(pdo_dbh_t *dbh, const char *sqlstate, const char **message);
 zend_result php_swoole_pgsql_check_liveness(pdo_dbh_t *dbh);
 bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh);
 bool php_swoole_pgsql_wait_notify(pdo_dbh_t *dbh, int ms_timeout, PGnotify **notify);

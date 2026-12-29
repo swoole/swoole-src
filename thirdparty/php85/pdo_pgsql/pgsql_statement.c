@@ -184,6 +184,11 @@ static int pgsql_stmt_execute(pdo_stmt_t *stmt)
 
 	bool in_trans = stmt->dbh->methods->in_transaction(stmt->dbh);
 
+	if (S->is_unbuffered && swoole_pgsql_is_busy(H->server)) {
+		pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
+		return 0;
+	}
+
 	/* in unbuffered mode, finish any running statement: libpq explicitely prohibits this
 	 * and returns a PGRES_FATAL_ERROR when PQgetResult gets called for stmt 2 if DEALLOCATE
 	 * was called for stmt 1 inbetween

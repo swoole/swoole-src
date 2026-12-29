@@ -233,8 +233,20 @@ PGconn *swoole_pgsql_connectdb(const char *conninfo) {
     return conn;
 }
 
+bool swoole_pgsql_is_busy(PGconn *conn) {
+    int fd = PQsocket(conn);
+    if (fd < 0 || !sw_reactor()) {
+        return false;
+    }
+    auto *registered = sw_reactor()->get_socket(fd);
+    return registered && !swoole::coroutine::Socket::release_idle_event(registered);
+}
+
 PGresult *swoole_pgsql_prepare(
     PGconn *conn, const char *stmt_name, const char *query, int n_params, const Oid *param_types) {
+    if (swoole_pgsql_is_busy(conn)) {
+        return nullptr;
+    }
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendPrepare(conn=%p, stmt_name='%s')", conn, stmt_name);
     return swoole_pgsql_get_result_after_send(conn, PQsendPrepare(conn, stmt_name, query, n_params, param_types));
 }
@@ -246,6 +258,9 @@ PGresult *swoole_pgsql_exec_prepared(PGconn *conn,
                                      const int *param_lengths,
                                      const int *param_formats,
                                      int result_format) {
+    if (swoole_pgsql_is_busy(conn)) {
+        return nullptr;
+    }
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQueryPrepared(conn=%p, stmt_name='%s')", conn, stmt_name);
     return swoole_pgsql_get_result_after_send(
         conn,
@@ -253,6 +268,9 @@ PGresult *swoole_pgsql_exec_prepared(PGconn *conn,
 }
 
 PGresult *swoole_pgsql_exec(PGconn *conn, const char *query) {
+    if (swoole_pgsql_is_busy(conn)) {
+        return nullptr;
+    }
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQuery(conn=%p, query='%s')", conn, query);
     return swoole_pgsql_get_result_after_send(conn, PQsendQuery(conn, query));
 }
@@ -265,6 +283,9 @@ PGresult *swoole_pgsql_exec_params(PGconn *conn,
                                    const int *param_lengths,
                                    const int *param_formats,
                                    int result_format) {
+    if (swoole_pgsql_is_busy(conn)) {
+        return nullptr;
+    }
     swoole_trace_log(SW_TRACE_CO_PGSQL, "PQsendQueryParams(conn=%p, command='%s')", conn, command);
     return swoole_pgsql_get_result_after_send(
         conn,
@@ -371,17 +392,12 @@ bool php_swoole_pgsql_wait_notify(pdo_dbh_t *dbh, int ms_timeout, PGnotify **not
         return false;
     }
 
-    const bool hooked = !swoole_pgsql_blocking && Coroutine::get_current() != nullptr;
-    if (hooked) {
-        int fd = PQsocket(handle->server);
-        if (fd >= 0 && sw_reactor()) {
-            auto *registered = sw_reactor()->get_socket(fd);
-            if (registered && !swoole::coroutine::Socket::release_idle_event(registered)) {
-                pdo_pgsql_error_msg(dbh, PGRES_FATAL_ERROR, swoole_strerror(EBUSY));
-                return false;
-            }
-        }
+    if (swoole_pgsql_is_busy(handle->server)) {
+        pdo_pgsql_error_msg(dbh, PGRES_FATAL_ERROR, swoole_strerror(EBUSY));
+        return false;
     }
+
+    const bool hooked = !swoole_pgsql_blocking && Coroutine::get_current() != nullptr;
 
     const int64_t deadline = hooked && ms_timeout > 0 ? Timer::get_absolute_msec() + ms_timeout : 0;
 
@@ -429,6 +445,9 @@ bool php_swoole_pgsql_wait_notify(pdo_dbh_t *dbh, int ms_timeout, PGnotify **not
 
 #ifdef HAVE_PQCLOSEPREPARED
 PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName) {
+    if (swoole_pgsql_is_busy(conn)) {
+        return nullptr;
+    }
     return swoole_pgsql_get_result_after_send(conn, PQsendClosePrepared(conn, stmtName));
 }
 #endif
@@ -442,10 +461,13 @@ void swoole_pgsql_finish(PGconn *conn) {
     PQfinish(conn);
 }
 
-bool php_swoole_pgsql_handle_io_error(pdo_dbh_t *dbh, const char **message) {
+bool php_swoole_pgsql_handle_io_error(pdo_dbh_t *dbh, const char *sqlstate, const char **message) {
     auto *handle = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data);
     auto error = pgsql_io_errors.find(handle->server);
     if (error == pgsql_io_errors.end()) {
+        if (sqlstate == nullptr && *message == nullptr && swoole_pgsql_is_busy(handle->server)) {
+            *message = swoole_strerror(EBUSY);
+        }
         return false;
     }
     int error_code = error->second.code;

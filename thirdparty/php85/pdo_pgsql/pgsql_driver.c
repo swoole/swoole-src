@@ -83,7 +83,7 @@ int _pdo_pgsql_error(pdo_dbh_t *dbh, pdo_stmt_t *stmt, int errcode, const char *
 	pdo_pgsql_db_handle *H = (pdo_pgsql_db_handle *)dbh->driver_data;
 	pdo_error_type *pdo_err = stmt ? &stmt->error_code : &dbh->error_code;
 	pdo_pgsql_error_info *einfo = &H->einfo;
-	if (php_swoole_pgsql_handle_io_error(dbh, &msg)) {
+	if (php_swoole_pgsql_handle_io_error(dbh, sqlstate, &msg)) {
 	    sqlstate = PHP_PDO_PGSQL_CONNECTION_FAILURE_SQLSTATE;
 	}
 	char *errmsg = PQerrorMessage(H->server);
@@ -1234,6 +1234,8 @@ void pgsqlGetNotify_internal(INTERNAL_FUNCTION_PARAMETERS)
 		ms_timeout = INT_MAX;
 #endif
 	}
+
+	PDO_DBH_CLEAR_ERR();
 
 	if (!php_swoole_pgsql_wait_notify(dbh, (int)ms_timeout, &pgsql_notify)) {
 		PDO_HANDLE_DBH_ERR();
