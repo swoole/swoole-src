@@ -15,14 +15,31 @@ if (class_exists(Pdo\Pgsql::class)) {
     $methods[] = 'getNotify';
 }
 
+$disablePreparesAttr = defined('Pdo\\Pgsql::ATTR_DISABLE_PREPARES')
+    ? Pdo\Pgsql::ATTR_DISABLE_PREPARES
+    : PDO::PGSQL_ATTR_DISABLE_PREPARES;
+
+$expectedBusy = defined('SOCKET_EBUSY') ? swoole_strerror(SOCKET_EBUSY) : null;
+$assertBusy = static function (callable $operation) use ($expectedBusy): void {
+    try {
+        $operation();
+        Assert::true(false, 'Competing operation unexpectedly succeeded');
+    } catch (PDOException $e) {
+        Assert::same($e->getCode(), 'HY000');
+        if ($expectedBusy !== null) {
+            Assert::contains($e->getMessage(), $expectedBusy);
+        }
+    }
+};
+
 $pm = new ProcessManager;
-$pm->parentFunc = function () use ($pm, $methods) {
+$pm->parentFunc = function () use ($pm, $methods, $disablePreparesAttr, $assertBusy) {
     $dsn = pgsql_test_dsn($pm->getFreePort());
     $options = [PDO::ATTR_EMULATE_PREPARES => true];
 
     // 1. Cooperative waits, timeout, cancellation, contention, and throwing callbacks in coroutine mode
     Swoole\Runtime::enableCoroutine(SWOOLE_HOOK_PDO_PGSQL);
-    Co\run(function () use ($pm, $dsn, $options, $methods) {
+    Co\run(function () use ($pm, $dsn, $options, $methods, $disablePreparesAttr, $assertBusy) {
         foreach ($methods as $method) {
             $pdo = $method === 'getNotify'
                 ? new Pdo\Pgsql($dsn, 'user', 'pass', $options)
@@ -63,19 +80,39 @@ $pm->parentFunc = function () use ($pm, $methods) {
             Assert::false($returned);
             Assert::eq($pdo->query('SELECT 1')->fetchColumn(), 1);
 
-            // Concurrent timeout-0 waiter hits the pre-read guard with HY000 without breaking the first waiter
+            // Prepare a native statement so we can also test competing PQexecPrepared while waiting
+            $prepared = $pdo->prepare('SELECT 1', [PDO::ATTR_EMULATE_PREPARES => false]);
+            Assert::true($prepared->execute());
+            Assert::eq($prepared->fetchColumn(), 1);
+
+            // Competing notify and query paths fail with recoverable HY000 without touching the wire
             $firstResult = null;
-            $secondError = null;
             $firstCid = go(function () use ($pdo, $method, &$firstResult) {
                 $firstResult = $pdo->$method(PDO::FETCH_ASSOC, 1000);
             });
-            try {
-                $pdo->$method(PDO::FETCH_ASSOC, 0);
-                Assert::true(false, 'Concurrent waiter unexpectedly succeeded');
-            } catch (PDOException $e) {
-                $secondError = $e->getCode();
+            $assertBusy(static fn () => $pdo->query('SELECT 1'));
+            $assertBusy(static function () use ($pdo) {
+                $stmt = $pdo->prepare('SELECT 1', [PDO::ATTR_EMULATE_PREPARES => false]);
+                $stmt->execute();
+            });
+            $assertBusy(static fn () => $prepared->execute());
+            $assertBusy(static function () use ($pdo, $disablePreparesAttr) {
+                $stmt = $pdo->prepare('SELECT 1', [
+                    PDO::ATTR_EMULATE_PREPARES => false,
+                    $disablePreparesAttr => true,
+                ]);
+                $stmt->execute();
+            });
+            if (PHP_VERSION_ID >= 80500) {
+                $assertBusy(static function () use ($pdo) {
+                    $stmt = $pdo->prepare('SELECT 1', [
+                        PDO::ATTR_EMULATE_PREPARES => true,
+                        PDO::ATTR_PREFETCH => 0,
+                    ]);
+                    $stmt->execute();
+                });
             }
-            Assert::same($secondError, 'HY000');
+            $assertBusy(static fn () => $pdo->$method(PDO::FETCH_ASSOC, 0));
             $pm->wakeup();
             Co::join([$firstCid]);
             Assert::same($firstResult, [
@@ -83,6 +120,14 @@ $pm->parentFunc = function () use ($pm, $methods) {
                 'pid' => 4322,
                 'payload' => 'ok',
             ]);
+
+            // Fresh empty poll clears stale busy error state and subsequent queries still succeed
+            Assert::same($pdo->errorCode(), 'HY000');
+            Assert::false($pdo->$method(PDO::FETCH_ASSOC, 0));
+            Assert::same($pdo->errorCode(), '00000');
+            Assert::same($pdo->errorInfo(), ['00000', null, null]);
+            Assert::eq($pdo->query('SELECT 1')->fetchColumn(), 1);
+            unset($prepared);
 
             if ($method === 'getNotify') {
                 // Throwing notice callback followed by notification in the same write preserves the notification
@@ -146,7 +191,28 @@ $pm->parentFunc = function () use ($pm, $methods) {
         }
     });
 
-    // 2. Hook-disabled coroutine mode and outside-coroutine mode still work
+    // 2. Mixed-context contention: waiter started with go(), competing call from main context before Event::wait()
+    Swoole\Runtime::enableCoroutine(SWOOLE_HOOK_PDO_PGSQL);
+    foreach ($methods as $method) {
+        $pdo = $method === 'getNotify'
+            ? new Pdo\Pgsql($dsn, 'user', 'pass', $options)
+            : new PDO($dsn, 'user', 'pass', $options);
+        $firstResult = null;
+        go(function () use ($pdo, $method, &$firstResult) {
+            $firstResult = $pdo->$method(PDO::FETCH_ASSOC, 1000);
+        });
+        $assertBusy(static fn () => $pdo->$method(PDO::FETCH_ASSOC, 200));
+        $assertBusy(static fn () => $pdo->query('SELECT 1'));
+        $pm->wakeup();
+        Swoole\Event::wait();
+        Assert::same($firstResult, [
+            'message' => 'chan_mixed_context',
+            'pid' => 4325,
+            'payload' => 'main',
+        ]);
+    }
+
+    // 3. Hook-disabled coroutine mode and outside-coroutine mode still work on idle connections
     foreach (['hook-disabled', 'no-coroutine'] as $mode) {
         Swoole\Runtime::enableCoroutine($mode === 'hook-disabled' ? 0 : SWOOLE_HOOK_PDO_PGSQL);
         $runBlocking = function () use ($dsn, $options) {
@@ -177,6 +243,7 @@ $pm->childFunc = function () use ($pm, $methods) {
     $busyNotify = pgsql_test_packet('A', pack('N', 4322) . "chan_after_busy\0ok\0");
     $afterThrow = pgsql_test_packet('A', pack('N', 4323) . "chan_after_throw\0preserved\0");
     $blockingNotify = pgsql_test_packet('A', pack('N', 4324) . "chan_blocking\0sync\0");
+    $mixedNotify = pgsql_test_packet('A', pack('N', 4325) . "chan_mixed_context\0main\0");
 
     $clients = [];
     foreach ($methods as $method) {
@@ -189,27 +256,63 @@ $pm->childFunc = function () use ($pm, $methods) {
         usleep(80000);
         fwrite($client, substr($splitNotify, 5));
 
-        // 2. Timeout + cancellation, then client runs SELECT 1 to synchronize before contention test
+        // 2. Timeout + cancellation, then client runs SELECT 1 to synchronize
         Assert::same(pgsql_test_read_message($client)[0], 'Q');
         fwrite($client, pgsql_test_result() . $ready);
 
-        // 3. Deliver notification for first waiter once parent has verified timeout-0 EBUSY
+        // 3. Prepare and execute native statement before contention test
+        Assert::same(pgsql_test_read_message($client)[0], 'P');
+        Assert::same(pgsql_test_read_message($client)[0], 'S');
+        fwrite($client, pgsql_test_packet('1', '') . $ready);
+        Assert::same(pgsql_test_read_message($client)[0], 'B');
+        Assert::same(pgsql_test_read_message($client)[0], 'D');
+        Assert::same(pgsql_test_read_message($client)[0], 'E');
+        Assert::same(pgsql_test_read_message($client)[0], 'S');
+        fwrite($client, pgsql_test_packet('2', '') . pgsql_test_result() . $ready);
+
+        // 4. Verify zero competing bytes arrived before delivering notification to first waiter
         $pm->wait();
+        $read = [$client];
+        $write = $except = [];
+        Assert::same(stream_select($read, $write, $except, 0, 0), 0);
         fwrite($client, $busyNotify);
 
-        // 4. Throwing notice callback + notification in the same write
+        // 5. Subsequent SELECT 1 and prepared statement deallocation
+        Assert::same(pgsql_test_read_message($client)[0], 'Q');
+        fwrite($client, pgsql_test_result() . $ready);
+        $closeMsg = pgsql_test_read_message($client);
+        if ($closeMsg[0] === 'C') {
+            Assert::same(pgsql_test_read_message($client)[0], 'S');
+            fwrite($client, pgsql_test_packet('3', '') . $ready);
+        } else {
+            Assert::same($closeMsg[0], 'Q');
+            fwrite($client, pgsql_test_packet('C', "DEALLOCATE\0") . $ready);
+        }
+
+        // 6. Throwing notice callback + notification in the same write
         if ($method === 'getNotify') {
             $pm->wait();
             fwrite($client, $notice . $afterThrow);
         }
 
-        // 5. Poisoned connection: accept and read query, never reply
+        // 7. Poisoned connection: accept and read query, never reply
         $poisonedClient = pgsql_test_accept($server);
         $clients[] = $poisonedClient;
         Assert::same(pgsql_test_read_message($poisonedClient)[0], 'Q');
     }
 
-    // 6. Blocking / no-coroutine connections
+    // 8. Mixed-context connections: verify zero competing bytes and deliver notify
+    foreach ($methods as $method) {
+        $client = pgsql_test_accept($server);
+        $clients[] = $client;
+        $pm->wait();
+        $read = [$client];
+        $write = $except = [];
+        Assert::same(stream_select($read, $write, $except, 0, 0), 0);
+        fwrite($client, $mixedNotify);
+    }
+
+    // 9. Blocking / no-coroutine connections
     for ($i = 0; $i < 2; $i++) {
         $client = pgsql_test_accept($server);
         $clients[] = $client;
