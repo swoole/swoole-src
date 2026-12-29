@@ -30,7 +30,7 @@ $pm->childFunc = function () use ($pm) {
             ->withSameSite('None')
             ->withPriority('High')
             ->withPartitioned(true);
-        $response->setCookie($cookie);
+        $response->rawcookie(name_or_object: $cookie);
         $response->setCookie('key1', 'val1', time() + 84600, '/', 'id.test.com', true, true, 'None', 'High', true);
         $response->setRawCookie('key1', 'val1', time() + 84600, '/', 'id.test.com', true, true, 'None', 'High', true);
 

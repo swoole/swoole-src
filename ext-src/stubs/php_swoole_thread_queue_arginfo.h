@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 96a3f2b7103f36b83a3494d8b2f708a07a332b86 */
+ * Stub hash: ad0f0751e021b9d706e0a956a87306ccf58ccfd8 */
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Swoole_Thread_Queue___construct, 0, 0, 0)
 ZEND_END_ARG_INFO()

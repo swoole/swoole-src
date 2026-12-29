@@ -182,10 +182,12 @@ bool parse_frame(Frame *frame, const char *data, size_t length) {
     /**
      * A control frame must not be compressed(RFC 6455: the RSV1 bit must be 0 for control frames),
      * rejecting such a frame here keeps it away from the permessage-deflate path, see RFC 7692.
+     * Its payload is at most 125 bytes in the minimal encoding (RFC 6455 5.2 and 5.5), so a control frame
+     * never has an extended length, whatever value that field carries.
      */
     if (sw_unlikely(is_control_frame(frame->header.OPCODE) &&
                     (frame->header.RSV1 || !frame->header.FIN ||
-                     frame->payload_length > SW_WEBSOCKET_CONTROL_FRAME_PAYLOAD_MAX_LEN))) {
+                     frame->header.LENGTH > SW_WEBSOCKET_CONTROL_FRAME_PAYLOAD_MAX_LEN))) {
         swoole_warning("invalid websocket control frame received: opcode=%u, rsv1=%u, fin=%u, payload_length=%zu",
                        frame->header.OPCODE,
                        frame->header.RSV1,

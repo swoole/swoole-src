@@ -29,6 +29,23 @@ namespace swoole {
 class File;
 namespace http_server {
 
+namespace static_rewrite {
+struct Pattern;
+struct PatternDeleter {
+    void operator()(const Pattern *pattern) const;
+};
+using PatternPtr = std::unique_ptr<const Pattern, PatternDeleter>;
+
+enum class Result { NO_MATCH, MATCH, LIMIT_EXCEEDED };
+
+PatternPtr compile(const std::string &expression);
+Result replace(const Pattern &pattern,
+               const std::string &url,
+               const std::string &replacement,
+               uint32_t &work,
+               std::string &output);
+}  // namespace static_rewrite
+
 class StaticHandler;
 struct RewriteRule;
 

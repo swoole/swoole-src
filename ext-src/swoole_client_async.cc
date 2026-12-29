@@ -559,22 +559,17 @@ static PHP_METHOD(swoole_client_async, wakeup) {
 }
 
 static PHP_METHOD(swoole_client_async, enableSSL) {
-    zval *zcallback = nullptr;
+    zend::Function callback;
 
-    ZEND_PARSE_PARAMETERS_START(0, 1)
-    Z_PARAM_OPTIONAL
-    Z_PARAM_ZVAL(zcallback)
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_FUNC(callback.fci, callback.fci_cache)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
-
-    if (zcallback == nullptr) {
-        zend_throw_exception(swoole_exception_ce, "require `onSslReady` callback", SW_ERROR_INVALID_PARAMS);
-        RETURN_FALSE;
-    }
 
     Client *cli = php_swoole_client_get_cli_safe(ZEND_THIS);
     if (!cli) {
         RETURN_FALSE;
     }
+    zval *zcallback = &callback.fci.function_name;
     auto cb = sw_callable_create(zcallback);
     if (!cb) {
         RETURN_FALSE;

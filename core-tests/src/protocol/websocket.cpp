@@ -94,6 +94,37 @@ TEST(websocket, dispatch_checks_negotiation_before_buffering_fragments) {
 }
 #endif
 
+TEST(websocket, control_frame_rejects_extended_length) {
+    // RFC 6455 5.2 and 5.5: a control frame carries at most 125 bytes in the minimal length encoding.
+    const std::string payload(10, 'p');
+    for (const uint8_t opcode : {websocket::OPCODE_PING, websocket::OPCODE_PONG, websocket::OPCODE_CLOSE}) {
+        for (const int length_bytes : {0, 2, 8}) {
+            std::string wire(1, static_cast<char>(0x80 | opcode));
+            if (length_bytes == 0) {
+                wire.push_back(static_cast<char>(payload.size()));
+            } else {
+                wire.push_back(static_cast<char>(length_bytes == 2 ? 126 : 127));
+                wire.append(length_bytes - 1, '\0');
+                wire.push_back(static_cast<char>(payload.size()));
+            }
+            wire += payload;
+            websocket::Frame frame{};
+            EXPECT_EQ(websocket::parse_frame(&frame, wire.data(), wire.size()), length_bytes == 0)
+                << "opcode=" << static_cast<int>(opcode) << ", length_bytes=" << length_bytes;
+        }
+    }
+
+    // A 126-byte text frame uses the 16-bit extended length.
+    const std::string text_payload(126, 't');
+    auto text = websocket_header(text_payload.size(), false);
+    text[0] = static_cast<char>(0x80 | websocket::OPCODE_TEXT);
+    text += text_payload;
+    websocket::Frame frame{};
+    ASSERT_TRUE(websocket::parse_frame(&frame, text.data(), text.size()));
+    EXPECT_EQ(frame.payload_length, text_payload.size());
+    EXPECT_EQ(frame.payload, text.data() + SW_WEBSOCKET_HEADER_LEN + sizeof(uint16_t));
+}
+
 TEST(websocket, length_requires_every_header_byte) {
     for (const uint64_t length : {0u, 125u, 126u, 65535u, 65536u}) {
         for (const bool masked : {false, true}) {

@@ -1,11 +1,12 @@
 <?php
 namespace Swoole {
-    final class Server {
-        public function __construct(string $host = '0.0.0.0', int $port = 0, int $mode = SWOOLE_BASE, int $sock_type = SWOOLE_SOCK_TCP) {}
+    class Server {
+        public function __construct(string $host, int $port = 0, int $mode = SWOOLE_BASE, int $sock_type = SWOOLE_SOCK_TCP) {}
         public function __destruct() {}
         public function set(array $settings): bool {}
         public function on(string $event_name, callable $callback): bool {}
-        public function getCallback(string $event_name): \Closure|string|null|array {}
+        /** @return callable|null */
+        public function getCallback(string $event_name): object|array|string|null {}
         public function listen(string $host, int $port, int $sock_type): false|Server\Port {}
         public function sendMessage(mixed $message, int $dst_worker_id): bool {}
         public function addProcess(\Swoole\Process $process): int|false {}
@@ -14,7 +15,7 @@ namespace Swoole {
         public function stop(int $workerId = -1): bool {}
         public function send(int|string $fd, string $send_data, int $serverSocket = -1): bool {}
         public function sendfile(int $conn_fd, \Swoole\SendFile|string $filename, int $offset = 0, int $length = 0, bool $delete_file = false): bool {}
-        public function stats(): array {}
+        public function stats(): array|false {}
         public function bind(int $fd, int $uid): bool {}
         public function sendto(string $ip, int $port, string $send_data, int $server_socket = -1): bool {}
         public function sendwait(int $conn_fd, string $send_data): bool {}
@@ -30,7 +31,7 @@ namespace Swoole {
         public function finish(mixed $data): bool {}
         public function reload(bool $only_reload_taskworker = false): bool {}
         public function shutdown(): bool {}
-        public function heartbeat(bool $ifCloseConnection = true): false|array {}
+        public function heartbeat(bool $ifCloseConnection = false): false|array {}
         public function command(string $name, int $process_id, int $process_type, mixed $data, bool $json_decode = true): false|string|array {}
         public function getClientList(int $start_fd = 0, int $find_count = 10): false|array {}
         public function getClientInfo(int $fd, int $reactor_id = -1, bool $ignoreError = false): false|array {}
@@ -47,7 +48,7 @@ namespace Swoole {
 }
 
 namespace Swoole\Connection {
-    final class Iterator {
+    class Iterator implements \Iterator, \ArrayAccess, \Countable {
         public function __construct() {}
         public function __destruct() {}
         public function rewind(): void {}
@@ -69,4 +70,8 @@ namespace Swoole\Server {
         public static function pack(mixed $data): string|false {}
         public static function unpack(string $data): mixed {}
     }
+}
+
+namespace Swoole\Http {
+    class Server extends \Swoole\Server {}
 }

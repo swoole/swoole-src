@@ -761,6 +761,7 @@
             <file role="src" name="ext-src/swoole_socket_coro.cc" />
             <file role="src" name="ext-src/swoole_sqlite.cc" />
             <file role="src" name="ext-src/swoole_table.cc" />
+            <file role="src" name="ext-src/swoole_static_rewrite.cc" />
             <file role="src" name="ext-src/swoole_thread.cc" />
             <file role="src" name="ext-src/swoole_thread_arraylist.cc" />
             <file role="src" name="ext-src/swoole_thread_atomic.cc" />
@@ -2697,6 +2698,7 @@
             <file role="test" name="tests/swoole_pdo_pgsql/poll_error.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/query.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/race.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/result_memory_size.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/sleep.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/split_reply.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/split_reply_local.phpt" />
@@ -2733,6 +2735,7 @@
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_connect.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_fetch_func_001_1.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_sqlite.inc" />
+            <file role="test" name="tests/swoole_pdo_sqlite/pdo_sqlite_close_open_statement.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_sqlite_extendederror_attr.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_sqlite_filename_uri.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/pdo_sqlite_get_attribute.phpt" />
@@ -2912,6 +2915,8 @@
             <file role="test" name="tests/swoole_runtime/file_hook/open_basedir.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/read.phpt" />
             <file role="test" name="tests/swoole_runtime/file_hook/readdir.phpt" />
+            <file role="test" name="tests/swoole_runtime/file_hook/rename_cross_device_umask.phpt" />
+            <file role="test" name="tests/swoole_runtime/file_hook/rename_cross_device_write_failure.phpt" />
             <file role="test" name="tests/swoole_runtime/file_lock/async_file.phpt" />
             <file role="test" name="tests/swoole_runtime/file_lock/lock_ex.phpt" />
             <file role="test" name="tests/swoole_runtime/file_lock/lock_nb.phpt" />
@@ -3875,6 +3880,7 @@
             <file role="test" name="tests/swoole_websocket_server/pack_compression_incompressible.phpt" />
             <file role="test" name="tests/swoole_websocket_server/pack_invalid_opcode.phpt" />
             <file role="test" name="tests/swoole_websocket_server/ping.phpt" />
+            <file role="test" name="tests/swoole_websocket_server/ping_extended_length.phpt" />
             <file role="test" name="tests/swoole_websocket_server/pingloop.phpt" />
             <file role="test" name="tests/swoole_websocket_server/pingloop_open_ping_pong_frame.phpt" />
             <file role="test" name="tests/swoole_websocket_server/pingpong.phpt" />

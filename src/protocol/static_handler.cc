@@ -24,14 +24,94 @@
 #include <algorithm>
 #include <memory>
 #include <cctype>
+#ifndef SW_USE_PCRE2_STATIC_REWRITE
+#include <iterator>
+#include <stdexcept>
 #include <regex>
+#endif
 
 namespace swoole {
 namespace http_server {
+
+#ifndef SW_USE_PCRE2_STATIC_REWRITE
+namespace static_rewrite {
+struct Pattern {
+    std::regex regex;
+    explicit Pattern(const std::string &expression, std::regex::flag_type flags = std::regex::ECMAScript)
+        : regex(expression, flags) {}
+};
+
+void PatternDeleter::operator()(const Pattern *pattern) const {
+    delete pattern;
+}
+
+PatternPtr compile(const std::string &expression) {
+#if defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE >= 7
+    // libstdc++'s breadth-first executor avoids a recursive call per input byte.
+    // It rejects backreferences, which still need the ordinary ECMAScript executor.
+    try {
+        return PatternPtr(new Pattern(expression, std::regex::ECMAScript | std::regex_constants::__polynomial));
+    } catch (const std::regex_error &error) {
+        if (error.code() != std::regex_constants::error_complexity) {
+            return {};
+        }
+    }
+#endif
+    try {
+        return PatternPtr(new Pattern(expression));
+    } catch (const std::regex_error &) {
+        return {};
+    }
+}
+
+// Bound the result while formatting captures, before allocating the entire replacement.
+struct RewriteOutput {
+    using value_type = char;
+    std::string &output;
+
+    void push_back(char ch) {
+        if (output.size() == SW_HTTP_HEADER_MAX_SIZE) {
+            throw std::length_error("static rewrite exceeds the header limit");
+        }
+        output.push_back(ch);
+    }
+};
+
+Result replace(
+    const Pattern &pattern, const std::string &url, const std::string &replacement, uint32_t &, std::string &output) {
+    // Some standard library matchers recurse on the subject. Skip only this
+    // regex rule so subsequent prefix rules still see the complete request target.
+    if (url.size() > SW_HTTP_REWRITE_REGEX_URL_MAX) {
+        return Result::NO_MATCH;
+    }
+    try {
+        std::sregex_iterator match(url.begin(), url.end(), pattern.regex), end;
+        if (match == end) {
+            return Result::NO_MATCH;
+        }
+        RewriteOutput buffer{output};
+        auto out = std::back_inserter(buffer);
+        auto last = url.begin();
+        for (; match != end; ++match) {
+            std::copy(last, (*match)[0].first, out);
+            match->format(out, replacement);
+            last = (*match)[0].second;
+        }
+        std::copy(last, url.end(), out);
+        return Result::MATCH;
+    } catch (const std::length_error &) {
+        return Result::LIMIT_EXCEEDED;
+    } catch (const std::regex_error &) {
+        return Result::NO_MATCH;
+    }
+}
+}  // namespace static_rewrite
+#endif
+
 struct RewriteRule {
     std::string pattern;
     std::string replacement;
-    std::unique_ptr<const std::regex> regex;
+    static_rewrite::PatternPtr regex;
 };
 
 #ifdef _WIN32
@@ -322,6 +402,9 @@ bool StaticHandler::matches_location(const char *path, size_t length, bool direc
 
 bool StaticHandler::try_serve() {
     config.apply_rewrite_rules(this);
+    if (status_code == SW_HTTP_SERVICE_UNAVAILABLE) {
+        return true;
+    }
 
     char *p = filename;
     const char *url = request_url.c_str();
@@ -767,10 +850,8 @@ void StaticHandlerConfig::add_rewrite_rule(const std::string &pattern, const std
     rule.replacement = replacement;
 
     if (pattern.length() >= 2 && pattern.at(0) == '~' && pattern.at(pattern.length() - 1) == '~') {
-        try {
-            rule.regex = std::make_unique<std::regex>(pattern.substr(1, pattern.length() - 2));
-        } catch (const std::regex_error &) {
-            // Invalid expressions have always been ignored; reject them once at registration.
+        rule.regex = static_rewrite::compile(pattern.substr(1, pattern.length() - 2));
+        if (!rule.regex) {
             return;
         }
     } else {
@@ -788,34 +869,28 @@ bool StaticHandlerConfig::apply_rewrite_rules(StaticHandler *handler) const {
         return false;
     }
 
-    bool rewritten = false;
     const auto &current_url = handler->get_request_url();
-
+    uint32_t work = 0;
     for (const auto &rule : *rewrite_rules) {
         if (rule.regex) {
-            try {
-                if (std::regex_search(current_url, *rule.regex)) {
-                    auto rewritten_url = std::regex_replace(current_url, *rule.regex, rule.replacement);
-                    if (rewritten_url != current_url) {
-                        handler->set_request_url(rewritten_url);
-                        rewritten = true;
-                        break;
-                    }
-                }
-            } catch (const std::regex_error &e) {
-                continue;
+            std::string rewritten_url;
+            const auto result =
+                static_rewrite::replace(*rule.regex, current_url, rule.replacement, work, rewritten_url);
+            if (result == static_rewrite::Result::LIMIT_EXCEEDED) {
+                handler->status_code = SW_HTTP_SERVICE_UNAVAILABLE;
+                return false;
             }
-        } else {
-            if (starts_with(current_url, rule.pattern)) {
-                std::string rewritten_url = rule.replacement + current_url.substr(rule.pattern.length());
+            if (result == static_rewrite::Result::MATCH && rewritten_url != current_url) {
                 handler->set_request_url(rewritten_url);
-                rewritten = true;
-                break;
+                return true;
             }
+        } else if (starts_with(current_url, rule.pattern)) {
+            handler->set_request_url(rule.replacement + current_url.substr(rule.pattern.length()));
+            return true;
         }
     }
 
-    return rewritten;
+    return false;
 }
 bool StaticHandler::select() {
     if (!try_serve()) {
@@ -900,7 +975,8 @@ bool StaticHandler::send_http1(bool head, bool keep_alive, StaticResponseWriter 
     if (status_code != SW_HTTP_NOT_MODIFIED) {
         header.append_format("Content-Length: %zu\r\nContent-Type: %s\r\n", content_length, get_content_type().c_str());
     }
-    if (status_code != SW_HTTP_NOT_FOUND && status_code != SW_HTTP_BAD_REQUEST) {
+    if (status_code != SW_HTTP_NOT_FOUND && status_code != SW_HTTP_BAD_REQUEST &&
+        status_code != SW_HTTP_SERVICE_UNAVAILABLE) {
         header.append_format("Last-Modified: %s\r\n", get_date_last_modified().c_str());
     }
     if (status_code == SW_HTTP_OK || status_code == SW_HTTP_PARTIAL_CONTENT || status_code == SW_HTTP_NOT_MODIFIED ||

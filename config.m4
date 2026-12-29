@@ -578,6 +578,7 @@ EOF
             AC_MSG_ERROR([postgresql support needs libpq libraries to build])
         ])
 
+        AC_CHECK_LIB(pq, PQresultMemorySize, AC_DEFINE([HAVE_PG_RESULT_MEMORY_SIZE], [1], [Define to 1 if libpq has the 'PQresultMemorySize' function (PostgreSQL 12 or later).]), [])
         AC_CHECK_LIB(pq, PQsendClosePrepared, AC_DEFINE([HAVE_PQCLOSEPREPARED], [1], [Define to 1 if libpq has the 'PQsendClosePrepared' function (PostgreSQL 17 or later).]), [])
 
         LIBS="$_libpq_saved_libs"
@@ -962,11 +963,11 @@ EOF
         AC_DEFINE(HAVE_SW_PDO_SQLITELIB, 1, [Define to 1 if you have the pdo_sqlite extension enabled.])
 
         PHP_CHECK_LIBRARY(sqlite3, sqlite3_close_v2, [
-            AC_DEFINE(HAVE_SW_SQLITE3_CLOSE_V2, 1, [have sqlite3_close_v2])
+            AC_DEFINE(HAVE_SQLITE3_CLOSE_V2, 1, [have sqlite3_close_v2])
         ], [], [$SWOOLE_SHARED_LIBADD])
 
         PHP_CHECK_LIBRARY(sqlite3, sqlite3_column_table_name, [
-            AC_DEFINE(HAVE_SW_SQLITE3_COLUMN_TABLE_NAME, 1, [have sqlite3_column_table_name])
+            AC_DEFINE(HAVE_SQLITE3_COLUMN_TABLE_NAME, 1, [have sqlite3_column_table_name])
         ], [], [$SWOOLE_SHARED_LIBADD])
 
         AC_DEFINE(SW_USE_SQLITE, 1, [do we enable sqlite coro support])
@@ -1592,6 +1593,52 @@ EOF
             ${SW_ASM_DIR}jump_${SW_CONTEXT_ASM_FILE} "
         AC_DEFINE(SW_USE_ASM_CONTEXT, 1, [use boost asm context])
     fi
+
+    dnl Select the rewrite engine for the extension only. Bundled PCRE2 symbols
+    dnl are already provided by PHP and must not pull in a system library.
+    AC_MSG_CHECKING([whether PHP bundles PCRE2])
+    swoole_rewrite_engine=std::regex
+    swoole_php_external_pcre=no
+    if test -f "$abs_srcdir/ext/pcre/config0.m4"; then
+        if test "$PHP_EXTERNAL_PCRE" = "no"; then
+            swoole_rewrite_engine="PHP bundled PCRE2"
+        else
+            swoole_php_external_pcre=yes
+        fi
+    else
+        swoole_rewrite_cppflags=$CPPFLAGS
+        CPPFLAGS="$CPPFLAGS $INCLUDES"
+        AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+            #include <php.h>
+            #ifndef HAVE_BUNDLED_PCRE
+            #error PHP uses an external PCRE2 library
+            #endif
+            #include <ext/pcre/php_pcre.h>
+        ]], [[
+            (void) sizeof(&pcre2_set_heap_limit);
+        ]])], [swoole_rewrite_engine="PHP bundled PCRE2"], [])
+        if test "$swoole_rewrite_engine" = "std::regex"; then
+            AC_PREPROC_IFELSE([AC_LANG_SOURCE([[
+                #include <php.h>
+                #ifdef HAVE_BUNDLED_PCRE
+                #error PHP bundles PCRE2
+                #endif
+            ]])], [swoole_php_external_pcre=yes], [])
+        fi
+        CPPFLAGS=$swoole_rewrite_cppflags
+    fi
+    AC_MSG_RESULT([$swoole_rewrite_engine])
+    if test "$swoole_php_external_pcre" = "yes"; then
+        PKG_CHECK_MODULES([SWOOLE_PCRE2], [libpcre2-8 >= 10.30], [
+            swoole_rewrite_engine="system PCRE2"
+            PHP_EVAL_INCLINE([$SWOOLE_PCRE2_CFLAGS])
+            PHP_EVAL_LIBLINE([$SWOOLE_PCRE2_LIBS], [SWOOLE_SHARED_LIBADD])
+        ], [swoole_rewrite_engine=std::regex])
+    fi
+    if test "$swoole_rewrite_engine" != "std::regex"; then
+        EXTRA_CFLAGS="$EXTRA_CFLAGS -DSW_USE_PCRE2_STATIC_REWRITE"
+    fi
+    AC_MSG_NOTICE([static rewrite engine: $swoole_rewrite_engine])
 
     EXTRA_CFLAGS="$EXTRA_CFLAGS -DENABLE_PHP_SWOOLE"
 

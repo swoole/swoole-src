@@ -1,6 +1,6 @@
 <?php
 namespace Swoole {
-     final class Table {
+    class Table implements \Iterator, \Countable {
         public function __construct(int $table_size, float $conflict_proportion = 0.2) {}
         public function column(string $name, int $type, int $size = 0): bool {}
         public function create(): bool {}

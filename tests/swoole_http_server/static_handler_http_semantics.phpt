@@ -46,6 +46,16 @@ foreach ([SWOOLE_BASE => 'Asia/Shanghai', SWOOLE_PROCESS => 'America/New_York'] 
                         'http2' => $http2, 'headers' => $headers, 'method' => $method, 'redirect' => 0,
                     ]);
                 };
+                // A long query must still reach the file through either the regex or the prefix rule.
+                $response = $fetch('/alias?' . str_repeat('x', $http2 ? 4096 : 60000));
+                Assert::same($response['statusCode'], 200);
+                Assert::same($response['body'], '0123456789');
+                $response = $fetch('/too-large');
+                Assert::same($response['statusCode'], 503);
+                Assert::isEmpty($response['body']);
+                Assert::false(isset($response['headers']['etag']));
+                Assert::false(isset($response['headers']['last-modified']));
+
                 $response = $fetch('/asset.txt');
                 Assert::same($response['statusCode'], 200);
                 Assert::same($response['body'], '0123456789');
@@ -167,6 +177,11 @@ foreach ([SWOOLE_BASE => 'Asia/Shanghai', SWOOLE_PROCESS => 'America/New_York'] 
             'enable_static_handler' => true, 'document_root' => $directory,
             'static_handler_locations' => ['/'], 'http_index_files' => ['missing.html', 'index.html'],
             'http_autoindex' => true, 'open_http2_protocol' => true, 'http_compression' => false,
+            'url_rewrite_rules' => [
+                '~^/alias\?.*$~' => '/asset.txt',
+                '/alias?' => '/asset.txt?',
+                '~^/too-large$~' => str_repeat('x', 65537),
+            ],
         ]);
         $server->on('WorkerStart', static function () use ($pm) { $pm->wakeup(); });
         $server->on('Request', static function ($request, $response) { $response->end('DYNAMIC'); });

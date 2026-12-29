@@ -12,7 +12,7 @@ foreach (['', 'c', 'conn', 'r', 'e', 'connectx', 'foo'] as $name) {
     Assert::false(@$cli->on($name, function () {}), "'$name'");
 }
 foreach (['connect', 'RECEIVE', 'Close', 'error', 'bufferFull', 'bufferEmpty'] as $name) {
-    Assert::true($cli->on($name, function () {}), $name);
+    Assert::true($cli->on(event: $name, callback: function () {}), $name);
 }
 echo "DONE\n";
 ?>

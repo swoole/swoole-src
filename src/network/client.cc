@@ -393,7 +393,8 @@ Client::~Client() {
     if (!socket) {
         return;
     }
-    assert(socket->fd != 0);
+    // fd 0 is a valid descriptor when stdin has been closed and the kernel
+    // reuses it; close() handles it. Do not assert against fd == 0 here.
     // remove from reactor
     if (!closed) {
         close();
