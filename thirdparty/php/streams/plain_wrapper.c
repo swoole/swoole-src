@@ -54,8 +54,8 @@
 #define sw_php_stream_fopen_from_fd_int_rel(fd, mode, persistent_id)                                                    \
     _sw_php_stream_fopen_from_fd_int((fd), (mode), (persistent_id) STREAMS_REL_CC)
 
-#define sw_php_stream_fopen_rel(path, mode, opened_path, options)                                                       \
-    _sw_php_stream_fopen(path, mode, opened_path, options, 0666 STREAMS_REL_CC)
+/* PHP stores user-supplied wrapper names as string keys, including "0". */
+#define SW_STREAM_CONTEXT_RENAME 0
 
 #ifndef PHP_WIN32
 extern int php_get_uid_by_name(const char *name, uid_t *uid);
@@ -1200,7 +1200,11 @@ static php_stream *php_plain_files_stream_opener(php_stream_wrapper *wrapper,
         return stream;
     }
 
-    return sw_php_stream_fopen_rel(path, mode, opened_path, options);
+    mode_t create_mode = 0666;
+    if (context && zend_hash_index_exists(Z_ARRVAL(context->options), SW_STREAM_CONTEXT_RENAME)) {
+        create_mode = 0600;
+    }
+    return _sw_php_stream_fopen(path, mode, opened_path, options, create_mode STREAMS_REL_CC);
 }
 
 static int php_plain_files_url_stater(
@@ -1261,124 +1265,6 @@ static int php_plain_files_unlink(php_stream_wrapper *wrapper,
     return 1;
 }
 
-#if !defined(PHP_WIN32) && defined(EXDEV)
-/* Copy a plain file for cross-device rename() without changing the process umask.
- * Opening a newly created destination directly with 0600 avoids leaking a restrictive
- * umask across coroutine yields in NTS and protects newly created files in ZTS too. */
-static int sw_php_plain_files_copy_for_rename(const char *src, const char *dest) {
-    php_stream *srcstream = NULL, *deststream = NULL;
-    int ret = FAILURE;
-    php_stream_statbuf src_s, dest_s;
-
-    switch (php_stream_stat_path_ex(src, 0, &src_s, NULL)) {
-    case -1:
-        /* non-statable stream */
-        goto safe_to_copy;
-    case 0:
-        break;
-    default: /* failed to stat file, does not exist? */
-        return ret;
-    }
-    if (S_ISDIR(src_s.sb.st_mode)) {
-        int err = errno;
-        php_error_docref(NULL, E_WARNING, "The first argument to copy() function cannot be a directory");
-        errno = err;
-        return FAILURE;
-    }
-
-    switch (php_stream_stat_path_ex(dest, PHP_STREAM_URL_STAT_QUIET, &dest_s, NULL)) {
-    case -1:
-        /* non-statable stream */
-        goto safe_to_copy;
-    case 0:
-        break;
-    default: /* failed to stat file, does not exist? */
-        return ret;
-    }
-    if (S_ISDIR(dest_s.sb.st_mode)) {
-        int err = errno;
-        php_error_docref(NULL, E_WARNING, "The second argument to copy() function cannot be a directory");
-        errno = err;
-        return FAILURE;
-    }
-    if (!src_s.sb.st_ino || !dest_s.sb.st_ino) {
-        goto no_stat;
-    }
-    if (src_s.sb.st_ino == dest_s.sb.st_ino && src_s.sb.st_dev == dest_s.sb.st_dev) {
-        return ret;
-    } else {
-        goto safe_to_copy;
-    }
-
-no_stat: {
-    char *sp, *dp;
-    int res;
-
-    if ((sp = expand_filepath(src, NULL)) == NULL) {
-        return ret;
-    }
-    if ((dp = expand_filepath(dest, NULL)) == NULL) {
-        efree(sp);
-        goto safe_to_copy;
-    }
-
-    res = !strcmp(sp, dp);
-    efree(sp);
-    efree(dp);
-    if (res) {
-        return ret;
-    }
-}
-
-safe_to_copy:
-    srcstream = php_stream_open_wrapper(src, "rb", REPORT_ERRORS, NULL);
-    if (!srcstream) {
-        return ret;
-    }
-
-    if (php_check_open_basedir(dest)) {
-        int err = errno;
-        php_stream_close(srcstream);
-        errno = err;
-        return FAILURE;
-    }
-
-    deststream = _sw_php_stream_fopen(dest, "wb", NULL, 0, 0600 STREAMS_CC);
-    if (!deststream) {
-        int err = errno;
-        php_stream_close(srcstream);
-        php_error_docref1(NULL, dest, E_WARNING, "Failed to open stream: %s", strerror(err));
-        errno = err;
-        return FAILURE;
-    }
-
-    size_t copied = 0;
-    ret = php_stream_copy_to_stream_ex(srcstream, deststream, PHP_STREAM_COPY_ALL, &copied);
-    if (ret == SUCCESS) {
-        /* A short write under RLIMIT_FSIZE can still report the full byte count with io_uring.
-         * Check the open destination before allowing rename() to remove the source. */
-        if (php_stream_stat(deststream, &dest_s) != 0) {
-            ret = FAILURE;
-        } else if (S_ISREG(dest_s.sb.st_mode) && dest_s.sb.st_size < (zend_off_t) copied) {
-            errno = EIO;
-            ret = FAILURE;
-        }
-    }
-    int err = ret == FAILURE ? errno : 0;
-    php_stream_close(srcstream);
-    if (php_stream_close(deststream)) {
-        if (ret == SUCCESS) {
-            err = errno;
-        }
-        ret = FAILURE;
-    }
-    if (ret == FAILURE && err != 0) {
-        errno = err;
-    }
-    return ret;
-}
-#endif
-
 static int php_plain_files_rename(
     php_stream_wrapper *wrapper, const char *url_from, const char *url_to, int options, php_stream_context *context) {
     int ret;
@@ -1418,8 +1304,24 @@ static int php_plain_files_rename(
         if (errno == EXDEV) {
             zend_stat_t sb;
             int success = 0;
-            if (sw_php_plain_files_copy_for_rename(url_from, url_to) == SUCCESS) {
+            /* Restrict newly created targets without changing the process umask across yields. */
+            php_stream_context *ctx = php_stream_context_alloc();
+            zend_hash_index_add_empty_element(Z_ARRVAL(ctx->options), SW_STREAM_CONTEXT_RENAME);
+            ret = php_copy_file_ctx(url_from, url_to, 0, ctx);
+            int err = errno;
+            zend_list_delete(ctx->res);
+            errno = err;
+
+            if (ret == SUCCESS) {
                 if (VCWD_STAT(url_from, &sb) == 0) {
+                    /* A short io_uring write can leave a truncated copy despite PHP reporting success. */
+                    if (S_ISREG(sb.st_mode)) {
+                        zend_stat_t dst;
+                        if (VCWD_STAT(url_to, &dst) != 0 || (S_ISREG(dst.st_mode) && dst.st_size < sb.st_size)) {
+                            php_error_docref2(NULL, url_from, url_to, E_WARNING, "Could not verify destination size");
+                            return 0;
+                        }
+                    }
                     success = 1;
 #ifndef TSRM_WIN32
                     /*
