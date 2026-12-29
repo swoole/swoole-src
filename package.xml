@@ -2696,6 +2696,7 @@
             <file role="test" name="tests/swoole_pdo_pgsql/poll_error.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/query.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/race.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/result_memory_size.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/sleep.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/split_reply.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/split_reply_local.phpt" />

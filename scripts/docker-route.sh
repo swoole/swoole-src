@@ -27,6 +27,13 @@ fi
 
 # compile in docker
 echo "" && echo "📦 Compile test in docker..." && echo ""
+# Exercise native pdo_pgsql before Swoole on x86_64 and keep standalone coverage on ARM.
+if [ -f /.cienv ] && [ "$1" = "NORMAL" ] && [ "$(uname -m)" = "x86_64" ]; then
+  docker-php-ext-install -j"$build_jobs" --ini-name 20-pdo_pgsql.ini pdo_pgsql
+  php -r 'if (!defined("Pdo\\Pgsql::ATTR_RESULT_MEMORY_SIZE")) {
+    throw new RuntimeException("Native pdo_pgsql must provide ATTR_RESULT_MEMORY_SIZE");
+  }'
+fi
 ./docker-compile.sh
 
 # PHPT workers already run concurrently; keep any build started by a test serial.
