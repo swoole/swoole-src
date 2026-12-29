@@ -32,7 +32,7 @@ function swoole_coroutine_socketpair(int $domain, int $type, int $protocol): arr
 {
 }
 
-function swoole_test_kernel_coroutine(int $count = 100, float $sleep_time = 1.0): void
+function swoole_test_kernel_coroutine(int $count = 100, float $sleep_time = 1.0): null|false
 {
 }
 

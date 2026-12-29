@@ -26,7 +26,7 @@ namespace Swoole {
         public function write(string $data): false|int {}
         public function read(int $size = 8192): false|string {}
         public function close(int $which = 0): bool {}
-        public function exit(int $exit_code = 0): void {}
+        public function exit(int $exit_code = 0): false {}
         public function exec(string $exec_file, array $args): bool {}
         public function exportSocket(): \Swoole\Coroutine\Socket|false {}
         public function name(string $process_name): bool {}

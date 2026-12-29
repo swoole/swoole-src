@@ -29,7 +29,9 @@ namespace Swoole {
         public static function setTimeLimit(float $timeout): bool {}
     }
 
-    class ExitException {
+    class Exception extends \Exception {}
+
+    class ExitException extends \Swoole\Exception {
         public function getFlags(): int {}
         public function getStatus(): mixed {}
     }

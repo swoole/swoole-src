@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 60475040a55f12a9c319e65f5d567cfc0bb57f6f */
+ * Stub hash: 73db4391e67aad9d1f1b5901101c8b3ef06061f8 */
 
 #if !defined(_WIN32)
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_class_Swoole_WebSocket_Server_push, 0, 2, _IS_BOOL, 0)
