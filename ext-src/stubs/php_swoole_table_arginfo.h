@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 5f2ce47a44f40c44379603fe77f648f1cffe7290 */
+ * Stub hash: 684b903b89f2ac93168176ed1fda7bf80d9bc3e3 */
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Swoole_Table___construct, 0, 0, 1)
 	ZEND_ARG_TYPE_INFO(0, table_size, IS_LONG, 0)

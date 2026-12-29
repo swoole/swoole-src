@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 81e4d8bed9d8b90b3603e4a596ce9821950d310b */
+ * Stub hash: d3dd1aa13a1d812602cd9277a9a59124963990da */
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Swoole_Server___construct, 0, 0, 1)
 	ZEND_ARG_TYPE_INFO(0, host, IS_STRING, 0)

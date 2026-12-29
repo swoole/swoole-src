@@ -1,6 +1,6 @@
 <?php
 namespace Swoole\Thread {
-    class ArrayList implements ArrayAccess, Countable {
+    final class ArrayList implements \ArrayAccess, \Countable {
         public function __construct(?array $array = null) {}
         public function offsetGet(mixed $key): mixed {}
         public function offsetExists(mixed $key): bool {}

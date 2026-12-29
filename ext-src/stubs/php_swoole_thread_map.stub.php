@@ -1,6 +1,6 @@
 <?php
 namespace Swoole\Thread {
-    class Map implements ArrayAccess, Countable {
+    final class Map implements \ArrayAccess, \Countable {
         public function __construct(?array $array = null) {}
         public function offsetGet(mixed $key): mixed {}
         public function offsetExists(mixed $key): bool {}

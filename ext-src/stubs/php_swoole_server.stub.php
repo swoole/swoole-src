@@ -1,6 +1,6 @@
 <?php
 namespace Swoole {
-    final class Server {
+    class Server {
         public function __construct(string $host, int $port = 0, int $mode = SWOOLE_BASE, int $sock_type = SWOOLE_SOCK_TCP) {}
         public function __destruct() {}
         public function set(array $settings): bool {}
@@ -48,7 +48,7 @@ namespace Swoole {
 }
 
 namespace Swoole\Connection {
-    final class Iterator {
+    class Iterator implements \Iterator, \ArrayAccess, \Countable {
         public function __construct() {}
         public function __destruct() {}
         public function rewind(): void {}
@@ -70,4 +70,8 @@ namespace Swoole\Server {
         public static function pack(mixed $data): string|false {}
         public static function unpack(string $data): mixed {}
     }
+}
+
+namespace Swoole\Http {
+    class Server extends \Swoole\Server {}
 }
