@@ -401,6 +401,7 @@ class Stream {
     uint32_t local_window_size;
     ReceivePhase receive_phase = ReceivePhase::HEADERS;
     uint32_t header_count = 0;
+    uint64_t header_list_size = 0;
     uint32_t header_error = SW_HTTP2_ERROR_NO_ERROR;
     RequestHeaders request_headers;
     bool header_end_stream = false;
