@@ -527,8 +527,9 @@ static HttpBodyStatus check_http_body(const ListenPort *port, const Connection *
     }
 
     const size_t length = request->header_length_ + request->content_length_;
-    if (length > buffer->size) {
-        buffer->extend(length);
+    // The buffer grows with the body that arrives. A declared length alone must not reserve the whole request.
+    if (buffer->length < length && buffer->length == buffer->size) {
+        buffer->extend(SW_MIN(buffer->size * 2, length));
     }
     return buffer->length < length ? HttpBodyStatus::NEED_MORE : HttpBodyStatus::READY;
 }
