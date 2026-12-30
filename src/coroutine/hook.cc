@@ -252,11 +252,20 @@ int swoole_coroutine_poll_fake(struct pollfd *fds, nfds_t nfds, int timeout) {
 
 int swoole_coroutine_poll(struct pollfd *fds, nfds_t nfds, int timeout) {
     if (sw_unlikely(is_no_coro() || timeout == 0)) {
+#ifdef _WIN32
+        // Winsock rejects an empty set. Match poll's timer-only behavior.
+        if (nfds == 0) {
+            if (timeout != 0) {
+                Sleep(timeout < 0 ? INFINITE : static_cast<DWORD>(timeout));
+            }
+            return 0;
+        }
+#endif
         return poll(fds, nfds, timeout);
     }
 
     // Preserve native immediate readiness, invalid-fd handling and per-entry revents.
-    int retval = ::poll(fds, nfds, 0);
+    int retval = nfds ? ::poll(fds, nfds, 0) : 0;
     if (retval != 0) {
         return retval;
     }

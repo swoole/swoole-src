@@ -839,6 +839,7 @@
             <file role="src" name="ext-src/swoole_process.cc" />
             <file role="src" name="ext-src/swoole_process_pool.cc" />
             <file role="src" name="ext-src/swoole_redis_server.cc" />
+            <file role="src" name="ext-src/swoole_io_poll.cc" />
             <file role="src" name="ext-src/swoole_runtime.cc" />
             <file role="src" name="ext-src/swoole_sendfile.cc" />
             <file role="src" name="ext-src/swoole_server.cc" />
@@ -3005,6 +3006,14 @@
             <file role="test" name="tests/swoole_runtime/hook_enable_coroutine.phpt" />
             <file role="test" name="tests/swoole_runtime/hook_native_curl_to_curl.phpt" />
             <file role="test" name="tests/swoole_runtime/hook_set_flags.phpt" />
+            <file role="test" name="tests/swoole_runtime/io_poll/cancel.phpt" />
+            <file role="test" name="tests/swoole_runtime/io_poll/conflict.phpt" />
+            <file role="test" name="tests/swoole_runtime/io_poll/lifetime.phpt" />
+            <file role="test" name="tests/swoole_runtime/io_poll/options.phpt" />
+            <file role="test" name="tests/swoole_runtime/io_poll/shared_stream.phpt" />
+            <file role="test" name="tests/swoole_runtime/io_poll/streams.phpt" />
+            <file role="test" name="tests/swoole_runtime/io_poll/tcp.phpt" />
+            <file role="test" name="tests/swoole_runtime/io_poll/timeout.phpt" />
             <file role="test" name="tests/swoole_runtime/library.phpt" />
             <file role="test" name="tests/swoole_runtime/library_lazy_load_scope.phpt" />
             <file role="test" name="tests/swoole_runtime/library_trigraphs.phpt" />

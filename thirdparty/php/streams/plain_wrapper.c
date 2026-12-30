@@ -623,6 +623,9 @@ static int sw_php_stdiop_cast(php_stream *stream, int castas, void **ret) {
         }
         return SUCCESS;
 
+#ifdef PHP_STREAM_AS_FD_FOR_POLL
+    case PHP_STREAM_AS_FD_FOR_POLL:
+#endif
     case PHP_STREAM_AS_FD_FOR_SELECT:
         PHP_STDIOP_GET_FD(fd, data);
         if (SOCK_ERR == fd) {

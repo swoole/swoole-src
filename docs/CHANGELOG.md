@@ -5,6 +5,7 @@
 ### PHP compatibility
 
 - Add support for PHP 8.6 and raise the minimum PHP version to 8.3. Applications on PHP 8.2 can continue to use Swoole 6.3.
+- On PHP 8.6, contexts created with `SWOOLE_HOOK_STREAM_FUNCTION` use the Swoole reactor for coroutine waits, including IOCP on Windows (#6619). Swoole throws `Io\Poll\PollException` for explicit backends other than `Backend::Auto` and for `Event::EdgeTriggered`. Omit these options to use Swoole. To use native PHP polling, disable the stream function hook before creating a new context or disable the Swoole extension. Existing contexts retain their original implementation.
 
 ### Coroutine context
 

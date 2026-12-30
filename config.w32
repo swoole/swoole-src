@@ -55,6 +55,7 @@ if (PHP_SWOOLE != "no") {
 	swoole_source_files += "ext-src\\swoole_http_response.cc ";
 	swoole_source_files += "ext-src\\swoole_http_server_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_name_resolver.cc ";
+	swoole_source_files += "ext-src\\swoole_io_poll.cc ";
 	swoole_source_files += "ext-src\\swoole_runtime.cc ";
 	swoole_source_files += "ext-src\\swoole_socket_coro.cc ";
 	swoole_source_files += "ext-src\\swoole_thread.cc ";

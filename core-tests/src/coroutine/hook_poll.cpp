@@ -120,6 +120,32 @@ TEST(coroutine_hook, poll_cancel_and_reuse) {
     });
 }
 
+TEST(coroutine_system, socket_poll_shared_registration_survives_cancel) {
+    UnixSocket pair(true, SOCK_STREAM);
+    coroutine::run([&](void *) {
+        const auto fd = pair.get_socket(true)->fd;
+        bool ready = false;
+        Coroutine::create([&](void *) {
+            pollfd input[] = {{fd, POLLIN, 0}, {fd, POLLIN, 0}};
+            EXPECT_EQ(swoole_coroutine_poll(input, 2, 1000), 2);
+            ready = input[0].revents == POLLIN && input[1].revents == POLLIN;
+        });
+        auto cid = Coroutine::create([&](void *) {
+            pollfd input[] = {{fd, POLLIN, 0}, {fd, POLLIN, 0}};
+            EXPECT_EQ(swoole_coroutine_poll(input, 2, 1000), -1);
+            EXPECT_EQ(errno, ECANCELED);
+        });
+        auto *co = Coroutine::get_by_cid(cid);
+        ASSERT_NE(co, nullptr);
+        ASSERT_TRUE(co->cancel());
+        ASSERT_TRUE(sw_reactor()->exists(fd));
+        ASSERT_EQ(::send(pair.get_socket(false)->fd, "x", 1, 0), 1);
+        swoole::coroutine::System::sleep(0.02);
+        EXPECT_TRUE(ready);
+        EXPECT_FALSE(sw_reactor()->exists(fd));
+    });
+}
+
 TEST(coroutine_system, socket_poll_interrupted_before_deferred_resume) {
     UnixSocket pair(true, SOCK_STREAM);
     coroutine::run([&](void *) {
