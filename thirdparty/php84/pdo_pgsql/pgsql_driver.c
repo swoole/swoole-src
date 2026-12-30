@@ -31,11 +31,12 @@
 #include "php_pdo_pgsql_int.h"
 #include "zend_exceptions.h"
 #include "zend_smart_str.h"
-// Declare COPY entry points before arginfo so its declarations inherit internal linkage.
+// Declare hooked entry points before arginfo so its declarations inherit internal linkage.
 static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromArray);
 static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyFromFile);
 static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToArray);
 static PHP_METHOD(PDO_PGSql_Ext, pgsqlCopyToFile);
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlGetNotify);
 
 #include "pgsql_driver_arginfo.h"
 
@@ -1233,6 +1234,7 @@ void pgsqlGetNotify_internal(INTERNAL_FUNCTION_PARAMETERS) {
 #endif
     }
 
+    PDO_DBH_CLEAR_ERR();
     H = (pdo_pgsql_db_handle *) dbh->driver_data;
 
     if (!PQconsumeInput(H->server)) {
@@ -1277,7 +1279,7 @@ void pgsqlGetNotify_internal(INTERNAL_FUNCTION_PARAMETERS) {
 }
 
 /* {{{ Get asynchronous notification */
-PHP_METHOD(PDO_PGSql_Ext, pgsqlGetNotify) {
+static PHP_METHOD(PDO_PGSql_Ext, pgsqlGetNotify) {
     pgsqlGetNotify_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
 /* }}} */

@@ -277,9 +277,24 @@ ConnStatusType swoole_pgsql_status(const PGconn *conn) {
     return swoole_pgsql_has_io_error(conn) ? CONNECTION_BAD : PQstatus(conn);
 }
 
+// Check the reactor even outside a coroutine. A persistent handle can be checked out
+// from the main context while another coroutine is waiting for its query reply.
+static bool swoole_pgsql_has_waiter(const PGconn *conn) {
+    auto *reactor = sw_reactor();
+    int fd = PQsocket(conn);
+    auto *socket = reactor && fd >= 0 ? reactor->get_socket(fd) : nullptr;
+    return socket && socket->fd_type == SW_FD_CO_EVENT;
+}
+
+int swoole_pgsql_consume_input(PGconn *conn) {
+    // Only the waiter may drain the socket. Its own reads call libpq directly.
+    return !swoole_pgsql_has_waiter(conn) && PQconsumeInput(conn);
+}
+
 void swoole_pgsql_reset(PGconn *conn) {
-    // Never reconnect a canceled handle still referenced by PDO statements or LOBs.
-    if (swoole_pgsql_has_io_error(conn)) {
+    // PDO retries a failed liveness probe with PQreset. Leave an active connection
+    // alone and never reconnect a canceled handle still referenced by statements.
+    if (swoole_pgsql_has_io_error(conn) || swoole_pgsql_has_waiter(conn)) {
         return;
     }
     if (!swoole_pgsql_in_coroutine()) {
@@ -452,6 +467,9 @@ int swoole_pdo_pgsql_error(
     auto *conn = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data)->server;
     auto it = pgsql_errors.find(conn);
     if (it == pgsql_errors.end()) {
+        if (!sqlstate && !msg && swoole_pgsql_has_waiter(conn)) {
+            msg = swoole_strerror(EBUSY);
+        }
         return swoole_pdo_pgsql_error_original(dbh, stmt, errcode, sqlstate, msg, file, line);
     }
 
@@ -477,21 +495,10 @@ int swoole_pdo_pgsql_error(
 }
 
 #if PHP_VERSION_ID >= 80400
-// PHP handlers use ZEND_FASTCALL, while the shared driver helpers use the C calling convention.
-static PHP_FUNCTION(swoole_pgsql_copy_from_array) {
-    pgsqlCopyFromArray_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
-}
-
-static PHP_FUNCTION(swoole_pgsql_copy_from_file) {
-    pgsqlCopyFromFile_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
-}
-
-static PHP_FUNCTION(swoole_pgsql_copy_to_array) {
-    pgsqlCopyToArray_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
-}
-
-static PHP_FUNCTION(swoole_pgsql_copy_to_file) {
-    pgsqlCopyToFile_internal(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+// Adapt the bundled driver's C helpers to Zend's calling convention.
+template <void (*Handler)(INTERNAL_FUNCTION_PARAMETERS)>
+static void ZEND_FASTCALL pgsql_method(INTERNAL_FUNCTION_PARAMETERS) {
+    Handler(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 }
 #endif
 
@@ -513,11 +520,12 @@ void php_swoole_pgsql_minit(int module_id) {
     auto *ce = static_cast<zend_class_entry *>(zend_hash_str_find_ptr(CG(class_table), ZEND_STRL("pdo\\pgsql")));
     if (ce) {
         php_pdo_register_driver_specific_ce(&swoole_pdo_pgsql_driver, ce);
-        // Native pdo_pgsql may have registered the class first. Reuse our COPY helpers while retaining its signatures.
-        zend::hook_internal_method(ce, ZEND_STRL("copyfromarray"), ZEND_FN(swoole_pgsql_copy_from_array));
-        zend::hook_internal_method(ce, ZEND_STRL("copyfromfile"), ZEND_FN(swoole_pgsql_copy_from_file));
-        zend::hook_internal_method(ce, ZEND_STRL("copytoarray"), ZEND_FN(swoole_pgsql_copy_to_array));
-        zend::hook_internal_method(ce, ZEND_STRL("copytofile"), ZEND_FN(swoole_pgsql_copy_to_file));
+        // Reuse the bundled implementations even when native pdo_pgsql registered the class first.
+        zend::hook_internal_method(ce, ZEND_STRL("copyfromarray"), pgsql_method<pgsqlCopyFromArray_internal>);
+        zend::hook_internal_method(ce, ZEND_STRL("copyfromfile"), pgsql_method<pgsqlCopyFromFile_internal>);
+        zend::hook_internal_method(ce, ZEND_STRL("copytoarray"), pgsql_method<pgsqlCopyToArray_internal>);
+        zend::hook_internal_method(ce, ZEND_STRL("copytofile"), pgsql_method<pgsqlCopyToFile_internal>);
+        zend::hook_internal_method(ce, ZEND_STRL("getnotify"), pgsql_method<pgsqlGetNotify_internal>);
     }
 #endif
 }

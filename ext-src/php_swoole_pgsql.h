@@ -28,11 +28,12 @@ BEGIN_EXTERN_C()
 /* Rename the bundled driver's declaration and definition to avoid binding to native pdo_pgsql. */
 #define _pdo_pgsql_error swoole_pdo_pgsql_error_original
 
-/* Keep shared COPY helpers from binding to native pdo_pgsql implementations. */
+/* Keep shared driver helpers from binding to native pdo_pgsql implementations. */
 #define pgsqlCopyFromArray_internal swoole_pgsql_copy_from_array
 #define pgsqlCopyFromFile_internal swoole_pgsql_copy_from_file
 #define pgsqlCopyToArray_internal swoole_pgsql_copy_to_array
 #define pgsqlCopyToFile_internal swoole_pgsql_copy_to_file
+#define pgsqlGetNotify_internal swoole_pgsql_get_notify
 
 #if PHP_VERSION_ID < 80300
 #include "thirdparty/php82/pdo_pgsql/php_pdo_pgsql_int.h"
@@ -66,6 +67,7 @@ extern const pdo_driver_t swoole_pdo_pgsql_driver;
 
 void swoole_pgsql_set_blocking(bool blocking);
 void swoole_pgsql_finish(PGconn *conn);
+int swoole_pgsql_consume_input(PGconn *conn);
 void swoole_pgsql_reset(PGconn *conn);
 ConnStatusType swoole_pgsql_status(const PGconn *conn);
 
@@ -98,6 +100,7 @@ PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName);
 
 #ifdef SW_USE_PGSQL_HOOK
 #define PQconnectdb swoole_pgsql_connectdb
+#define PQconsumeInput swoole_pgsql_consume_input
 #define PQreset swoole_pgsql_reset
 #define PQstatus swoole_pgsql_status
 #define PQfinish swoole_pgsql_finish
