@@ -10,7 +10,7 @@ skip_if_not_defined('SWOOLE_HOOK_PDO_PGSQL');
 require __DIR__ . '/../include/bootstrap.php';
 require __DIR__ . '/../include/api/pgsql_test_server.php';
 
-foreach (['array', 'file', 'error'] as $mode) {
+foreach (['array', 'file', 'error', 'error-file'] as $mode) {
     $ticks = new Swoole\Atomic();
     $pm = new ProcessManager;
     $pm->parentFunc = function () use ($pm, $mode, $ticks) {
@@ -27,12 +27,19 @@ foreach (['array', 'file', 'error'] as $mode) {
                     Assert::same(file_get_contents($file), "1\tswoole\n");
                 } elseif ($mode === 'array') {
                     Assert::same($pdo->pgsqlCopyToArray('test'), ["1\tswoole\n"]);
+                } elseif ($mode === 'error-file') {
+                    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
+                    Assert::false($pdo->pgsqlCopyToFile('test', $file));
+                    Assert::same($pdo->errorCode(), '23514');
+                    Assert::contains($pdo->errorInfo()[2], 'COPY rejected');
                 } else {
                     try {
                         $pdo->pgsqlCopyToArray('test');
                         Assert::true(false, 'COPY completion error was ignored');
                     } catch (PDOException $e) {
                         Assert::same($e->getCode(), '23514');
+                        Assert::contains($e->getMessage(), 'COPY rejected');
+                        Assert::contains($e->errorInfo[2], 'COPY rejected');
                     }
                 }
                 Assert::greaterThan($ticks->get(), 10, 'COPY blocked the event loop');
@@ -62,7 +69,7 @@ foreach (['array', 'file', 'error'] as $mode) {
         fwrite($client, substr($row, 7) . pgsql_test_packet('c', ''));
         // The final command result and ReadyForQuery can arrive separately from CopyDone.
         $wait();
-        $result = $mode === 'error'
+        $result = in_array($mode, ['error', 'error-file'], true)
             ? pgsql_test_packet('E', "SERROR\0C23514\0MCOPY rejected\0\0")
             : pgsql_test_packet('C', "COPY 1\0");
         fwrite($client, $result);

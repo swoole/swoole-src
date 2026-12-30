@@ -2680,6 +2680,7 @@
             <file role="test" name="tests/swoole_pdo_pgsql/copy_cancel.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/copy_cancel_pgsql_class.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/copy_cancel_pgsql_class_persistent.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/copy_error_recovery.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/copy_from_array_empty_row.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/copy_from_array_non_stringable.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/copy_receive_async.phpt" />
@@ -2692,7 +2693,9 @@
             <file role="test" name="tests/swoole_pdo_pgsql/notice_callback_persistent.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/pdo_connect.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/pdo_pgsql.inc" />
+            <file role="test" name="tests/swoole_pdo_pgsql/persistent_pending_query.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/persistent_reconnect.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/persistent_sql_error.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/poll_error.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/query.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/race.phpt" />

@@ -64,14 +64,18 @@ jobs:
         with:
           ext-path: .
           tools-path: C:\tools\phpdev
-          conf-args: --enable-swoole-curl --enable-swoole-thread --enable-php-sockets
+          conf-args: --enable-swoole-curl --enable-swoole-thread --enable-php-sockets --enable-swoole-pgsql
           staging-deps: '1'
-          deps: openssl,libcurl,libssh2,zlib,nghttp2,libzstd,brotli
+          deps: openssl,libcurl,libssh2,zlib,nghttp2,libzstd,brotli,libpq
 
       - name: Show Swoole extension info
         shell: powershell
         run: |
-          php -d extension=php_swoole --ri swoole
+          $info = php -d extension=php_swoole --ri swoole
+          $info
+          if ($LASTEXITCODE -ne 0 -or !($info -match 'coroutine_pgsql => enabled')) {
+            throw 'Swoole PostgreSQL support is missing'
+          }
 
       - name: Preserve Windows test runtime
         uses: actions/upload-artifact@v7

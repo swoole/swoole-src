@@ -14,6 +14,10 @@
 
 Use four spaces in C, C++, PHP, and PHPT files, LF line endings, and a final newline, as specified by `.editorconfig`. Keep C++ changes consistent with `.clang-format` (120-column limit); format touched C++ code with `clang-format`. Follow the repository's PHP style configuration in `.php-cs-fixer.dist.php`; `./php-cs-fix <path>` formats PHP files when its Composer dependencies are installed. Name PHPT files after the behavior they cover and place them beside related tests.
 
+### Maintaining bundled code
+
+Edit `thirdparty/` directly when it improves encapsulation, readability, or correctness. Prioritize code quality over minimizing the diff from upstream. Share common logic across bundled PHP versions and keep version-specific behavior in the corresponding drivers.
+
 ## Testing Guidelines
 
 Add a focused `.phpt` regression for PHP-visible fixes and a GoogleTest case for core-only behavior. Include boundary and fragmented-input cases for parsers. Run the new test and nearby existing tests against the freshly built extension. Tests involving databases, Redis, or network services need their fixtures available; check `tests/include/` and `docs/TESTS.md` before running a broad suite.

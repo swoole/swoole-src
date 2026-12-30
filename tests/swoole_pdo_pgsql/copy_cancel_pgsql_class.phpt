@@ -48,6 +48,8 @@ $pm->parentFunc = function () use ($pm) {
                 Assert::true(false, 'COPY completion error was ignored');
             } catch (PDOException $e) {
                 Assert::same($e->getCode(), '23514');
+                Assert::contains($e->getMessage(), 'COPY rejected');
+                Assert::contains($e->errorInfo[2], 'COPY rejected');
             }
             Assert::eq($pdo->query('SELECT 1')->fetchColumn(), 1);
         }
