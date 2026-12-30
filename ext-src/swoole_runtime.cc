@@ -520,8 +520,10 @@ void php_swoole_runtime_minit(int module_number) {
     socket_stdio_coroutine_ops.set_option = socket_stdio_set_option;
 
     auto *wrappers = php_stream_get_url_stream_wrappers_hash_global();
-    ori_php_stdio_wrapper =
-        static_cast<const php_stream_wrapper *>(zend_hash_str_find_ptr(wrappers, ZEND_STRL("php")));
+    ori_php_stdio_wrapper = static_cast<const php_stream_wrapper *>(zend_hash_str_find_ptr(wrappers, ZEND_STRL("php")));
+    if (!ori_php_stdio_wrapper || !ori_php_stdio_wrapper->wops || !ori_php_stdio_wrapper->wops->stream_opener) {
+        zend_error_noreturn(E_CORE_ERROR, "Swoole: the php:// stream wrapper is unavailable during module startup");
+    }
     socket_stdio_wrapper_ops = *ori_php_stdio_wrapper->wops;
     socket_stdio_wrapper_ops.stream_opener = socket_stdio_wrapper_opener;
     socket_stdio_wrapper = *ori_php_stdio_wrapper;
