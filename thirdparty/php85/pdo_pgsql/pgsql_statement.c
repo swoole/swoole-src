@@ -62,58 +62,10 @@
 
 
 
-void swoole_pdo_pgsql_drain_unbuffered(pdo_pgsql_stmt *S)
-{
-	if (!S || !S->is_running_unbuffered || S->H->running_stmt != S) {
-		return;
-	}
-	S->is_running_unbuffered = false;
-
-	/* https://postgresql.org/docs/current/libpq-async.html:
-	 * "PQsendQuery cannot be called again until PQgetResult has returned NULL"
-	 * And as all single-row functions are connection-wise instead of statement-wise,
-	 * any new single-row query has to make sure no preceding one is still running.
-	 */
-	// @todo Implement !(fin_mode & FIN_DISCARD)
-	//       instead of discarding results we could store them to their statement
-	//       so that their fetch() will get them (albeit not in lazy mode anymore).
-	PGconn *server = S->H->server;
-	PGresult *res;
-	while ((res = PQgetResult(server))) {
-		ExecStatusType status = PQresultStatus(res);
-
-		PQclear(res);
-
-		/* PQgetResult() keeps handing out the same result while the
-		 * connection is copying: only these calls can end it */
-		if (status == PGRES_COPY_IN || status == PGRES_COPY_BOTH) {
-			/* fail a copy in, so that abandoning a statement cannot
-			 * commit it; a replication stream only accepts a clean end */
-			const char *error = status == PGRES_COPY_IN
-				? "COPY terminated by PDO"
-				: NULL;
-
-			if (PQputCopyEnd(server, error) < 0) {
-				break;
-			}
-		}
-		if (status == PGRES_COPY_OUT || status == PGRES_COPY_BOTH) {
-			char *buf;
-			int nbytes;
-
-			while ((nbytes = PQgetCopyData(server, &buf, 0)) > 0) {
-				PQfreemem(buf);
-			}
-			if (nbytes < -1) {
-				break;
-			}
-		}
-	}
-}
-
-static void pgsql_stmt_finish(pdo_pgsql_stmt *S, int fin_mode)
+static bool pgsql_stmt_finish(pdo_dbh_t *dbh, pdo_pgsql_stmt *S, int fin_mode, bool borrowed)
 {
 	pdo_pgsql_db_handle *H = S->H;
+	char *close_stmt_name = NULL;
 
 	/* a buffered query may have already drained this statement's stream */
 	if (S->is_running_unbuffered && H->running_stmt == S && S->result && (fin_mode & FIN_ABORT)) {
@@ -129,26 +81,43 @@ static void pgsql_stmt_finish(pdo_pgsql_stmt *S, int fin_mode)
 		S->result = NULL;
 	}
 
-	swoole_pdo_pgsql_drain_unbuffered(S);
-
+	/* Claim server-side close before yielding so concurrent dtor cannot skip or drop it while busy. */
 	if (S->stmt_name && S->is_prepared && (fin_mode & FIN_CLOSE)) {
+		S->is_prepared = false;
+		close_stmt_name = borrowed ? estrdup(S->stmt_name) : S->stmt_name;
+	}
+
+	if (php_swoole_pgsql_drain_unbuffered(dbh, S, false) == SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR) {
+		if (borrowed && close_stmt_name) {
+			efree(close_stmt_name);
+		}
+		return false;
+	}
+
+	if (close_stmt_name) {
 		PGresult *res;
+		if (borrowed && H->running_stmt == S) {
+			H->running_stmt = NULL;
+		}
 #ifndef HAVE_PQCLOSEPREPARED
 		// TODO (??) libpq does not support close statement protocol < postgres 17
 		// check if we can circumvent this.
 		char *q = NULL;
-		spprintf(&q, 0, "DEALLOCATE %s", S->stmt_name);
+		spprintf(&q, 0, "DEALLOCATE %s", close_stmt_name);
 		res = PQexec(H->server, q);
 		efree(q);
 #else
-		res = PQclosePrepared(H->server, S->stmt_name);
+		res = PQclosePrepared(H->server, close_stmt_name);
 #endif
 		if (res) {
 			PQclear(res);
 		}
-
-		S->is_prepared = false;
+		if (borrowed) {
+			efree(close_stmt_name);
+		}
 	}
+
+	return true;
 }
 
 static int pgsql_stmt_dtor(pdo_stmt_t *stmt)
@@ -156,7 +125,8 @@ static int pgsql_stmt_dtor(pdo_stmt_t *stmt)
 	pdo_pgsql_stmt *S = (pdo_pgsql_stmt*)stmt->driver_data;
 	bool server_obj_usable = php_pdo_stmt_valid_db_obj_handle(stmt);
 
-	pgsql_stmt_finish(S, FIN_DISCARD|(server_obj_usable ? FIN_CLOSE|FIN_ABORT : 0));
+	pgsql_stmt_finish(
+		server_obj_usable ? stmt->dbh : NULL, S, FIN_DISCARD|(server_obj_usable ? FIN_CLOSE|FIN_ABORT : 0), false);
 
 	if ((server_obj_usable || stmt->database_object_handle == NULL) && S->H->running_stmt == S) {
 		S->H->running_stmt = NULL;
@@ -225,16 +195,29 @@ static int pgsql_stmt_execute(pdo_stmt_t *stmt)
 	 * was called for stmt 1 inbetween
 	 * (maybe it will change with pipeline mode in libpq 14?) */
 	if (H->running_stmt) {
+		pdo_pgsql_stmt *running_stmt = H->running_stmt;
 		if (S->is_unbuffered) {
-			pgsql_stmt_finish(H->running_stmt, FIN_CLOSE);
-			H->running_stmt = NULL;
+			bool finished = pgsql_stmt_finish(stmt->dbh, running_stmt, FIN_CLOSE, running_stmt != S);
+			if (H->running_stmt == running_stmt) {
+				H->running_stmt = NULL;
+			}
+			if (!finished) {
+				pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
+				return 0;
+			}
 		} else {
 			/* Swoole replaces PQexec/PQprepare with PQsend*(), which does not drain a prior unbuffered stream. */
-			swoole_pdo_pgsql_drain_unbuffered(H->running_stmt);
+			if (php_swoole_pgsql_drain_unbuffered(stmt->dbh, running_stmt, false) == SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR) {
+				pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
+				return 0;
+			}
 		}
 	}
 	/* ensure that we free any previous unfetched results */
-	pgsql_stmt_finish(S, 0);
+	if (!pgsql_stmt_finish(stmt->dbh, S, 0, false)) {
+		pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
+		return 0;
+	}
 
 	S->current_row = 0;
 
@@ -380,7 +363,9 @@ stmt_retry:
 
 	if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK && status != PGRES_SINGLE_TUPLE) {
 		pdo_pgsql_error_stmt(stmt, status, pdo_pgsql_sqlstate(S->result));
-		swoole_pdo_pgsql_drain_unbuffered(S);
+		if (php_swoole_pgsql_drain_unbuffered(stmt->dbh, S, false) == SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR) {
+			pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
+		}
 		return 0;
 	}
 
@@ -633,7 +618,10 @@ static int pgsql_stmt_fetch(pdo_stmt_t *stmt,
 
 			if (!stmt->row_count) {
 				/* libpq requires looping until getResult returns null */
-				pgsql_stmt_finish(S, 0);
+				if (!pgsql_stmt_finish(stmt->dbh, S, 0, false)) {
+					pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
+					return 0;
+				}
 			}
 		}
 		/* another statement may have taken over and freed the result */

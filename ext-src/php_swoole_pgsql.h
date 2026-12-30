@@ -78,6 +78,17 @@ bool php_swoole_pgsql_copy_start(pdo_dbh_t *dbh,
                                  const char *delimiter,
                                  const char *null_as);
 bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh, ExecStatusType direction);
+#if PHP_VERSION_ID >= 80500
+typedef enum {
+    SWOOLE_PDO_PGSQL_DRAIN_OK = 0,
+    SWOOLE_PDO_PGSQL_DRAIN_SQL_ERROR,
+    SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR,
+} swoole_pdo_pgsql_drain_status;
+
+swoole_pdo_pgsql_drain_status php_swoole_pgsql_drain_unbuffered(pdo_dbh_t *dbh,
+                                                                pdo_pgsql_stmt *stmt,
+                                                                bool record_sql_error);
+#endif
 int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async);
 int swoole_pgsql_put_copy_data(PGconn *conn, const char *buffer, int length);
 

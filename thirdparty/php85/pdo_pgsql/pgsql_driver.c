@@ -359,7 +359,10 @@ static zend_long pgsql_handle_doer(pdo_dbh_t *dbh, const zend_string *sql)
 
 	bool in_trans = pgsql_handle_in_transaction(dbh);
 
-	swoole_pdo_pgsql_drain_unbuffered(H->running_stmt);
+	if (php_swoole_pgsql_drain_unbuffered(dbh, H->running_stmt, false) == SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR) {
+		pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
+		return -1;
+	}
 
 	if (!(res = PQexec(H->server, ZSTR_VAL(sql)))) {
 		/* fatal error */
@@ -436,7 +439,10 @@ static zend_string *pdo_pgsql_last_insert_id(pdo_dbh_t *dbh, const zend_string *
 	PGresult *res;
 	ExecStatusType status;
 
-	swoole_pdo_pgsql_drain_unbuffered(H->running_stmt);
+	if (php_swoole_pgsql_drain_unbuffered(dbh, H->running_stmt, false) == SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR) {
+		pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
+		return NULL;
+	}
 
 	if (name == NULL) {
 		res = PQexec(H->server, "SELECT LASTVAL()");
@@ -601,7 +607,14 @@ static bool pdo_pgsql_transaction_cmd(const char *cmd, pdo_dbh_t *dbh)
 	PGresult *res;
 	bool ret = true;
 
-	swoole_pdo_pgsql_drain_unbuffered(H->running_stmt);
+	swoole_pdo_pgsql_drain_status drain_status =
+		php_swoole_pgsql_drain_unbuffered(dbh, H->running_stmt, strcmp(cmd, "COMMIT") == 0);
+	if (drain_status != SWOOLE_PDO_PGSQL_DRAIN_OK) {
+		if (drain_status == SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR) {
+			pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
+		}
+		return false;
+	}
 
 	res = PQexec(H->server, cmd);
 

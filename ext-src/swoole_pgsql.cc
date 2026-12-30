@@ -128,6 +128,16 @@ static bool swoole_pgsql_wait_result(PGconn *conn) {
     return true;
 }
 
+static bool swoole_pgsql_get_next_result(PGconn *conn, PGresult **result) {
+    *result = nullptr;
+    if (swoole_pgsql_has_io_error(conn) || !swoole_pgsql_wait_result(conn)) {
+        return false;
+    }
+    swoole_trace_log(SW_TRACE_CO_PGSQL, "PQgetResult(conn=%p)", conn);
+    *result = PQgetResult(conn);
+    return true;
+}
+
 static PGresult *swoole_pgsql_get_result(PGconn *conn) {
     PGresult *result, *last_result = nullptr;
     while (swoole_pgsql_wait_result(conn)) {
@@ -353,10 +363,21 @@ bool php_swoole_pgsql_copy_start(pdo_dbh_t *dbh,
     }
 
     // Discard previous results only when no other coroutine owns the socket.
-    PQclear(swoole_pgsql_get_result(conn));
-    if (swoole_pgsql_has_io_error(conn)) {
-        pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
-        return false;
+#if PHP_VERSION_ID >= 80500
+    auto *handle = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data);
+    if (handle->running_stmt && handle->running_stmt->is_running_unbuffered) {
+        if (php_swoole_pgsql_drain_unbuffered(dbh, handle->running_stmt, false) == SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR) {
+            pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
+            return false;
+        }
+    } else
+#endif
+    {
+        PQclear(swoole_pgsql_get_result(conn));
+        if (swoole_pgsql_has_io_error(conn)) {
+            pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
+            return false;
+        }
     }
 
     const char *operation = direction == PGRES_COPY_IN ? "FROM STDIN" : "TO STDIN";
@@ -436,12 +457,8 @@ bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh, ExecStatusType direction) {
 
     // Keep draining through ReadyForQuery even after an SQL error so the connection can be reused.
     bool success = true;
-    for (;;) {
-        if (swoole_pgsql_has_io_error(conn) || !swoole_pgsql_wait_result(conn)) {
-            pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
-            return false;
-        }
-        PGresult *result = PQgetResult(conn);
+    PGresult *result;
+    while (swoole_pgsql_get_next_result(conn, &result)) {
         if (!result) {
             return success;
         }
@@ -451,6 +468,8 @@ bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh, ExecStatusType direction) {
         }
         PQclear(result);
     }
+    pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
+    return false;
 }
 
 #ifdef HAVE_PQCLOSEPREPARED
@@ -484,23 +503,28 @@ static void php_swoole_pgsql_evict_persistent_connection(pdo_dbh_t *dbh) {
     zend_hash_str_del(&EG(persistent_list), dbh->persistent_id, dbh->persistent_id_len);
 }
 
+static void swoole_pgsql_retire_connection(pdo_dbh_t *dbh, PGconn *conn, PgsqlIoError &error) {
+    // Discard the interrupted connection once. Statements and LOBs may still reference PGconn.
+    if (!error.handled) {
+        error.handled = true;
+        int fd = PQsocket(conn);
+        if (fd >= 0) {
+            shutdown(fd, SHUT_RDWR);
+            PQconsumeInput(conn);
+        }
+    }
+    if (dbh) {
+        php_swoole_pgsql_evict_persistent_connection(dbh);
+    }
+}
+
 int swoole_pdo_pgsql_error(
     pdo_dbh_t *dbh, pdo_stmt_t *stmt, int errcode, const char *sqlstate, const char *msg, const char *file, int line) {
     auto *conn = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data)->server;
     auto it = pgsql_io_errors.find(conn);
     if (it != pgsql_io_errors.end()) {
-        auto &error = it->second;
-        const int code = error.code;
-        // Discard the interrupted connection once. Statements and LOBs may still reference PGconn.
-        if (!error.handled) {
-            error.handled = true;
-            int fd = PQsocket(conn);
-            if (fd >= 0) {
-                shutdown(fd, SHUT_RDWR);
-                PQconsumeInput(conn);
-            }
-            php_swoole_pgsql_evict_persistent_connection(dbh);
-        }
+        const int code = it->second.code;
+        swoole_pgsql_retire_connection(dbh, conn, it->second);
         msg = swoole_strerror(code);
         sqlstate = PHP_PDO_PGSQL_CONNECTION_FAILURE_SQLSTATE;
     } else if (!sqlstate && !msg && swoole_pgsql_has_waiter(conn)) {
@@ -508,6 +532,73 @@ int swoole_pdo_pgsql_error(
     }
     return swoole_pdo_pgsql_error_original(dbh, stmt, errcode, sqlstate, msg, file, line);
 }
+
+#if PHP_VERSION_ID >= 80500
+static void swoole_pgsql_retire_io_error(pdo_dbh_t *dbh, PGconn *conn) {
+    auto it = pgsql_io_errors.find(conn);
+    if (it == pgsql_io_errors.end()) {
+        if (PQstatus(conn) == CONNECTION_BAD) {
+            return;
+        }
+        it = pgsql_io_errors.emplace(conn, PgsqlIoError{EIO, false}).first;
+    }
+    swoole_pgsql_retire_connection(dbh, conn, it->second);
+}
+
+swoole_pdo_pgsql_drain_status php_swoole_pgsql_drain_unbuffered(pdo_dbh_t *dbh,
+                                                                pdo_pgsql_stmt *stmt,
+                                                                bool record_sql_error) {
+    if (!stmt || !stmt->is_running_unbuffered || stmt->H->running_stmt != stmt) {
+        return SWOOLE_PDO_PGSQL_DRAIN_OK;
+    }
+    stmt->is_running_unbuffered = false;
+
+    PGconn *server = stmt->H->server;
+    PGresult *result;
+    bool has_sql_error = false;
+    while (swoole_pgsql_get_next_result(server, &result)) {
+        if (!result) {
+            if (PQstatus(server) == CONNECTION_BAD) {
+                goto io_error;
+            }
+            return has_sql_error ? SWOOLE_PDO_PGSQL_DRAIN_SQL_ERROR : SWOOLE_PDO_PGSQL_DRAIN_OK;
+        }
+
+        ExecStatusType status = PQresultStatus(result);
+        if (status == PGRES_COPY_IN || status == PGRES_COPY_OUT || status == PGRES_COPY_BOTH) {
+            PQclear(result);
+            if (status == PGRES_COPY_IN || status == PGRES_COPY_BOTH) {
+                const char *error = status == PGRES_COPY_IN ? "COPY terminated by PDO" : nullptr;
+                if (swoole_pgsql_copy_write(server, [=]() { return PQputCopyEnd(server, error); }) != 1) {
+                    goto io_error;
+                }
+            }
+            if (status == PGRES_COPY_OUT || status == PGRES_COPY_BOTH) {
+                char *buf;
+                int nbytes;
+                while ((nbytes = swoole_pgsql_get_copy_data(server, &buf, 0)) > 0) {
+                    PQfreemem(buf);
+                }
+                if (nbytes != -1) {
+                    goto io_error;
+                }
+            }
+            continue;
+        }
+
+        if (record_sql_error && !has_sql_error && status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK &&
+            status != PGRES_SINGLE_TUPLE && status != PGRES_EMPTY_QUERY) {
+            pdo_pgsql_error(dbh, status, pdo_pgsql_sqlstate(result));
+            has_sql_error = true;
+        }
+        PQclear(result);
+    }
+
+io_error:
+    swoole_pgsql_retire_io_error(dbh, server);
+    return SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR;
+}
+#endif
 
 #if PHP_VERSION_ID >= 80400
 // Adapt the bundled driver's C helpers to Zend's calling convention.
