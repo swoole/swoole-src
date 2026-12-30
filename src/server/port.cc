@@ -697,7 +697,8 @@ _parse:
     }
 
     if (request->header_length_ == 0 && request->get_header_length() < 0) {
-        if (buffer->size == buffer->length) {
+        // A buffer that a previous request's body has grown must not raise the header limit.
+        if (buffer->size == buffer->length || buffer->length > SW_HTTP_HEADER_MAX_SIZE) {
             swoole_error_log(SW_LOG_TRACE,
                              SW_ERROR_HTTP_INVALID_PROTOCOL,
                              "Bad Request: request header size is too large" CLIENT_INFO_FMT,
@@ -717,6 +718,19 @@ _parse:
             return reject(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));
         }
         request->max_length_ = protocol->package_max_length;
+        if (request->header_length_ > SW_HTTP_HEADER_MAX_SIZE) {
+            swoole_error_log(SW_LOG_TRACE,
+                             SW_ERROR_HTTP_INVALID_PROTOCOL,
+                             "Bad Request: request header size is too large" CLIENT_INFO_FMT,
+                             CLIENT_INFO_ARGS);
+            // A request over package_max_length keeps its 413.
+            // Compared without adding the declared length, which can span the entire uint64_t range.
+            if (request->header_length_ > request->max_length_ ||
+                request->content_length_ > request->max_length_ - request->header_length_) {
+                return reject(SW_STRL(SW_HTTP_REQUEST_ENTITY_TOO_LARGE_PACKET));
+            }
+            return reject(SW_STRL(SW_HTTP_BAD_REQUEST_PACKET));
+        }
         swoole_trace_log(SW_TRACE_SERVER,
                          "content-length=%" PRIu64 ", keep-alive=%u, chunked=%u",
                          request->content_length_,
