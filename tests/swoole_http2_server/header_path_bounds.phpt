@@ -99,6 +99,8 @@ $pm->childFunc = function () use ($pm) {
     $server->set([
         'worker_num' => 1,
         'open_http2_protocol' => true,
+        // the path is larger than the default header list limit
+        'http2_max_header_list_size' => 200000,
         'log_file' => '/dev/null',
     ]);
     $server->on('WorkerStart', function () use ($pm) {

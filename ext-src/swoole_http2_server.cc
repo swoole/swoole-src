@@ -2164,6 +2164,18 @@ static int http2_server_parse_field(const std::shared_ptr<Http2Session> &client,
         stream->header_error = SW_HTTP2_ERROR_ENHANCE_YOUR_CALM;
         return SW_OK;
     }
+    // An indexed field costs the peer one byte but is copied in full, so the decoded size needs its own bound.
+    // RFC 9113 §6.5.2 counts 32 bytes of overhead per field.
+    stream->header_list_size += nv.namelen + nv.valuelen + 32;
+    if (stream->header_list_size > client->local_settings.max_header_list_size) {
+        swoole_error_log(SW_LOG_WARNING,
+                         SW_ERROR_HTTP2_TOO_MANY_HEADERS,
+                         "http2 stream#%d exceeded max_header_list_size limit (%u)",
+                         ctx->stream_id,
+                         client->local_settings.max_header_list_size);
+        stream->header_error = SW_HTTP2_ERROR_ENHANCE_YOUR_CALM;
+        return SW_OK;
+    }
     // Keep decoding HPACK after a semantic error so later streams retain the correct dynamic table.
     const bool is_trailer = stream->receive_phase == Http2Stream::ReceivePhase::TRAILERS;
     if (is_trailer && (!http2_server_valid_field(nv) || nv.name[0] == ':')) {
@@ -2483,6 +2495,7 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
             }
             if (stream) {
                 stream->header_count = 0;
+                stream->header_list_size = 0;
                 stream->header_end_stream = flags & SW_HTTP2_FLAG_END_STREAM;
             }
             if (flags & SW_HTTP2_FLAG_PADDED) {

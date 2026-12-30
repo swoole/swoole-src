@@ -249,7 +249,8 @@ a { color: #0969da; } \
 #define SW_HTTP2_DEFAULT_MAX_FRAME_SIZE (1u << 14)
 #define SW_HTTP2_MAX_FRAME_SIZE ((1u << 24) - 1)
 #define SW_HTTP2_DEFAULT_INIT_WINDOW_SIZE ((1 << 16) - 1)
-#define SW_HTTP2_DEFAULT_MAX_HEADER_LIST_SIZE UINT_MAX
+// The same bound as an HTTP/1 header. The server enforces it on each decoded request header block.
+#define SW_HTTP2_DEFAULT_MAX_HEADER_LIST_SIZE SW_HTTP_HEADER_MAX_SIZE
 #define SW_HTTP2_DEFAULT_MAX_HEADERS 1000
 // Frames the coroutine server's receive loop holds while another coroutine writes to the connection.
 #define SW_HTTP2_MAX_QUEUED_FRAMES_SIZE (64 * 1024)
