@@ -617,7 +617,19 @@ static int socket_stdio_set_option(php_stream *stream, int option, int value, vo
 }
 #endif
 
+#if PHP_VERSION_ID >= 80600
+void php_swoole_io_poll_minit();
+void php_swoole_io_poll_mshutdown();
+
+bool php_swoole_io_poll_enabled() {
+    return runtime_hook_flags & PHPCoroutine::HOOK_STREAM_FUNCTION;
+}
+#endif
+
 void php_swoole_runtime_minit(int module_number) {
+#if PHP_VERSION_ID >= 80600
+    php_swoole_io_poll_minit();
+#endif
     SW_INIT_CLASS_ENTRY_BASE(swoole_runtime, "Swoole\\Runtime", nullptr, swoole_runtime_methods, nullptr);
     SW_SET_CLASS_CREATE(swoole_runtime, sw_zend_create_object_deny);
 
@@ -772,6 +784,9 @@ void php_swoole_runtime_rshutdown() {
 }
 
 void php_swoole_runtime_mshutdown() {
+#if PHP_VERSION_ID >= 80600
+    php_swoole_io_poll_mshutdown();
+#endif
 #ifndef _WIN32
     php_unregister_url_stream_wrapper("php");
     php_register_url_stream_wrapper("php", ori_php_stdio_wrapper);
@@ -1001,6 +1016,9 @@ static int socket_cast(php_stream *stream, int castas, void **ret) {
             return FAILURE;
         }
         return SUCCESS;
+#ifdef PHP_STREAM_AS_FD_FOR_POLL
+    case PHP_STREAM_AS_FD_FOR_POLL:
+#endif
     case PHP_STREAM_AS_FD_FOR_SELECT:
     case PHP_STREAM_AS_FD:
     case PHP_STREAM_AS_SOCKETD:

@@ -17,6 +17,7 @@ jobs:
       matrix:
         os: [ 'windows-2022' ]
         ts: [ 'ts' ]
+        php: [ '8.4', '8.6' ]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -41,7 +42,7 @@ jobs:
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.4'
+          php-version: ${{ matrix.php }}
           coverage: none
           extensions: curl,ffi,openssl,pdo,sockets
         env:
@@ -54,10 +55,10 @@ jobs:
           path: |
             C:\tools\phpdev\deps
             C:\tools\phpdev\php-*-devel-*-*
-          key: php84-${{ runner.os }}-${{ matrix.ts }}-v3
+          key: php${{ matrix.php }}-${{ runner.os }}-${{ matrix.ts }}-v3
           restore-keys: |
-            php84-${{ runner.os }}-${{ matrix.ts }}-
-            php84-${{ runner.os }}-
+            php${{ matrix.php }}-${{ runner.os }}-${{ matrix.ts }}-
+            php${{ matrix.php }}-${{ runner.os }}-
 
       - name: Build Swoole extension
         uses: ./.github/workflows/winext
@@ -76,7 +77,7 @@ jobs:
       - name: Preserve Windows test runtime
         uses: actions/upload-artifact@v7
         with:
-          name: windows-php-runtime-${{ github.sha }}
+          name: windows-php-runtime-${{ matrix.php }}-${{ github.sha }}
           retention-days: 3
           path: |
             C:\tools\php\php.exe
@@ -130,6 +131,9 @@ jobs:
             'tests\swoole_http_server_coro\sendfile_object.phpt',
             'tests\swoole_http_server_coro\websocket_compression.phpt',
             'tests\swoole_runtime\sockets\recvmsg.phpt',
+            'tests\swoole_runtime\io_poll\lifetime.phpt',
+            'tests\swoole_runtime\io_poll\options.phpt',
+            'tests\swoole_runtime\io_poll\tcp.phpt',
             'tests\swoole_runtime\stream_select\duplicate_entries.phpt',
             'tests\swoole_pdo_sqlite\bug_42589.phpt',
             'tests\swoole_pdo_sqlite\pdo_connect.phpt',
@@ -355,7 +359,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: windows-phpt-failures-${{ github.sha }}
+          name: windows-phpt-failures-${{ matrix.php }}-${{ github.sha }}
           if-no-files-found: ignore
           retention-days: 3
           path: |

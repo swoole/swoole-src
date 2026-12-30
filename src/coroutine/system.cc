@@ -415,34 +415,91 @@ static void socket_poll_timeout(Timer *, TimerNode *tnode) {
     task->co->resume_on_timeout();
 }
 
-static inline void socket_poll_trigger_event(Reactor *reactor, CoroPollTask *task, swSocketFd fd, EventType event) {
-    auto i = task->fds.find(fd);
-    if (event == SW_EVENT_ERROR && !(i->second.events & SW_EVENT_ERROR)) {
-        if (i->second.events & SW_EVENT_READ) {
-            i->second.revents |= SW_EVENT_READ;
+// Independent waits share the reactor's single registration per fd.
+// A callback only queues resumes, so the list is stable throughout dispatch.
+struct PollSubscriber {
+    CoroPollTask *task;
+    PollSubscriber *next;
+
+    bool subscribe(CoroPollTask *waiter, swSocketFd fd, PollSocket &entry) {
+        auto *socket = sw_reactor()->get_socket(fd);
+        if (socket && socket->fd_type == SW_FD_CO_POLL) {
+            int events = socket->events | entry.events;
+            if (socket->events != events && swoole_event_set(socket, events) < 0) {
+                return false;
+            }
+        } else {
+            socket = make_socket(fd, SW_FD_CO_POLL);
+            if (swoole_event_add(socket, entry.events) < 0) {
+                int error = errno;
+                socket->move_fd();
+                socket->free();
+                errno = error;
+                return false;
+            }
+            socket->object = nullptr;
         }
-        if (i->second.events & SW_EVENT_WRITE) {
-            i->second.revents |= SW_EVENT_WRITE;
-        }
-    } else {
-        i->second.revents |= event;
+        task = waiter;
+        next = static_cast<PollSubscriber *>(socket->object);
+        socket->object = this;
+        entry.socket = socket;
+        return true;
     }
-    task->defer_resume(reactor);
+
+    static void unsubscribe(CoroPollTask *task, network::Socket *socket) {
+        auto *head = static_cast<PollSubscriber *>(socket->object);
+        auto **link = &head;
+        int events = 0;
+        while (*link) {
+            auto *subscriber = *link;
+            if (subscriber->task == task) {
+                *link = subscriber->next;
+            } else {
+                events |= subscriber->task->fds.at(socket->fd).events;
+                link = &subscriber->next;
+            }
+        }
+        socket->object = head;
+        if (!head) {
+            if (!socket->removed) {
+                swoole_event_del(socket);
+            }
+            // The stream owns the fd, even after cancellation or timeout.
+            socket->move_fd();
+            socket->free();
+        } else if (!socket->removed && events != socket->events) {
+            swoole_event_set(socket, events);
+        }
+    }
+};
+
+static int socket_poll_trigger_event(Reactor *reactor, Event *event, EventType type) {
+    auto *subscriber = static_cast<PollSubscriber *>(event->socket->object);
+    for (; subscriber; subscriber = subscriber->next) {
+        auto *task = subscriber->task;
+        auto &entry = task->fds.at(event->fd);
+        if (entry.events & type) {
+            entry.revents |= type;
+        } else if (type == SW_EVENT_ERROR) {
+            entry.revents |= entry.events & SW_EVENT_RDWR;
+        } else {
+            continue;
+        }
+        task->defer_resume(reactor);
+    }
+    return SW_OK;
 }
 
 static int socket_poll_read_callback(Reactor *reactor, Event *event) {
-    socket_poll_trigger_event(reactor, (CoroPollTask *) event->socket->object, event->fd, SW_EVENT_READ);
-    return SW_OK;
+    return socket_poll_trigger_event(reactor, event, SW_EVENT_READ);
 }
 
 static int socket_poll_write_callback(Reactor *reactor, Event *event) {
-    socket_poll_trigger_event(reactor, (CoroPollTask *) event->socket->object, event->fd, SW_EVENT_WRITE);
-    return SW_OK;
+    return socket_poll_trigger_event(reactor, event, SW_EVENT_WRITE);
 }
 
 static int socket_poll_error_callback(Reactor *reactor, Event *event) {
-    socket_poll_trigger_event(reactor, (CoroPollTask *) event->socket->object, event->fd, SW_EVENT_ERROR);
-    return SW_OK;
+    return socket_poll_trigger_event(reactor, event, SW_EVENT_ERROR);
 }
 
 bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double timeout) {
@@ -479,19 +536,13 @@ bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double
     int registration_error = EINVAL;
     CoroPollTask task{fds, Coroutine::get_current_safe()};
 
+    // Keep subscriber addresses stable until every registration is detached.
+    std::vector<PollSubscriber> subscribers(fds.size());
     for (auto &fd : fds) {
-        auto *socket = make_socket(fd.first, SW_FD_CO_POLL);
-        if (swoole_event_add(socket, fd.second.events) < 0) {
+        if (!subscribers[tasked_num].subscribe(&task, fd.first, fd.second)) {
             registration_error = errno;
-            // socket_poll() is not the owner of the socket,
-            // so the socket should not be closed upon failure or successful return;
-            // it is necessary to release control over the fd.
-            socket->move_fd();
-            socket->free();
             continue;
         }
-        socket->object = &task;
-        fd.second.socket = socket;
         tasked_num++;
     }
 
@@ -516,11 +567,7 @@ bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double
             entry.revents = 0;
         }
         if (auto *socket = entry.socket) {
-            if (!socket->removed) {
-                swoole_event_del(socket);
-            }
-            socket->move_fd();
-            socket->free();
+            PollSubscriber::unsubscribe(&task, socket);
             entry.socket = nullptr;
         }
     }
