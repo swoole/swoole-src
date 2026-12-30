@@ -37,6 +37,10 @@
 #include <cmath>
 #include <limits>
 
+#ifdef HAVE_IOURING_STATX
+#include <sys/sysmacros.h>
+#endif
+
 #define DOUBLE_TO_TIMESPEC(seconds, ts)                                                                                \
     do {                                                                                                               \
         double __int_part;                                                                                             \
@@ -91,15 +95,15 @@ Iouring::Iouring(Reactor *_reactor) {
 
     reactor = _reactor;
     if (SwooleG.iouring_entries > 0) {
-        uint32_t i = 6;
-        while ((1U << i) < SwooleG.iouring_entries) {
-            i++;
-        }
-        entries = 1 << i;
+        // The kernel rounds the requested queue size up to a power of two.
+        entries = SW_MAX(64U, SwooleG.iouring_entries);
     }
 
-    int ret =
-        io_uring_queue_init(entries, &ring, (SwooleG.iouring_flag == IORING_SETUP_SQPOLL ? IORING_SETUP_SQPOLL : 0));
+    unsigned flags = IORING_SETUP_CLAMP;
+    if (SwooleG.iouring_flag == IORING_SETUP_SQPOLL) {
+        flags |= IORING_SETUP_SQPOLL;
+    }
+    int ret = io_uring_queue_init(entries, &ring, flags);
     if (ret < 0) {
         errno = -ret;
         swoole_sys_error("Failed to initialize io_uring instance; grant the process permission to use io_uring "
@@ -256,7 +260,7 @@ bool Iouring::wakeup() {
                          get_opcode_name((io_uring_op) event->data.opcode),
                          cqe->flags,
                          cqe->res,
-                         strerror(cqe->res < 0 ? errno : 0));
+                         strerror(cqe->res < 0 ? -cqe->res : 0));
         }
         io_uring_cq_advance(&ring, count);
 
@@ -878,12 +882,12 @@ static inline int siginfo_to_status(const siginfo_t *info) {
 
 #ifdef HAVE_IOURING_STATX
 static void swoole_statx_to_stat(const struct statx *statxbuf, struct stat *statbuf) {
-    statbuf->st_dev = (((unsigned int) statxbuf->stx_dev_major) << 8) | (unsigned int) statxbuf->stx_dev_minor;
+    statbuf->st_dev = makedev(statxbuf->stx_dev_major, statxbuf->stx_dev_minor);
     statbuf->st_mode = statxbuf->stx_mode;
     statbuf->st_nlink = statxbuf->stx_nlink;
     statbuf->st_uid = statxbuf->stx_uid;
     statbuf->st_gid = statxbuf->stx_gid;
-    statbuf->st_rdev = (((unsigned int) statxbuf->stx_rdev_major) << 8) | (unsigned int) statxbuf->stx_rdev_minor;
+    statbuf->st_rdev = makedev(statxbuf->stx_rdev_major, statxbuf->stx_rdev_minor);
     statbuf->st_ino = statxbuf->stx_ino;
     statbuf->st_size = statxbuf->stx_size;
     statbuf->st_blksize = statxbuf->stx_blksize;
