@@ -12,6 +12,7 @@ require __DIR__ . '/../include/bootstrap.php';
 require __DIR__ . '/pdo_pgsql.inc';
 
 use Swoole\Coroutine;
+use Swoole\Runtime;
 
 function run_lazy_fetch_checks(): void
 {
@@ -126,6 +127,7 @@ function run_lazy_fetch_checks(): void
 }
 
 run_lazy_fetch_checks();
+Runtime::enableCoroutine(SWOOLE_HOOK_PDO_PGSQL);
 Coroutine\run('run_lazy_fetch_checks');
 
 echo "DONE\n";
