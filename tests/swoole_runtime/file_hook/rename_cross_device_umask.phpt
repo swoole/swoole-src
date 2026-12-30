@@ -140,6 +140,13 @@ try {
             Assert::same(file_put_contents($midFile, 'mid'), 3);
             Assert::same(fileMode($midFile), 0644);
 
+            // Neither a user option nor the string wrapper name "0" is the internal rename marker.
+            $contextFile = "{$dstDir}/context-file";
+            $ctx = stream_context_create(['swoole' => ['create_mode' => 0600]]);
+            Assert::true(stream_context_set_option($ctx, '0', 'rename', true));
+            Assert::same(file_put_contents($contextFile, 'new', 0, $ctx), 3);
+            Assert::same(fileMode($contextFile), 0644);
+
             // Finish A first while B stays blocked.
             Assert::same(fwrite($writerA, 'payload-a'), 9);
             fclose($writerA);

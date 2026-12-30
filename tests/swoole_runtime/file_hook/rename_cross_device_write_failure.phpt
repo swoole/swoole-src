@@ -17,7 +17,8 @@ require __DIR__ . '/../../include/bootstrap.php';
 $name = 'swoole-rename-write-' . bin2hex(random_bytes(8));
 $src = "/dev/shm/{$name}";
 $dst = "/tmp/{$name}";
-$data = str_repeat('abcdefgh', 2048);
+// A retry at a stale file offset must not overwrite the first block unnoticed.
+$data = str_repeat('A', 4096) . str_repeat('B', 4096) . str_repeat('C', 4096) . str_repeat('D', 4096);
 $originalUmask = umask(0022);
 try {
     Assert::same(file_put_contents($src, $data), strlen($data));
