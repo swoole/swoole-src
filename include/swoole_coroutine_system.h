@@ -64,6 +64,8 @@ class System {
     /* wait */
     static pid_t wait(int *_stat_loc, double timeout = -1);
     static pid_t waitpid(pid_t _pid, int *_stat_loc, int _options, double timeout = -1);
+    static void reap_pid(pid_t pid);
+    static void refresh_waitpid(pid_t pid = -1);
     /**
      * waitpid_safe() does not deps on the signal
      * and can be safely used in a multithreaded environment.
