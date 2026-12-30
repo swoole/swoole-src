@@ -193,6 +193,8 @@ struct Context {
     uint32_t stream_id;
     bool http2_send_result = true;
     std::shared_ptr<Http2HeaderSnapshot> http2_header_snapshot;
+    // Held from the moment the peer resets the stream until this request, which may still be running, is freed.
+    std::shared_ptr<void> http2_reset_request;
     String *write_buffer;
 
 #ifdef SW_HAVE_COMPRESSION
@@ -454,6 +456,8 @@ class Session : public std::enable_shared_from_this<Session> {
 
     uint32_t max_body_size;
     uint32_t last_stream_id;
+    // One reference per request whose stream the peer has reset and whose handler has not finished yet.
+    std::shared_ptr<void> reset_requests = std::make_shared<char>();
     uint32_t continuation_stream_id = 0;
     bool shutting_down;
     bool is_coro;

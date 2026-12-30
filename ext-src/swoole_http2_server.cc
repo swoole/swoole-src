@@ -2453,7 +2453,10 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
                 return SW_ERR;
             }
             if (!stream && stream_id > client->last_stream_id && !client->shutting_down) {
-                bool refused = client->streams.size() >= client->local_settings.max_concurrent_streams;
+                // A reset removes the stream at once, but not the request it started. Those requests keep their
+                // place in the limit, or resetting each stream would let a client run any number of them.
+                const size_t reset_requests = client->reset_requests.use_count() - 1;
+                bool refused = client->streams.size() + reset_requests >= client->local_settings.max_concurrent_streams;
                 stream = client->create_stream(stream_id);
                 if (!stream) {
                     return SW_ERR;
@@ -2692,6 +2695,7 @@ int swoole_http2_server_parse(const std::shared_ptr<Http2Session> &client, const
         swoole_http2_frame_trace_log("error_code=%d", value);
         if (auto stream = client->take_stream(stream_id)) {
             // The stream is already inactive before either form of wakeup can reenter PHP.
+            stream->ctx->http2_reset_request = client->reset_requests;
             if (stream->request_cid != 0) {
                 auto *task = swoole::PHPCoroutine::get_context_by_cid(stream->request_cid);
                 if (task && task->callback_running) {
