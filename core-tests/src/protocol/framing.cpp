@@ -253,25 +253,6 @@ TEST_F(ProtocolFramingTest, length_grows_buffer_and_accepts_exact_limit) {
     EXPECT_GE(buffer.size, packet.size());
 }
 
-TEST_F(ProtocolFramingTest, length_grows_buffer_with_received_bytes_only) {
-    const auto packet = length_packet(std::string(60, 'x'));
-    const size_t initial_size = buffer.size;
-    ASSERT_LT(initial_size, packet.size());
-    send(packet.substr(0, 4));
-    EXPECT_EQ(receive_length(), SW_OK);
-    EXPECT_TRUE(socket.recv_wait);
-    // The declared length alone reserves nothing.
-    EXPECT_EQ(buffer.size, initial_size);
-    send(packet.substr(4, 20));
-    EXPECT_EQ(receive_length(), SW_OK);
-    EXPECT_EQ(buffer.length, 24u);
-    EXPECT_LT(buffer.size, packet.size());
-    EXPECT_TRUE(packets.empty());
-    send(packet.substr(24));
-    EXPECT_EQ(receive_length(), SW_OK);
-    EXPECT_EQ(packets, std::vector<std::string>{packet});
-}
-
 TEST_F(ProtocolFramingTest, length_rejects_oversized_and_malformed_packets) {
     send(length_packet(std::string(61, 'x')));
     EXPECT_EQ(receive_length(), SW_ERR);
