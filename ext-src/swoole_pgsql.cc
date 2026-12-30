@@ -32,21 +32,19 @@ using swoole::coroutine::System;
 
 static bool swoole_pgsql_blocking = true;
 
-struct PgsqlError {
-    int code = 0;
-    bool handled = false;
-    char sqlstate[6] = {};
+struct PgsqlIoError {
+    int code;
+    bool handled;
 };
-// I/O errors persist until PQfinish. COPY SQLSTATEs are consumed by the next PDO error callback.
-static SW_THREAD_LOCAL std::unordered_map<const PGconn *, PgsqlError> pgsql_errors;
+// Only interrupted I/O invalidates a connection. SQL errors belong to the PDO handle.
+static SW_THREAD_LOCAL std::unordered_map<const PGconn *, PgsqlIoError> pgsql_io_errors;
 
 static bool swoole_pgsql_in_coroutine() {
     return !swoole_pgsql_blocking && Coroutine::get_current();
 }
 
 static bool swoole_pgsql_has_io_error(const PGconn *conn) {
-    auto it = pgsql_errors.find(conn);
-    return it != pgsql_errors.end() && it->second.code != 0;
+    return pgsql_io_errors.count(conn) != 0;
 }
 
 void swoole_libpq_version(char *buf, size_t len) {
@@ -94,10 +92,7 @@ static int swoole_pgsql_socket_poll(PGconn *conn, EventType event, int timeout_m
     if (error == SW_ERROR_CO_CANCELED) {
         error = ECANCELED;
     }
-    auto &pending = pgsql_errors[conn];
-    if (!pending.code) {
-        pending.code = error ? error : EIO;
-    }
+    pgsql_io_errors.emplace(conn, PgsqlIoError{error ? error : EIO, false});
     return -1;
 }
 
@@ -345,34 +340,55 @@ PGresult *swoole_pgsql_exec_params(PGconn *conn,
             conn, command, n_params, param_types, param_values, param_lengths, param_formats, result_format));
 }
 
-// Drain through ReadyForQuery before PDO's blocking result loop. COPY OUT discards the results,
-// so report a failed command through the transfer's error return instead of signaling EOF.
-static bool swoole_pgsql_finish_copy(PGconn *conn) {
-    PgsqlError copy_error;
-    for (;;) {
-        if (swoole_pgsql_has_io_error(conn) || !swoole_pgsql_wait_result(conn)) {
-            return false;
-        }
-        PGresult *result = PQgetResult(conn);
-        if (!result) {
-            if (!copy_error.sqlstate[0]) {
-                return true;
-            }
-            pgsql_errors.emplace(conn, copy_error);
-            return false;
-        }
-        if (PQresultStatus(result) != PGRES_COMMAND_OK) {
-            const char *state = pdo_pgsql_sqlstate(result);
-            if (!state || strlen(state) != sizeof(copy_error.sqlstate) - 1) {
-                state = "HY000";
-            }
-            memcpy(copy_error.sqlstate, state, sizeof(copy_error.sqlstate));
-        }
-        PQclear(result);
+bool php_swoole_pgsql_copy_start(pdo_dbh_t *dbh,
+                                 ExecStatusType direction,
+                                 const char *table,
+                                 const char *fields,
+                                 const char *delimiter,
+                                 const char *null_as) {
+    auto *conn = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data)->server;
+    if (swoole_pgsql_has_io_error(conn) || swoole_pgsql_has_waiter(conn)) {
+        pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
+        return false;
     }
+
+    // Discard previous results only when no other coroutine owns the socket.
+    PQclear(swoole_pgsql_get_result(conn));
+    if (swoole_pgsql_has_io_error(conn)) {
+        pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
+        return false;
+    }
+
+    const char *operation = direction == PGRES_COPY_IN ? "FROM STDIN" : "TO STDIN";
+    const char separator = delimiter ? *delimiter : '\t';
+    const char *null_value = null_as ? null_as : "\\\\N";
+    char *query;
+    if (fields) {
+        spprintf(&query,
+                 0,
+                 "COPY %s (%s) %s WITH DELIMITER E'%c' NULL AS E'%s'",
+                 table,
+                 fields,
+                 operation,
+                 separator,
+                 null_value);
+    } else {
+        spprintf(&query, 0, "COPY %s %s WITH DELIMITER E'%c' NULL AS E'%s'", table, operation, separator, null_value);
+    }
+    PGresult *result = swoole_pgsql_exec(conn, query);
+    efree(query);
+    bool started = result && PQresultStatus(result) == direction;
+    if (!started) {
+        pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, result ? pdo_pgsql_sqlstate(result) : nullptr);
+    }
+    PQclear(result);
+    return started;
 }
 
-static int swoole_pgsql_read_copy_data(PGconn *conn, char **buffer) {
+int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async) {
+    if (async || !swoole_pgsql_in_coroutine()) {
+        return PQgetCopyData(conn, buffer, async);
+    }
     *buffer = nullptr;
     while (!swoole_pgsql_has_io_error(conn)) {
         int result = PQgetCopyData(conn, buffer, 1);
@@ -385,22 +401,6 @@ static int swoole_pgsql_read_copy_data(PGconn *conn, char **buffer) {
         }
     }
     return -2;
-}
-
-int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async) {
-    int result = 0;
-    if (swoole_pgsql_in_coroutine()) {
-        result = swoole_pgsql_read_copy_data(conn, buffer);
-    } else {
-        result = PQgetCopyData(conn, buffer, async);
-    }
-
-    if (result != -1) {
-        return result;
-    }
-
-    // -1 COPY complete. -2 COPY failed.
-    return swoole_pgsql_finish_copy(conn) ? -1 : -2;
 }
 
 template <typename Operation>
@@ -426,9 +426,31 @@ int swoole_pgsql_put_copy_data(PGconn *conn, const char *buffer, int length) {
     return swoole_pgsql_copy_write(conn, [=]() { return PQputCopyData(conn, buffer, length); });
 }
 
-int swoole_pgsql_put_copy_end(PGconn *conn, const char *error) {
-    int result = swoole_pgsql_copy_write(conn, [=]() { return PQputCopyEnd(conn, error); });
-    return result == 1 && !swoole_pgsql_finish_copy(conn) ? -1 : result;
+bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh, ExecStatusType direction) {
+    auto *conn = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data)->server;
+    auto end_copy = [conn]() { return PQputCopyEnd(conn, nullptr); };
+    if (direction == PGRES_COPY_IN && swoole_pgsql_copy_write(conn, end_copy) != 1) {
+        pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
+        return false;
+    }
+
+    // Keep draining through ReadyForQuery even after an SQL error so the connection can be reused.
+    bool success = true;
+    for (;;) {
+        if (swoole_pgsql_has_io_error(conn) || !swoole_pgsql_wait_result(conn)) {
+            pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, nullptr);
+            return false;
+        }
+        PGresult *result = PQgetResult(conn);
+        if (!result) {
+            return success;
+        }
+        if (PQresultStatus(result) != PGRES_COMMAND_OK) {
+            pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, pdo_pgsql_sqlstate(result));
+            success = false;
+        }
+        PQclear(result);
+    }
 }
 
 #ifdef HAVE_PQCLOSEPREPARED
@@ -442,7 +464,7 @@ void swoole_pgsql_set_blocking(bool blocking) {
 }
 
 void swoole_pgsql_finish(PGconn *conn) {
-    pgsql_errors.erase(conn);
+    pgsql_io_errors.erase(conn);
     PQfinish(conn);
 }
 
@@ -465,22 +487,13 @@ static void php_swoole_pgsql_evict_persistent_connection(pdo_dbh_t *dbh) {
 int swoole_pdo_pgsql_error(
     pdo_dbh_t *dbh, pdo_stmt_t *stmt, int errcode, const char *sqlstate, const char *msg, const char *file, int line) {
     auto *conn = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data)->server;
-    auto it = pgsql_errors.find(conn);
-    if (it == pgsql_errors.end()) {
-        if (!sqlstate && !msg && swoole_pgsql_has_waiter(conn)) {
-            msg = swoole_strerror(EBUSY);
-        }
-        return swoole_pdo_pgsql_error_original(dbh, stmt, errcode, sqlstate, msg, file, line);
-    }
-
-    const auto error = it->second;
-    if (error.code == 0) {
-        pgsql_errors.erase(it);
-        sqlstate = error.sqlstate;
-    } else {
+    auto it = pgsql_io_errors.find(conn);
+    if (it != pgsql_io_errors.end()) {
+        auto &error = it->second;
+        const int code = error.code;
         // Discard the interrupted connection once. Statements and LOBs may still reference PGconn.
         if (!error.handled) {
-            it->second.handled = true;
+            error.handled = true;
             int fd = PQsocket(conn);
             if (fd >= 0) {
                 shutdown(fd, SHUT_RDWR);
@@ -488,8 +501,10 @@ int swoole_pdo_pgsql_error(
             }
             php_swoole_pgsql_evict_persistent_connection(dbh);
         }
-        msg = swoole_strerror(error.code);
+        msg = swoole_strerror(code);
         sqlstate = PHP_PDO_PGSQL_CONNECTION_FAILURE_SQLSTATE;
+    } else if (!sqlstate && !msg && swoole_pgsql_has_waiter(conn)) {
+        msg = swoole_strerror(EBUSY);
     }
     return swoole_pdo_pgsql_error_original(dbh, stmt, errcode, sqlstate, msg, file, line);
 }

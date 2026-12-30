@@ -71,9 +71,15 @@ int swoole_pgsql_consume_input(PGconn *conn);
 void swoole_pgsql_reset(PGconn *conn);
 ConnStatusType swoole_pgsql_status(const PGconn *conn);
 
+bool php_swoole_pgsql_copy_start(pdo_dbh_t *dbh,
+                                 ExecStatusType direction,
+                                 const char *table,
+                                 const char *fields,
+                                 const char *delimiter,
+                                 const char *null_as);
+bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh, ExecStatusType direction);
 int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async);
 int swoole_pgsql_put_copy_data(PGconn *conn, const char *buffer, int length);
-int swoole_pgsql_put_copy_end(PGconn *conn, const char *error);
 
 PGconn *swoole_pgsql_connectdb(const char *conninfo);
 PGresult *swoole_pgsql_prepare(
@@ -110,7 +116,6 @@ PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName);
 #define PQexecParams swoole_pgsql_exec_params
 #define PQgetCopyData swoole_pgsql_get_copy_data
 #define PQputCopyData swoole_pgsql_put_copy_data
-#define PQputCopyEnd swoole_pgsql_put_copy_end
 #ifdef HAVE_PQCLOSEPREPARED
 #define PQclosePrepared swoole_pgsql_close_prepared
 #endif

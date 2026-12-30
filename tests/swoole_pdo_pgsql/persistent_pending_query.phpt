@@ -32,6 +32,9 @@ $pm->parentFunc = function () use ($pm) {
     } catch (PDOException $e) {
         Assert::same($e->getCode(), 'HY000');
     }
+    // Starting COPY must not discard the pending query's reply either.
+    Assert::throws(fn () => $alias->pgsqlCopyToArray('test'), PDOException::class);
+    Assert::same($alias->errorCode(), 'HY000');
     if (class_exists(Pdo\Pgsql::class)) {
         $native = new Pdo\Pgsql($dsn, 'user', 'pass', $options);
         Assert::throws(fn () => $native->getNotify(PDO::FETCH_ASSOC, 0), PDOException::class);
