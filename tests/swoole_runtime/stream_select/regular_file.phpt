@@ -74,7 +74,8 @@ Coroutine\run(function () {
         $done = true;
     });
     $file = fopen('/dev/null', 'r');
-    for ($i = 0; $i < 1000 && !$done; $i++) {
+    $deadline = microtime(true) + 5;
+    while (!$done && microtime(true) < $deadline) {
         $read = [$file];
         $write = $except = null;
         Assert::same(stream_select($read, $write, $except, 1), 1);

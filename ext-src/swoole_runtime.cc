@@ -2548,7 +2548,8 @@ static bool has_ready_file(const std::unordered_map<swSocketFd, PollSocket> &fds
 #ifndef _WIN32
     for (const auto &i : fds) {
         struct stat file_stat;
-        if (::fstat(i.first, &file_stat) < 0 || S_ISSOCK(file_stat.st_mode) || S_ISFIFO(file_stat.st_mode)) {
+        if (::fstat(i.first, &file_stat) < 0 || S_ISSOCK(file_stat.st_mode) || S_ISFIFO(file_stat.st_mode) ||
+            ::isatty(i.first)) {
             continue;
         }
         pollfd pfd{i.first, swoole::translate_events_to_poll(i.second.events), 0};
