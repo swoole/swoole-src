@@ -2543,6 +2543,23 @@ static int stream_array_emulate_read_fd_set(zval *stream_array) {
     return ret;
 }
 
+// epoll refuses regular files, directories and devices such as /dev/null, while select() always reports them as ready.
+static bool has_ready_file(const std::unordered_map<swSocketFd, PollSocket> &fds) {
+#ifndef _WIN32
+    for (const auto &i : fds) {
+        struct stat file_stat;
+        if (::fstat(i.first, &file_stat) < 0 || S_ISSOCK(file_stat.st_mode) || S_ISFIFO(file_stat.st_mode)) {
+            continue;
+        }
+        pollfd pfd{i.first, swoole::translate_events_to_poll(i.second.events), 0};
+        if (::poll(&pfd, 1, 0) == 1 && (pfd.revents & pfd.events)) {
+            return true;
+        }
+    }
+#endif
+    return false;
+}
+
 static PHP_FUNCTION(swoole_stream_select) {
     zval *r_array, *w_array, *e_array;
     zend_long sec, usec = 0;
@@ -2617,10 +2634,18 @@ static PHP_FUNCTION(swoole_stream_select) {
         zend_hash_clean(Z_ARRVAL_P(e_array));
     }
 
+    bool ready = false;
+    if (timeout != 0 && has_ready_file(fds)) {
+        // The call never has to wait. Yield anyway, or a loop over a file would starve the other coroutines.
+        if (System::sleep(0) < 0) {
+            RETURN_LONG(0);
+        }
+        ready = System::socket_poll(fds, 0);
+    }
     /**
      * timeout or add failed
      */
-    if (!System::socket_poll(fds, timeout)) {
+    if (!ready && !System::socket_poll(fds, timeout)) {
         RETURN_LONG(0);
     }
 

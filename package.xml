@@ -3067,6 +3067,7 @@
             <file role="test" name="tests/swoole_runtime/stream_select/duplicate_entries.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/never_timeout.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/preserve_keys.phpt" />
+            <file role="test" name="tests/swoole_runtime/stream_select/regular_file.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/return_val.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/rw_events.phpt" />
             <file role="test" name="tests/swoole_runtime/stream_select/stream_set_blocking.phpt" />
