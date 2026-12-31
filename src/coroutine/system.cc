@@ -466,7 +466,12 @@ bool System::socket_poll(std::unordered_map<swSocketFd, PollSocket> &fds, double
         if (retval > 0) {
             int _n = 0;
             for (auto i = fds.begin(); i != fds.end(); ++i, _n++) {
-                i->second.revents = translate_events_from_poll(event_list[_n].revents);
+                int revents = translate_events_from_poll(event_list[_n].revents);
+                // Same mapping as the waiting path: an error or hangup wakes whatever the caller asked for.
+                if ((revents & SW_EVENT_ERROR) && !(i->second.events & SW_EVENT_ERROR)) {
+                    revents = i->second.events;
+                }
+                i->second.revents = revents;
             }
         }
         const int error = retval < 0 ? errno : (retval == 0 ? ETIMEDOUT : 0);
