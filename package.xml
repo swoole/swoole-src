@@ -2689,6 +2689,10 @@
             <file role="test" name="tests/swoole_pdo_pgsql/copy_wait_pgsql_class.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/cursor_scroll_lazy_fetch.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/large_result_fetch_all.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/lazy_fetch_cleanup.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/lazy_fetch_commit_error.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/lazy_fetch_copy_cancel.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/lazy_fetch_drain_cooperative.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/libpq_version.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/notice_callback_persistent.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/pdo_connect.phpt" />
@@ -2696,6 +2700,7 @@
             <file role="test" name="tests/swoole_pdo_pgsql/persistent_pending_query.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/persistent_reconnect.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/persistent_sql_error.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/persistent_statement_cycle.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/poll_error.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/query.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/race.phpt" />

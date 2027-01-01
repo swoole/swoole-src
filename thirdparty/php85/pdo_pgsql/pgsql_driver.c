@@ -359,6 +359,10 @@ static zend_long pgsql_handle_doer(pdo_dbh_t *dbh, const zend_string *sql)
 
 	bool in_trans = pgsql_handle_in_transaction(dbh);
 
+	if (!php_swoole_pgsql_drain_unbuffered(H, dbh, false)) {
+		return -1;
+	}
+
 	if (!(res = PQexec(H->server, ZSTR_VAL(sql)))) {
 		/* fatal error */
 		pdo_pgsql_error(dbh, PGRES_FATAL_ERROR, NULL);
@@ -433,6 +437,10 @@ static zend_string *pdo_pgsql_last_insert_id(pdo_dbh_t *dbh, const zend_string *
 	zend_string *id = NULL;
 	PGresult *res;
 	ExecStatusType status;
+
+	if (!php_swoole_pgsql_drain_unbuffered(H, dbh, false)) {
+		return NULL;
+	}
 
 	if (name == NULL) {
 		res = PQexec(H->server, "SELECT LASTVAL()");
@@ -596,6 +604,11 @@ static bool pdo_pgsql_transaction_cmd(const char *cmd, pdo_dbh_t *dbh)
 	pdo_pgsql_db_handle *H = (pdo_pgsql_db_handle *)dbh->driver_data;
 	PGresult *res;
 	bool ret = true;
+
+	/* after a late SQL error, COMMIT would roll back and still succeed */
+	if (!php_swoole_pgsql_drain_unbuffered(H, dbh, strcmp(cmd, "COMMIT") == 0)) {
+		return false;
+	}
 
 	res = PQexec(H->server, cmd);
 
@@ -1229,6 +1242,11 @@ static void pdo_pgsql_request_shutdown(pdo_dbh_t *dbh)
 
 	if (H && dbh->refcount <= 2) {
 		pdo_pgsql_cleanup_notice_callback(H);
+	}
+
+	/* an idle statement destroyed after its PDO object cannot tell whether H is still open */
+	if (H && H->running_stmt && !H->running_stmt->is_running_unbuffered) {
+		H->running_stmt = NULL;
 	}
 }
 

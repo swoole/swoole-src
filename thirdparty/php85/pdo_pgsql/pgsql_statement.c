@@ -62,16 +62,19 @@
 
 
 
-static void pgsql_stmt_finish(pdo_pgsql_stmt *S, int fin_mode)
+static bool pgsql_stmt_finish(pdo_pgsql_stmt *S, int fin_mode)
 {
 	pdo_pgsql_db_handle *H = S->H;
+	/* a buffered query may have already drained this statement's stream */
+	bool is_active = S->is_running_unbuffered && H->running_stmt == S;
+	bool is_drained = true;
+	char *close_name = NULL;
 
-	if (S->is_running_unbuffered && S->result && (fin_mode & FIN_ABORT)) {
+	if (is_active && S->result && (fin_mode & FIN_ABORT)) {
 		PGcancel *cancel = PQgetCancel(H->server);
 		char errbuf[256];
 		PQcancel(cancel, errbuf, 256);
 		PQfreeCancel(cancel);
-		S->is_running_unbuffered = false;
 	}
 
 	if (S->result) {
@@ -80,7 +83,13 @@ static void pgsql_stmt_finish(pdo_pgsql_stmt *S, int fin_mode)
 		S->result = NULL;
 	}
 
-	if (S->is_running_unbuffered) {
+	if (S->stmt_name && S->is_prepared && (fin_mode & FIN_CLOSE)) {
+		/* another coroutine can destroy S while the drain or the close waits */
+		close_name = is_active ? estrdup(S->stmt_name) : S->stmt_name;
+		S->is_prepared = false;
+	}
+
+	if (is_active) {
 		/* https://postgresql.org/docs/current/libpq-async.html:
 		 * "PQsendQuery cannot be called again until PQgetResult has returned NULL"
 		 * And as all single-row functions are connection-wise instead of statement-wise,
@@ -89,42 +98,44 @@ static void pgsql_stmt_finish(pdo_pgsql_stmt *S, int fin_mode)
 		// @todo Implement !(fin_mode & FIN_DISCARD)
 		//       instead of discarding results we could store them to their statement
 		//       so that their fetch() will get them (albeit not in lazy mode anymore).
-		while ((S->result = PQgetResult(H->server))) {
-			PQclear(S->result);
-			S->result = NULL;
-		}
-		S->is_running_unbuffered = false;
+		is_drained = php_swoole_pgsql_drain_unbuffered(H, NULL, false);
 	}
 
-	if (S->stmt_name && S->is_prepared && (fin_mode & FIN_CLOSE)) {
+	if (close_name && is_drained) {
 		PGresult *res;
 #ifndef HAVE_PQCLOSEPREPARED
 		// TODO (??) libpq does not support close statement protocol < postgres 17
 		// check if we can circumvent this.
 		char *q = NULL;
-		spprintf(&q, 0, "DEALLOCATE %s", S->stmt_name);
+		spprintf(&q, 0, "DEALLOCATE %s", close_name);
 		res = PQexec(H->server, q);
 		efree(q);
 #else
-		res = PQclosePrepared(H->server, S->stmt_name);
+		res = PQclosePrepared(H->server, close_name);
 #endif
 		if (res) {
 			PQclear(res);
 		}
-
-		S->is_prepared = false;
-		if (H->running_stmt == S) {
-			H->running_stmt = NULL;
-		}
 	}
+	if (close_name && is_active) {
+		efree(close_name);
+	}
+
+	return is_drained;
 }
 
 static int pgsql_stmt_dtor(pdo_stmt_t *stmt)
 {
 	pdo_pgsql_stmt *S = (pdo_pgsql_stmt*)stmt->driver_data;
 	bool server_obj_usable = php_pdo_stmt_valid_db_obj_handle(stmt);
+	/* PDO rolls back, and so drains, before it closes H: H is still open if S is streaming */
+	bool is_open = server_obj_usable || stmt->database_object_handle == NULL || S->is_running_unbuffered;
 
 	pgsql_stmt_finish(S, FIN_DISCARD|(server_obj_usable ? FIN_CLOSE|FIN_ABORT : 0));
+
+	if (is_open && S->H->running_stmt == S) {
+		S->H->running_stmt = NULL;
+	}
 
 	if (S->stmt_name) {
 		efree(S->stmt_name);
@@ -188,9 +199,17 @@ static int pgsql_stmt_execute(pdo_stmt_t *stmt)
 	 * and returns a PGRES_FATAL_ERROR when PQgetResult gets called for stmt 2 if DEALLOCATE
 	 * was called for stmt 1 inbetween
 	 * (maybe it will change with pipeline mode in libpq 14?) */
+	bool is_drained;
 	if (S->is_unbuffered && H->running_stmt) {
-		pgsql_stmt_finish(H->running_stmt, FIN_CLOSE);
+		is_drained = pgsql_stmt_finish(H->running_stmt, FIN_CLOSE);
 		H->running_stmt = NULL;
+	} else {
+		/* a buffered statement leaves the running one its current row */
+		is_drained = php_swoole_pgsql_drain_unbuffered(H, NULL, false);
+	}
+	if (!is_drained) {
+		pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
+		return 0;
 	}
 	/* ensure that we free any previous unfetched results */
 	pgsql_stmt_finish(S, 0);
@@ -338,7 +357,12 @@ stmt_retry:
 	status = PQresultStatus(S->result);
 
 	if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK && status != PGRES_SINGLE_TUPLE) {
-		pdo_pgsql_error_stmt(stmt, status, pdo_pgsql_sqlstate(S->result));
+		char *sqlstate = pdo_pgsql_sqlstate(S->result);
+		pdo_pgsql_error_stmt(stmt, status, sqlstate);
+		/* a lazy COPY has no SQLSTATE, so only its cleanup can tell that the connection failed */
+		if (!php_swoole_pgsql_drain_unbuffered(H, NULL, false) && !sqlstate) {
+			pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
+		}
 		return 0;
 	}
 
@@ -561,7 +585,7 @@ static int pgsql_stmt_fetch(pdo_stmt_t *stmt,
 			return 0;
 		}
 	} else {
-		if (S->is_running_unbuffered && S->current_row >= stmt->row_count) {
+		if (S->is_running_unbuffered && S->H->running_stmt == S && S->current_row >= stmt->row_count) {
 			ExecStatusType status;
 
 			/* @todo in unbuffered mode, PQ allows multiple queries to be passed:
@@ -573,6 +597,12 @@ static int pgsql_stmt_fetch(pdo_stmt_t *stmt,
 			}
 
 			S->result = PQgetResult(S->H->server);
+			if (!S->result) {
+				S->is_running_unbuffered = false;
+				stmt->row_count = 0;
+				S->current_row = 0;
+				return 0;
+			}
 			status = PQresultStatus(S->result);
 
 			if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK && status != PGRES_SINGLE_TUPLE) {
@@ -584,12 +614,15 @@ static int pgsql_stmt_fetch(pdo_stmt_t *stmt,
 			S->current_row = 0;
 
 			if (!stmt->row_count) {
-				S->is_running_unbuffered = false;
 				/* libpq requires looping until getResult returns null */
-				pgsql_stmt_finish(S, 0);
+				if (!pgsql_stmt_finish(S, 0)) {
+					pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
+					return 0;
+				}
 			}
 		}
-		if (S->current_row < stmt->row_count) {
+		/* another statement may have taken over and freed the result */
+		if (S->result && S->current_row < stmt->row_count) {
 			S->current_row++;
 			return 1;
 		} else {
