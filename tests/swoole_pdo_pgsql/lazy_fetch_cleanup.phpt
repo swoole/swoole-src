@@ -103,6 +103,14 @@ function run_lazy_fetch_checks(): void
     Assert::same((int) $firstId->fetch(PDO::FETCH_COLUMN), 50);
     Assert::false($firstId->fetch(PDO::FETCH_NUM));
 
+    // Cleanup after a failed lazy execute keeps the SQLSTATE the server sent before closing the connection.
+    $pdoClosed = pdo_pgsql_test_inc::create();
+    $pdoClosed->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
+    $pdoClosed->setAttribute(PDO::ATTR_PREFETCH, 0);
+    $stmt = $pdoClosed->prepare('SELECT pg_terminate_backend(pg_backend_pid()), pg_sleep(1)');
+    Assert::false($stmt->execute());
+    Assert::same($stmt->errorCode(), '57P01');
+
     // Failed lazy COPY IN / COPY OUT cleans up without hanging subsequent lazy queries or COPY helpers.
     $pdoCopy = pdo_pgsql_test_inc::create();
     $pdoCopy->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);

@@ -81,6 +81,17 @@ function run_commit_error_checks(): void
     Assert::true($pdo->rollBack());
     Assert::false($pdo->inTransaction());
     Assert::same((int) $pdo->query('SELECT COUNT(*) FROM lazy_fetch_commit_err')->fetchColumn(), 1);
+
+    // The first SQLSTATE also survives when the server closes the connection after sending it.
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
+    Assert::true($pdo->beginTransaction());
+    $stmt = $pdo->prepare(
+        'SELECT i, CASE WHEN i = 2 THEN pg_terminate_backend(pg_backend_pid()) END, ' .
+        'pg_sleep(CASE WHEN i = 2 THEN 1 ELSE 0 END) FROM generate_series(1, 2) AS g(i)'
+    );
+    Assert::true($stmt->execute());
+    Assert::false($pdo->commit());
+    Assert::same($pdo->errorCode(), '57P01');
 }
 
 run_commit_error_checks();
