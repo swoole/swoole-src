@@ -79,15 +79,14 @@ bool php_swoole_pgsql_copy_start(pdo_dbh_t *dbh,
                                  const char *null_as);
 bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh, ExecStatusType direction);
 #if PHP_VERSION_ID >= 80500
-typedef enum {
-    SWOOLE_PDO_PGSQL_DRAIN_OK = 0,
-    SWOOLE_PDO_PGSQL_DRAIN_SQL_ERROR,
-    SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR,
-} swoole_pdo_pgsql_drain_status;
+bool swoole_pgsql_drain_running_stmt(pdo_pgsql_db_handle *H, pdo_dbh_t *dbh, bool report_sql_error);
 
-swoole_pdo_pgsql_drain_status php_swoole_pgsql_drain_unbuffered(pdo_dbh_t *dbh,
-                                                                pdo_pgsql_stmt *stmt,
-                                                                bool record_sql_error);
+/* PQsend*() does not discard an unread lazy query like PQexec() does. Returns false on an I/O error, or on a SQL error
+ * if report_sql_error is set. The first error is reported on dbh unless it is NULL. */
+static inline bool php_swoole_pgsql_drain_unbuffered(pdo_pgsql_db_handle *H, pdo_dbh_t *dbh, bool report_sql_error) {
+    return !H->running_stmt || !H->running_stmt->is_running_unbuffered ||
+           swoole_pgsql_drain_running_stmt(H, dbh, report_sql_error);
+}
 #endif
 int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async);
 int swoole_pgsql_put_copy_data(PGconn *conn, const char *buffer, int length);

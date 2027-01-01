@@ -62,13 +62,15 @@
 
 
 
-static bool pgsql_stmt_finish(pdo_dbh_t *dbh, pdo_pgsql_stmt *S, int fin_mode, bool borrowed)
+static bool pgsql_stmt_finish(pdo_pgsql_stmt *S, int fin_mode)
 {
 	pdo_pgsql_db_handle *H = S->H;
-	char *close_stmt_name = NULL;
-
 	/* a buffered query may have already drained this statement's stream */
-	if (S->is_running_unbuffered && H->running_stmt == S && S->result && (fin_mode & FIN_ABORT)) {
+	bool is_active = S->is_running_unbuffered && H->running_stmt == S;
+	bool is_drained = true;
+	char *close_name = NULL;
+
+	if (is_active && S->result && (fin_mode & FIN_ABORT)) {
 		PGcancel *cancel = PQgetCancel(H->server);
 		char errbuf[256];
 		PQcancel(cancel, errbuf, 256);
@@ -81,54 +83,57 @@ static bool pgsql_stmt_finish(pdo_dbh_t *dbh, pdo_pgsql_stmt *S, int fin_mode, b
 		S->result = NULL;
 	}
 
-	/* Claim server-side close before yielding so concurrent dtor cannot skip or drop it while busy. */
 	if (S->stmt_name && S->is_prepared && (fin_mode & FIN_CLOSE)) {
+		/* another coroutine can destroy S while the drain or the close waits */
+		close_name = is_active ? estrdup(S->stmt_name) : S->stmt_name;
 		S->is_prepared = false;
-		close_stmt_name = borrowed ? estrdup(S->stmt_name) : S->stmt_name;
 	}
 
-	if (php_swoole_pgsql_drain_unbuffered(dbh, S, false) == SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR) {
-		if (borrowed && close_stmt_name) {
-			efree(close_stmt_name);
-		}
-		return false;
+	if (is_active) {
+		/* https://postgresql.org/docs/current/libpq-async.html:
+		 * "PQsendQuery cannot be called again until PQgetResult has returned NULL"
+		 * And as all single-row functions are connection-wise instead of statement-wise,
+		 * any new single-row query has to make sure no preceding one is still running.
+		 */
+		// @todo Implement !(fin_mode & FIN_DISCARD)
+		//       instead of discarding results we could store them to their statement
+		//       so that their fetch() will get them (albeit not in lazy mode anymore).
+		is_drained = php_swoole_pgsql_drain_unbuffered(H, NULL, false);
 	}
 
-	if (close_stmt_name) {
+	if (close_name && is_drained) {
 		PGresult *res;
-		if (borrowed && H->running_stmt == S) {
-			H->running_stmt = NULL;
-		}
 #ifndef HAVE_PQCLOSEPREPARED
 		// TODO (??) libpq does not support close statement protocol < postgres 17
 		// check if we can circumvent this.
 		char *q = NULL;
-		spprintf(&q, 0, "DEALLOCATE %s", close_stmt_name);
+		spprintf(&q, 0, "DEALLOCATE %s", close_name);
 		res = PQexec(H->server, q);
 		efree(q);
 #else
-		res = PQclosePrepared(H->server, close_stmt_name);
+		res = PQclosePrepared(H->server, close_name);
 #endif
 		if (res) {
 			PQclear(res);
 		}
-		if (borrowed) {
-			efree(close_stmt_name);
-		}
+	}
+	if (close_name && is_active) {
+		efree(close_name);
 	}
 
-	return true;
+	return is_drained;
 }
 
 static int pgsql_stmt_dtor(pdo_stmt_t *stmt)
 {
 	pdo_pgsql_stmt *S = (pdo_pgsql_stmt*)stmt->driver_data;
 	bool server_obj_usable = php_pdo_stmt_valid_db_obj_handle(stmt);
+	/* PDO rolls back, and so drains, before it closes H: H is still open if S is streaming */
+	bool is_open = server_obj_usable || stmt->database_object_handle == NULL || S->is_running_unbuffered;
 
-	pgsql_stmt_finish(
-		server_obj_usable ? stmt->dbh : NULL, S, FIN_DISCARD|(server_obj_usable ? FIN_CLOSE|FIN_ABORT : 0), false);
+	pgsql_stmt_finish(S, FIN_DISCARD|(server_obj_usable ? FIN_CLOSE|FIN_ABORT : 0));
 
-	if ((server_obj_usable || stmt->database_object_handle == NULL) && S->H->running_stmt == S) {
+	if (is_open && S->H->running_stmt == S) {
 		S->H->running_stmt = NULL;
 	}
 
@@ -194,30 +199,20 @@ static int pgsql_stmt_execute(pdo_stmt_t *stmt)
 	 * and returns a PGRES_FATAL_ERROR when PQgetResult gets called for stmt 2 if DEALLOCATE
 	 * was called for stmt 1 inbetween
 	 * (maybe it will change with pipeline mode in libpq 14?) */
-	if (H->running_stmt) {
-		pdo_pgsql_stmt *running_stmt = H->running_stmt;
-		if (S->is_unbuffered) {
-			bool finished = pgsql_stmt_finish(stmt->dbh, running_stmt, FIN_CLOSE, running_stmt != S);
-			if (H->running_stmt == running_stmt) {
-				H->running_stmt = NULL;
-			}
-			if (!finished) {
-				pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
-				return 0;
-			}
-		} else {
-			/* Swoole replaces PQexec/PQprepare with PQsend*(), which does not drain a prior unbuffered stream. */
-			if (php_swoole_pgsql_drain_unbuffered(stmt->dbh, running_stmt, false) == SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR) {
-				pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
-				return 0;
-			}
-		}
+	bool is_drained;
+	if (S->is_unbuffered && H->running_stmt) {
+		is_drained = pgsql_stmt_finish(H->running_stmt, FIN_CLOSE);
+		H->running_stmt = NULL;
+	} else {
+		/* a buffered statement leaves the running one its current row */
+		is_drained = php_swoole_pgsql_drain_unbuffered(H, NULL, false);
 	}
-	/* ensure that we free any previous unfetched results */
-	if (!pgsql_stmt_finish(stmt->dbh, S, 0, false)) {
+	if (!is_drained) {
 		pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
 		return 0;
 	}
+	/* ensure that we free any previous unfetched results */
+	pgsql_stmt_finish(S, 0);
 
 	S->current_row = 0;
 
@@ -362,8 +357,10 @@ stmt_retry:
 	status = PQresultStatus(S->result);
 
 	if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK && status != PGRES_SINGLE_TUPLE) {
-		pdo_pgsql_error_stmt(stmt, status, pdo_pgsql_sqlstate(S->result));
-		if (php_swoole_pgsql_drain_unbuffered(stmt->dbh, S, false) == SWOOLE_PDO_PGSQL_DRAIN_IO_ERROR) {
+		char *sqlstate = pdo_pgsql_sqlstate(S->result);
+		pdo_pgsql_error_stmt(stmt, status, sqlstate);
+		/* a lazy COPY has no SQLSTATE, so only its cleanup can tell that the connection failed */
+		if (!php_swoole_pgsql_drain_unbuffered(H, NULL, false) && !sqlstate) {
 			pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
 		}
 		return 0;
@@ -618,7 +615,7 @@ static int pgsql_stmt_fetch(pdo_stmt_t *stmt,
 
 			if (!stmt->row_count) {
 				/* libpq requires looping until getResult returns null */
-				if (!pgsql_stmt_finish(stmt->dbh, S, 0, false)) {
+				if (!pgsql_stmt_finish(S, 0)) {
 					pdo_pgsql_error_stmt(stmt, PGRES_FATAL_ERROR, NULL);
 					return 0;
 				}
