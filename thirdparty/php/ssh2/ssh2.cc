@@ -91,6 +91,7 @@ static void php_ssh2_session_data_free(php_ssh2_session_data *data) {
     php_ssh2_callback_free(data->macerror_cb);
     php_ssh2_callback_free(data->disconnect_cb);
     delete data->sftp_handles;
+    delete data->deferred_releases;
     efree(data);
 }
 
@@ -444,7 +445,7 @@ PHP_FUNCTION(ssh2_connect) {
         RETURN_FALSE;
     }
 
-    RETURN_RES(zend_register_resource(session, le_ssh2_session));
+    RETURN_RES(ssh2_register_session_resource(session, le_ssh2_session));
 }
 /* }}} */
 
@@ -1390,14 +1391,28 @@ static void php_ssh2_session_dtor(zend_resource *rsrc) {
     php_ssh2_session_data **data = (php_ssh2_session_data **) libssh2_session_abstract(session);
     php_ssh2_session_data *session_data = *data;
 
+    if (session_data->pending_send_channel) {
+        ssh2_abandon_session(session);
+    }
+
     // Unclosed SFTP handles are not freed by libssh2_session_free(). Close them while the connection can still
     // confirm it, and release what remains locally after the shutdown.
-    ssh2_sftp_handles_release(session);
+    ssh2_sftp_handles_release(session, nullptr, true);
 
-    ssh2_release_call(session, [&]() {
-        return libssh2_session_disconnect_ex(
-            session, SSH_DISCONNECT_BY_APPLICATION, "swoole_ssh2 (https://github.com/swoole/swoole-src)", "");
-    });
+    if (session_data->pending_send_channel) {
+        ssh2_abandon_session(session);
+    }
+
+    ssh2_release_call(
+        session,
+        [&]() {
+            return libssh2_session_disconnect_ex(
+                session, SSH_DISCONNECT_BY_APPLICATION, "swoole_ssh2 (https://github.com/swoole/swoole-src)", "");
+        },
+        0,
+        nullptr,
+        false,
+        true);
 
     // Shut down without closing so libssh2 can reclaim attached resources locally. Keeping the
     // descriptor reserved prevents another connection from reusing it while libssh2 still holds it.
@@ -1413,7 +1428,8 @@ static void php_ssh2_session_dtor(zend_resource *rsrc) {
 #endif
     libssh2_session_set_timeout(session, PHP_SSH2_SESSION_FREE_TIMEOUT_MS);
     libssh2_session_set_blocking(session, 1);
-    ssh2_sftp_handles_release(session);
+    ssh2_sftp_handles_release(session, nullptr, true);
+    ssh2_deferred_releases_drain(session, true);
     int rc = libssh2_session_free(session);
     if (rc != 0) {
         // The surviving session still holds session_data as its abstract pointer.
@@ -1437,7 +1453,7 @@ static void php_ssh2_listener_dtor(zend_resource *rsrc) {
     php_ssh2_listener_data *data = (php_ssh2_listener_data *) rsrc->ptr;
 
     if (php_ssh2_session_is_open(data->session_rsrc)) {
-        ssh2_release_call(data->session, [&]() { return (libssh2_channel_forward_cancel)(data->listener); });
+        ssh2_release_listener(data->session, data->listener);
     }
 
     zend_list_delete(data->session_rsrc);
@@ -1448,7 +1464,7 @@ static void php_ssh2_pkey_subsys_dtor(zend_resource *rsrc) {
     php_ssh2_pkey_subsys_data *data = (php_ssh2_pkey_subsys_data *) rsrc->ptr;
 
     if (php_ssh2_session_is_open(data->session_rsrc)) {
-        ssh2_release_call(data->session, [&]() { return libssh2_publickey_shutdown(data->pkey); });
+        ssh2_release_pkey(data->session, data->pkey);
     }
 
     zend_list_delete(data->session_rsrc);

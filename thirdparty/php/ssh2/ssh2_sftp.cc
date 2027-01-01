@@ -37,9 +37,7 @@ void php_ssh2_sftp_dtor(zend_resource *rsrc) {
     }
 
     if (php_ssh2_session_is_open(data->session_rsrc)) {
-        // libssh2_sftp_shutdown() does not free the handles that are still open
-        ssh2_sftp_handles_release(data->session, data->sftp);
-        ssh2_release_call(data->session, [&]() { return libssh2_sftp_shutdown(data->sftp); });
+        ssh2_release_sftp(data->session, data->sftp);
     }
 
     zend_list_delete(data->session_rsrc);
@@ -130,6 +128,10 @@ static ssize_t php_ssh2_sftp_stream_write(php_stream *stream, const char *buf, s
     }
 
     auto session = data->session;
+    auto sftp = data->sftp;
+    if (stream->in_free && (ssh2_get_socket(session)->has_bound() || ssh2_has_pending_send(session))) {
+        return -1;
+    }
     // libssh2 counts read-ahead requests as data already sent by the next write,
     // so drop them by seeking to the consumed position before writing after a read
     if (data->read_ahead) {
@@ -157,6 +159,7 @@ static ssize_t php_ssh2_sftp_stream_read(php_stream *stream, char *buf, size_t c
     }
 
     auto session = data->session;
+    auto sftp = data->sftp;
     bytes_read = libssh2_sftp_read(data->handle, buf, count);
     data->read_ahead = true;
 
@@ -175,9 +178,14 @@ static int php_ssh2_sftp_stream_close(php_stream *stream, int close_handle) {
 
     if (php_ssh2_sftp_handle_session_is_open(data)) {
         auto session = data->session;
-        rc = libssh2_sftp_close(data->handle);
-        if (rc == LIBSSH2_ERROR_SFTP_PROTOCOL) {
+        auto sftp = data->sftp;
+        auto session_rsrc = ((php_ssh2_sftp_data *) data->sftp_rsrc->ptr)->session_rsrc;
+        rc = ssh2_sftp_handle_close(session, data->handle, sftp);
+        if (rc == LIBSSH2_ERROR_SFTP_PROTOCOL && php_ssh2_session_is_open(session_rsrc)) {
             status = libssh2_sftp_last_error(data->sftp);
+        }
+        if (php_ssh2_session_is_open(session_rsrc)) {
+            ssh2_deferred_releases_drain(session);
         }
     }
 
@@ -205,6 +213,7 @@ static int php_ssh2_sftp_stream_seek(php_stream *stream, zend_off_t offset, int 
     }
 
     auto session = data->session;
+    auto sftp = data->sftp;
 
     switch (whence) {
     case SEEK_END: {
@@ -263,6 +272,7 @@ static int php_ssh2_sftp_stream_fstat(php_stream *stream, php_stream_statbuf *ss
     }
 
     auto session = data->session;
+    auto sftp = data->sftp;
 
     if (libssh2_sftp_fstat(data->handle, &attrs)) {
         return -1;
@@ -331,7 +341,7 @@ static php_stream *php_ssh2_sftp_stream_opener(php_stream_wrapper *wrapper,
 
     stream = php_stream_alloc(&php_ssh2_sftp_stream_ops, data, 0, mode);
     if (!stream) {
-        libssh2_sftp_close(handle);
+        ssh2_sftp_handle_close(session, handle, sftp);
         zend_list_delete(sftp_rsrc);
         efree(data);
     }
@@ -358,6 +368,7 @@ static ssize_t php_ssh2_sftp_dirstream_read(php_stream *stream, char *buf, size_
     }
 
     auto session = data->session;
+    auto sftp = data->sftp;
     int bytesread = libssh2_sftp_readdir(data->handle, ent->d_name, sizeof(ent->d_name) - 1, NULL);
 
     if (bytesread < 0) {
@@ -394,7 +405,12 @@ static int php_ssh2_sftp_dirstream_close(php_stream *stream, int close_handle) {
 
     if (php_ssh2_sftp_handle_session_is_open(data)) {
         auto session = data->session;
-        libssh2_sftp_close(data->handle);
+        auto sftp = data->sftp;
+        auto session_rsrc = ((php_ssh2_sftp_data *) data->sftp_rsrc->ptr)->session_rsrc;
+        ssh2_sftp_handle_close(session, data->handle, sftp);
+        if (php_ssh2_session_is_open(session_rsrc)) {
+            ssh2_deferred_releases_drain(session);
+        }
     }
 
     zend_list_delete(data->sftp_rsrc);
@@ -454,7 +470,7 @@ static php_stream *php_ssh2_sftp_dirstream_opener(php_stream_wrapper *wrapper,
 
     stream = php_stream_alloc(&php_ssh2_sftp_dirstream_ops, data, 0, mode);
     if (!stream) {
-        libssh2_sftp_close(handle);
+        ssh2_sftp_handle_close(session, handle, sftp);
         zend_list_delete(sftp_rsrc);
         efree(data);
     }
