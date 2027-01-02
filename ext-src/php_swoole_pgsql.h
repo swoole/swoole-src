@@ -103,6 +103,9 @@ PGresult *swoole_pgsql_exec_params(PGconn *conn,
 #ifdef HAVE_PQCLOSEPREPARED
 PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName);
 #endif
+#if PHP_VERSION_ID >= 80400 && defined(HAVE_PQCLOSEPORTAL)
+PGresult *swoole_pgsql_close_portal(PGconn *conn, const char *portal_name);
+#endif
 
 #ifdef SW_USE_PGSQL_HOOK
 #define PQconnectdb swoole_pgsql_connectdb
@@ -118,6 +121,9 @@ PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName);
 #define PQputCopyData swoole_pgsql_put_copy_data
 #ifdef HAVE_PQCLOSEPREPARED
 #define PQclosePrepared swoole_pgsql_close_prepared
+#endif
+#if PHP_VERSION_ID >= 80400 && defined(HAVE_PQCLOSEPORTAL)
+#define PQclosePortal swoole_pgsql_close_portal
 #endif
 #endif
 

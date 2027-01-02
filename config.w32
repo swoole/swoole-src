@@ -268,8 +268,8 @@ if (PHP_SWOOLE != "no") {
 		if (GREP_HEADER("libpq-fe.h", "PQresultMemorySize", pgsql_include_dir)) {
 			AC_DEFINE("HAVE_PG_RESULT_MEMORY_SIZE", 1, "Define to 1 if libpq has the 'PQresultMemorySize' function (PostgreSQL 12 or later).");
 		}
-		if (GREP_HEADER("libpq-fe.h", "PQclosePortal", pgsql_include_dir)) {
-			AC_DEFINE("HAVE_PQCLOSEPORTAL", 1, "Define to 1 if libpq has the 'PQclosePortal' function (PostgreSQL 17 or later).");
+		if (GREP_HEADER("libpq-fe.h", "PQsendClosePortal", pgsql_include_dir)) {
+			AC_DEFINE("HAVE_PQCLOSEPORTAL", 1, "Define to 1 if libpq has the 'PQsendClosePortal' function (PostgreSQL 17 or later).");
 		}
 	}
 

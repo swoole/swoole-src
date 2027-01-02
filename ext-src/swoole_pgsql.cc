@@ -459,6 +459,12 @@ PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName) {
 }
 #endif
 
+#if PHP_VERSION_ID >= 80400 && defined(HAVE_PQCLOSEPORTAL)
+PGresult *swoole_pgsql_close_portal(PGconn *conn, const char *portal_name) {
+    return swoole_pgsql_get_result_after_send(conn, PQsendClosePortal(conn, portal_name));
+}
+#endif
+
 void swoole_pgsql_set_blocking(bool blocking) {
     swoole_pgsql_blocking = blocking;
 }
